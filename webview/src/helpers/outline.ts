@@ -25,6 +25,22 @@ interface EditorApi {
 type OutlineMode = 'floating' | 'fixed';
 type OutlinePosition = 'left' | 'right';
 
+/**
+ * A tab in the sidebar next to the outline tree. The outline owns the sidebar
+ * geometry (width, dock side, floating mode), so panes that want to live in it
+ * hand over their element instead of docking one of their own.
+ */
+export interface SidebarPane {
+  readonly id: string;
+  readonly element: HTMLElement;
+  /** Resolved again on every language change, so tabs follow the UI language. */
+  readonly label: (language: UiLanguage) => string;
+  /** Called when the tab becomes active, for panes that render on demand. */
+  readonly onActivate?: () => void;
+}
+
+export const OUTLINE_PANE_ID = 'outline';
+
 interface OutlineUiState {
   mode: OutlineMode;
   width: number;
@@ -37,6 +53,8 @@ interface OutlineControllerOptions {
   outlineLeftButton?: HTMLElement;
   additionalOutlineLeftButtons?: HTMLElement[];
   getEditor: () => EditorApi | null;
+  /** Extra tabs shown beside the outline tree; the outline tab is always first. */
+  panes?: readonly SidebarPane[];
   getPalette?: (position: OutlinePosition) => OutlinePaletteInput;
   onVisibilityRequest?: (visible: boolean) => void;
   onPositionRequest?: (position: OutlinePosition) => void;
@@ -56,6 +74,9 @@ export interface OutlineTreeNode {
 interface OutlineController {
   sidebar: HTMLElement;
   setVisible: (nextVisible: boolean) => void;
+  /** Switch the sidebar to a tab; unknown ids are ignored. */
+  showPane: (paneId: string) => void;
+  getActivePane: () => string;
   refresh: () => void;
   refreshAppearance: () => void;
   /** Re-measures the current viewport after Preview layout changes, without rebuilding headings. */
@@ -139,6 +160,7 @@ export function createOutlineController({
   outlineLeftButton,
   additionalOutlineLeftButtons = [],
   getEditor,
+  panes = [],
   getPalette,
   onVisibilityRequest,
   onPositionRequest,
@@ -146,6 +168,7 @@ export function createOutlineController({
   onResizeEnd
 }: OutlineControllerOptions): OutlineController {
   let uiStrings = getUiStrings('en');
+  let uiLanguage: UiLanguage = 'en';
   const outlineSidebar = document.createElement('div');
   outlineSidebar.className = 'outline-sidebar';
   outlineSidebar.setAttribute('role', 'navigation');
@@ -165,7 +188,37 @@ export function createOutlineController({
   outlineHeader.append(outlineLabel, collapseButton, expandButton, positionButton, modeButton, closeButton);
 
   const outlineContent = document.createElement('div');
-  outlineContent.className = 'outline-content';
+  outlineContent.className = 'outline-content outline-pane';
+  const paneList: readonly SidebarPane[] = [
+    { id: OUTLINE_PANE_ID, element: outlineContent, label: (language) => getUiStrings(language).outline },
+    ...panes
+  ];
+  const tabbed = paneList.length > 1;
+  // A sidebar that also holds review tools is no longer only a navigation landmark.
+  if (tabbed) outlineSidebar.setAttribute('role', 'region');
+  let activePaneId = OUTLINE_PANE_ID;
+  const tabStrip = document.createElement('div');
+  tabStrip.className = 'outline-tabs';
+  tabStrip.setAttribute('role', 'tablist');
+  tabStrip.hidden = !tabbed;
+  const tabButtons = new Map<string, HTMLButtonElement>();
+  for (const pane of paneList) {
+    pane.element.classList.add('outline-pane');
+    pane.element.id = `meo-sidebar-pane-${pane.id}`;
+    pane.element.setAttribute('role', 'tabpanel');
+    pane.element.hidden = pane.id !== activePaneId;
+    if (!tabbed) continue;
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.className = 'outline-tab';
+    tab.dataset.pane = pane.id;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', pane.element.id);
+    tabStrip.append(tab);
+    tabButtons.set(pane.id, tab);
+    pane.element.setAttribute('aria-labelledby', `meo-sidebar-tab-${pane.id}`);
+    tab.id = `meo-sidebar-tab-${pane.id}`;
+  }
   const visibleRangeHighlight = document.createElement('div');
   visibleRangeHighlight.className = 'outline-visible-range';
   visibleRangeHighlight.hidden = true;
@@ -174,7 +227,7 @@ export function createOutlineController({
   outlineResizer.setAttribute('role', 'separator');
   outlineResizer.setAttribute('aria-orientation', 'vertical');
   outlineResizer.setAttribute('aria-label', uiStrings.outlineResize);
-  outlineSidebar.append(outlineHeader, outlineContent, outlineResizer);
+  outlineSidebar.append(outlineHeader, tabStrip, ...paneList.map((pane) => pane.element), outlineResizer);
 
   let visible = false;
   let mode: OutlineMode = 'fixed';
@@ -461,6 +514,60 @@ export function createOutlineController({
     updateModeButton();
     refreshAppearance();
   };
+
+  const renderTabs = () => {
+    for (const pane of paneList) {
+      const tab = tabButtons.get(pane.id);
+      if (!tab) continue;
+      tab.textContent = pane.label(uiLanguage);
+      const active = pane.id === activePaneId;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+      // Only the active tab is a tab stop; arrow keys move between them.
+      tab.tabIndex = active ? 0 : -1;
+    }
+    // Collapse and expand act on the tree, so they belong to the outline tab.
+    const outlineActive = activePaneId === OUTLINE_PANE_ID;
+    collapseButton.hidden = !outlineActive;
+    expandButton.hidden = !outlineActive;
+    outlineLabel.hidden = tabbed;
+    const activePane = paneList.find((pane) => pane.id === activePaneId);
+    outlineSidebar.setAttribute(
+      'aria-label',
+      activePane && !outlineActive ? activePane.label(uiLanguage) : uiStrings.documentOutline
+    );
+  };
+
+  const showPane = (paneId: string) => {
+    const pane = paneList.find((candidate) => candidate.id === paneId);
+    if (!pane || activePaneId === paneId) {
+      if (pane) pane.onActivate?.();
+      return;
+    }
+    activePaneId = paneId;
+    for (const candidate of paneList) candidate.element.hidden = candidate.id !== activePaneId;
+    renderTabs();
+    refreshAppearance();
+    pane.onActivate?.();
+  };
+
+  tabStrip.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target.closest<HTMLElement>('.outline-tab') : null;
+    const paneId = target?.dataset.pane;
+    if (paneId) showPane(paneId);
+  });
+
+  tabStrip.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    const order = paneList.map((pane) => pane.id);
+    const current = order.indexOf(activePaneId);
+    if (current < 0) return;
+    const step = event.key === 'ArrowRight' ? 1 : -1;
+    const next = order[(current + step + order.length) % order.length];
+    event.preventDefault();
+    showPane(next);
+    tabButtons.get(next)?.focus();
+  });
 
   const setVisible = (nextVisible: boolean) => {
     const changed = visible !== (nextVisible === true);
