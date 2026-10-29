@@ -1,22 +1,28 @@
+import { editorScrollIntoView } from '../editor/scrollEffects';
 import { EditorState, Facet, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { sourceLinePositionAtTarget } from '../editor/domSourceLine';
 import { Decoration, EditorView, WidgetType, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
-import { getFencedCodeBodyRange, getFencedCodeInfo } from './markdownSyntax';
+import { readCodeFenceSource } from './codeFenceSource';
 import {
   applyLiveBlockIndent,
-  getLiveBlockIndent,
   liveBlockIndentKey,
   type LiveBlockIndentValue
 } from './blockIndent';
 import {
   mapLiveInputDerivedDecorations,
+  isMappedLiveInputRefresh,
   shouldDeferLiveInputDerivedWork
 } from '../editor/liveInputDerivedWork';
-import { isExternalDocumentPresentation } from '../editor/externalDocumentPresentation';
 import { getUiStrings } from '../application/uiLanguage';
 import { UiLanguageSensitiveWidget, uiLanguageFacet } from '../editor/uiLanguage';
 import { estimateBlockWidgetHeight } from '../editor/blockWidgetHeight';
+import { markdownStructureIdentity } from '../editor/markdownStructure';
+import { blockReadingFocusAt, focusBlockReading } from '../editor/blockInteraction';
+import { editorViewportBounds } from '../editor/editorViewportBounds';
 import { getViewportController } from './viewportController';
+import { isExternalDocumentPresentation } from '../editor/externalDocumentPresentation';
+import { setLivePointerSelectionActiveEffect, sourcePresentationSelection } from '../editor/livePointerSelection';
 
 const LONG_CODE_LINE_THRESHOLD = 18;
 const LONG_CODE_VISIBLE_LINES = 10;
@@ -47,14 +53,20 @@ type LongCodeBlockRecord = LongCodeBlockDescriptor & {
 type LongCodeBlockState = {
   blocks: LongCodeBlockRecord[];
   decorations: DecorationSet;
+  descriptorDocument?: EditorState['doc'];
+  descriptorTree?: ReturnType<typeof syntaxTree>;
+  descriptorTabSize?: number;
 };
 
-const setLongCodeBlockPointerInteractionEffect = StateEffect.define<{ position: number }>();
 const toggleLongCodeBlockEffect = StateEffect.define<{ anchor: number; collapsed: boolean }>();
+/** These effects change this module's own folding decorations, not Markdown's
+ * source-dependent presentation. Other fields can retain their current value. */
+export function isLongCodeBlockInteractionEffect(effect: StateEffect<unknown>): boolean {
+  return effect.is(toggleLongCodeBlockEffect);
+}
 export const longCodeBlockEnabledFacet = Facet.define<boolean, boolean>({
   combine: (values) => values.at(-1) ?? true
 });
-const viewportGeneration = new WeakMap<EditorView, number>();
 
 function isMermaidLanguage(info: string | null): boolean {
   return info === 'mermaid';
@@ -62,45 +74,14 @@ function isMermaidLanguage(info: string | null): boolean {
 
 function collectLongCodeBlockDescriptors(state: EditorState): LongCodeBlockDescriptor[] {
   const descriptors: LongCodeBlockDescriptor[] = [];
-  syntaxTree(state).iterate({
-    enter(node) {
-      if (node.name !== 'FencedCode') {
-        return;
-      }
-
-      const info = getFencedCodeInfo(state, node);
-      if (isMermaidLanguage(info)) {
-        return false;
-      }
-
-      const startLine = state.doc.lineAt(node.from);
-      const endLine = state.doc.lineAt(Math.max(node.to - 1, node.from));
-      const body = getFencedCodeBodyRange(state, node.node);
-      if (!body) return false;
-      const contentStartLine = state.doc.lineAt(body.from);
-      const contentEndLine = state.doc.lineAt(body.to);
-      const lineCount = contentEndLine.number - contentStartLine.number + 1;
-      const isLong = lineCount > LONG_CODE_LINE_THRESHOLD;
-      const collapsedFrom = isLong
-        ? state.doc.line(contentStartLine.number + LONG_CODE_VISIBLE_LINES).from
-        : contentEndLine.to;
-      descriptors.push({
-        anchor: node.from,
-        start: startLine.from,
-        end: endLine.to,
-        endLineFrom: endLine.from,
-        indentColumns: getLiveBlockIndent(state, node.from, node.node),
-        language: info || 'Plain text',
-        contentFrom: contentStartLine.from,
-        contentTo: contentEndLine.to,
-        collapsedFrom,
-        lineCount,
-        hiddenLineCount: Math.max(0, lineCount - LONG_CODE_VISIBLE_LINES),
-        isLong
-      });
-      return false;
-    }
-  });
+  for (const fence of readCodeFenceSource(state)) {
+    if (isMermaidLanguage(fence.language)) continue;
+    const { contentStartLine, ...source } = fence;
+    const isLong = source.lineCount > LONG_CODE_LINE_THRESHOLD;
+    descriptors.push({ ...source, language: source.language || 'Plain text',
+      collapsedFrom: isLong ? state.doc.line(contentStartLine + LONG_CODE_VISIBLE_LINES).from : source.contentTo,
+      hiddenLineCount: Math.max(0, source.lineCount - LONG_CODE_VISIBLE_LINES), isLong });
+  }
   return descriptors;
 }
 
@@ -120,75 +101,27 @@ function findBlockIntersectingHiddenRange(
   const rangeFrom = Math.min(from, to);
   const rangeTo = Math.max(from, to);
   return blocks.find((block) => rangeFrom === rangeTo
-    ? rangeFrom >= block.collapsedFrom && rangeFrom <= block.contentTo
+    ? rangeFrom >= block.collapsedFrom && rangeFrom <= block.end
     : rangeFrom < block.contentTo && rangeTo > block.collapsedFrom) ?? null;
 }
 
-function getCollapseSelectionPosition(
-  view: EditorView,
-  descriptor: LongCodeBlockDescriptor
-): number | null {
-  const selectionTouchesHiddenRange = view.state.selection.ranges.some((range) => (
-    range.empty
-      ? range.from >= descriptor.collapsedFrom && range.from <= descriptor.end
-      : range.from < descriptor.end && range.to > descriptor.collapsedFrom
-  ));
-  if (!selectionTouchesHiddenRange) return null;
-  const firstHiddenLine = view.state.doc.lineAt(descriptor.collapsedFrom);
-  return firstHiddenLine.number > 1
-    ? view.state.doc.line(firstHiddenLine.number - 1).to
-    : descriptor.start;
-}
-
-function revealCollapsedBlockIfNeeded(
-  view: EditorView,
-  collapsedFrom: number,
-  generation: number
-): void {
-  getViewportController(view)?.revealPositionUntilStable(
-    collapsedFrom,
-    { geometry: 'line-block', y: 'nearest', yMargin: 8 },
-    () => viewportGeneration.get(view) === generation
-  );
-}
-
 function setLongCodeBlockCollapsed(view: EditorView, anchor: number, collapsed: boolean): void {
-  const generation = (viewportGeneration.get(view) ?? 0) + 1;
-  viewportGeneration.set(view, generation);
-  const descriptor = collectLongCodeBlockDescriptors(view.state)
-    .find((block) => block.anchor === anchor);
-  const previousScrollTop = collapsed ? view.scrollDOM.scrollTop : null;
-  const scroller = collapsed ? view.scrollDOM.getBoundingClientRect() : null;
-  const start = collapsed && descriptor ? view.coordsAtPos(descriptor.start) : null;
-  const startWasVisible = Boolean(start && scroller && (
-    start.bottom >= scroller.top && start.top <= scroller.bottom
-  ));
-  const selectionPosition = collapsed && descriptor
-    ? getCollapseSelectionPosition(view, descriptor)
-    : null;
-  view.dispatch({
-    ...(selectionPosition === null ? {} : { selection: { anchor: selectionPosition } }),
-    effects: [
-      toggleLongCodeBlockEffect.of({ anchor, collapsed }),
-      ...(collapsed && !startWasVisible && descriptor
-        ? [EditorView.scrollIntoView(descriptor.collapsedFrom, { y: 'nearest', yMargin: 8 })]
-        : [])
-    ]
-  });
-  view.focus();
-  if (!collapsed) {
+  const block = collectLongCodeBlockDescriptors(view.state).find(block => block.anchor === anchor);
+  if (!block) return;
+  const effects = [toggleLongCodeBlockEffect.of({ anchor, collapsed })];
+  const selection = view.state.selection.main, caret = view.coordsAtPos(selection.head), bounds = editorViewportBounds(view);
+  const hiddenSelection = selection.empty ? selection.head >= block.collapsedFrom && selection.head <= block.end
+    : selection.from < block.end && selection.to >= block.collapsedFrom;
+  if (collapsed && view.hasFocus && !hiddenSelection && caret && caret.top >= bounds.top && caret.bottom <= bounds.bottom) {
+    const controller = getViewportController(view), isCurrent = controller?.beginNavigationReveal() ?? (() => true);
+    view.dispatch({ effects });
+    controller?.retainPositionTop(selection.head, caret.top, isCurrent);
     return;
   }
-
-  const viewportController = getViewportController(view);
-  if (startWasVisible && previousScrollTop !== null) {
-    viewportController?.lockScrollTop(
-      previousScrollTop,
-      () => viewportGeneration.get(view) === generation
-    );
-    return;
-  }
-  if (descriptor) revealCollapsedBlockIfNeeded(view, descriptor.collapsedFrom, generation);
+  if (collapsed || blockReadingFocusAt(view.state)?.from === block.start)
+    focusBlockReading(view, { kind: 'code', from: block.start, to: block.end,
+      summaryFrom: collapsed ? block.collapsedFrom : undefined }, effects);
+  else view.dispatch({ effects });
 }
 
 function resolveCurrentBlockAnchor(view: EditorView, dom: HTMLElement, fallbackAnchor: number): number {
@@ -422,15 +355,16 @@ function buildLongCodeState(
 
   return {
     blocks: reduced.blocks,
-    decorations: buildLongCodeDecorations(reduced.blocks, state.facet(longCodeBlockEnabledFacet))
+    decorations: buildLongCodeDecorations(reduced.blocks, state.facet(longCodeBlockEnabledFacet)),
+    descriptorDocument: state.doc,
+    descriptorTree: markdownStructureIdentity(syntaxTree(state)),
+    descriptorTabSize: state.tabSize
   };
 }
 
 function hasLongCodeImmediateEffect(transaction: Transaction): boolean {
-  return transaction.effects.some((effect) => (
-    effect.is(toggleLongCodeBlockEffect)
-    || effect.is(setLongCodeBlockPointerInteractionEffect)
-  ));
+  return transaction.effects.some(effect => effect.is(toggleLongCodeBlockEffect)
+    || effect.is(setLivePointerSelectionActiveEffect) && !effect.value.active);
 }
 
 function applyTemporaryTarget(
@@ -485,15 +419,6 @@ function reduceLongCodeInteractions(
         target.collapsed = effect.value.collapsed;
         presentationChanged = true;
       }
-    } else if (effect.is(setLongCodeBlockPointerInteractionEffect)) {
-      const target = findBlockContainingPosition(blocks, effect.value.position);
-      if (target?.isLong) {
-        target.manualCollapsed = false;
-        target.temporaryTarget = false;
-        target.temporaryTargetKind = null;
-        target.collapsed = false;
-        presentationChanged = true;
-      }
     }
   }
 
@@ -510,8 +435,9 @@ function reduceLongCodeInteractions(
   }
 
   const toggleEffectPresent = transaction.effects.some((effect) => effect.is(toggleLongCodeBlockEffect));
-  if (transaction.selection && !searchReveal && !searchClear && !toggleEffectPresent) {
-    const selection = transaction.state.selection.main;
+  const pointerReleased = transaction.effects.some(effect => effect.is(setLivePointerSelectionActiveEffect) && !effect.value.active);
+  if ((transaction.selection || pointerReleased) && !searchReveal && !searchClear && !toggleEffectPresent) {
+    const selection = sourcePresentationSelection(transaction.state).main;
     const target = findBlockIntersectingHiddenRange(blocks, selection.from, selection.to);
     if (applyTemporaryTarget(blocks, target, 'selection')) presentationChanged = true;
   }
@@ -560,8 +486,22 @@ const longCodeBlockStateField = StateField.define<LongCodeBlockState>({
     if (isExternalDocumentPresentation(transaction)) {
       return buildLongCodeState(transaction.state);
     }
-    if (shouldDeferLiveInputDerivedWork(transaction)) {
+    if (isMappedLiveInputRefresh(transaction) || shouldDeferLiveInputDerivedWork(transaction)) {
       return updateDeferredLongCodeState(value, transaction);
+    }
+    // Source descriptors do not depend on the caret or passive presentation
+    // effects. Reuse the current owner's descriptors, but still reduce search,
+    // selection and manual folding intent. Deferred edits deliberately carry
+    // no proof, so their settlement reparses the changed source as before.
+    if (!transaction.docChanged && !transaction.reconfigured
+      && value.descriptorDocument === transaction.state.doc
+      && value.descriptorTree === markdownStructureIdentity(syntaxTree(transaction.state))
+      && value.descriptorTabSize === transaction.state.tabSize) {
+      if (!transaction.selection && !hasLongCodeImmediateEffect(transaction)
+        && !transaction.isUserEvent('select.search')) return value;
+      const reduced = reduceLongCodeInteractions(value.blocks.map(block => ({ ...block })), transaction);
+      return reduced.presentationChanged ? { ...value, blocks: reduced.blocks,
+        decorations: buildLongCodeDecorations(reduced.blocks, transaction.state.facet(longCodeBlockEnabledFacet)) } : value;
     }
     return buildLongCodeState(transaction.state, value, transaction);
   },
@@ -570,6 +510,30 @@ const longCodeBlockStateField = StateField.define<LongCodeBlockState>({
   }
 });
 
+export function codeEditingBlockAt(state: EditorState, position: number) {
+  const block = state.field(longCodeBlockStateField, false)?.blocks.find(block => position >= block.start && position <= block.end);
+  return block ? { kind: 'code' as const, from: block.start, to: block.end,
+    startLine: state.doc.lineAt(block.start).number, endLine: state.doc.lineAt(block.end).number,
+    hiddenFrom: block.collapsed ? block.collapsedFrom : null } : null;
+}
+
+/** Physical source rows from the current session, including while parsing is
+ * pending. Consumers must treat these as provisional, never as new syntax. */
+export function codeLineNumberSourceAt(state: EditorState, position: number) {
+  const block = state.field(longCodeBlockStateField, false)?.blocks
+    .find(block => position >= block.start && position <= block.end);
+  if (!block) return null;
+  const first = state.doc.lineAt(block.start).number + 1;
+  const closed = block.contentTo < block.endLineFrom;
+  const last = state.doc.lineAt(block.end).number - (closed ? 1 : 0);
+  if (first > last) return null;
+  // Session endpoints exclude insertions at the original payload boundary.
+  // Physical rows between the known fence rows include those new blank rows.
+  const contentFrom = state.doc.line(first).from, contentTo = state.doc.line(last).to;
+  return position >= contentFrom && position <= contentTo
+    ? { from: block.start, to: block.end, contentFrom, contentTo, language: block.language } : null;
+}
+
 class LongCodeFloatingButtonPlugin {
   button: HTMLButtonElement;
   view: EditorView;
@@ -577,24 +541,6 @@ class LongCodeFloatingButtonPlugin {
   private destroyed = false;
   private measurePending = false;
   private readonly onScroll = (): void => this.refresh();
-  private readonly onPointerDown = (event: PointerEvent): void => {
-    const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('.meo-long-code-action, .meo-code-block-actions, .meo-code-language-label, .meo-md-long-code-placeholder, .meo-md-long-code-footer')) {
-      return;
-    }
-    const position = this.view.posAtCoords({ x: event.clientX, y: event.clientY });
-    if (position === null) {
-      return;
-    }
-    const state = this.view.state.field(longCodeBlockStateField, false);
-    if (!state) {
-      return;
-    }
-    const block = findBlockContainingPosition(state.blocks, position);
-    if (block?.collapsed || block?.temporaryTargetKind === 'selection') {
-      this.view.dispatch({ effects: setLongCodeBlockPointerInteractionEffect.of({ position }) });
-    }
-  };
 
   constructor(view: EditorView) {
     this.view = view;
@@ -618,7 +564,6 @@ class LongCodeFloatingButtonPlugin {
       setLongCodeBlockCollapsed(view, anchor, true);
     });
     view.dom.appendChild(this.button);
-    view.dom.addEventListener('pointerdown', this.onPointerDown, true);
     view.scrollDOM.addEventListener('scroll', this.onScroll, { passive: true });
     this.refresh();
   }
@@ -628,9 +573,6 @@ class LongCodeFloatingButtonPlugin {
       const strings = getUiStrings(update.state.facet(uiLanguageFacet));
       this.button.textContent = strings.showLess;
       this.button.setAttribute('aria-label', strings.showLessCode);
-    }
-    if (update.transactions.some(isExternalDocumentPresentation)) {
-      viewportGeneration.set(this.view, (viewportGeneration.get(this.view) ?? 0) + 1);
     }
     if (update.transactions.some(shouldDeferLiveInputDerivedWork)
       && !update.transactions.some(hasLongCodeImmediateEffect)) return;
@@ -651,8 +593,6 @@ class LongCodeFloatingButtonPlugin {
 
   destroy(): void {
     this.destroyed = true;
-    viewportGeneration.set(this.view, (viewportGeneration.get(this.view) ?? 0) + 1);
-    this.view.dom.removeEventListener('pointerdown', this.onPointerDown, true);
     this.view.scrollDOM.removeEventListener('scroll', this.onScroll);
     this.button.remove();
   }

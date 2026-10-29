@@ -18,6 +18,10 @@ export class RenderedBlockPreviewHeight {
     return this.measurement.height;
   }
 
+  set height(value: number) {
+    if (Number.isFinite(value) && value > 0) this.measurement.height = value;
+  }
+
   seed(previous: RenderedBlockPreviewHeight): void {
     if (this.identity === previous.identity) this.measurement = previous.measurement;
   }
@@ -67,16 +71,13 @@ export function preserveRenderedBlockPreviewHeights(
   }
 }
 
-export const renderedBlockPreviewStartLine = Symbol('meoRenderedBlockPreviewStartLine');
+/** The mapped block range owns its source line. A viewport placeholder must
+ * not retain a second absolute line number when text above it changes. */
+export const renderedBlockPreview = Symbol('meoRenderedBlockPreview');
 
-export function getRenderedBlockPreviewStartLine(widget: unknown): number | null {
-  if (typeof widget !== 'object' || widget === null) return null;
-  const startLine = (widget as { [renderedBlockPreviewStartLine]?: unknown })[
-    renderedBlockPreviewStartLine
-  ];
-  return Number.isInteger(startLine) && (startLine as number) > 0
-    ? startLine as number
-    : null;
+export function hasRenderedBlockPreview(widget: unknown): boolean {
+  return typeof widget === 'object' && widget !== null
+    && (widget as { [renderedBlockPreview]?: unknown })[renderedBlockPreview] === true;
 }
 
 export function createRenderedBlockPreviewShell(options: {

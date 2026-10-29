@@ -1,4 +1,5 @@
 import { decodePreviewFontsRequest, decodePreviewFontsResponse, type PreviewFontsRequest, type PreviewFontsResponse } from './previewFonts';
+import { decodeImageIntrinsicSizesEvent, type ImageIntrinsicSizesEvent } from './imageDimensions';
 import { decodeEditorServiceRequest, decodeEditorServiceResponse, type EditorServiceRequest, type EditorServiceResponse } from './editorServices';
 import { decodeSaveDocumentCopyRequest, decodeDocumentCopyResponse, type SaveDocumentCopyRequest, type DocumentCopyResponse } from './documentCopy';
 import { decodeSaveDocumentAsRequest, decodeDocumentSaveAsResponse, type SaveDocumentAsRequest, type DocumentSaveAsResponse } from './documentSaveAs';
@@ -16,6 +17,7 @@ import { decodeHostEditorEvent, type HostEditorEvent } from './hostEditorEvents'
 import { decodeResolveImageSrcRequest, decodeResolvedImageSrcResponse, type ResolveImageSrcRequest, type ResolvedImageSrcResponse } from './imageResolution';
 import { decodeResolveLocalLinksRequest, decodeResolvedLocalLinksResponse, type ResolveLocalLinksRequest, type ResolvedLocalLinksResponse } from './localLinkResolution';
 import { decodePreviewRenderRequest, decodePreviewRenderResponse, type PreviewRenderRequest, type PreviewRenderResponse } from './previewRender';
+import { decodePreviewDocumentRequest, decodePreviewDocumentResponse, type PreviewDocumentRequest, type PreviewDocumentResponse } from './previewDocument';
 import { decodeInitMessage, decodeReadyMessage, type InitMessage, type ReadyMessage } from './readyInit';
 import { decodeResolveWikiLinksRequest, decodeResolvedWikiLinksResponse, type ResolveWikiLinksRequest, type ResolvedWikiLinksResponse } from './wikiLinkResolution';
 import { decodeReadingPositionChangedMessage, type ReadingPositionChangedMessage } from './readingPosition';
@@ -47,9 +49,11 @@ export type WebviewToHostMessage =
   | SaveDocumentCopyRequest
   | SaveDocumentAsRequest
   | PreviewRenderRequest
+  | PreviewDocumentRequest
   | ExportSnapshotResponse;
 
 export type HostToWebviewMessage =
+  | ImageIntrinsicSizesEvent
   | PreviewFontsResponse
   | WebviewVisibilityResponse
   | UiColorsResult
@@ -76,6 +80,7 @@ export type HostToWebviewMessage =
   | DocumentCopyResponse
   | DocumentSaveAsResponse
   | PreviewRenderResponse
+  | PreviewDocumentResponse
   | ExportSnapshotRequest
   | GitBaselineChangedEvent;
 
@@ -101,10 +106,13 @@ export function decodeWebviewToHostMessage(value: unknown): WebviewToHostMessage
     ?? decodeSaveDocumentCopyRequest(value)
     ?? decodeSaveDocumentAsRequest(value)
     ?? decodePreviewRenderRequest(value)
+    ?? decodePreviewDocumentRequest(value)
     ?? decodeExportSnapshotResponse(value);
 }
 
 export function decodeHostToWebviewMessage(value: unknown): HostToWebviewMessage | null {
+  const imageDimensions = decodeImageIntrinsicSizesEvent(value);
+  if (imageDimensions) return imageDimensions;
   if (value && typeof value === 'object' && 'type' in value && value.type === 'openPreviewPresetSettings') return { type: 'openPreviewPresetSettings' };
   return decodePreviewFontsResponse(value)
     ?? decodeWebviewVisibilityResponse(value)
@@ -131,6 +139,7 @@ export function decodeHostToWebviewMessage(value: unknown): HostToWebviewMessage
     ?? decodeDocumentCopyResponse(value)
     ?? decodeDocumentSaveAsResponse(value)
     ?? decodePreviewRenderResponse(value)
+    ?? decodePreviewDocumentResponse(value)
     ?? decodeExportSnapshotRequest(value)
     ?? decodeGitBaselineChangedEvent(value);
 }

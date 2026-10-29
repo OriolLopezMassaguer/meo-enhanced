@@ -1,3 +1,5 @@
+import { getPreviewViewportResources } from './previewViewportResources';
+import { previewCodeSource } from './previewCodeSource';
 import { createElement, Maximize2 } from 'lucide';
 import { getUiStrings, type UiLanguage } from '../application/uiLanguage';
 import { createCopyCodeButton } from './codeBlockControls';
@@ -12,7 +14,9 @@ export function closePreviewBlockFullscreen(ownerDocument: Document | null): voi
 }
 
 export function syncPreviewRenderedActions(root: ParentNode): void {
-  for (const block of root.querySelectorAll<HTMLElement>('.meo-export-mermaid, .meo-export-math-display')) {
+  const nearby = root.nodeType === 9 ? getPreviewViewportResources(root as Document, 'copy') : undefined;
+  for (const block of nearby ?? root.querySelectorAll<HTMLElement>('.meo-export-mermaid, .meo-export-math-display')) {
+    if (block.classList.contains('meo-export-code-block-wrap')) continue;
     const ready = block.classList.contains('meo-export-mermaid')
       ? block.classList.contains('is-rendered') && !block.classList.contains('is-error') && block.dataset.meoPreviewMermaidPending !== 'true'
       : Boolean(block.querySelector('.katex-display')) && !block.querySelector('.katex-error');
@@ -70,11 +74,13 @@ function openPreviewFullscreen(block: HTMLElement, trigger: HTMLElement, pointer
 }
 
 // These reading controls are added only to the iframe DOM, never to shared export HTML.
-const previewCopyBlockSelector = '.meo-export-code-block-wrap, .meo-export-mermaid, .meo-export-math-display';
+export const previewCopyBlockSelector = '.meo-export-code-block-wrap, .meo-export-mermaid, .meo-export-math-display';
 
 export function addPreviewCodeCopyControls(root: ParentNode, language: UiLanguage): void {
   const strings = getUiStrings(language);
-  for (const block of root.querySelectorAll<HTMLElement>(previewCopyBlockSelector)) {
+  const nearby = root.nodeType === 9 ? getPreviewViewportResources(root as Document, 'copy') : undefined;
+  for (const block of nearby ?? root.querySelectorAll<HTMLElement>(previewCopyBlockSelector)) {
+    if (block.dataset.meoCodePart && block.dataset.meoCodePart !== 'start') continue;
     if (block.classList.contains('meo-export-mermaid')
       && !block.querySelector(':scope > .meo-export-code-language-label')) {
       const label = block.ownerDocument.createElement('div');
@@ -97,6 +103,8 @@ export function addPreviewCodeCopyControls(root: ParentNode, language: UiLanguag
         }
         const currentCode = currentBlock?.querySelector(':scope > pre > code');
         if (!currentCode) return '';
+        const source = previewCodeSource(currentCode);
+        if (source) return source.source;
         const lines = Array.from(currentCode.querySelectorAll('.meo-export-code-line-source'));
         return lines.map(line => line.textContent ?? '').join('\n');
       }, language, block.ownerDocument);

@@ -30,6 +30,9 @@ if (!build.success) throw new Error(build.logs.map(String).join('\n'));
 
 const browser = await launchTestBrowser();
 let primaryError: unknown;
+const failures: Array<Record<string, unknown>> = [];
+let activeStep: Record<string, unknown> | null = null;
+let sweepCompleted = false;
 try {
   const page = await browser.newPage();
   await page.setViewport({ width: 1280, height: 760 });
@@ -89,7 +92,6 @@ try {
   await page.evaluate(async () => { for (let i = 0; i < 20; i++) await new Promise(requestAnimationFrame); });
   const initialFont = await page.evaluate(() => document.querySelector<HTMLOutputElement>('.editor-font-size-value')?.value);
   if (initialFont !== '15') throw new Error(`Expected to start at 15px, got ${initialFont}`);
-  const failures: Array<Record<string, unknown>> = [];
   let samples = 0;
   let bottomConstrainedSteps = 0;
   const requestedLines = process.argv.find((argument) => argument.startsWith('--lines='))?.slice('--lines='.length);
@@ -133,22 +135,104 @@ try {
       : null;
     const renderedBlockLine = topRenderedBlock?.dataset.meoRenderedBlockStartLine;
     const renderedBlockClass = topRenderedBlock?.classList.contains('meo-md-html-block') ? 'meo-md-html-block' : 'meo-rendered-block-preview';
-    const previewLine = sampleMode === 'preview' ? Array.from(doc.querySelectorAll<HTMLElement>('[data-source-line]'))
-      .find((item) => item.getBoundingClientRect().bottom > bounds.top + 40) : null;
+    // Preview retains a painted character in its reading band. A block's top
+    // or height fraction names different content after text/table reflow.
+    const previewRoot = sampleMode === 'preview' ? doc.querySelector<HTMLElement>('main.meo-export-doc') : null;
+    const previewBounds = previewRoot?.getBoundingClientRect();
+    const previewY = bounds.bottom / 3;
+    const previewXs = previewBounds ? [Math.max(4, previewBounds.left + 12),
+      Math.max(4, previewBounds.left + 48), previewBounds.left + previewBounds.width / 2] : [];
+    const previewGlyph = (() => {
+      if (!previewRoot) return null;
+      for (const x of previewXs) {
+        const range = doc.caretRangeFromPoint(x, previewY), node = range?.startContainer;
+        if (!range || node?.nodeType !== Node.TEXT_NODE || !previewRoot.contains(node)
+          || node.parentElement?.closest('svg,script,style,.meo-export-mermaid:not(.is-error),.meo-preview-viewport-gap,.meo-preview-code-actions')) continue;
+        const rect = range.getBoundingClientRect();
+        if (!rect.height || rect.top < 0 || rect.bottom > bounds.bottom
+          || rect.top > previewY + 24 || rect.bottom < previewY - 24) continue;
+        const text = node as Text, block = text.parentElement!.closest<HTMLElement>('[data-source-line]');
+        const prefix = doc.createRange();
+        if (block) { prefix.selectNodeContents(block); prefix.setEnd(text, range.startOffset); }
+        return { text, value: text.data, offset: range.startOffset, block,
+          line: block?.dataset.sourceLine, endLine: block?.dataset.sourceEndLine,
+          blockText: block?.textContent, blockOffset: block ? prefix.toString().length : 0 };
+      }
+      return null;
+    })();
+    const previewAtTop = sampleMode === 'preview' && scroller.scrollTop <= .5;
+    const previewEmptyEnd = sampleMode === 'preview' && !previewGlyph
+      && scroller.scrollTop >= scroller.scrollHeight - scroller.clientHeight - 1;
+    const previewLine = previewGlyph?.block ?? (previewRoot ? previewXs.map(x =>
+      doc.elementFromPoint(x, previewY)?.closest<HTMLElement>('[data-source-line]'))
+      .find((block): block is HTMLElement => Boolean(block && previewRoot.contains(block)
+        && !block.closest('.meo-preview-viewport-gap'))) ?? null : null);
     const previewInitialRect = previewLine?.getBoundingClientRect();
-    const previewTracksProgress = Boolean(previewInitialRect
-      && previewInitialRect.height >= bounds.bottom - bounds.top
-      && previewInitialRect.top <= bounds.top + 40
-      && previewInitialRect.bottom > bounds.top + 40);
+    const previewProgress = previewInitialRect?.height ? (previewY - previewInitialRect.top) / previewInitialRect.height : 0;
+    const previewSourceLine = previewLine?.dataset.sourceLine;
+    const previewGap = (() => {
+      if (!previewRoot || previewGlyph || previewLine || previewAtTop || previewEmptyEnd) return null;
+      if ([...doc.querySelectorAll<HTMLElement>('.meo-preview-viewport-gap')].some(gap => {
+        const rect = gap.getBoundingClientRect(); return rect.top <= previewY && rect.bottom >= previewY;
+      })) return null;
+      const painted = [...previewRoot.querySelectorAll<HTMLElement>('[data-source-line]')]
+        .filter(node => !node.closest('.meo-preview-viewport-gap'))
+        .map(node => ({ node, rect: node.getBoundingClientRect() })).filter(item => item.rect.width > 0 && item.rect.height > 0);
+      const before = painted.filter(item => item.rect.bottom <= previewY).sort((a, b) => b.rect.bottom - a.rect.bottom)[0];
+      const after = painted.filter(item => item.rect.top >= previewY).sort((a, b) => a.rect.top - b.rect.top)[0];
+      if (!before || !after || after.rect.top <= before.rect.bottom) return null;
+      const edge = (node: HTMLElement) => ({ node, line: node.dataset.sourceLine, endLine: node.dataset.sourceEndLine,
+        tag: node.tagName, text: node.textContent });
+      return { before: edge(before.node), after: edge(after.node),
+        progress: (previewY - before.rect.bottom) / (after.rect.top - before.rect.bottom) };
+    })();
     const currentTop = () => {
       if (sampleMode === 'preview') {
-        const line = previewLine?.dataset.sourceLine;
-        const item = line ? doc.querySelector<HTMLElement>(`[data-source-line="${line}"]`) : null;
+        if (previewAtTop) return scroller.scrollTop;
+        if (previewEmptyEnd) return scroller.scrollHeight - scroller.scrollTop;
+        if (previewGlyph) {
+          const currentBlock = previewGlyph.text.parentElement?.closest<HTMLElement>('[data-source-line]');
+          if (!previewGlyph.text.isConnected || previewGlyph.text.data !== previewGlyph.value
+            || currentBlock?.dataset.sourceLine !== previewGlyph.line || currentBlock?.dataset.sourceEndLine !== previewGlyph.endLine) {
+            const matches = Array.from(doc.querySelectorAll<HTMLElement>('[data-source-line]')).filter(block =>
+              block.dataset.sourceLine === previewGlyph.line && block.dataset.sourceEndLine === previewGlyph.endLine
+              && block.tagName === previewGlyph.block?.tagName && block.textContent === previewGlyph.blockText);
+            if (matches.length !== 1) return null;
+            const walker = doc.createTreeWalker(matches[0]!, NodeFilter.SHOW_TEXT);
+            let remaining = previewGlyph.blockOffset, replacement: Text | null = null;
+            while (walker.nextNode()) {
+              const text = walker.currentNode as Text;
+              if (remaining <= text.length) { replacement = text; break; }
+              remaining -= text.length;
+            }
+            if (!replacement) return null;
+            previewGlyph.text = replacement; previewGlyph.offset = remaining; previewGlyph.value = replacement.data;
+          }
+          const range = doc.createRange(); range.setStart(previewGlyph.text, previewGlyph.offset); range.collapse(true);
+          const rect = range.getBoundingClientRect();
+          return rect.height ? rect.top : null;
+        }
+        if (previewGap) {
+          const edges = [previewGap.before, previewGap.after].map(edge => {
+            if (!edge.node.isConnected || edge.node.dataset.sourceLine !== edge.line) {
+              const matches = [...doc.querySelectorAll<HTMLElement>('[data-source-line]')].filter(node =>
+                node.dataset.sourceLine === edge.line && node.dataset.sourceEndLine === edge.endLine
+                && node.tagName === edge.tag && node.textContent === edge.text);
+              if (matches.length !== 1) return null;
+              edge.node = matches[0]!;
+            }
+            return edge.node.getBoundingClientRect();
+          });
+          return edges[0] && edges[1]
+            ? edges[0].bottom + previewGap.progress * (edges[1].top - edges[0].bottom) : null;
+        }
+        const item = previewLine?.isConnected ? previewLine : Array.from(doc.querySelectorAll<HTMLElement>('[data-source-line]'))
+          .find(block => block.dataset.sourceLine === previewSourceLine && block.tagName === previewLine?.tagName);
         if (!item) return null;
         const rect = item.getBoundingClientRect();
-        return previewTracksProgress
-          ? (bounds.top + 40 - rect.top) / rect.height * (bounds.bottom - bounds.top)
-          : rect.top - bounds.top;
+        // Graphics without a text caret retain the same relative reading point,
+        // expressed in physical pixels so scroll-limit proofs use the same units.
+        return rect.top + previewProgress * rect.height;
       }
       if (table && rowIndex >= 0) {
         const currentTable = document.querySelector<HTMLElement>(`.editor-host .meo-md-html-table-shell[data-meo-rendered-block-start-line="${tableStartLine}"]`);
@@ -182,16 +266,15 @@ try {
     const button = document.querySelector<HTMLButtonElement>(delta > 0 ? '.editor-font-size-stepper-button:last-child' : '.editor-font-size-stepper-button:first-child')!;
     button.focus();
     button.click();
-    trace.push(record());
     for (let frame = 0; frame < 14; frame++) {
       await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
       trace.push(record());
     }
-    // The synchronous post-click layout is not painted. Observe after each
-    // rendering opportunity so pre-paint ResizeObserver corrections do not
-    // count as visible flashes.
+    // CodeMirror's synchronous post-click DOM can still be dirty. Record all
+    // fourteen actual rendering opportunities, preserving the original painted
+    // window without querying coordinates in the unpainted style mutation.
     const initialTop = trace[0]!.top;
-    const painted = trace.slice(2);
+    const painted = trace.slice(1);
     // Either direction can hit the document end: shrinkage also lowers the
     // maximum scroll. Prove that preserving this source anchor would require an
     // unavailable scroll position, then account for the unavoidable deficit.
@@ -199,9 +282,11 @@ try {
       && item.scroll + item.top - initialTop > item.maxScroll + 1
       && item.scroll >= item.maxScroll - 1;
     const bottomConstrained = painted.some(isBottomConstrained);
-    const displacement = initialTop === null ? 0 : Math.max(...painted.map((item) => item.top === null
+    const displacement = initialTop === null ? (sampleMode === 'preview' ? 9999 : 0) : Math.max(...painted.map((item) => item.top === null
       ? 9999 : isBottomConstrained(item) ? 0 : Math.abs(item.top - initialTop)));
-    return { sourceLine: sourceLine ?? previewLine?.dataset.sourceLine, codeMirrorLineTop, placeholderLine, renderedBlockLine, tableStartLine, tableRow: rowIndex, displacement, bottomConstrained, trace };
+    return { sourceLine: sourceLine ?? previewSourceLine ?? previewGap?.before.line, codeMirrorLineTop, placeholderLine, renderedBlockLine, tableStartLine, tableRow: rowIndex,
+      witness: sampleMode !== 'preview' ? 'editor' : previewAtTop ? 'document-start' : previewEmptyEnd ? 'empty-document-end' : previewGlyph ? 'text' : previewGap ? 'whitespace' : 'graphic',
+      displacement, bottomConstrained, trace };
   }, { sampleMode: mode, delta: direction });
   for (const mode of modes) {
     if (mode !== 'live') {
@@ -211,6 +296,13 @@ try {
         await page.evaluate(() => document.querySelector<HTMLButtonElement>('.source-preview-button')!.click());
         await page.waitForFunction(() => document.querySelector('.editor-surface')?.hasAttribute('data-source-preview'));
       }
+      if (mode === 'preview') await page.waitForFunction(() => {
+        const host = document.querySelector<HTMLElement>('.preview-host');
+        const frame = document.querySelector<HTMLIFrameElement>('.preview-frame');
+        return host && !host.hidden && !host.inert && frame?.contentDocument?.documentElement.inert === false
+          && document.querySelector<HTMLElement>('.preview-loading')?.hidden === true
+          && document.querySelector<HTMLElement>('.preview-status')?.hidden === true;
+      });
     }
     for (const [positionIndex, line] of positions.entries()) {
       if (mode === 'preview') {
@@ -234,6 +326,17 @@ try {
             doc!.scrollingElement!.scrollTop += rect.top + rect.height * progress - 50;
           }
         }, line);
+        // A pending diagram's authored source is replaced by its normal SVG.
+        // Establish that reading presentation before measuring font reflow.
+        await page.waitForFunction(() => {
+          const frame = document.querySelector<HTMLIFrameElement>('.preview-frame');
+          const doc = frame?.contentDocument;
+          return doc && [...doc.querySelectorAll<HTMLElement>('.meo-export-mermaid')].every(block => {
+            const rect = block.getBoundingClientRect();
+            return rect.bottom <= 0 || rect.top >= frame!.clientHeight
+              || block.classList.contains('is-rendered') || block.classList.contains('is-error');
+          });
+        });
       } else {
         await page.evaluate((target) => (window as any).__fontTestScrollToLine(target), line);
         // CodeMirror's height map can refine long rendered blocks after the first jump.
@@ -252,7 +355,7 @@ try {
         });
         console.log(`live line ${line} nearby blocks: ${JSON.stringify(nearbyBlocks)}`);
       }
-      const scenario = mode === 'live' && line === mermaidLine ? ['preview', 'split', 'source'] : ['default'];
+      const scenario = mode === 'live' && line === mermaidLine ? ['preview', 'side-by-side', 'stacked'] : ['default'];
       for (const blockMode of scenario) {
         if (blockMode !== 'default') {
           if (process.argv.includes('--details')) console.log('mermaid probe', await page.evaluate((targetLine) => {
@@ -275,44 +378,36 @@ try {
               .some((item) => item.dataset.meoBlockFrom === anchor);
           }, { timeout: 5000 }, line);
         }
-        if (blockMode !== 'default' && blockMode !== 'preview') {
-          const modeChange = await page.evaluate((targetLine) => {
-            const anchor = String((window as any).__fontTestView().state.doc.line(targetLine).from);
-            const button = Array.from(document.querySelectorAll<HTMLButtonElement>('.meo-mermaid-mode-btn'))
-              .find((item) => (item.closest('[role="group"]') as HTMLElement | null)?.dataset.meoBlockFrom === anchor);
-            if (!button) return 'missing';
-            button.click();
-            return button.getAttribute('aria-label');
-          }, line);
-          if (modeChange === 'missing') {
-            const visibleControls = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('.meo-mermaid-mode-btn'))
-              .map((item) => item.closest('[role="group"]')?.getAttribute('aria-label')));
-            throw new Error(`Mermaid controls at line ${line} were not visible: ${JSON.stringify(visibleControls)}`);
-          }
-          await page.waitForFunction(({ targetLine, expectedMode }) => {
-            const anchor = String((window as any).__fontTestView().state.doc.line(targetLine).from);
-            return Array.from(document.querySelectorAll<HTMLElement>('.meo-mermaid-toolbar'))
-              .some((item) => item.dataset.meoBlockFrom === anchor && item.dataset.meoMermaidMode === expectedMode);
-          }, { timeout: 5000 }, { targetLine: line, expectedMode: blockMode });
-          if (!process.argv.includes('--rapid-mermaid')) {
-            await page.evaluate(async () => { for (let i = 0; i < 20; i++) await new Promise(requestAnimationFrame); });
-          }
-        }
         if (blockMode !== 'default') {
-          const actualMode = await page.evaluate((targetLine) => {
-            const anchor = String((window as any).__fontTestView().state.doc.line(targetLine).from);
-            return Array.from(document.querySelectorAll<HTMLElement>('.meo-mermaid-toolbar'))
-              .find((item) => item.dataset.meoBlockFrom === anchor)?.dataset.meoMermaidMode;
-          }, line);
-          if (actualMode !== blockMode) throw new Error(`Mermaid line ${line} should be ${blockMode}, got ${actualMode}`);
+          await page.evaluate(({ line, layout }) => {
+            const view = (window as any).__fontTestView();
+            const anchor = String(view.state.doc.line(line).from);
+            const toolbar = view.dom.querySelector<HTMLElement>(`.meo-mermaid-toolbar[data-meo-block-from="${anchor}"]`)!;
+            if ((toolbar.dataset.meoMermaidMode === 'edit') !== (layout !== 'preview')) toolbar.querySelector<HTMLButtonElement>('.meo-mermaid-mode-btn')!.click();
+          }, { line, layout: blockMode });
+          if (blockMode !== 'preview') {
+            await page.waitForSelector('.meo-mermaid-toolbar[data-meo-mermaid-mode="edit"]');
+            await page.evaluate(({ line, layout }) => {
+              const view = (window as any).__fontTestView(), anchor = String(view.state.doc.line(line).from);
+              const side = view.dom.querySelector(`.meo-mermaid-inline-preview[data-meo-mermaid-anchor="${anchor}"]`);
+              if (!!side !== (layout === 'side-by-side')) view.dom.querySelector<HTMLButtonElement>(`[data-meo-mermaid-anchor="${anchor}"] .meo-mermaid-layout-btn:not(:disabled)`)!.click();
+            }, { line, layout: blockMode });
+            await page.waitForFunction(({ line, layout }) => {
+              const view = (window as any).__fontTestView(), anchor = String(view.state.doc.line(line).from);
+              return !!view.dom.querySelector(`.meo-mermaid-inline-preview[data-meo-mermaid-anchor="${anchor}"]`) === (layout === 'side-by-side');
+            }, {}, { line, layout: blockMode });
+          }
+          if (!process.argv.includes('--rapid-mermaid')) await page.evaluate(async () => { for (let i=0; i<20; i++) await new Promise(requestAnimationFrame); });
         }
         for (let step = 0; step < 5; step++) {
+          activeStep = { mode, line, blockMode, direction: `increase-${step}` };
           const up = await measureStep(mode, 1);
           samples += 1;
           if (up.bottomConstrained) bottomConstrainedSteps += 1;
           if ('displacement' in up && up.displacement > 12) failures.push({ mode, line, blockMode, direction: `increase-${step}`, ...up });
         }
         for (let step = 0; step < 5; step++) {
+          activeStep = { mode, line, blockMode, direction: `decrease-${step}` };
           const down = await measureStep(mode, -1);
           samples += 1;
           if (down.bottomConstrained) bottomConstrainedSteps += 1;
@@ -342,8 +437,13 @@ try {
       trace.at(-1)
     ]) : trace
   })), null, 2));
+  sweepCompleted = true;
   if (failures.length) throw new Error(`${failures.length} font-size viewport anomalies`);
 } catch (error) {
+  if (!sweepCompleted) {
+    console.error('Interrupted font step:', JSON.stringify(activeStep));
+    console.error('Font anomalies before interruption:', JSON.stringify(failures));
+  }
   primaryError = error;
 } finally {
   fs.rmSync(tempDir, { recursive: true, force: true });

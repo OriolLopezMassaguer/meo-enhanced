@@ -50,16 +50,21 @@ and run `bun run test:inventory`. Agents own this step without a user reminder.
 For copy, existing icon replacements and local visual style changes, use the
 guide's Light UI path: `bun run test:ui-light` builds the Webview, then complete
 the scoped bilingual light/dark visual and affected-control functional smoke.
-For behavior or other implementation changes, run the quick gate after a
-coherent change and add the targeted pack for the affected high-risk area:
+For behavior or other implementation changes, run core quick checks after a
+coherent change and complete the affected-feature contracts. Use a full targeted
+pack when the whole area is affected or the impact is unclear:
 
 ```shell
 bun run test:quick
 bun run test:targeted -- table
 ```
 
-The feature contracts in `package.json` remain available when one narrower
-contract is sufficient during the implementation loop.
+The feature contracts in `package.json` remain available for narrower changes.
+Quick success alone does not certify a feature. Editor behavior changes also follow
+[document-scale coverage](docs/testing-workflow.md#document-scale-coverage), including
+evidence that the intended optimized path ran. The former broad quick matrix is
+preserved as `bun run test:regression -- --confirm-long-run`; propose it for concrete
+coverage gaps and obtain authorization instead of running it for every commit.
 
 Before submitting a change, run the relevant feature contract and the baseline
 checks that match its risk. The **CI checks** workflow runs on Ubuntu and Windows
@@ -78,8 +83,10 @@ bun run package:check
 `package:check` runs after the build and verifies the local VSIX file listing;
 it does not publish or upload an extension.
 
-For broad runtime changes, production ownership cutovers, and feature or
-project milestones, intentionally start the guarded release workflow:
+For a release candidate, or specific cross-cutting risks that exceed the normal
+checks, follow the testing guide's
+[long-run recommendation and authorization](docs/testing-workflow.md#long-run-recommendation-and-authorization)
+before starting the guarded release workflow:
 
 ```shell
 bun run test:release -- --confirm-long-run
@@ -97,6 +104,10 @@ before an authorized release gate. See the testing guide for reports and the
 strict same-input resume procedure; changed candidates and known failures
 require a fresh run.
 
+Ordinary commits, merges, and feature milestones use scope-appropriate checks
+and reusable evidence as described in
+[validation for commits and merges](docs/testing-workflow.md#validation-for-commits-and-merges).
+
 ### Full-suite expectation
 
 The full suite is expected to finish with exit code 0. The repository has no
@@ -104,6 +115,12 @@ known-failure baseline. Do not skip, rename, or soften a failing test to obtain 
 green run; investigate and fix the underlying regression instead.
 
 ## Architecture boundaries
+
+When a change affects input, rendering, layout, scrolling, focus, history, mode
+transitions, or background work, apply the
+[editor performance contracts](docs/editor-performance-contracts.md). Assess
+this proactively for ordinary and large documents, including controls and styles
+that affect those behaviors.
 
 - Every state value has one authoritative owner; projections and caches must be
   rebuildable and must not become a second source of truth.

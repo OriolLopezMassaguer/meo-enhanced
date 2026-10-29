@@ -5,6 +5,7 @@ import type { InitMessage } from '../../../src/protocol/readyInit';
 import { createDocumentSessionRuntime } from './documentSessionRuntime';
 import { createDocumentSessionTransport } from './documentSessionTransport';
 import type { DocumentSessionNotice } from './documentSessionActions';
+import type { DocumentText, DocumentTextEdit } from '../../../src/foundation/documentSnapshot';
 
 export type DocumentSessionViewPosition = {
   readonly topLine: number;
@@ -12,9 +13,10 @@ export type DocumentSessionViewPosition = {
 };
 
 export type DocumentSessionWebviewAdapter = {
+  readCurrentText(): DocumentText | null;
   start(message: InitMessage): void;
   accept(message: HostToWebviewMessage): boolean;
-  localDraftChanged(text: string): void;
+  localDraftChanged(change: string | DocumentTextEdit): void;
   requestSave(): void;
   requestReloadFromDisk(position: DocumentSessionViewPosition): void;
   retryPresentation(): Promise<boolean>;
@@ -68,6 +70,10 @@ export function createDocumentSessionWebviewAdapter(
   };
 
   const acceptSessionMessage = (message: HostToWebviewMessage): boolean => {
+    if (message.type === 'requestDraftRecoverySnapshot') {
+      enqueueSession('draft recovery resync', () => runtime.resendDraftRecovery());
+      return true;
+    }
     if (message.type === 'saveDocumentRevisionResult' || message.type === 'documentRevisionResult') {
       transport.accept(message);
       return true;
@@ -118,6 +124,7 @@ export function createDocumentSessionWebviewAdapter(
   };
 
   return {
+    readCurrentText: () => disposed ? null : runtime.currentText(),
     start(message) {
       if (started || disposed) return;
       started = true;
@@ -130,9 +137,11 @@ export function createDocumentSessionWebviewAdapter(
     accept(message) {
       return acceptSessionMessage(message);
     },
-    localDraftChanged(text) {
+    localDraftChanged(change) {
       enqueueSession('local draft', async () => {
-        const changed = runtime.handle({ type: 'localDraftChanged', text });
+        const changed = runtime.handle(typeof change === 'string'
+          ? { type: 'localDraftChanged', text: change }
+          : { type: 'localDraftChanged', text: change.after, edit: change });
         const submitted = runtime.handle({ type: 'submitPendingDraft' });
         await Promise.all([changed, submitted]);
       });

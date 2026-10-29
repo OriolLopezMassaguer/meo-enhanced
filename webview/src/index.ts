@@ -1,4 +1,6 @@
 import { effectiveShortcuts } from '../../src/application/editingPreferences';
+import type { DocumentText, DocumentTextEdit } from '../../src/foundation/documentSnapshot';
+import { createEditorFontWheel } from './adapters/editorFontWheel';
 import { createImageLocationSettings } from './adapters/imageLocationSettings';
 import { createImageStorageTransport } from './adapters/imageStorageTransport';
 import { createSettingsWindow, type GeneralSetting } from './adapters/settingsWindow';
@@ -19,7 +21,7 @@ import { setImageSrcResolver, initializeImageHandling, resolveImageSrc, settleIm
 import { createGitClient } from './helpers/gitClient';
 import { createOutlineController } from './helpers/outline';
 import { normalizeWikiTarget, replaceWikiLinkStatuses, initializeWikiLinkHandling, collectWikiLinkTargets, requestWikiLinkStatuses, scheduleWikiLinkStatusRefresh, setWikiLinkRefreshContext, cancelPendingWikiStatusRefresh, handleResolvedWikiLinks } from './helpers/wikiLinks';
-import { initializeLocalLinkHandling, requestLocalLinkStatuses, scheduleLocalLinkStatusRefresh, setLocalLinkRefreshContext, cancelPendingLocalLinkStatusRefresh, handleResolvedLocalLinks } from './helpers/localLinks';
+import { initializeLocalLinkHandling, requestLocalLinkStatuses, invalidateLocalLinkStatuses, scheduleLocalLinkStatusRefresh, setLocalLinkRefreshContext, cancelPendingLocalLinkStatusRefresh, handleResolvedLocalLinks } from './helpers/localLinks';
 import { setCriticCommentAuthor, setCriticCommentDates } from './helpers/criticMarkupReview';
 import { createCriticCommentsPanel } from './helpers/criticMarkupComments';
 import { setGitDiffLineHighlightsEnabled } from './helpers/gitDiffLineHighlights';
@@ -45,6 +47,7 @@ import { createEditorNoticeController } from './helpers/notices';
 import { createDocumentCopyTransport } from './adapters/documentCopyTransport';
 import { createDocumentSaveAsTransport } from './adapters/documentSaveAsTransport';
 import { createPreviewController } from './helpers/preview';
+import { IMAGE_INTRINSIC_SIZE_LIMIT, imageDimensionSourceKey, type ImageIntrinsicSize } from '../../src/foundation/imageDimensions';
 import type { ViewportAnchorToken } from './helpers/viewportController';
 import { createDocumentScrollToTopController } from './helpers/scrollToTop';
 import { createSegmentedControl } from './adapters/segmentedControl';
@@ -54,6 +57,7 @@ import { createMenuSwitch } from './adapters/menuSwitch';
 import { createCodePaletteWebviewAdapter } from './adapters/codePaletteWebviewAdapter';
 import { createExportWebviewAdapter } from './adapters/exportWebviewAdapter';
 import { createDocumentSessionWebviewAdapter } from './adapters/documentSessionWebviewAdapter';
+import { codeMirrorDocumentText } from './adapters/documentSnapshot';
 import { createDocumentSaveFlushWebviewAdapter } from './adapters/documentSaveFlushWebviewAdapter';
 import { createPreviewWebviewAdapter } from './adapters/previewWebviewAdapter';
 import { createAppearanceWebviewAdapter } from './adapters/appearanceWebviewAdapter';
@@ -79,7 +83,7 @@ import {
 import type { UiLanguagePreference } from '../../src/foundation/uiLanguage';
 import { getUiStrings, type UiLanguage } from './application/uiLanguage';
 import { createChangesReviewControl } from './adapters/changesReviewControl';
-import type { ChangesReviewDiffSummary } from './application/changesReview';
+import type { ChangesReviewComparison, ChangesReviewDiffSummary } from './application/changesReview';
 import { setGitDiffDetailsVisible } from './helpers/gitDiffDetails';
 import { createReadingPositionLifecycle, type ReadingPositionLifecycle } from './application/readingPositionLifecycle';
 import { createEditorFocusController } from './adapters/editorFocusController';
@@ -263,13 +267,14 @@ let gitDiffDetailsVisible = false;
 // Baseline selection events arrive before the matching editor transaction. Keep
 // this projection until the editor updates markers and counts from the same state.
 let gitDiffSummary: ChangesReviewDiffSummary = { status: 'pending', added: 0, deleted: 0 };
+let gitDiffComparison: ChangesReviewComparison = { baseline: 'current-edit', generation: -1 };
 let gitBaselineState: GitBaselinePayload | null = null;
 let changesReviewMode: 'live' | 'source' | 'preview' = 'live';
 let contentMaxWidthEnabled = false;
 let liveStrongColoring = false;
 let boldHeadingsEnabled = true;
 let criticMarkupEnabled = false;
-let largeDocumentOptimizationEnabled = true;
+let largeDocumentOptimizationEnabled = false;
 let tableStickyHeaderEnabled = true;
 let restoreReadingPositionOnOpen = true;
 let outlineUiState: { mode: 'floating' | 'fixed'; width: number } = { mode: 'fixed', width: 260 };
@@ -388,10 +393,10 @@ appendMoreToolsOptionContent(longCodeBlockFoldingBtn, Code, activeUiStrings.fold
 
 const largeDocumentOptimizationBtn = document.createElement('button');
 largeDocumentOptimizationBtn.type = 'button';
-largeDocumentOptimizationBtn.className = 'more-tools-option more-tools-toggle-option is-active';
+largeDocumentOptimizationBtn.className = 'more-tools-option more-tools-toggle-option';
 largeDocumentOptimizationBtn.dataset.action = 'largeDocumentOptimization';
 largeDocumentOptimizationBtn.setAttribute('role', 'menuitemcheckbox');
-largeDocumentOptimizationBtn.setAttribute('aria-checked', 'true');
+largeDocumentOptimizationBtn.setAttribute('aria-checked', 'false');
 const largeDocumentTooltip = appendMoreToolsOptionContent(
   largeDocumentOptimizationBtn,
   FileCode2,
@@ -448,6 +453,7 @@ const presentChangesReview = () => {
     mode: changesReviewMode,
     baseline: fixedBaselineActive ? 'manual' : diffBaselineMode,
     summary: gitDiffSummary,
+    comparison: gitDiffComparison,
     markersVisible: gitChangesGutterVisible,
     beforeContentVisible: gitDiffDetailsVisible,
     gitBaseline: gitBaselineState,
@@ -1074,7 +1080,7 @@ exportControl.addEventListener('pointerleave', () => {
   exportMenuCloseTimer = window.setTimeout(() => {
     if (exportControl.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
     setExportMenuExpanded(false);
-  }, 300);
+  }, 200);
 });
 exportControl.addEventListener('focusin', () => {
   previewOptionsMenu.close();
@@ -1365,6 +1371,7 @@ const applyUiLanguage = (language: UiLanguage): void => {
   findPanelController.setUiLanguage(language);
   outlineController.setUiLanguage(language);
   previewController.setUiLanguage(language);
+  refreshEditorLoadingLabel();
   toolbarOverflowLayoutKey = '';
   syncToolbarOverflow();
 };
@@ -1501,6 +1508,15 @@ const modeGroup = modeControl.element;
 const liveButton = modeControl.getButton('live');
 const sourceButton = modeControl.getButton('source');
 const previewButton = modeControl.getButton('preview');
+
+// This is presentation of the existing mode intent, not another mode owner.
+const presentModePreparation = (mode: 'live' | 'source' | null): void => {
+  for (const name of ['live', 'source'] as const) {
+    const button = modeControl.getButton(name);
+    if (name === mode) button.setAttribute('aria-busy', 'true');
+    else button.removeAttribute('aria-busy');
+  }
+};
 
 const sourcePreviewButton = document.createElement('button');
 sourcePreviewButton.type = 'button';
@@ -1700,6 +1716,12 @@ const existingEditorWrapper = root.querySelector('.editor-wrapper');
 const editorWrapper = existingEditorWrapper instanceof HTMLElement ? existingEditorWrapper : document.createElement('div');
 editorWrapper.classList.add('editor-wrapper', 'meo-preload-editor-shell');
 editorWrapper.setAttribute('aria-hidden', 'true');
+const revealInitialShell = (): void => {
+  toolbar.classList.remove('meo-preload-toolbar');
+  toolbar.removeAttribute('aria-hidden');
+  editorWrapper.classList.remove('meo-preload-editor-shell');
+  editorWrapper.removeAttribute('aria-hidden');
+};
 
 const existingEditorHost = editorWrapper.querySelector('.editor-host');
 const editorHost = existingEditorHost instanceof HTMLElement ? existingEditorHost : document.createElement('div');
@@ -1773,7 +1795,20 @@ const waitForInitialPreviewPaint = (): Promise<void> => {
 };
 let previewViewportInteractionGeneration = 0;
 const previewFontsTransport = createPreviewFontsTransport(request => vscode.postMessage(request));
+let imageDimensionDocumentId: string | null = null;
+const imageIntrinsicSizes = new Map<string, ImageIntrinsicSize>();
+const acceptImageIntrinsicSizes = (entries: readonly ImageIntrinsicSize[]) => {
+  for (const entry of entries) {
+    const key = imageDimensionSourceKey(entry.src);
+    imageIntrinsicSizes.delete(key);
+    imageIntrinsicSizes.set(key, entry);
+    if (imageIntrinsicSizes.size > IMAGE_INTRINSIC_SIZE_LIMIT) imageIntrinsicSizes.delete(imageIntrinsicSizes.keys().next().value!);
+  }
+  editor?.setImageIntrinsicSizes(entries);
+};
 const previewController = createPreviewController({
+  getImageIntrinsicSize: src => imageIntrinsicSizes.get(imageDimensionSourceKey(src)) ?? null,
+  onFontSizeWheel: event => editorFontWheel.handleWheel(event),
   requestFonts: previewFontsTransport.request,
   vscode,
   optionsMenu: previewOptionsPanel,
@@ -1808,18 +1843,32 @@ const previewController = createPreviewController({
     resolveInitialPreviewPaint?.();
     editorHost.removeAttribute('data-preview-cover');
     editorSurface.removeAttribute('data-source-preview-exit-cover');
+    const splitWillReveal = pendingSourcePreviewReveal !== null;
     markSourcePreviewSurfaceReady();
+    if (!splitWillReveal) previewController.finishLoadingPresentation();
     outlineController?.refreshAppearance();
     if (getActiveEditorMode() === 'preview' && outlineController?.isVisible()) outlineController.refreshViewport();
     if (getActiveEditorMode() === 'preview') findPanelController.refreshForModeChange();
+  },
+  onLoadingVisible: () => {
+    if (getActiveEditorMode() === 'preview') {
+      editorHost.removeAttribute('data-preview-cover');
+      editorSurface.removeAttribute('data-source-preview-exit-cover');
+      // Initial Preview also waits for paint under the bootstrap shell. A real
+      // loading surface must be visible while that first frame is still pending.
+      revealInitialShell();
+    } else if (isSidePreviewVisible()) {
+      previewController.host.style.removeProperty('visibility');
+      // The loading status remains accessible while the unfinished iframe
+      // itself stays inert. Source input remains independent and usable.
+      previewController.host.inert = false;
+    }
   },
   onRendered: (options) => {
     if (outlineController?.isVisible()) {
       outlineController.refresh();
     }
-    if (options?.skipLinkedViewportProjection !== true) {
-      editor?.linkedPreviewReady?.();
-    }
+    editor?.linkedPreviewReady?.(options?.skipLinkedViewportProjection !== true);
     readingPositionLifecycle?.surfaceReady();
   },
   onViewportInteraction: (owner) => {
@@ -1842,10 +1891,7 @@ const previewController = createPreviewController({
     if (isSidePreviewVisible()) editor?.linkedPreviewReady?.();
   },
   runViewportTransaction: (mutate, documentChange) => {
-    if (!editor?.runPreviewPresentationTransaction) {
-      mutate();
-      return;
-    }
+    if (!editor?.runPreviewPresentationTransaction) return false;
     const reloadViewport = pendingReloadPreviewViewport;
     editor.runPreviewPresentationTransaction(mutate, documentChange);
     if (
@@ -1927,7 +1973,72 @@ outlineController = createOutlineController({
 
 const editorSurface = document.createElement('div');
 editorSurface.className = 'editor-surface';
-editorSurface.append(editorHost, previewController.host);
+const editorLoading = document.createElement('div');
+editorLoading.className = 'editor-loading';
+editorLoading.hidden = true;
+editorLoading.setAttribute('role', 'status');
+editorLoading.setAttribute('aria-live', 'polite');
+const editorLoadingSpinner = document.createElement('span');
+editorLoadingSpinner.className = 'editor-loading-spinner';
+editorLoadingSpinner.setAttribute('aria-hidden', 'true');
+const editorLoadingLabel = document.createElement('span');
+editorLoading.append(editorLoadingSpinner, editorLoadingLabel);
+editorSurface.append(editorHost, previewController.host, editorLoading);
+let editorInteractive = true;
+let initialEditorPresentationPending = true;
+let pendingEditorLoading: { mode: 'live' | 'source'; intent: number; timer: number | null } | null = null;
+const refreshEditorLoadingLabel = (): void => {
+  editorLoadingLabel.textContent = pendingEditorLoading?.mode === 'source'
+    ? activeUiStrings.sourceLoading : activeUiStrings.liveLoading;
+};
+const finishEditorLoading = (): void => {
+  const wasVisible = !editorLoading.hidden;
+  const timer = pendingEditorLoading?.timer;
+  if (timer !== null && timer !== undefined) window.clearTimeout(timer);
+  pendingEditorLoading = null;
+  editorLoading.hidden = true;
+  editorHost.removeAttribute('aria-busy');
+  editorHost.inert = !editorInteractive;
+  // Inert can move focus to the body. Restore only that lost editor focus;
+  // never take it from a mode button, search field or another user action.
+  if (wasVisible && editorInteractive && document.hasFocus() && document.activeElement === document.body
+    && editorModeApplication.getState().mode !== 'preview') editor?.focus();
+};
+const editorPresentationPending = (mode: 'live' | 'source', intent: number): boolean => {
+  const state = editorModeApplication.getState();
+  const target = state.pendingTransition?.fallbackToSource ? 'source' : state.mode;
+  return state.lifecycle === 'ready' && target === mode && state.intentId === intent
+    && (initialEditorPresentationPending || state.pendingTransition !== null
+      || state.editorMount === 'scheduled' || state.editorMount === 'mounting');
+};
+const beginEditorLoading = (mode: 'live' | 'source'): void => {
+  const intent = editorModeApplication.getState().intentId;
+  if (pendingEditorLoading?.intent === intent && pendingEditorLoading.mode === mode) return;
+  // During cold startup there is no accepted reading surface to return to.
+  // Transfer an already visible cover to the newer mode intent atomically;
+  // clearing it here would briefly expose the old, unprepared editor.
+  const retainStartupCover = initialEditorPresentationPending && !editorLoading.hidden;
+  if (retainStartupCover) {
+    const timer = pendingEditorLoading?.timer;
+    if (timer !== null && timer !== undefined) window.clearTimeout(timer);
+    pendingEditorLoading = null;
+  } else finishEditorLoading();
+  if (!editorPresentationPending(mode, intent)) return;
+  const loading = { mode, intent, timer: null as number | null };
+  pendingEditorLoading = loading;
+  refreshEditorLoadingLabel();
+  // The existing mode intent owns this deadline. Edits and parser publications
+  // do not start another loading presentation or restart its quiet window.
+  loading.timer = window.setTimeout(() => {
+    loading.timer = null;
+    if (pendingEditorLoading !== loading) return;
+    if (!editorPresentationPending(mode, intent)) { finishEditorLoading(); return; }
+    editorLoading.hidden = false;
+    editorHost.setAttribute('aria-busy', 'true');
+    editorHost.inert = true;
+    revealInitialShell();
+  }, 200);
+};
 editorWrapper.replaceChildren(editorSurface, outlineController.sidebar, selectionMenuElements.menu);
 // Keep the shared popup outside toolbar stacking and inside editor focus ownership.
 root.replaceChildren(toolbar, editorNoticeBanner, editorWrapper, previewOptionsPanel);
@@ -1978,6 +2089,7 @@ const editorFocusController = createEditorFocusController({
   isEditableMode: () => getActiveEditorMode() !== 'preview'
 });
 // These inputs share the Webview lifetime; disposal clears their registrations.
+editorFocusController.registerInput(lineJumpInput);
 editorFocusController.registerInput(findPanelElements.findInput);
 editorFocusController.registerInput(findPanelElements.replaceInput);
 for (const input of previewController.fontSearchInputs) editorFocusController.registerInput(input);
@@ -2039,12 +2151,18 @@ const finishSourcePreviewReveal = (): void => {
   if (!reveal || !reveal.editorReady || !reveal.previewReady) return;
   if (reveal.generation !== sourcePreviewRevealGeneration || !isSidePreviewVisible()) return;
   pendingSourcePreviewReveal = null;
-  window.requestAnimationFrame(() => {
+  window.requestAnimationFrame(async () => {
     if (reveal.generation !== sourcePreviewRevealGeneration || !isSidePreviewVisible()) return;
     previewController.refreshLayout();
     if (editor) (editor.view as typeof editor.view & { measure(flush?: boolean): void }).measure(false);
     restorePendingEditorViewportAfterPreviewExit();
     activateSourcePreviewLinkage();
+    const revealingEditor = editor;
+    // Initial linkage can queue a final source-map projection. Use the same
+    // presentation readiness gate after it, before exposing the split surface.
+    await revealingEditor?.whenVisiblePresentationReady(LIVE_PRESENTATION_REVEAL_WAIT_MS);
+    if (editor !== revealingEditor || reveal.generation !== sourcePreviewRevealGeneration || !isSidePreviewVisible()) return;
+    previewController.finishLoadingPresentation();
     previewController.host.inert = false;
     previewController.host.style.removeProperty('visibility');
     outlineController.refreshAppearance();
@@ -2084,7 +2202,10 @@ const presentPreviewSurface = (
   // cover itself would reflow CodeMirror and expose a different Source
   // position for the one or two frames before Preview is ready.
   editorSurface.toggleAttribute('data-source-preview-exit-cover', fullPreview && hadSplit);
-  if (visible !== !previewController.host.hidden || splitGeometryChanged) previewPaintReady = false;
+  if (visible !== !previewController.host.hidden || splitGeometryChanged) {
+    previewPaintReady = false;
+    if (visible) previewController.beginLoadingPresentation();
+  }
   editorSurface.removeAttribute('data-source-preview-preparing');
   editorSurface.toggleAttribute('data-source-preview', split);
   sourcePreviewButton.classList.toggle('is-active', split);
@@ -2145,6 +2266,7 @@ let pendingRevealDocumentFragment: string | null = null;
 let pendingEditorSurfaceRecoveryRaf: number | null = null;
 let createEditorFactoryPromise: Promise<CreateEditorFactory> | null = null;
 let editorFontSizePreference: EditorFontSizePreference = { mode: 'auto', value: 14 };
+let editorMouseWheelZoom = true;
 let editorLineHeight = DEFAULT_EDITOR_LINE_HEIGHT;
 const INITIAL_EDITOR_MOUNT_FALLBACK_MS = 120;
 const LIVE_PRESENTATION_REVEAL_WAIT_MS = 500;
@@ -2219,6 +2341,7 @@ const applyEditorFontSizePreference = (
   preference: EditorFontSizePreference,
   { post = false, refreshPreview = true }: { readonly post?: boolean; readonly refreshPreview?: boolean } = {}
 ): void => {
+  if (post) editorFontWheel.flush();
   editorFontSizePreference = {
     mode: preference.mode === 'custom' ? 'custom' : 'auto',
     value: normalizeEditorFontSize(preference.value)
@@ -2247,6 +2370,23 @@ const applyEditorFontSizePreference = (
     });
   }
 };
+
+const editorFontWheel = createEditorFontWheel({
+  mac: /Mac|iPhone|iPad|iPod/.test(navigator.platform),
+  enabled: () => editorMouseWheelZoom && !settingsWindow?.isOpen(),
+  getPreference: () => editorFontSizePreference,
+  getAutomaticSize: () => {
+    const content = document.querySelector('.editor-host .cm-editor');
+    const size = content ? getComputedStyle(content).fontSize : getComputedStyle(document.documentElement).getPropertyValue('--vscode-editor-font-size');
+    return Number.parseFloat(size) || 14;
+  },
+  apply: preference => applyEditorFontSizePreference(preference),
+  save: () => vscode.postMessage({ type: 'setEditorFontSize', ...editorFontSizePreference })
+});
+const fontWheelAbort = new AbortController();
+document.addEventListener('wheel', event => {
+  if (event.target instanceof Element && event.target.closest('.editor-host')) editorFontWheel.handleWheel(event);
+}, { capture: true, passive: false, signal: fontWheelAbort.signal });
 
 editorAppearanceControl.element.addEventListener('click', (event) => {
   const button = event.target instanceof Element
@@ -2741,12 +2881,13 @@ const setEditorTextSafely = async (
 };
 
 const viewportPresentationFailed = Object.freeze({});
-let pendingDocumentDerivedText = '';
+let pendingDocumentDerivedText: DocumentText = '';
 const runDocumentDerivedUiRefresh = (): void => {
+  const text = pendingDocumentDerivedText.toString();
   const operations: ReadonlyArray<readonly [string, () => void]> = [
     ['outline', () => { if (outlineController.isVisible()) outlineController.refresh(); }],
-    ['wikiLinks', () => scheduleWikiLinkStatusRefresh(pendingDocumentDerivedText)],
-    ['localLinks', () => scheduleLocalLinkStatusRefresh(pendingDocumentDerivedText)],
+    ['wikiLinks', () => scheduleWikiLinkStatusRefresh(text)],
+    ['localLinks', () => scheduleLocalLinkStatusRefresh(text)],
     ['findSummary', () => findPanelController.updateFindStatusSummary()]
   ];
   for (const [name, run] of operations) {
@@ -2757,7 +2898,7 @@ const runDocumentDerivedUiRefresh = (): void => {
     }
   }
 };
-const scheduleDocumentDerivedUiRefresh = (text: string): void => {
+const scheduleDocumentDerivedUiRefresh = (text: DocumentText): void => {
   pendingDocumentDerivedText = text;
   editor?.requestDerivedWork(runDocumentDerivedUiRefresh);
 };
@@ -2956,22 +3097,27 @@ const shortcutHandlerContext: ShortcutHandlerContext = {
   }
 };
 
-const handleLocalEditorChange = (nextText: string) => {
-  documentSessionAdapter.localDraftChanged(nextText);
-  scheduleDocumentDerivedUiRefresh(nextText);
-  if (isSidePreviewVisible()) previewAdapter.scheduleVisibleRefresh(nextText);
+const handleLocalEditorChange = (edit: DocumentTextEdit) => {
+  documentSessionAdapter.localDraftChanged(edit);
+  scheduleDocumentDerivedUiRefresh(edit.after);
+  if (isSidePreviewVisible()) previewAdapter.scheduleVisibleRefresh(edit.after);
 };
 
 const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal): Promise<void> => {
   if (editor) return;
+  const mountingIntent = editorModeApplication.getState().intentId;
   const createEditor = await loadCreateEditorFactory();
+  if (signal.aborted) return;
+  await documentSessionAdapter.whenIdle();
   if (signal.aborted) return;
   const initialText = pendingInitialText;
   if (signal.aborted || editor || initialText === null) return;
+  const initialDocument = documentSessionAdapter.readCurrentText();
+  if (initialDocument === null) throw new Error('Document Session is not initialized');
 
   editor = createEditor({
     parent: editorHost,
-    text: initialText,
+    text: codeMirrorDocumentText(initialDocument),
     initialMode: mode,
     initialInputAssistance: editingPreferences.input,
     requestLinkCandidates: async input => { const result = await editorServicesTransport.request({ action: 'links', ...input }); return result && 'candidates' in result ? result.candidates : []; },
@@ -2979,7 +3125,8 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
     initialLongCodeBlockFolding: longCodeBlockFoldingEnabled,
     initialTableStickyHeaderEnabled: tableStickyHeaderEnabled,
     initialDiagnostics: pendingDiagnostics,
-    onApplyChanges: handleLocalEditorChange,
+    initialImageIntrinsicSizes: [...imageIntrinsicSizes.values()],
+    onApplyTransaction: handleLocalEditorChange,
     onOpenLink: (href: string) => vscode.postMessage({ type: 'openLink', href }),
     onCommentBlocked: () => editorNotice.setEditorNotice(activeUiStrings.commentSelectionBlocked),
     onSelectionChange: (state: any) => selectionMenuController.update(state),
@@ -2993,19 +3140,27 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
       const canReveal = change.revealIfOutside
         && isSidePreviewVisible()
         && sourcePreviewScrollSyncEnabled;
-      if (presentSourcePreviewPosition(canReveal)) {
-        editor?.holdLinkedPreviewAttention?.();
-      }
+      presentSourcePreviewPosition();
+      if (canReveal) editor?.locateLinkedSourcePosition(change.line);
     },
     mermaidDiagramPresentationFactory,
     uiLanguage: activeUiLanguage,
     sourceLineNumbers: pendingSourceLineNumbers,
-    onGitDiffSummaryChange: (summary) => {
+    onGitDiffSummaryChange: (summary, comparison) => {
       gitDiffSummary = summary;
+      gitDiffComparison = comparison;
       presentChangesReview();
     },
     onViewportChange: () => readingPositionLifecycle?.viewportChanged(),
     previewViewportSurface: {
+      isCurrentDocument: () => previewController.isCurrentDocument(),
+      revealSourcePosition: (line, isCurrent) => previewController.revealSourcePosition(line, isCurrent),
+      isLinkedSourceLine: line => previewController.isLinkedSourceLine(line),
+      isSameSourceFootnote: (fromLine, line) => previewController.isSameSourceFootnote(fromLine, line),
+      restoreLinkedPosition: (position, isCurrent) => previewController.restoreLinkedPosition(position, isCurrent),
+      captureVisualReadingAnchor: ratio => previewController.captureVisualReadingAnchor(ratio),
+      isInteracting: () => previewController.isViewportInteracting(),
+      isScrollbarDragging: () => previewController.isScrollbarDragging(),
       captureTopVisiblePosition(viewportOffset) {
         const position = previewController.getTopVisiblePosition(viewportOffset);
         return position ? {
@@ -3015,6 +3170,12 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
           viewportOffset: position.viewportOffset,
           sourceRange: position.sourceRange
         } : null;
+      },
+      captureLinkedPosition(viewportOffset) {
+        const position = previewController.getLinkedPosition(viewportOffset);
+        return position ? { line: position.topLine, lineOffset: position.topLineOffset,
+          editorLineOffset: position.editorLineOffset, viewportOffset: position.viewportOffset,
+          sourceRange: position.sourceRange } : null;
       },
       captureReadingPosition(viewportRatio) {
         const position = previewController.getReadingPosition(viewportRatio);
@@ -3029,6 +3190,9 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
       },
       restoreTopVisiblePosition(position, isCurrent) {
         previewController.restoreTopVisiblePosition(position, isCurrent);
+      },
+      isSourceLineRendered(line) {
+        return previewController.isSourceLineRendered(line);
       },
       captureLinkedGeometry() {
         return previewController.captureLinkedGeometry();
@@ -3059,6 +3223,9 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
   setWikiLinkRefreshContext({ refreshDecorations: () => editor?.refreshDecorations?.() });
   setLocalLinkRefreshContext({ refreshDecorations: () => editor?.refreshDecorations?.() });
   scheduleEditorSurfaceRecovery();
+  if (!initialEditorPresentationPending && editorModeApplication.getState().intentId === mountingIntent) {
+    finishEditorLoading();
+  }
 };
 
 const editorModeEffectAdapter = createEditorModeEffectAdapter({
@@ -3085,48 +3252,61 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
   mountEditor: mountEditorForMode,
   async applyEditorMode(mode, viewport) {
     if (!editor) throw new Error('Editor is not mounted');
-    if (mode === 'source') {
-      const preparingEditor = editor;
-      const intent = editorModeApplication.getState().intentId;
-      const isCurrent = () => editor === preparingEditor
-        && editorModeApplication.getState().lifecycle === 'ready'
-        && editorModeApplication.getState().intentId === intent;
-      if (!await preparingEditor.prepareSourceSyntax(isCurrent) || !isCurrent()) return;
+    const preparingEditor = editor;
+    const intent = editorModeApplication.getState().intentId;
+    const isCurrent = () => editor === preparingEditor
+      && editorModeApplication.getState().lifecycle === 'ready'
+      && editorModeApplication.getState().intentId === intent;
+    presentModePreparation(mode);
+    beginEditorLoading(mode);
+    try {
+      const prepared = mode === 'source'
+        ? await preparingEditor.prepareSourceSyntax(isCurrent)
+        : await preparingEditor.prepareLiveSyntax(isCurrent);
+      if (!prepared || !isCurrent()) return;
+      // Preview exits keep the old Preview as a cover while the editor changes
+      // mode. A Source split defers restoration until the covered editor already
+      // occupies its final grid column.
+      const deferViewportRestore = deferEditorViewportUntilPreviewExit
+        && pendingEditorViewportAfterPreviewExit === viewport;
+      editor.setMode(mode, viewport, { deferViewportRestore });
+      const preparingSourceSplit = mode === 'source'
+        && editorSurface.hasAttribute('data-source-preview-preparing');
+      if (preparingSourceSplit && pendingEditorViewportAfterPreviewExit) {
+        // Prepare only the covered editor. The visible full Preview remains the
+        // transition cover until its own final split geometry is committed.
+        restorePendingEditorViewportAfterPreviewExit({
+          restoreCaptureSurface: false,
+          consume: false
+        });
+        (editor.view as typeof editor.view & { measure(flush?: boolean): void }).measure(false);
+      }
+      const preparingAtomicSourcePreview = mode === 'source' && pendingSourcePreviewReveal !== null;
+      if (preparingAtomicSourcePreview) {
+        (editor.view as typeof editor.view & { measure(flush?: boolean): void }).measure(false);
+      }
+      if (
+        !preparingAtomicSourcePreview && !previewController.host.hidden &&
+        (mode === 'live' || (mode === 'source' && editorHost.inert))
+      ) {
+        await editor.whenVisiblePresentationReady(LIVE_PRESENTATION_REVEAL_WAIT_MS);
+      }
+      if (!isCurrent()) return;
+      if (preparingAtomicSourcePreview) markSourcePreviewEditorReady();
+      changesReviewMode = mode;
+      syncGitDiffDetails();
+      syncGitDiffLineHighlights();
+      if (outlineController.isVisible()) outlineController.refresh();
+      failureNotice.clearFailureNotice(editorNoticeIssue.editorModeTransition);
+      if (mode === 'live') failureNotice.clearFailureNotice(editorNoticeIssue.liveModeUnavailable);
+      failureNotice.updateEditorNotice();
+    } finally {
+      // An older preparation must not clear the newer intent's indicator.
+      if (isCurrent()) {
+        presentModePreparation(null);
+        finishEditorLoading();
+      }
     }
-    // Preview exits keep the old Preview as a cover while the editor changes
-    // mode. A Source split defers restoration until the covered editor already
-    // occupies its final grid column.
-    const deferViewportRestore = deferEditorViewportUntilPreviewExit
-      && pendingEditorViewportAfterPreviewExit === viewport;
-    editor.setMode(mode, viewport, { deferViewportRestore });
-    const preparingSourceSplit = mode === 'source'
-      && editorSurface.hasAttribute('data-source-preview-preparing');
-    if (preparingSourceSplit && pendingEditorViewportAfterPreviewExit) {
-      // Prepare only the covered editor. The visible full Preview remains the
-      // transition cover until its own final split geometry is committed.
-      restorePendingEditorViewportAfterPreviewExit({
-        restoreCaptureSurface: false,
-        consume: false
-      });
-      (editor.view as typeof editor.view & { measure(flush?: boolean): void }).measure(false);
-    }
-    if (mode === 'source' && pendingSourcePreviewReveal) {
-      (editor.view as typeof editor.view & { measure(flush?: boolean): void }).measure(false);
-      markSourcePreviewEditorReady();
-    }
-    if (
-      !previewController.host.hidden &&
-      (mode === 'live' || (mode === 'source' && editorHost.inert))
-    ) {
-      await editor.whenVisiblePresentationReady(LIVE_PRESENTATION_REVEAL_WAIT_MS);
-    }
-    changesReviewMode = mode;
-    syncGitDiffDetails();
-    syncGitDiffLineHighlights();
-    if (outlineController.isVisible()) outlineController.refresh();
-    failureNotice.clearFailureNotice(editorNoticeIssue.editorModeTransition);
-    if (mode === 'live') failureNotice.clearFailureNotice(editorNoticeIssue.liveModeUnavailable);
-    failureNotice.updateEditorNotice();
   },
   setPreviewActive(active, presentation) {
     const atomicSplit = !active
@@ -3179,7 +3359,8 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
       && !editorSurface.hasAttribute('data-source-preview');
     editorSurface.toggleAttribute('data-source-preview-preparing', preparingSourceSplit);
     editorHost.toggleAttribute('data-preview-cover', !visible && !previewPaintReady);
-    editorHost.inert = !interactive;
+    editorInteractive = interactive;
+    editorHost.inert = !interactive || !editorLoading.hidden;
     editorHost.hidden = !visible;
     if (visible && interactive && findPanelController.isVisible()) findPanelController.refreshForModeChange();
     if (preparingSourceSplit && editor) {
@@ -3188,7 +3369,11 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
     outlineController.refreshAppearance();
   },
   presentModeControl(mode) {
+    if (mode !== 'preview' && !isSidePreviewVisible()) previewController.finishLoadingPresentation();
+    presentModePreparation(null);
     root.dataset.mode = mode;
+    if (mode === 'preview') finishEditorLoading();
+    else beginEditorLoading(mode);
     refreshDocumentActionButtons();
     outlineController.refreshAppearance();
     modeControl.setActive(mode);
@@ -3261,6 +3446,7 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
   persistMode: (mode, lastEditableMode) => persistUiState(mode, lastEditableMode),
   postMode: (mode) => vscode.postMessage({ type: 'setMode', mode }),
   showNotice(notice) {
+    finishEditorLoading();
     if (notice === 'transient-live') {
       failureNotice.setFailureNotice(() => ({
         title: activeUiStrings.noticeLiveRenderIssueTitle,
@@ -3304,6 +3490,8 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
     return shouldAutoFallbackToSourceForLiveError(error) ? 'live-incompatible' : 'transient-live';
   },
   dispose() {
+    finishEditorLoading();
+    presentModePreparation(null);
     editor?.destroy?.();
     editor = null;
   }
@@ -3316,6 +3504,10 @@ editorModeRuntime = createEditorModeRuntime(
 );
 
 const handleInit = (message: InitMessage) => {
+  imageDimensionDocumentId = message.documentId;
+  acceptImageIntrinsicSizes(message.imageIntrinsicSizes ?? []);
+  editorFontWheel.flush();
+  editorMouseWheelZoom = message.editorMouseWheelZoom ?? true;
   applyEditorLineHeight(message.editorLineHeight ?? DEFAULT_EDITOR_LINE_HEIGHT, { refreshPreview: false });
   acceptEditingPreferences(message.editingPreferences, message.editingPreferencesRevision ?? 0);
   activeUiLanguagePreference = message.uiLanguagePreference;
@@ -3491,6 +3683,13 @@ settingsWindow = createSettingsWindow({
   appearance: {
     getColors: () => uiColors, getMode: () => themeAdapter.getPreference(), getScheme: () => themeAdapter.getAppearance(),
     getFontSize: () => editorFontSizePreference,
+    mac: /Mac|iPhone|iPad|iPod/.test(navigator.platform),
+    getMouseWheelZoom: () => editorMouseWheelZoom,
+    setMouseWheelZoom: enabled => {
+      editorFontWheel.flush();
+      editorMouseWheelZoom = enabled;
+      vscode.postMessage({ type: 'setEditorMouseWheelZoom', enabled });
+    },
     setFontSize: value => applyEditorFontSizePreference(value, { post: true }),
     getLineHeight: () => editorLineHeight,
     setLineHeight: value => applyEditorLineHeight(value, { post: true }),
@@ -3551,6 +3750,7 @@ window.addEventListener('message', (event) => {
   if (message.type === 'webviewVisibilityResult') { readingLayout.accept(message); return; }
   if (message.type === 'webviewVisibilityChanged') { readingLayout.refresh(); return; }
   if (message.type === 'editorLineHeightChanged') { applyEditorLineHeight(message.value); return; }
+  if (message.type === 'editorMouseWheelZoomChanged') { editorFontWheel.flush(); editorMouseWheelZoom = message.enabled; return; }
   if (message.type === 'uiColorsResult') { uiColorsTransport.accept(message); return; }
   if (message.type === 'uiColorsChanged') { uiColors = message.colors; refreshUiColors(); return; }
   if (message.type === 'openPreviewPresetSettings') { setMoreToolsVisible(false); settingsWindow?.open('presets'); return; }
@@ -3572,6 +3772,10 @@ window.addEventListener('message', (event) => {
     return;
   }
 
+  if (message.type === 'imageIntrinsicSizes') {
+    if (message.documentId === imageDimensionDocumentId) acceptImageIntrinsicSizes(message.entries);
+    return;
+  }
   if (message.type === 'init') {
     // Host retries must not reset a mode change or an in-flight Preview render.
     if (initReceived) return;
@@ -3618,9 +3822,30 @@ window.addEventListener('message', (event) => {
         }
       }
 
-      void editorModeRuntime.dispatch({ type: 'initialize', hostMode: message.mode })
+      void editorModeRuntime.dispatch({
+        type: 'initialize', hostMode: message.mode,
+        // Preview needs text/history ownership, not an invisible rich surface.
+        // Keep the remembered editable mode independently of this carrier.
+        backgroundMode: 'source'
+      })
         .then(async () => {
+          const initialState = editorModeApplication.getState();
+          if (initialState.mode === 'live' && editor) {
+            const preparingEditor = editor;
+            // The first visible Live surface needs the same structural
+            // preparation as a later Source-to-Live transition. Otherwise a
+            // late parser publication moves text between hit testing and input.
+            await preparingEditor.prepareLiveSyntax(() => editor === preparingEditor
+              && editorModeApplication.getState().lifecycle === 'ready'
+              && editorModeApplication.getState().intentId === initialState.intentId);
+            // A Host command can supersede initialization while the toolbar is
+            // still covered. Reveal its actual surface after its mode effects.
+            if (editorModeApplication.getState().intentId !== initialState.intentId) {
+              await editorModeRuntime.whenIdle();
+            }
+          }
           const initializedMode = editorModeApplication.getState().mode;
+          const initialPresentationIntent = editorModeApplication.getState().intentId;
           if (message.saveAsViewState && editor) {
             const { anchor, head } = message.saveAsViewState.selection;
             editor.revealSelection(Math.min(anchor, message.text.length), Math.min(head, message.text.length), {
@@ -3633,18 +3858,17 @@ window.addEventListener('message', (event) => {
           } else {
             await editor?.whenVisiblePresentationReady(LIVE_PRESENTATION_REVEAL_WAIT_MS);
           }
-          toolbar.classList.remove('meo-preload-toolbar');
-          toolbar.removeAttribute('aria-hidden');
-          editorWrapper.classList.remove('meo-preload-editor-shell');
-          editorWrapper.removeAttribute('aria-hidden');
+          initialEditorPresentationPending = false;
+          const initialPresentationCurrent = editorModeApplication.getState().intentId === initialPresentationIntent;
+          if (initialPresentationCurrent) finishEditorLoading();
+          revealInitialShell();
           failureNotice.updateEditorNotice();
         })
         .catch((error) => {
           logWebviewRenderError('editorMode.initialReveal', error);
-          toolbar.classList.remove('meo-preload-toolbar');
-          toolbar.removeAttribute('aria-hidden');
-          editorWrapper.classList.remove('meo-preload-editor-shell');
-          editorWrapper.removeAttribute('aria-hidden');
+          initialEditorPresentationPending = false;
+          finishEditorLoading();
+          revealInitialShell();
         });
     });
     return;
@@ -3675,6 +3899,10 @@ window.addEventListener('message', (event) => {
 
   if (message.type === 'focusEditor') {
     focusEditorFromHost();
+    return;
+  }
+  if (message.type === 'hostWindowFocusChanged') {
+    editorFocusController.setHostWindowFocused(message.focused);
     return;
   }
 
@@ -3831,6 +4059,10 @@ window.addEventListener('message', (event) => {
     editor?.refreshInputSuggestions();
     return;
   }
+  if (message.type === 'localLinkResourcesChanged') {
+    if (editor) invalidateLocalLinkStatuses(editor.getText());
+    return;
+  }
   if (message.type === 'wikiResourcesChanged') {
     if (!editor) return;
     editor.refreshInputSuggestions();
@@ -3842,16 +4074,13 @@ window.addEventListener('message', (event) => {
   }
 
   if (message.type === 'resolvedWikiLinks') {
-    if (handleResolvedWikiLinks(message)) {
-      editor?.refreshDecorations();
-    }
+    // The request owner refreshes once, after accepting changed status data.
+    handleResolvedWikiLinks(message);
     return;
   }
 
   if (message.type === 'resolvedLocalLinks') {
-    if (handleResolvedLocalLinks(message)) {
-      editor?.refreshDecorations();
-    }
+    handleResolvedLocalLinks(message);
     return;
   }
 
@@ -3933,6 +4162,8 @@ window.addEventListener('focus', () => {
 window.addEventListener('beforeunload', () => {
   readingLayout.dispose();
   previewFontsTransport.dispose();
+  fontWheelAbort.abort();
+  editorFontWheel.dispose();
   settingsWindow?.dispose();
   largeDocumentTooltip?.dispose();
   tooltipBinding.dispose();

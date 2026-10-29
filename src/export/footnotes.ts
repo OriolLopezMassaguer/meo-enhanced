@@ -1,11 +1,16 @@
 import path from 'node:path';
 import type { SourceMappedMarkdown } from './sourceMappedMarkdown';
-import { collectMarkdownCodeLines } from './markdownCodeLines';
+import { collectMarkdownCodeLines, inspectMarkdownCodeLines, type MarkdownCodeLineInspection } from './markdownCodeLines';
 
 export type PrepareMarkdownWithFootnotesOptions = {
   target: 'html' | 'pdf' | 'docx';
   outputFilePath?: string;
   renderMarkdown: (markdownText: string) => string;
+  /** Capture parsing context now, while formatting the definition only on demand. */
+  prepareMarkdown?: (markdownText: string) => () => string;
+  /** Windowed reading formats a definition only when its block is requested. */
+  deferDefinitionPreparation?: boolean;
+  onFenceInfo?: (info: string) => void;
   normalizeMarkdown: (markdownText: string) => string;
   backToReference: string;
   backToNumberedReference: (number: number) => string;
@@ -17,7 +22,10 @@ export type PrepareMarkdownWithFootnotesOptions = {
 
 export type PreparedMarkdownWithFootnotes = {
   body: SourceMappedMarkdown;
+  /** Valid only for this exact rewritten body's line coordinates. */
+  bodyCodeLines?: ReadonlySet<number>;
   footnotesHtml: string;
+  footnotes: readonly Readonly<{ sourceLine: number; sourceEndLine: number; sourceCharacters: number; render(): string }>[];
 };
 
 type ExportFootnoteDefinition = {
@@ -35,6 +43,7 @@ export function prepareMarkdownWithFootnotes(
   source: SourceMappedMarkdown,
   options: PrepareMarkdownWithFootnotesOptions
 ): PreparedMarkdownWithFootnotes {
+  if (!source.markdown.includes('[^')) return { body: source, footnotes: [], footnotesHtml: '' };
   const extracted = extractExportFootnotes(source);
   const numberByLabel = new Map<string, number>();
   const referenceCountsByLabel = new Map<string, number>();
@@ -70,30 +79,55 @@ export function prepareMarkdownWithFootnotes(
       '</sup>'
     ].join('');
   };
-  const rewriteReferences = (markdown: string): string => {
-    const codeLines = collectMarkdownCodeLines(markdown);
-    return markdown.split('\n').map((line, index) => (
-      codeLines.has(index) ? line : replaceFootnoteReferencesInLine(line, renderReference)
-    )).join('\n');
+  const rewriteReferences = (markdown: string, definition = false) => {
+    const inspection = definition ? null : extracted.bodyInspection ?? inspectMarkdownCodeLines(markdown);
+    const codeLines = inspection?.codeLines ?? collectMarkdownCodeLines(markdown,
+      definition && !markdown.includes('<') ? options.onFenceInfo : undefined);
+    let preservesCodeLines = inspection !== null;
+    const rewritten = markdown.split('\n').map((line, index) => {
+      if (codeLines.has(index)) return line;
+      return replaceFootnoteReferencesInLine(line, renderReference, (from, to, html) => {
+        if (preservesCodeLines) preservesCodeLines = inspection!.canInsertInlineHtmlAt(index, from, to, html);
+      });
+    }).join('\n');
+    return { markdown: rewritten, codeLines: preservesCodeLines ? codeLines : undefined };
   };
-  const bodyLines = rewriteReferences(extracted.bodyLines.join('\n')).split('\n');
+  const body = rewriteReferences(extracted.bodyLines.join('\n'));
+  // Only the proven code-line set survives. Lazy definition renderers must not
+  // retain the temporary line/inline projection through the extraction context.
+  extracted.bodyInspection = null;
   // References inside a definition use the same rules as body text. Each
   // reachable definition is visited once, including cycles and newly cited notes.
   for (let index = 0; index < pendingDefinitions.length; index += 1) {
     const definition = pendingDefinitions[index];
-    definition.contentMarkdown = rewriteReferences(definition.contentMarkdown);
+    definition.contentMarkdown = rewriteReferences(definition.contentMarkdown, true).markdown;
   }
 
   const footnotes = extracted.definitions
     .filter((definition) => definition.number !== null)
     .sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
+  const prepared = footnotes.map(footnote => {
+    const prepare = () => {
+      const source = options.normalizeMarkdown(footnote.contentMarkdown);
+      return options.prepareMarkdown?.(source) ?? (() => options.renderMarkdown(source));
+    };
+    // HTML participates in the global anchor registry and literal scopes.
+    // Keep its original preparation order, including rewritten nested references.
+    const globalTargets = footnote.contentMarkdown.includes('<');
+    let render = options.deferDefinitionPreparation && !globalTargets ? undefined : prepare();
+    return { sourceLine: footnote.sourceLine, sourceEndLine: footnote.sourceEndLine,
+      sourceCharacters: footnote.contentMarkdown.length,
+      render: () => renderFootnoteItemHtml(footnote, hrefPrefix, options, (render ??= prepare())().trim()) };
+  });
 
   return {
     body: {
-      markdown: bodyLines.join('\n'),
+      markdown: body.markdown,
       sourceLines: extracted.bodySourceLines
     },
-    footnotesHtml: renderFootnotesHtml(footnotes, hrefPrefix, options)
+    bodyCodeLines: body.codeLines,
+    footnotes: prepared,
+    get footnotesHtml() { return renderFootnotesHtml(prepared, options); }
   };
 }
 
@@ -111,12 +145,14 @@ function extractExportFootnotes(source: SourceMappedMarkdown): {
   bodySourceLines: number[];
   definitions: ExportFootnoteDefinition[];
   definitionByLabel: Map<string, ExportFootnoteDefinition>;
+  bodyInspection: MarkdownCodeLineInspection | null;
 } {
   const lines = String(source.markdown ?? '').split(/\r?\n/);
   const consumedLineNumbers = new Set<number>();
   const definitions: ExportFootnoteDefinition[] = [];
   const definitionByLabel = new Map<string, ExportFootnoteDefinition>();
-  const codeLines = collectMarkdownCodeLines(source.markdown);
+  const inspection = inspectMarkdownCodeLines(source.markdown);
+  const codeLines = inspection.codeLines;
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? '';
@@ -179,15 +215,17 @@ function extractExportFootnotes(source: SourceMappedMarkdown): {
     bodyLines: lines.filter((_, index) => !consumedLineNumbers.has(index)),
     bodySourceLines: source.sourceLines.filter((_, index) => !consumedLineNumbers.has(index)),
     definitions,
-    definitionByLabel
+    definitionByLabel,
+    bodyInspection: inspection.withoutLines(consumedLineNumbers)
   };
 }
 
 function replaceFootnoteReferencesInLine(
   line: string,
-  renderReference: (label: string) => string | null
+  renderReference: (label: string) => string | null,
+  onReplaced?: (from: number, to: number, html: string) => void
 ): string {
-  if (!line) {
+  if (!line.includes('[^')) {
     return line;
   }
 
@@ -229,6 +267,7 @@ function replaceFootnoteReferencesInLine(
       if (closeIndex > index + 2) {
         const rendered = renderReference(line.slice(index + 2, closeIndex));
         if (rendered) {
+          onReplaced?.(index, closeIndex + 1, rendered);
           out += rendered;
           index = closeIndex + 1;
           continue;
@@ -244,15 +283,14 @@ function replaceFootnoteReferencesInLine(
 }
 
 function renderFootnotesHtml(
-  footnotes: ExportFootnoteDefinition[],
-  hrefPrefix: string,
+  footnotes: PreparedMarkdownWithFootnotes['footnotes'],
   options: PrepareMarkdownWithFootnotesOptions
 ): string {
   if (!footnotes.length) {
     return '';
   }
 
-  const itemsHtml = footnotes.map((footnote) => renderFootnoteItemHtml(footnote, hrefPrefix, options)).join('');
+  const itemsHtml = footnotes.map(footnote => footnote.render()).join('');
   const sourceLine = Math.min(...footnotes.map((footnote) => footnote.sourceLine));
   const sourceEndLine = Math.max(...footnotes.map((footnote) => footnote.sourceEndLine));
   return [
@@ -268,12 +306,12 @@ function renderFootnotesHtml(
 function renderFootnoteItemHtml(
   footnote: ExportFootnoteDefinition,
   hrefPrefix: string,
-  options: PrepareMarkdownWithFootnotesOptions
+  options: PrepareMarkdownWithFootnotesOptions,
+  contentHtml: string
 ): string {
   const number = footnote.number ?? 0;
   const firstReferenceId = footnote.referenceIds[0] ?? '';
   const referenceHref = buildInternalAnchorHref(hrefPrefix, firstReferenceId);
-  const contentHtml = options.renderMarkdown(options.normalizeMarkdown(footnote.contentMarkdown)).trim();
   const indexHtml = firstReferenceId
     ? `<a href="${escapeHtmlAttr(referenceHref)}" class="footnote-index" aria-label="${escapeHtmlAttr(options.backToNumberedReference(number))}">${number}.</a>`
     : `<span class="footnote-index">${number}.</span>`;

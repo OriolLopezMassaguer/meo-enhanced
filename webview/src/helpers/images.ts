@@ -1,4 +1,6 @@
 import { EditorView, WidgetType } from '@codemirror/view';
+import type { ChangeDesc } from '@codemirror/state';
+import { mapLiveWidgetPositions } from '../editor/liveWidgetPositions';
 import { AppWindow, createElement, ExternalLink, Maximize2, RefreshCw, RotateCcw, SquareArrowRightEnter, X, ZoomIn, ZoomOut } from 'lucide';
 import { getViewportController } from './viewportController';
 import { createImageResolutionTransport, type ImageResolutionTransport } from '../adapters/imageResolutionTransport';
@@ -12,6 +14,8 @@ import type {
 import { getUiStrings, type UiLanguage } from '../application/uiLanguage';
 import { encodeMarkdownPath } from '../../../src/foundation/linkDestination';
 import { isWikiImageTarget, parseWikiReference, wikiImageSrc, wikiTargetFromImageSrc, WIKI_IMAGE_SCHEME } from '../../../src/foundation/wikiReference';
+import { stepVisualZoom } from './visualZoom';
+import { getEnclosingSourceLinkHref, hrefFromSourceLinkNode, isPrimaryModifierPointerClick } from './linkNavigation';
 
 const wikiImageIssues = new Map<string, string>();
 const wikiIssueRequests = new Map<string, number>();
@@ -57,6 +61,17 @@ let clipboardImageSaveTransport: ClipboardImageSaveTransport = {
 const IMAGE_DOUBLE_CLICK_WINDOW_MS = 400;
 const IMAGE_DOUBLE_CLICK_MAX_DISTANCE_PX = 8;
 const IMAGE_PRESENTATION_DISPOSE_EVENT = 'meo-dispose-image-presentation';
+type ImageMount = {
+  disposed: boolean;
+  url: string;
+  sourceFrom: () => number | null;
+  presentationHandle: ImagePresentationHandle | null;
+  wikiPresentation?: WikiImagePresentation;
+  fullscreenOverlay: HTMLElement | null;
+  fullscreenCleanup: (() => void) | null;
+  exitFullscreenHandler: ((event: KeyboardEvent) => void) | null;
+};
+type ImageElement = HTMLElement & { __meoImageMount?: ImageMount };
 type ImageDoubleClickCandidate = {
   x: number;
   y: number;
@@ -264,13 +279,13 @@ export const handleImagePaste = async (
         if (!savedImage) {
           const extension = imageExtensionFromMimeType(parseDataUrlMimeType(imageData)) ||
             imageExtensionFromMimeType(mimeType) || 'png';
-          const fileName = `${Date.now()}.${extension}`;
-          const result = await clipboardImageSaveTransport.save({ imageData, fileName });
+          const result = await clipboardImageSaveTransport.save({ imageData, extension });
           if (result.ok === false) throw new Error(result.error.message);
-          savedImage = { fileName, path: result.value.path };
+          savedImage = result.value;
         }
         const markdownPath = encodeMarkdownPath(savedImage.path);
-        const imageMarkdown = `![${savedImage.fileName}](${markdownPath})`;
+        const altText = savedImage.fileName.replace(/[\\`*_[\]<>&]/g, '\\$&');
+        const imageMarkdown = `![${altText}](${markdownPath})`;
         if (tableInput && tableSelection && tableInput.isConnected) {
           const start = tableInput.value === tableTextAtPaste
             ? tableSelection.start : tableInput.selectionStart;
@@ -322,19 +337,23 @@ export function isImageUrl(url: string | null | undefined): boolean {
 }
 
 export class ImageWidget extends WidgetType {
+  [mapLiveWidgetPositions](changes: ChangeDesc): WidgetType {
+    const from = this.sourceFrom;
+    if (from === null || this.sourceFromResolver) return this;
+    const mapped = changes.mapPos(from, 1);
+    return mapped === from ? this : new ImageWidget(this.url, this.altText, this.linkUrl, mapped, this.presentationFactory,
+      { pointerInteractionOwner: this.pointerInteractionOwner, uiLanguage: this.uiLanguage, width: this.width, height: this.height,
+        displayImageStyle: this.displayImageStyle });
+  }
   readonly width?: number;
   readonly height?: number;
+  private readonly displayImageStyle: string;
   url: string;
   altText: string;
   linkUrl: string;
   private readonly initialSourceFrom: number | null;
   private readonly sourceFromResolver?: () => number | null;
   pointerInteractionOwner: 'widget' | 'parent';
-  fullscreenOverlay: HTMLElement | null;
-  fullscreenCleanup: (() => void) | null;
-  exitFullscreenHandler: ((event: KeyboardEvent) => void) | null;
-  presentationHandle: ImagePresentationHandle | null;
-  private wikiPresentation?: WikiImagePresentation;
   uiLanguage: UiLanguage;
 
   constructor(
@@ -349,6 +368,8 @@ export class ImageWidget extends WidgetType {
       sourceFromResolver?: () => number | null;
       width?: number;
       height?: number;
+      /** Validated HTML image paint properties; applied to every loaded/fallback clone. */
+      displayImageStyle?: string;
     } = {}
   ) {
     super();
@@ -359,11 +380,8 @@ export class ImageWidget extends WidgetType {
     this.sourceFromResolver = options.sourceFromResolver;
     this.width = options.width;
     this.height = options.height;
+    this.displayImageStyle = options.displayImageStyle ?? '';
     this.pointerInteractionOwner = options.pointerInteractionOwner ?? 'widget';
-    this.fullscreenOverlay = null;
-    this.fullscreenCleanup = null;
-    this.exitFullscreenHandler = null;
-    this.presentationHandle = null;
     this.uiLanguage = options.uiLanguage ?? 'en';
     if (this.url) {
       void this.presentationFactory.preload(this.url);
@@ -377,6 +395,7 @@ export class ImageWidget extends WidgetType {
       other.altText === this.altText &&
       other.linkUrl === this.linkUrl &&
       other.width === this.width && other.height === this.height &&
+      other.displayImageStyle === this.displayImageStyle &&
       other.sourceFrom === this.sourceFrom &&
       other.pointerInteractionOwner === this.pointerInteractionOwner &&
       other.uiLanguage === this.uiLanguage
@@ -384,7 +403,12 @@ export class ImageWidget extends WidgetType {
   }
 
   toDOM(view?: EditorView): HTMLElement {
-    const container = document.createElement('div');
+    const container: ImageElement = document.createElement('div');
+    const mount: ImageMount = {
+      disposed: false, url: this.url, sourceFrom: () => this.sourceFrom, presentationHandle: null,
+      fullscreenOverlay: null, fullscreenCleanup: null, exitFullscreenHandler: null
+    };
+    container.__meoImageMount = mount;
     container.className = 'meo-md-image';
     if (this.url.startsWith(WIKI_IMAGE_SCHEME)) container.dataset.tooltipKind = 'description';
 
@@ -398,25 +422,26 @@ export class ImageWidget extends WidgetType {
       return container;
     }
     if (this.pointerInteractionOwner === 'widget') {
-      this.attachImagePointerInteractions(container);
+      this.attachImagePointerInteractions(container, mount, view);
     }
 
-    this.disposePresentation();
     const presentationHandle = this.presentationFactory.create({
       showFallback: () => {
+        if (mount.disposed) return false;
         this.renderFallback(container);
         return true;
       },
       showImage: (loadedImage) => {
+        if (mount.disposed) return false;
         const image = this.createDisplayImage(loadedImage);
         delete container.dataset.tooltip;
         container.classList.remove('meo-md-image-fallback');
-        container.replaceChildren(image, this.createImageControls(image));
+        container.replaceChildren(image, this.createImageControls(image, mount));
         return true;
       },
       preserveLayoutChange: (apply) => this.preserveImageLayoutChange(container, view, apply),
       isVisible: () => {
-        if (!container.isConnected) return false;
+        if (mount.disposed || !container.isConnected) return false;
         const bounds = container.getBoundingClientRect();
         const viewport = view?.scrollDOM.getBoundingClientRect() ?? {
           top: 0,
@@ -430,20 +455,17 @@ export class ImageWidget extends WidgetType {
           && bounds.left < viewport.right;
       }
     });
-    this.presentationHandle = presentationHandle;
+    mount.presentationHandle = presentationHandle;
     const wikiPresentation = { url: this.url, handle: presentationHandle, reportIssue: (issue?: string) => {
-      if (this.presentationHandle !== presentationHandle) return;
+      if (mount.disposed) return;
       if (issue) container.dataset.tooltip = issue; else delete container.dataset.tooltip;
     } };
     if (this.url.startsWith(WIKI_IMAGE_SCHEME)) {
       wikiImagePresentations.add(wikiPresentation);
-      this.wikiPresentation = wikiPresentation;
+      mount.wikiPresentation = wikiPresentation;
     }
     container.addEventListener(IMAGE_PRESENTATION_DISPOSE_EVENT, () => {
-      wikiImagePresentations.delete(wikiPresentation);
-      if (this.wikiPresentation === wikiPresentation) this.wikiPresentation = undefined;
-      presentationHandle.dispose();
-      if (this.presentationHandle === presentationHandle) this.presentationHandle = null;
+      this.destroy(container);
     }, { once: true });
     presentationHandle.present(this.fallbackText(), this.url);
     return container;
@@ -454,12 +476,27 @@ export class ImageWidget extends WidgetType {
     img.className = 'meo-md-image-img';
     img.alt = this.altText;
     img.loading = 'eager';
-    if (this.width) { img.width = this.width; img.style.width = `${this.width}px`; }
-    if (this.height) { img.height = this.height; img.style.height = `${this.height}px`; }
+    const width = cachedImage.naturalWidth || cachedImage.width, height = cachedImage.naturalHeight || cachedImage.height;
+    const intrinsic = this.presentationFactory.getIntrinsicSize(this.url) ?? (width > 0 && height > 0 ? { width, height } : null);
+    this.applyDisplayImageSize(img, intrinsic);
     return img;
   }
 
-  attachImagePointerInteractions(container: HTMLElement): void {
+  private applyDisplayImageSize(img: HTMLImageElement, intrinsic: { width: number; height: number } | null): void {
+    if (intrinsic) {
+      // cloneNode retains src, but not the decoded resource's intrinsic box.
+      // Reserve the same constrained geometry before the clone's load event.
+      img.width = intrinsic.width;
+      img.height = intrinsic.height;
+      img.style.aspectRatio = `${intrinsic.width} / ${intrinsic.height}`;
+      if (!this.width && !this.height) img.style.width = `var(--meo-html-image-width, ${intrinsic.width * Math.min(1, 240 / intrinsic.height)}px)`;
+    }
+    if (this.width) { img.width = this.width; img.style.width = `${this.width}px`; }
+    if (this.height) { img.height = this.height; img.style.height = `${this.height}px`; }
+    if (this.displayImageStyle) img.style.cssText += `; ${this.displayImageStyle}`;
+  }
+
+  private attachImagePointerInteractions(container: HTMLElement, mount: ImageMount, view?: EditorView): void {
     const isControlTarget = (target: EventTarget | null) => (
       target instanceof Element && target.closest('.meo-md-image-controls') !== null
     );
@@ -471,7 +508,16 @@ export class ImageWidget extends WidgetType {
       }));
     };
     container.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || event.ctrlKey || event.metaKey || isControlTarget(event.target)) return;
+      if (event.button !== 0 || isControlTarget(event.target)) return;
+      if (event.ctrlKey || event.metaKey) {
+        // This widget opens on click; do not also navigate through CodeMirror's
+        // pointerdown handler before the same gesture reaches the widget.
+        if (this.linkUrl && isPrimaryModifierPointerClick(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
     });
@@ -480,13 +526,23 @@ export class ImageWidget extends WidgetType {
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault();
         event.stopPropagation();
-        this.openLinkedImage(container);
+        if (isPrimaryModifierPointerClick(event)) this.openLinkedImage(container);
         return;
       }
       event.preventDefault();
       event.stopPropagation();
       const img = container.querySelector<HTMLImageElement>('.meo-md-image-img');
-      const openFullscreen = () => this.openFullscreen(img?.currentSrc || img?.src || this.url);
+      const sourceFrom = this.sourceFrom;
+      const openFullscreen = () => {
+        // The first click can reveal source and replace this DOM. Complete the
+        // existing double-click intent through the current mount of that image.
+        const current = !mount.disposed ? mount : Array.from(
+          view?.dom.querySelectorAll<ImageElement>('.meo-md-image') ?? []
+        ).map(element => element.__meoImageMount).find(candidate =>
+          candidate && !candidate.disposed && candidate.url === this.url && candidate.sourceFrom() === sourceFrom
+        );
+        if (current) this.openFullscreen(img?.currentSrc || img?.src || this.url, current);
+      };
       activateSource();
       registerImageDoubleClickCandidate(event, openFullscreen);
     });
@@ -541,7 +597,7 @@ export class ImageWidget extends WidgetType {
     return `![${this.altText}](${this.url})`;
   }
 
-  createImageControls(img: HTMLImageElement): HTMLElement {
+  private createImageControls(img: HTMLImageElement, mount: ImageMount): HTMLElement {
     const strings = getUiStrings(this.uiLanguage);
     const controls = document.createElement('div');
     controls.className = 'meo-visual-controls meo-md-image-controls';
@@ -586,7 +642,7 @@ export class ImageWidget extends WidgetType {
       event.preventDefault();
       event.stopPropagation();
       if (refresh.disabled) return;
-      const refreshWork = this.presentationHandle?.refresh();
+      const refreshWork = mount.presentationHandle?.refresh();
       if (!refreshWork) return;
       refresh.disabled = true;
       void refreshWork.finally(() => {
@@ -603,15 +659,15 @@ export class ImageWidget extends WidgetType {
     fullscreen.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      this.openFullscreen(img.currentSrc || img.src);
+      this.openFullscreen(img.currentSrc || img.src, mount);
     });
 
     controls.append(refresh, openExternally, fullscreen);
     return controls;
   }
 
-  openFullscreen(src: string): void {
-    if (!src || this.fullscreenOverlay) return;
+  private openFullscreen(src: string, mount: ImageMount): void {
+    if (!src || mount.disposed || mount.fullscreenOverlay) return;
     clearPendingImageDoubleClick();
 
     const overlay = document.createElement('div');
@@ -637,8 +693,8 @@ export class ImageWidget extends WidgetType {
     const applyTransform = () => {
       image.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
     };
-    const changeZoom = (delta: number) => {
-      zoom = Math.min(4, Math.max(0.25, zoom + delta));
+    const changeZoom = (direction: 1 | -1, input: 'button' | 'wheel' = 'button') => {
+      zoom = stepVisualZoom(zoom, direction, input);
       applyTransform();
     };
 
@@ -659,8 +715,8 @@ export class ImageWidget extends WidgetType {
       controls.appendChild(button);
     };
     const strings = getUiStrings(this.uiLanguage);
-    addButton(ZoomIn, strings.zoomIn, () => changeZoom(0.5));
-    addButton(ZoomOut, strings.zoomOut, () => changeZoom(-0.5));
+    addButton(ZoomIn, strings.zoomIn, () => changeZoom(1));
+    addButton(ZoomOut, strings.zoomOut, () => changeZoom(-1));
     addButton(RotateCcw, strings.resetZoom, () => {
       zoom = 1;
       panX = 0;
@@ -668,7 +724,7 @@ export class ImageWidget extends WidgetType {
       applyTransform();
     });
     addButton(AppWindow, strings.openWithSystemApp, () => openImageExternally(this.url));
-    addButton(X, strings.exitFullscreen, () => this.closeFullscreen());
+    addButton(X, strings.exitFullscreen, () => this.closeFullscreen(mount));
     viewer.appendChild(controls);
 
     const onPointerDown = (event: PointerEvent) => {
@@ -709,11 +765,11 @@ export class ImageWidget extends WidgetType {
     const onClick = (event: MouseEvent) => {
       if (!closeOnClick || (event.target instanceof Element && event.target.closest('.meo-md-image-fullscreen-controls'))) return;
       closeOnClick = false;
-      this.closeFullscreen();
+      this.closeFullscreen(mount);
     };
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
-      changeZoom(event.deltaY > 0 ? -0.25 : 0.25);
+      changeZoom(event.deltaY > 0 ? -1 : 1, 'wheel');
     };
 
     viewer.addEventListener('pointerdown', onPointerDown);
@@ -725,12 +781,12 @@ export class ImageWidget extends WidgetType {
     overlay.appendChild(viewer);
     document.body.appendChild(overlay);
 
-    this.fullscreenOverlay = overlay;
-    this.exitFullscreenHandler = (event) => {
-      if (event.key === 'Escape') this.closeFullscreen();
+    mount.fullscreenOverlay = overlay;
+    mount.exitFullscreenHandler = (event) => {
+      if (event.key === 'Escape') this.closeFullscreen(mount);
     };
-    document.addEventListener('keydown', this.exitFullscreenHandler);
-    this.fullscreenCleanup = () => {
+    document.addEventListener('keydown', mount.exitFullscreenHandler);
+    mount.fullscreenCleanup = () => {
       viewer.removeEventListener('pointerdown', onPointerDown);
       viewer.removeEventListener('pointermove', onPointerMove);
       viewer.removeEventListener('pointerup', onPointerUp);
@@ -740,15 +796,14 @@ export class ImageWidget extends WidgetType {
     };
   }
 
-  closeFullscreen(): void {
-    clearPendingImageDoubleClick();
-    this.fullscreenCleanup?.();
-    this.fullscreenCleanup = null;
-    this.fullscreenOverlay?.remove();
-    this.fullscreenOverlay = null;
-    if (this.exitFullscreenHandler) {
-      document.removeEventListener('keydown', this.exitFullscreenHandler);
-      this.exitFullscreenHandler = null;
+  private closeFullscreen(mount: ImageMount): void {
+    mount.fullscreenCleanup?.();
+    mount.fullscreenCleanup = null;
+    mount.fullscreenOverlay?.remove();
+    mount.fullscreenOverlay = null;
+    if (mount.exitFullscreenHandler) {
+      document.removeEventListener('keydown', mount.exitFullscreenHandler);
+      mount.exitFullscreenHandler = null;
     }
   }
 
@@ -757,12 +812,16 @@ export class ImageWidget extends WidgetType {
     const issue = wikiImageIssues.get(this.url);
     if (issue) container.dataset.tooltip = issue;
     const intrinsicSize = this.url ? this.presentationFactory.getIntrinsicSize(this.url) : null;
-    if (intrinsicSize) {
-      const heightScale = Math.min(1, 240 / intrinsicSize.height);
-      const placeholder = document.createElement('span');
+    if (intrinsicSize || (this.width && this.height)) {
+      const placeholder = document.createElement('img');
       placeholder.className = 'meo-md-image-size-placeholder';
-      placeholder.style.width = `${intrinsicSize.width * heightScale}px`;
-      placeholder.style.aspectRatio = `${intrinsicSize.width} / ${intrinsicSize.height}`;
+      placeholder.alt = this.fallbackText();
+      if (!this.linkUrl) {
+        placeholder.dataset.tooltip = this.fallbackText();
+        placeholder.dataset.tooltipKind = 'description';
+      }
+      placeholder.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
+      this.applyDisplayImageSize(placeholder, intrinsicSize);
       container.replaceChildren(placeholder);
       return;
     }
@@ -779,16 +838,17 @@ export class ImageWidget extends WidgetType {
     return true;
   }
 
-  private disposePresentation(): void {
-    if (this.wikiPresentation) wikiImagePresentations.delete(this.wikiPresentation);
-    this.wikiPresentation = undefined;
-    this.presentationHandle?.dispose();
-    this.presentationHandle = null;
-  }
-
-  destroy(): void {
-    this.disposePresentation();
-    this.closeFullscreen();
+  destroy(dom: HTMLElement): void {
+    const container = dom as ImageElement;
+    const mount = container.__meoImageMount;
+    if (!mount) return;
+    delete container.__meoImageMount;
+    mount.disposed = true;
+    if (mount.wikiPresentation) wikiImagePresentations.delete(mount.wikiPresentation);
+    mount.wikiPresentation = undefined;
+    mount.presentationHandle?.dispose();
+    mount.presentationHandle = null;
+    this.closeFullscreen(mount);
   }
 }
 
@@ -809,13 +869,18 @@ export interface ImageGroupItem {
 }
 
 export class ImageGroupWidget extends WidgetType {
+  [mapLiveWidgetPositions](changes: ChangeDesc): WidgetType {
+    const items = this.items.map(item => ({ ...item, sourceFrom: changes.mapPos(item.sourceFrom, 1) }));
+    return items.every((item, index) => item.sourceFrom === this.items[index].sourceFrom) ? this
+      : new ImageGroupWidget(items, this.presentationFactory, this.uiLanguage);
+  }
   readonly items: readonly ImageGroupItem[];
   private readonly widgets: ImageWidget[];
 
   constructor(
     items: readonly ImageGroupItem[],
-    presentationFactory: ImagePresentationFactory,
-    uiLanguage: UiLanguage = 'en'
+    private readonly presentationFactory: ImagePresentationFactory,
+    private readonly uiLanguage: UiLanguage = 'en'
   ) {
     super();
     this.items = items.map((item) => ({ ...item }));
@@ -860,13 +925,13 @@ export class ImageGroupWidget extends WidgetType {
     return true;
   }
 
-  destroy(): void {
-    for (const widget of this.widgets) widget.destroy();
+  destroy(dom: HTMLElement): void {
+    disposeImagePresentations(dom);
   }
 }
 
 function findChildNode(node: any, name: string): any {
-  for (let child = node.node.firstChild; child; child = child.nextSibling) {
+  for (let child = (node.node ?? node).firstChild; child; child = child.nextSibling) {
     if (child.name === name) {
       return child;
     }
@@ -883,24 +948,17 @@ export function getImageData(state: any, node: any): { url: string; altText: str
   const wiki = parseWikiReference(state.doc.sliceString(node.from, node.to));
   if (wiki?.embed && isWikiImageTarget(wiki.target)) return { url: wikiImageSrc(wiki.target), altText: wiki.label, linkUrl: '', width: wiki.width, height: wiki.height };
   const urlNode = findChildNode(node, 'URL');
-  const rawUrl = urlNode ? state.doc.sliceString(urlNode.from, urlNode.to).trim() : '';
+  const rawUrl = urlNode ? state.doc.sliceString(urlNode.from, urlNode.to).trim() : hrefFromSourceLinkNode(state, node.node ?? node);
   const url = stripMarkdownImageTitle(rawUrl);
 
   let altText = '';
   const imageText = state.doc.sliceString(node.from, node.to);
-  const altMatch = /!\[([^\]]*)\]/.exec(imageText);
+  const altMatch = /!\[((?:\\.|[^\]\\])*)\]/.exec(imageText);
   if (altMatch) {
-    altText = altMatch[1];
+    altText = altMatch[1].replace(/\\([\\`*_[\]<>&])/g, '$1');
   }
 
-  let linkUrl = '';
-  const parentNode = node.node.parent;
-  if (parentNode && parentNode.name === 'Link') {
-    const linkUrlNode = findChildNode(parentNode, 'URL');
-    if (linkUrlNode) {
-      linkUrl = state.doc.sliceString(linkUrlNode.from, linkUrlNode.to).trim();
-    }
-  }
+  const linkUrl = getEnclosingSourceLinkHref(state, node.node ?? node);
 
   return { url, altText, linkUrl };
 }

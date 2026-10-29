@@ -1,4 +1,5 @@
 import type { SearchMatchAnchor } from '../application/searchMatchAnchor';
+import { revealPreviewDocumentElement } from './previewDocumentReveal';
 
 type SearchOptions = { wholeWord?: boolean; caseSensitive?: boolean };
 type Match = { element: HTMLElement; anchor: SearchMatchAnchor };
@@ -12,12 +13,13 @@ export const previewSearchStyles = [
 ].join('\n');
 
 export function createPreviewSearchController({
-  getDocument, isVisible, onResultsChanged, onNavigate = () => {}, focus
+  getDocument, isVisible, onResultsChanged, onNavigate = () => {}, revealElement, focus
 }: {
   getDocument: () => Document | null;
   isVisible: () => boolean;
   onResultsChanged: () => void;
   onNavigate?: () => void;
+  revealElement?: (element: HTMLElement, block: ScrollLogicalPosition) => void;
   focus: () => void;
 }) {
   let query = '';
@@ -28,6 +30,7 @@ export function createPreviewSearchController({
   let activeIndex = -1;
   let activeElement: HTMLElement | null = null;
   let anchor: SearchMatchAnchor | null = null;
+  let pendingReveal: { anchor: SearchMatchAnchor; isCurrent(): boolean } | null = null;
   let ready = false;
   let dirty = false;
   let disposed = false;
@@ -38,6 +41,7 @@ export function createPreviewSearchController({
   let rulerTimer: number | null = null;
   let rulerGeneration = 0;
   let ruler: HTMLElement | null = null;
+  let overviewEnabled = true;
   let observedDocument: Document | null = null;
   let resizeObserver: ResizeObserver | null = null;
 
@@ -72,7 +76,7 @@ export function createPreviewSearchController({
 
   const scheduleRuler = () => {
     cancelRuler();
-    if (!canRun() || dirty || !query) return;
+    if (!overviewEnabled || !canRun() || dirty || !query) return;
     const doc = getDocument()!;
     const revision = rulerGeneration;
     rulerFrame = window.requestAnimationFrame(() => {
@@ -148,6 +152,15 @@ export function createPreviewSearchController({
       element?.classList.add('is-active');
       activeElement = element;
     }
+    if (pendingReveal) {
+      const reveal = pendingReveal;
+      if (!reveal.isCurrent() || anchor?.line !== reveal.anchor.line || anchor.occurrence !== reveal.anchor.occurrence) pendingReveal = null;
+      else if (element) {
+        pendingReveal = null;
+        if (revealElement) revealElement(element, 'center');
+        else revealPreviewDocumentElement(element, 'center');
+      }
+    }
     scheduleRuler();
   };
 
@@ -186,7 +199,7 @@ export function createPreviewSearchController({
     const lineOffsets = new Map<HTMLElement, number>();
     let pendingNode: {
       node: Text; raw: string; comparable: string; offset: number; cursor: number;
-      line: number; fragment: DocumentFragment; changed: boolean;
+      line: number; fixedLine: boolean; fragment: DocumentFragment; changed: boolean;
     } | null = null;
     const publishNode = () => {
       if (!pendingNode?.changed) return;
@@ -230,11 +243,12 @@ export function createPreviewSearchController({
           const node = nodes[nodeIndex++]!;
           const raw = node.data;
           const mapped = node.parentElement?.closest<HTMLElement>('[data-source-line]');
-          const prefixLines = mapped ? lineOffsets.get(mapped) ?? 0 : 0;
+          const prefixLines = mapped?.tagName === 'TR' ? 0 : mapped ? lineOffsets.get(mapped) ?? 0 : 0;
           if (mapped) lineOffsets.set(mapped, prefixLines + (raw.match(/\n/g)?.length ?? 0));
           pendingNode = {
             node, raw, comparable: options.caseSensitive ? raw : raw.toLocaleLowerCase(),
             offset: 0, cursor: 0, fragment: doc.createDocumentFragment(), changed: false,
+            fixedLine: mapped?.tagName === 'TR',
             line: Number(mapped?.dataset.sourceLine ?? 1) + prefixLines
               + (mapped?.tagName === 'PRE' && !mapped.classList.contains('meo-export-frontmatter-source') ? 1 : 0)
           };
@@ -251,7 +265,7 @@ export function createPreviewSearchController({
         if (options.wholeWord && (/[\p{L}\p{N}_]/u.test(node.raw[start - 1] ?? '')
           || /[\p{L}\p{N}_]/u.test(node.raw[end] ?? ''))) continue;
         const before = node.raw.slice(node.cursor, start);
-        node.line += before.match(/\n/g)?.length ?? 0;
+        if (!node.fixedLine) node.line += before.match(/\n/g)?.length ?? 0;
         node.fragment.append(doc.createTextNode(before));
         const element = doc.createElement('mark');
         element.className = 'meo-preview-search-match';
@@ -260,7 +274,7 @@ export function createPreviewSearchController({
         occurrences.set(node.line, occurrence + 1);
         matches.push({ element, anchor: { line: node.line, occurrence } });
         node.fragment.append(element);
-        node.line += element.textContent.match(/\n/g)?.length ?? 0;
+        if (!node.fixedLine) node.line += element.textContent.match(/\n/g)?.length ?? 0;
         node.cursor = end;
         node.changed = true;
       }
@@ -292,6 +306,7 @@ export function createPreviewSearchController({
     query = nextQuery;
     options = normalized;
     anchor = null;
+    pendingReveal = null;
     dirty = Boolean(query);
     if (!query) clearMatches();
     else scheduleSearch();
@@ -299,6 +314,9 @@ export function createPreviewSearchController({
 
   const find = (nextQuery: string, nextOptions: SearchOptions, direction: 1 | -1) => {
     setSearchQuery(nextQuery, nextOptions);
+    // An explicit intent supersedes opening/resource projections even if a
+    // background presentation temporarily made the search surface unready.
+    if (!disposed && isVisible()) onNavigate();
     // An explicit navigation may finish pending matching; mode switches never do.
     if (canRun() && dirty) {
       if (searchTimer !== null) window.clearTimeout(searchTimer);
@@ -313,12 +331,18 @@ export function createPreviewSearchController({
       : (activeIndex + direction + matches.length) % matches.length;
     anchor = matches[activeIndex]!.anchor;
     applyAnchor();
-    onNavigate();
-    matches[activeIndex]!.element.scrollIntoView({ block: 'center', inline: 'nearest' });
+    if (revealElement) revealElement(matches[activeIndex]!.element, 'center');
+    else revealPreviewDocumentElement(matches[activeIndex]!.element, 'center');
     return { found: true, current: activeIndex + 1, total: matches.length };
   };
 
   return {
+    /** A logical block may be taller than the viewport. Reveal the exact hit
+     * after its asynchronous visible-text matching has hydrated the new band. */
+    revealAnchor(next: SearchMatchAnchor, isCurrent: () => boolean) {
+      anchor = next; pendingReveal = { anchor: next, isCurrent };
+      if (!dirty) applyAnchor();
+    },
     adapter: {
       setSearchQuery,
       isSearchReady: canRun,
@@ -338,8 +362,14 @@ export function createPreviewSearchController({
     surfaceHidden: () => { ready = false; cancelSearch(); cancelRuler(); },
     invalidate: () => { ready = false; dirty = Boolean(query); cancelSearch(); cancelRuler(); },
     refreshLayout: scheduleRuler,
+    setOverviewEnabled: (enabled: boolean) => {
+      overviewEnabled = enabled;
+      if (!enabled) { cancelRuler(); ruler?.remove(); ruler = null; }
+      else scheduleRuler();
+    },
     dispose: () => {
       disposed = true;
+      pendingReveal = null;
       cancelSearch();
       cancelRuler();
       clearMatches();

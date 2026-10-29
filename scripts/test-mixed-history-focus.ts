@@ -1,4 +1,5 @@
-import { enterDisplayMathSource, findDisplayMathOpening, readDisplayMathHistoryTarget } from './history-display-math-chromium';
+import { enterMermaidSource, findMermaidOpening } from './history-mermaid-chromium';
+import { displayMathSourceBounds, enterDisplayMathSource, findDisplayMathOpening, readDisplayMathHistoryTarget } from './history-display-math-chromium';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -171,30 +172,20 @@ async function main() {
       }
     });
     await waitForFrames(page);
-    await page.click('.meo-mermaid-mode-btn');
-    await waitForFrames(page);
-    const mermaidFocusReturn = await page.evaluate(() => {
-      const editor = (window as any).__mixedHistoryEditor;
-      const innerView = (document.querySelector<HTMLElement>('.meo-mermaid-editing-block') as any)
-        .__meoMermaidEditingController.innerView;
-      innerView.dispatch({ selection: { anchor: 4 } });
-      innerView.focus();
-      document.getElementById('outside')!.focus();
-      editor.focus();
-      return { focused: innerView.hasFocus, offset: innerView.state.selection.main.head };
-    });
+    const mermaidOpening = await findMermaidOpening(page, '__mixedHistoryEditor', 'graph TD');
+    const mermaidBounds = await enterMermaidSource(page, '__mixedHistoryEditor', mermaidOpening);
+    const mermaidFocusReturn = await page.evaluate(({ from }) => {
+      const editor = (window as any).__mixedHistoryEditor, view = editor.view;
+      view.dispatch({ selection: { anchor: from + 4 } }); view.focus();
+      document.getElementById('outside')!.focus(); editor.focus();
+      return { focused: view.hasFocus, offset: view.state.selection.main.head - from };
+    }, mermaidBounds);
     if (!mermaidFocusReturn.focused || mermaidFocusReturn.offset !== 4) {
       throw new Error(`Mermaid editing focus was not restored: ${JSON.stringify(mermaidFocusReturn)}`);
     }
-    await page.evaluate(() => {
-      const block = document.querySelector<HTMLElement>('.meo-mermaid-editing-block')! as any;
-      const innerView = block.__meoMermaidEditingController.innerView;
-      const from = innerView.state.doc.length;
-      innerView.dispatch({ changes: { from, insert: '\nC --> D' }, selection: { anchor: from + 8 } });
-    });
+    await enterMermaidSource(page, '__mixedHistoryEditor', mermaidOpening, 'end');
+    await page.keyboard.type('\nC --> D');
     await waitForFrames(page);
-    await page.click('.meo-mermaid-mode-btn');
-    await waitForFrames(page, 2);
     await page.click('.meo-mermaid-mode-btn');
     await waitForFrames(page);
 
@@ -260,11 +251,11 @@ async function main() {
     });
     if (
       afterThirdUndo.text.includes('C --> D') ||
-      afterThirdUndo.mode !== 'Preview, Switch to split view' ||
+      afterThirdUndo.mode !== 'Finish editing' ||
       !afterThirdUndo.outerFocused ||
       !afterThirdUndo.mermaidVisible
     ) {
-      throw new Error(`Third mixed undo did not restore the Mermaid Preview target: ${JSON.stringify(afterThirdUndo)}`);
+      throw new Error(`Third mixed undo did not restore the Mermaid native source target: ${JSON.stringify(afterThirdUndo)}`);
     }
 
     const readOuterLineFocus = (needle: string) => page.evaluate((lineNeedle) => {
@@ -356,17 +347,34 @@ async function main() {
     });
     if (
       !afterMermaidRedo.text.includes('C --> D') ||
-      afterMermaidRedo.mode !== 'Preview, Switch to split view' ||
+      afterMermaidRedo.mode !== 'Finish editing' ||
       !afterMermaidRedo.outerFocused || !afterMermaidRedo.targetVisible
     ) {
-      throw new Error(`Mixed redo did not restore the Mermaid Preview target: ${JSON.stringify(afterMermaidRedo)}`);
+      throw new Error(`Mixed redo did not restore the Mermaid native source target: ${JSON.stringify(afterMermaidRedo)}`);
     }
 
     await pressHistoryShortcut(page, 'y');
-    const afterMathRedo = await readDisplayMathHistoryTarget(page, '__mixedHistoryEditor',
-      await findDisplayMathOpening(page, '__mixedHistoryEditor', 'x = 1'));
-    if (afterMathRedo.source.includes('y = 2') !== true || !afterMathRedo.focused || !afterMathRedo.caretAtEnd || !afterMathRedo.visible || !afterMathRedo.resultPresent)
+    const mathRedoOpening = await findDisplayMathOpening(page, '__mixedHistoryEditor', 'x = 1');
+    const afterMathRedo = await readDisplayMathHistoryTarget(page, '__mixedHistoryEditor', mathRedoOpening);
+    if (afterMathRedo.source.includes('y = 2') !== true || !afterMathRedo.focused || !afterMathRedo.caretAtEnd || !afterMathRedo.visible)
       throw new Error(`Mixed formula history missed its document target: ${JSON.stringify(afterMathRedo)}`);
+    if (!afterMathRedo.resultPresent) {
+      const bounds = await displayMathSourceBounds(page, '__mixedHistoryEditor', mathRedoOpening);
+      const reading = await page.evaluate(closing => {
+        const view = (window as any).__mixedHistoryEditor.view;
+        const rect = view.scrollDOM.getBoundingClientRect();
+        return { outside: view.viewport.to < Math.min(view.state.doc.length, closing + 1),
+          x: rect.left + 5, y: rect.top + rect.height / 2 };
+      }, bounds.closing);
+      if (!reading.outside) throw new Error('Mixed formula result is missing inside the mounted viewport');
+      // Preserve the history caret, then reveal the virtualized result with a real reading gesture.
+      await page.mouse.move(reading.x, reading.y);
+      await page.mouse.wheel({ deltaY: 180 });
+      await waitForFrames(page);
+      const revealed = await readDisplayMathHistoryTarget(page, '__mixedHistoryEditor', mathRedoOpening);
+      if (!revealed.resultPresent || revealed.source !== afterMathRedo.source || !revealed.focused || !revealed.caretAtEnd || !revealed.visible)
+        throw new Error(`Mixed formula result did not mount without changing its history target: ${JSON.stringify(revealed)}`);
+    }
 
     await pressHistoryShortcut(page, 'y');
     const afterTailRedo = await readOuterLineFocus('TAIL_TARGET');

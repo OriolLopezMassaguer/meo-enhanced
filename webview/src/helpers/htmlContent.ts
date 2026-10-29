@@ -1,3 +1,5 @@
+import { documentLines } from './documentLines';
+import { mapLiveWidgetPositions } from '../editor/liveWidgetPositions';
 import { EditorState, Prec, StateEffect, StateField, type ChangeDesc } from '@codemirror/state';
 import {
   Decoration,
@@ -8,7 +10,8 @@ import {
   lineNumberWidgetMarker,
   type DecorationSet
 } from '@codemirror/view';
-import type { SyntaxNodeRef, Tree } from '@lezer/common';
+import { IterMode, type SyntaxNodeRef, type Tree } from '@lezer/common';
+import { markdownStructureIdentity } from '../editor/markdownStructure';
 import { invertedEffects, isolateHistory } from '@codemirror/commands';
 import { parseDocument } from 'htmlparser2';
 import type { ChildNode } from 'domhandler';
@@ -21,7 +24,6 @@ import {
   isSupportedHtmlSource,
   inspectHtmlStyle,
   normalizeHtmlAlign,
-  sanitizeHtmlStyle,
   supportedHtmlBlockTags,
   supportedHtmlTags
 } from '../../../src/shared/htmlPolicy';
@@ -29,9 +31,10 @@ import { scanHtmlTags, splitHtmlBlockFragments } from '../../../src/foundation/h
 import { renderHtmlMarkdown } from '../../../src/shared/htmlMarkdown';
 import { createOpenLinkButton } from './linkOpenButton';
 import { isPrimaryModifierPointerClick } from './linkNavigation';
-import { resolvedSyntaxTree } from './markdownSyntax';
+import { currentSyntaxTree, resolvedSyntaxTree, resolvedSyntaxTreeAt } from './markdownSyntax';
+import { indexSourceRanges } from './sourceRangeIndex';
 import { getViewportController } from './viewportController';
-import { ImageWidget } from './images';
+import { ImageWidget, disposeImagePresentations } from './images';
 import { getImagePresentationFactory } from '../editor/imagePresentation';
 import { getDetailsBlocks, toggleDetailsBlock } from './detailsBlocks';
 import { UiLanguageSensitiveWidget, uiLanguageFacet } from '../editor/uiLanguage';
@@ -44,6 +47,7 @@ import { createPreviewTableLayoutController, type PreviewTableLayoutController }
 import { formatHtmlFragment } from '../editor/htmlFormatting';
 import { createSourceFormatButton, type SourceFormatOutcome } from '../editor/sourceFormatButton';
 import { isLivePointerSelectionActive, setLivePointerSelectionActiveEffect, sourcePresentationSelection } from '../editor/livePointerSelection';
+import { blockReadingFocusAt, enterBlockSource, focusBlockReading } from '../editor/blockInteraction';
 
 export interface RenderableHtmlBlock {
   from: number;
@@ -60,8 +64,10 @@ export interface HtmlEditingRange {
   to: number;
 }
 
-const renderableHtmlBlockCache = new WeakMap<EditorState, {
-  tree: any;
+const renderableHtmlBlockCache = new WeakMap<EditorState['doc'], {
+  tree: Tree;
+  tabSize: number;
+  details: ReturnType<typeof getDetailsBlocks>;
   blocks: RenderableHtmlBlock[];
 }>();
 
@@ -109,38 +115,74 @@ function htmlHasVisibleContent(source: string): boolean {
   const hasInk = (color: string, inherited: boolean): boolean =>
     /^(?:inherit|unset|currentcolor)$/i.test(color) ? inherited : !transparent(color);
   type Paint = { visible: boolean; layout: boolean };
-  const paint = (node: ChildNode, ink = true, font = true, shown = true): Paint => {
+  const paint = (node: ChildNode, ink = true, font = true, shown = true,
+    inherited: Readonly<Record<string, string>> = {}, direction: 'ltr' | 'rtl' = 'ltr'): Paint => {
     if (node.type === 'comment') return { visible: shown && font, layout: font };
     if (node.type === 'text') {
       const layout = Boolean(node.data.trim()) && font;
       return { visible: layout && ink && shown, layout };
     }
     if (!('children' in node) || !('attribs' in node)) return { visible: false, layout: false };
-    const style = Object.fromEntries(sanitizeHtmlStyle(node.attribs.style ?? '').split(';')
-      .filter(Boolean).map(declaration => declaration.split(':').map(part => part.trim())));
-    if ('hidden' in node.attribs || style.display?.toLowerCase() === 'none' || Number(style.opacity) === 0) {
+    if (node.attribs.dir === 'rtl' || node.attribs.dir === 'ltr') direction = node.attribs.dir;
+    const style = { ...inspectHtmlStyle(node.attribs.style ?? '', direction).properties };
+    for (const [name, value] of Object.entries(style)) {
+      if (/^inherit$/i.test(value)) style[name] = inherited[name] ?? '';
+      else if (/^(?:initial|unset)$/i.test(value)) {
+        const initial = name === 'display' ? 'inline' : /^initial$/i.test(value)
+          ? ({ color: 'initial', visibility: 'visible', 'font-size': 'medium' } as Record<string, string>)[name] : undefined;
+        if (initial) style[name] = initial; else delete style[name];
+      }
+    }
+    if ('hidden' in node.attribs || style.display?.toLowerCase() === 'none' || style.opacity !== undefined
+      && Number.parseFloat(style.opacity) === 0) {
       return { visible: false, layout: false };
     }
     const color = style.color ? hasInk(style.color, ink) : ink;
     const size = style['font-size'];
-    const textSize = size ? parseFloat(size) > 0 && (font || !/(?:em|%)$/i.test(size) || /rem$/i.test(size)) : font;
+    const textSize = size ? (!Number.isFinite(parseFloat(size)) || parseFloat(size) > 0)
+      && (font || !/(?:em|ex|ch|lh|%)$/i.test(size) || /(?:rem|rlh)$/i.test(size)) : font;
     const visibility = style.visibility ? style.visibility.toLowerCase() === 'visible' : shown;
-    const children = node.children.map(child => paint(child, color, textSize, visibility));
+    const display = style.display?.toLowerCase() || (supportedHtmlBlockTags.has(node.name) ? 'block' : 'inline');
+    style.display = display;
+    const children = node.children.map(child => paint(child, color, textSize, visibility, style, direction));
     const media = ['img', 'hr', 'br', 'table', 'li'].includes(node.name);
-    const sizedBox = parseFloat(style.height ?? style['min-height'] ?? '0') > 0
-      && (supportedHtmlBlockTags.has(node.name) || style.display === 'block'
-        || style.display === 'inline-block' && parseFloat(style.width ?? '0') > 0);
-    const layout = media || sizedBox || children.some(child => child.layout);
-    const background = style['background-color'] ?? style.background;
+    const borders = ['top', 'right', 'bottom', 'left'].map(side => {
+      const kind = style[`border-${side}-style`]?.toLowerCase() ?? 'none';
+      const width = style[`border-${side}-width`] ?? 'medium';
+      const layout = kind !== 'none' && kind !== 'hidden' && (/^(?:thin|medium|thick)$/i.test(width) || parseFloat(width) > 0);
+      return { layout, visible: layout && hasInk(style[`border-${side}-color`] ?? 'currentcolor', color) };
+    });
+    const blockBox = display === 'block' || display === 'inline-block';
+    const paddedWidth = ['padding-left', 'padding-right'].some(name => parseFloat(style[name] ?? '0') > 0);
+    const sizedBox = (blockBox && Math.max(parseFloat(style.height ?? style['block-size'] ?? '0') || 0, parseFloat(style['min-height'] ?? style['min-block-size'] ?? '0') || 0) > 0
+      || ['padding-top', 'padding-bottom'].some(name => parseFloat(style[name] ?? '0') > 0)
+      || !blockBox && textSize && paddedWidth
+      || blockBox && parseFloat(style.width ?? '0') > 0 && style['aspect-ratio'] !== undefined && style['aspect-ratio'] !== 'auto')
+      && (display === 'block' || paddedWidth || parseFloat(style.width ?? '0') > 0);
+    const layout = media || sizedBox || borders.some(border => border.layout) || children.some(child => child.layout);
+    const background = style['background-color'];
     return { layout, visible: children.some(child => child.visible)
-      || visibility && (media || Boolean(background && hasInk(background, color) && layout)) };
+      || visibility && (media || borders.some(border => border.visible) || Boolean(background && hasInk(background, color) && layout)) };
   };
   return parseDocument(source).children.some(node => paint(node).visible);
 }
 
 function selectedHtmlBlock(state: EditorState): HtmlEditingRange | undefined {
+  if (blockReadingFocusAt(state)?.kind === 'html') return undefined;
   const { head } = sourcePresentationSelection(state).main;
-  const block = collectRenderableHtmlBlocks(state).find(block => head >= block.from && head < block.to);
+  // This guard runs during every native edit/selection transaction. Ordinary
+  // Markdown must not complete the whole parse or rediscover unrelated HTML.
+  const tree = currentSyntaxTree(state);
+  let node = tree.cursor(IterMode.IgnoreMounts).moveTo(head, head === state.doc.length ? -1 : 1).node;
+  let html = false;
+  for (;;) {
+    if (node.name === 'HTMLBlock' || node.name === 'Paragraph'
+      && state.doc.sliceString(node.from, Math.min(node.to, node.from + 4)).trimStart().startsWith('<')) { html = true; break; }
+    if (!node.parent) break;
+    node = node.parent;
+  }
+  if (!html) return undefined;
+  const block = collectRenderableHtmlBlocks(state, tree).find(block => head >= block.from && head < block.to);
   if (block) return block;
   const details = getDetailsBlocks(state).find(block => head >= block.anchorFrom && head < block.anchorTo
     || head >= block.closingFrom && head < block.closingTo);
@@ -180,6 +222,7 @@ export const htmlEditingRangeField = StateField.define<HtmlEditingRange | null>(
 });
 
 export function getHtmlEditingRange(state: EditorState): HtmlEditingRange | null {
+  if (blockReadingFocusAt(state)?.kind === 'html') return null;
   return state.field(htmlEditingRangeField, false) ?? selectedHtmlBlock(state) ?? null;
 }
 
@@ -204,15 +247,15 @@ const htmlSourceEditingHistory = invertedEffects.of(transaction => transaction.d
   && transaction.effects.some(effect => effect.is(setHtmlEditingRangeEffect))
   ? [setHtmlEditingRangeEffect.of(getHtmlEditingRange(transaction.startState))] : []);
 
-export function collectRenderableHtmlBlocks(state: EditorState, tree: Tree = resolvedSyntaxTree(state)): RenderableHtmlBlock[] {
-  const cached = renderableHtmlBlockCache.get(state);
-  if (cached && cached.tree === tree) return cached.blocks;
+export function collectRenderableHtmlBlocks(state: EditorState, tree: Tree = resolvedSyntaxTree(state), scope?: { from: number; to: number }): RenderableHtmlBlock[] {
+  const details = getDetailsBlocks(state);
+  const cached = scope ? undefined : renderableHtmlBlockCache.get(state.doc);
+  if (cached && cached.tree === markdownStructureIdentity(tree) && cached.tabSize === state.tabSize
+    && cached.details === details) return cached.blocks;
   const blocks: RenderableHtmlBlock[] = [];
-  const detailsByAnchor = new Map(
-    getDetailsBlocks(state).map((block) => [block.anchorFrom, block] as const)
-  );
+  let detailsByAnchor: Map<number, ReturnType<typeof getDetailsBlocks>[number]> | undefined;
   const nodes: Array<{ from: number; to: number; standalone?: boolean }> = [];
-  tree.iterate({ enter(node: SyntaxNodeRef) {
+  tree.iterate({ ...scope, enter(node: SyntaxNodeRef) {
     if (node.name === 'HTMLBlock') nodes.push({ from: node.from, to: node.to });
     else if (node.name === 'Paragraph') {
       const source = state.doc.sliceString(node.from, node.to);
@@ -263,6 +306,7 @@ export function collectRenderableHtmlBlocks(state: EditorState, tree: Tree = res
       // paragraph. Only an invisible standalone fragment needs a source row.
       if (node.standalone && visible) continue;
       const from = node.from + fragment.from, to = node.from + fragment.to;
+      detailsByAnchor ??= new Map(details.map(block => [block.anchorFrom, block] as const));
       const detailsBlock = detailsByAnchor.get(from) ?? null;
       blocks.push({
         from,
@@ -276,7 +320,7 @@ export function collectRenderableHtmlBlocks(state: EditorState, tree: Tree = res
     }
   }
   blocks.sort((left, right) => left.from - right.from);
-  renderableHtmlBlockCache.set(state, { tree, blocks });
+  if (!scope) renderableHtmlBlockCache.set(state.doc, { tree: markdownStructureIdentity(tree), tabSize: state.tabSize, details, blocks });
   return blocks;
 }
 
@@ -529,21 +573,26 @@ function enhanceLinks(root: ParentNode, inline: boolean, uiLanguage: UiLanguage)
 
 function enhanceImages(
   root: ParentNode, view: EditorView, sourceFrom: number, sourceStartLine: number, source: string
-): ImageWidget[] {
-  const widgets: ImageWidget[] = [];
+): void {
   const resolveSourceFrom = () => currentHtmlBlock(view, source, sourceStartLine)?.from ?? null;
   for (const image of Array.from(root.querySelectorAll<HTMLImageElement>('img[src]'))) {
     const rawSrc = image.getAttribute('src')?.trim() ?? '';
     if (!isSafeHtmlUrl(rawSrc, 'src')) continue;
     const anchor = image.closest<HTMLAnchorElement>('a[href]');
     const linkUrl = anchor?.getAttribute('href')?.trim() ?? '';
+    const displayImageStyle = ['object-fit', 'object-position', 'aspect-ratio', 'border-radius',
+      'border-top-left-radius', 'border-top-right-radius', 'border-bottom-left-radius', 'border-bottom-right-radius']
+      .flatMap(name => {
+        const value = image.style.getPropertyValue(name);
+        return value ? [`${name}: ${value}`] : [];
+      }).join('; ');
     const widget = new ImageWidget(
       rawSrc,
       image.getAttribute('alt') ?? '',
       isSafeHtmlUrl(linkUrl, 'href') ? linkUrl : '',
       sourceFrom,
       getImagePresentationFactory(view.state),
-      { uiLanguage: view.state.facet(uiLanguageFacet), sourceFromResolver: resolveSourceFrom }
+      { uiLanguage: view.state.facet(uiLanguageFacet), sourceFromResolver: resolveSourceFrom, displayImageStyle }
     );
     const container = widget.toDOM(view);
     container.classList.add('meo-md-html-image');
@@ -569,6 +618,9 @@ function enhanceImages(
       container.style.setProperty('--meo-html-image-height', '100%');
       container.style.setProperty('--meo-html-image-max-height', 'none');
     }
+    if (container.style.aspectRatio && !/^(?:auto|initial|unset)$/.test(container.style.aspectRatio)) {
+      container.style.setProperty('--meo-html-image-max-height', 'none');
+    }
     const anchorOnlyContainsImage = anchor && Array.from(anchor.childNodes).every((node) => (
       node === image || (node.nodeType === Node.TEXT_NODE && !node.textContent?.trim())
     ));
@@ -580,9 +632,7 @@ function enhanceImages(
       wrapper.append(container);
       anchor.replaceWith(wrapper);
     } else image.replaceWith(container);
-    widgets.push(widget);
   }
-  return widgets;
 }
 
 function createSanitizedHtml(
@@ -592,7 +642,7 @@ function createSanitizedHtml(
   view?: EditorView,
   sourceFrom = 0,
   sourceStartLine = 1
-): { fragment: DocumentFragment; imageWidgets: ImageWidget[] } | null {
+): DocumentFragment | null {
   const masked = maskHtmlComments(source);
   const rendered = renderHtmlMarkdown(source, inline);
   const renderedMask = maskHtmlComments(rendered);
@@ -604,11 +654,9 @@ function createSanitizedHtml(
   if (view && masked.comments.length) {
     showHtmlComments(template.content, masked.comments, view, source, sourceFrom, inline, sourceStartLine);
   }
-  const imageWidgets = view
-    ? enhanceImages(template.content, view, sourceFrom, sourceStartLine, source)
-    : [];
+  if (view) enhanceImages(template.content, view, sourceFrom, sourceStartLine, source);
   enhanceLinks(template.content, inline, uiLanguage);
-  return { fragment: template.content, imageWidgets };
+  return template.content;
 }
 
 function preserveHtmlPosition(view: EditorView, from: number, mutate: () => void): void {
@@ -628,12 +676,13 @@ function preserveHtmlPosition(view: EditorView, from: number, mutate: () => void
   else mutate();
 }
 
-export function enterHtmlSource(view: EditorView, block: HtmlEditingRange, anchor?: number): void {
+export function enterHtmlSource(view: EditorView, block: HtmlEditingRange, anchor?: number, viewportTop?: number): void {
   const currentSelection = view.state.selection;
   const selection = anchor === undefined && currentSelection.ranges.every((range) => (
     range.from >= block.from && range.to <= block.to
   )) ? currentSelection : { anchor: anchor ?? block.from };
-  preserveHtmlPosition(view, block.from, () => {
+  enterBlockSource(view, { kind: 'html', ...block }, viewportTop === undefined
+    ? view.coordsAtPos(view.state.selection.main.head)?.top ?? null : viewportTop - view.defaultLineHeight / 2, () => {
     view.dispatch({
       selection,
       effects: setHtmlEditingRangeEffect.of({ from: block.from, to: block.to }),
@@ -648,7 +697,14 @@ type HtmlTableLayout = { frame: number | null; controller: PreviewTableLayoutCon
 const htmlTableLayouts = new WeakMap<HTMLElement, HtmlTableLayout>();
 
 class HtmlBlockWidget extends UiLanguageSensitiveWidget {
-  private imageWidgets: ImageWidget[] = [];
+  [mapLiveWidgetPositions](changes: ChangeDesc, state: EditorState): WidgetType {
+    const from = changes.mapPos(this.block.from, 1), to = changes.mapPos(this.block.to, -1);
+    const startLine = state.doc.lineAt(from).number, endLine = state.doc.lineAt(Math.max(from, to - 1)).number;
+    if (from === this.block.from && to === this.block.to && startLine === this.block.startLine && endLine === this.block.endLine) return this;
+    const next = new HtmlBlockWidget({ ...this.block, from, to, startLine, endLine }, this.editing);
+    next.seedHeight(this);
+    return next;
+  }
   private readonly height: RenderedBlockPreviewHeight;
 
   constructor(readonly block: RenderableHtmlBlock, readonly editing = false) {
@@ -702,11 +758,10 @@ class HtmlBlockWidget extends UiLanguageSensitiveWidget {
       this.block.startLine
     );
     if (content) {
-      this.imageWidgets = content.imageWidgets;
-      const firstElement = content.fragment.firstElementChild as HTMLElement | null;
+      const firstElement = content.firstElementChild as HTMLElement | null;
       const align = normalizeHtmlAlign(firstElement?.getAttribute('align') ?? null);
       if (align) root.style.textAlign = align;
-      contentRoot.appendChild(content.fragment);
+      contentRoot.appendChild(content);
     }
     root.appendChild(contentRoot);
 
@@ -748,7 +803,7 @@ class HtmlBlockWidget extends UiLanguageSensitiveWidget {
       const anchor = Number.isInteger(line) && line > 0 && line <= view.state.doc.lines
         ? Math.max(currentBlock.from, Math.min(currentBlock.to, view.state.doc.line(line).from)) : undefined;
       event.preventDefault();
-      enterHtmlSource(view, currentBlock, anchor);
+      enterHtmlSource(view, currentBlock, anchor, event.clientY);
     });
     this.height.observe(root, view);
     if (contentRoot.querySelector('table')) {
@@ -776,8 +831,7 @@ class HtmlBlockWidget extends UiLanguageSensitiveWidget {
     layout?.controller?.dispose();
     htmlTableLayouts.delete(dom);
     this.height.destroy(dom);
-    for (const widget of this.imageWidgets) widget.destroy();
-    this.imageWidgets = [];
+    disposeImagePresentations(dom);
   }
 }
 
@@ -857,6 +911,7 @@ const htmlBlockLineNumberMarker = lineNumberWidgetMarker.of((view, widget, block
 });
 
 class HtmlWarningWidget extends WidgetType {
+  [mapLiveWidgetPositions](): WidgetType { return this; }
   constructor(readonly source: string) { super(); }
   toDOM(view: EditorView): HTMLElement {
     const strings = getUiStrings(view.state.facet(uiLanguageFacet));
@@ -872,6 +927,11 @@ class HtmlWarningWidget extends WidgetType {
 }
 
 class InlineHtmlWidget extends UiLanguageSensitiveWidget {
+  [mapLiveWidgetPositions](changes: ChangeDesc, state: EditorState): WidgetType {
+    const from = changes.mapPos(this.from, 1);
+    const startLine = state.doc.lineAt(from).number;
+    return from === this.from && startLine === this.startLine ? this : new InlineHtmlWidget(this.source, from, startLine);
+  }
   constructor(readonly source: string, readonly from: number, readonly startLine: number) {
     super();
   }
@@ -888,7 +948,7 @@ class InlineHtmlWidget extends UiLanguageSensitiveWidget {
     const content = createSanitizedHtml(
       this.source, true, view.state.facet(uiLanguageFacet), view, this.from, this.startLine
     );
-    if (content) wrapper.appendChild(content.fragment);
+    if (content) wrapper.appendChild(content);
     const firstElement = wrapper.firstElementChild;
     if (firstElement) {
       const tagName = firstElement.tagName.toLowerCase();
@@ -900,6 +960,10 @@ class InlineHtmlWidget extends UiLanguageSensitiveWidget {
   ignoreEvent(): boolean {
     return true;
   }
+
+  destroy(dom: HTMLElement): void {
+    disposeImagePresentations(dom);
+  }
 }
 
 function addInlineHtmlDecorations(
@@ -907,21 +971,24 @@ function addInlineHtmlDecorations(
   state: EditorState,
   activeLines: ReadonlySet<number>,
   blockRanges: readonly RenderableHtmlBlock[],
-  inlineRanges: Array<{ from: number; to: number }>
+  inlineRanges: Array<{ from: number; to: number }>,
+  scope?: { from: number; to: number }
 ): void {
   const tagStarts = new Set<number>();
   const tagEnds = new Set<number>();
-  resolvedSyntaxTree(state).iterate({ enter(node) {
+  resolvedSyntaxTree(state).iterate({ ...scope, enter(node) {
     if (node.name === 'HTMLTag') {
       tagStarts.add(node.from);
       tagEnds.add(node.to);
     }
   } });
   const inlineTags = new Set(['strong', 'b', 'em', 'i', 'del', 's', 'mark', 'code', 'span', 'sub', 'sup', 'u', 'a', 'ruby', 'abbr', 'q', 'small', 'img']);
-  for (let lineNo = 1; lineNo <= state.doc.lines; lineNo += 1) {
+  const overlapsBlock = indexSourceRanges(blockRanges, 'overlaps');
+  for (const line of documentLines(state.doc, scope ? state.doc.lineAt(scope.from).number : 1,
+    scope ? state.doc.lineAt(scope.to).number : state.doc.lines)) {
+    const lineNo = line.number;
     if (activeLines.has(lineNo)) continue;
-    const line = state.doc.line(lineNo);
-    if (blockRanges.some((block) => line.from < block.to && line.to > block.from)) continue;
+    if (overlapsBlock(line.from, line.to)) continue;
     for (const fragment of splitHtmlBlockFragments(line.text)) {
       const source = line.text.slice(fragment.from, fragment.to);
       if (!inlineTags.has(getHtmlRootTagName(source) ?? '') || !isSupportedHtmlWithComments(source)) continue;
@@ -944,10 +1011,11 @@ export function addHtmlContentDecorations(
   activeLines: ReadonlySet<number>,
   previousDecorations?: DecorationSet,
   changes?: ChangeDesc,
-  inlineRanges: Array<{ from: number; to: number }> = []
+  inlineRanges: Array<{ from: number; to: number }> = [],
+  scope?: { from: number; to: number }
 ): RenderableHtmlBlock[] {
   const editingRange = getHtmlEditingRange(state);
-  const blocks = collectRenderableHtmlBlocks(state);
+  const blocks = collectRenderableHtmlBlocks(state, resolvedSyntaxTree(state), scope);
   const addSourceRange = (range: HtmlEditingRange, invalid = false, invisible = false, preview = false): void => {
     const startLine = state.doc.lineAt(Math.min(range.from, state.doc.length));
     const inclusiveEnd = range.to > range.from ? range.to - 1 : range.to;
@@ -997,7 +1065,7 @@ export function addHtmlContentDecorations(
       widget
     }).range(block.from, block.to));
   }
-  if (editingRange && !editingBlockFound) {
+  if (editingRange && !editingBlockFound && (!scope || editingRange.to >= scope.from && editingRange.from <= scope.to)) {
     const source = state.doc.sliceString(editingRange.from, editingRange.to);
     const rendered = renderHtmlMarkdown(source);
     const preview = isSupportedHtmlWithComments(rendered) && htmlHasVisibleContent(rendered);
@@ -1013,10 +1081,13 @@ export function addHtmlContentDecorations(
   }
   const warningLines = new Set<number>();
   resolvedSyntaxTree(state).iterate({
+    ...scope,
     enter(node: SyntaxNodeRef) {
       if (node.name !== 'HTMLBlock' && node.name !== 'HTMLTag') return;
       const source = state.doc.sliceString(node.from, node.to);
       if (isSupportedHtmlWithComments(source)) return;
+      // A partially typed opening tag is not yet an unsupported HTML fragment.
+      if (!scanHtmlTags(source).length && !/^\s*<(?:!|\?)[\s\S]*>/.test(source)) return;
       const line = state.doc.lineAt(node.from);
       if (warningLines.has(line.number)) return;
       warningLines.add(line.number);
@@ -1026,7 +1097,7 @@ export function addHtmlContentDecorations(
       }).range(line.to));
     }
   });
-  addInlineHtmlDecorations(ranges, state, activeLines, blocks, inlineRanges);
+  addInlineHtmlDecorations(ranges, state, activeLines, blocks, inlineRanges, scope);
   return blocks;
 }
 
@@ -1035,7 +1106,9 @@ const htmlEscapeKeymap = keymap.of([{
   run(view) {
     const range = getHtmlEditingRange(view.state);
     if (!range) return false;
-    preserveHtmlPosition(view, range.from, () => view.dispatch({ selection: { anchor: range.to }, effects: setHtmlEditingRangeEffect.of(null) }));
+    if (view.composing || view.state.selection.ranges.length !== 1
+      || !view.state.selection.main.empty && (view.state.selection.main.from < range.from || view.state.selection.main.to > range.to)) return false;
+    focusBlockReading(view, { kind: 'html', ...range }, [setHtmlEditingRangeEffect.of(null)]);
     return true;
   }
 }]);
@@ -1043,7 +1116,10 @@ const htmlEscapeKeymap = keymap.of([{
 function revealHtmlSourceForInput(view: EditorView, target: EventTarget | null): void {
   if (target !== view.contentDOM || getHtmlEditingRange(view.state)) return;
   const selection = view.state.selection.main;
-  const block = collectRenderableHtmlBlocks(view.state).find((block) => (
+  // Native key/beforeinput guards only need the block containing this caret.
+  // Do not parse or discover unrelated suffix blocks on each input state.
+  const tree = resolvedSyntaxTreeAt(view.state, selection.to);
+  const block = collectRenderableHtmlBlocks(view.state, tree, selection).find((block) => (
     selection.from >= block.from && selection.to <= block.to
   ));
   if (block) enterHtmlSource(view, block);
@@ -1053,22 +1129,6 @@ function revealHtmlSourceForInput(view: EditorView, target: EventTarget | null):
 // replacement cannot express the saved DOM caret and would redirect native typing.
 const htmlSourceInputHandlers = Prec.highest(EditorView.domEventHandlers({
   keydown(event, view) {
-    const selection = view.state.selection.main;
-    if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && selection.empty
-      && event.key.startsWith('Arrow') && !getHtmlEditingRange(view.state)) {
-      const line = view.state.doc.lineAt(selection.head);
-      const block = collectRenderableHtmlBlocks(view.state).find(block => block.visible && (
-        event.key === 'ArrowDown' && block.startLine === line.number + 1
-        || event.key === 'ArrowUp' && block.endLine === line.number - 1
-        || event.key === 'ArrowLeft' && block.to === selection.head
-        || event.key === 'ArrowRight' && block.from === selection.head + 1
-      ));
-      if (block) {
-        view.dispatch({ selection: { anchor: ['ArrowUp', 'ArrowLeft'].includes(event.key) ? block.to - 1 : block.from },
-          effects: setHtmlEditingRangeEffect.of({ from: block.from, to: block.to }), scrollIntoView: true });
-        return true;
-      }
-    }
     const shortcut = (event.ctrlKey || event.metaKey) && !event.altKey && /^[vx]$/i.test(event.key);
     const editingKey = ['Enter', 'Backspace', 'Delete'].includes(event.key) || (
       !event.ctrlKey && !event.metaKey && !event.altKey &&

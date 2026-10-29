@@ -15,7 +15,7 @@ try {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(String(error)));
   await page.setViewport({ width: 1100, height: 780 });
-  await page.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}</style><div id="app"></div>');
+  await page.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}</style><div id="app"></div><div id="native-title-fixture" title="Open local picture" style="position:fixed;left:400px;top:300px;z-index:700"><button data-tooltip="Existing action">Action</button></div><iframe id="named-context" title="Preview context" hidden></iframe>');
   await page.addStyleTag({ path: 'webview/src/styles.css' });
   await page.addScriptTag({ path: 'node_modules/mermaid/dist/mermaid.min.js' });
   await page.addScriptTag({ content: `
@@ -51,6 +51,8 @@ try {
   }, text);
   await page.waitForSelector('.cm-editor.meo-mode-live');
   await page.waitForFunction(() => !document.querySelector('.mode-toolbar')?.classList.contains('meo-preload-toolbar'));
+  await page.waitForFunction(() => !document.querySelector<HTMLElement>('.editor-host')?.inert
+    && document.querySelector<HTMLElement>('.editor-loading')?.hidden !== false);
 
   const show = async (selector: string) => {
     phase = 'hover ' + selector;
@@ -76,6 +78,34 @@ try {
       };
     });
   };
+  phase = 'native title normalization';
+  assert.equal(await page.$eval('#native-title-fixture', element => element.getAttribute('title')), null,
+    'titles present before binding cannot produce inherited native tooltips');
+  assert.equal((await show('#native-title-fixture button')).text, 'Existing action',
+    'an inner action keeps one hint instead of repeating the outer title');
+  assert.equal(await page.$$eval('.meo-tooltip.is-visible', elements => elements.length), 1);
+  await page.$eval('#native-title-fixture', element => element.setAttribute('title', 'Updated outer title'));
+  await page.waitForFunction(() => document.getElementById('native-title-fixture')?.getAttribute('title') === null);
+  assert.equal(await page.$eval('.meo-tooltip.is-visible .meo-tooltip-label', element => element.textContent), 'Existing action');
+  assert.equal(await page.$eval('#named-context', element => element.getAttribute('title')), 'Preview context',
+    'iframe titles retain their accessible browsing-context name');
+  await page.keyboard.press('Escape');
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => {
+    document.getElementById('native-title-fixture')!.remove();
+    document.getElementById('named-context')!.remove();
+    const control = document.createElement('button');
+    control.id = 'added-native-title'; control.title = 'Dynamic explanation';
+    control.textContent = 'Details'; control.style.cssText = 'position:fixed;left:400px;top:300px;z-index:700';
+    document.body.append(control);
+  });
+  await page.waitForFunction(() => document.getElementById('added-native-title')?.getAttribute('title') === null);
+  assert.equal((await show('#added-native-title')).text, 'Dynamic explanation',
+    'dynamically mounted authored titles retain their content through the shared bubble');
+  await page.keyboard.press('Escape');
+  await page.mouse.move(0, 0);
+  await page.$eval('#added-native-title', element => element.remove());
+
   const encodedAnchor = '.meo-md-link-open-btn[data-tooltip="#%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E"]';
   assert.equal((await show(encodedAnchor)).text, 'Go to: #安装说明', 'encoded Chinese anchors display readable text');
   assert.equal(await page.$eval(encodedAnchor, element => (element as HTMLElement).dataset.tooltipLinkHref), '#%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E', 'display formatting preserves the navigation target');
@@ -344,13 +374,29 @@ try {
     }));
     await page.hover(kind === 'mermaid' ? '.meo-mermaid-block' : '.meo-latex-math-viewport');
     await show(selector);
-    const hintId = await page.$eval(selector, element => element.getAttribute('aria-describedby'));
     for (let index = 0; index < 3; index += 1) {
+      const previousControl = await page.$(selector);
+      const previousHintId = await page.$eval(selector, element => element.getAttribute('aria-describedby'));
       const previous = await page.$eval(selector, element => (element as HTMLElement).dataset.tooltip);
       await page.mouse.down(); await page.mouse.up();
       await page.waitForFunction(({ selector, previous }) => (document.querySelector(selector) as HTMLElement)?.dataset.tooltip !== previous, {}, { selector, previous });
+      const identity = await previousControl!.evaluate((element, selector) => ({
+        connected: element.isConnected, current: element === document.querySelector(selector)
+      }), selector);
+      await previousControl!.dispose();
+      if (!identity.current) {
+        if (!identity.connected) await page.waitForFunction(id => !document.getElementById(id!), {}, previousHintId);
+        else assert.equal(await page.evaluate(id => document.getElementById(id!)?.classList.contains('is-visible') ?? false, previousHintId), false,
+          'A replaced control must release its previous hint');
+        await show(selector);
+      } else if (!await page.$eval(selector, element => element.matches(':hover') || element.matches(':focus-visible'))) {
+        assert.equal(await page.$eval(selector, element =>
+          document.getElementById(element.getAttribute('aria-describedby') ?? '')?.classList.contains('is-visible') ?? false), false,
+        'A moved control must release its hint after leaving pointer and keyboard focus');
+        await show(selector);
+      }
       await assertCurrentHint(selector);
-      assert.equal(await page.$eval(selector, element => element.getAttribute('aria-describedby')), hintId);
+      if (identity.current) assert.equal(await page.$eval(selector, element => element.getAttribute('aria-describedby')), previousHintId);
     }
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await page.mouse.move(0, 0);
@@ -385,12 +431,22 @@ try {
     await page.keyboard.press('Enter');
     await page.waitForFunction(({ selector, previous }) => {
       const button = document.querySelector(selector) as HTMLElement;
-      return button?.dataset.tooltip !== previous && button.matches(':focus-visible');
+      const reading = document.querySelector('.meo-mermaid-toolbar.meo-block-reading-target');
+      return button?.dataset.tooltip !== previous && document.activeElement === reading && reading.matches(':focus-visible');
     }, {}, { selector, previous: sourceHint });
-    assert.equal(await page.$eval(selector, (element, resting) => getComputedStyle(element).backgroundColor !== resting, restingStyle.background), true, 'keyboard return to preview retains the focused button highlight');
+    assert.equal(await page.$eval(selector, element => document.getElementById(element.getAttribute('aria-describedby') ?? '')?.classList.contains('is-visible') ?? false), false,
+      'Completion moves keyboard focus to the block and closes the former button hint');
   }
   phase = 'native formula actions';
   assert.equal(await page.$('.meo-latex-math-mode-btn'), null, 'formula editing uses the main document');
+  // Formula controls become interactive when their owner is hovered. Enter
+  // that visible surface before targeting a button that otherwise has no hit.
+  await page.hover('.meo-md-math-fenced-display');
+  await page.waitForFunction(() => {
+    const actions = document.querySelector('.meo-math-copy-actions')!;
+    const style = getComputedStyle(actions);
+    return style.opacity === '1' && style.pointerEvents === 'auto';
+  });
   const formulaCopy = '.meo-math-copy-actions .meo-copy-code-btn';
   assert.equal((await show(formulaCopy)).text, 'Copy source');
   await page.mouse.move(0, 0);

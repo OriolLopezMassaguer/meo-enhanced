@@ -1,4 +1,9 @@
+import { readDocumentTextProjection } from './application/documentTextProjection';
+import { editorScrollIntoView } from './editor/scrollEffects';
+import { markdownSyntaxPublication } from './editor/markdownSyntaxPublication';
 import { editorViewportBounds } from './editor/editorViewportBounds';
+import { applyPrimaryEditorTransactions } from './editor/nativeSelectionRetention';
+import { sourceLinePositionAtTarget } from './editor/domSourceLine';
 import { currentHeadingSuggestions } from './editor/headingSuggestions';
 import { markdownSyntaxContext, type MarkdownInputContext } from './editor/blockInsertion';
 import { createInputSuggestions, refreshInputSuggestions } from './editor/inputSuggestions';
@@ -11,29 +16,40 @@ import { nativeSymbolInput, planNativeHtmlCommentToggle } from './editor/nativeT
 import { formatMultipleSelections, toggleHtmlComment, runEditorCommand, secondarySelections } from './editor/commands';
 import type { EditorCommandId } from '../../src/foundation/editingPreferences';
 import { pasteAssistance, insertPlainClipboardText } from './editor/pasteAssistance';
-import { EditorState, Compartment, Prec, Transaction, StateEffect, StateField, RangeSetBuilder, type Annotation, type ChangeDesc, type ChangeSpec, type TransactionSpec, EditorSelection, type Extension, type SelectionRange, type Text } from '@codemirror/state';
+import { EditorState, Compartment, Prec, Transaction, StateEffect, StateField, RangeSetBuilder, type Annotation, type ChangeDesc, type ChangeSet, type ChangeSpec, type TransactionSpec, EditorSelection, type Extension, type SelectionRange, type Text } from '@codemirror/state';
+import { documentEdit } from './adapters/documentSnapshot';
+import type { DocumentTextEdit } from '../../src/foundation/documentSnapshot';
 import { EditorView, keymap, highlightActiveLine, lineNumbers, highlightActiveLineGutter, Decoration, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import { defaultKeymap, history, historyKeymap, indentMore, indentLess, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { markdownKeymap } from '@codemirror/lang-markdown';
-import { editorMarkdownLanguage } from './liveMode';
+import { boundedMarkdownInputPrefix, editorMarkdownLanguage } from './liveMode';
 import { indentUnit, syntaxTree, forceParsing } from '@codemirror/language';
+import { sourceHighlightStyle } from './theme';
+import { viewportSyntaxHighlighting } from './editor/viewportSyntaxHighlighting';
+import { backgroundMarkdownStructureExtensions } from './editor/backgroundMarkdownStructure';
+import { isCompleteMarkdownStructure, markdownStructureIdentity } from './editor/markdownStructure';
+import { adoptMarkdownDocumentContext } from './markdownDocumentContext';
+import type { MarkdownParser } from '@lezer/markdown';
 import { prepareSourceSyntax, sourceSyntax, sourceSyntaxPreparation } from './helpers/sourceSyntax';
+import { prepareLiveSyntax, refreshLiveSyntax } from './editor/liveSyntaxPreparation';
 import { shikiCodeHighlight } from './helpers/shikiDecorations';
 import { crossBlockCriticField, sourceCriticField } from './helpers/criticMarkupSyntax';
 import { criticReviewField, insertCriticComment } from './helpers/criticMarkupReview';
 import type { UiLanguage } from '../../src/foundation/uiLanguage';
-import { longCodeBlockEnabledFacet } from './helpers/longCodeBlocks';
+import { codeEditingBlockAt, longCodeBlockEnabledFacet } from './helpers/longCodeBlocks';
+import { blockInteractionExtensions, blockReadingFocusAt, clearBlockReadingFocus, focusBlockReading, moveAcrossBlockBoundary, retainBlockCaret } from './editor/blockInteraction';
 import type { SourceLineNumberMode } from '../../src/protocol/readyInit';
 import { formatSourceLineNumber, sourceLineNumberModeFacet } from './editor/sourceLineNumbers';
 import { flushEditorLayout } from './editor/layoutMeasurement';
 import { assessLargeDocument } from '../../src/foundation/largeDocument';
 import { uiLanguageFacet } from './editor/uiLanguage';
-import { liveModeExtensions, preserveLiveDecorationsForSearchEffect, refreshLiveDecorationsAfterSearchEffect, setLiveDocumentIdleEffect } from './liveMode';
+import { liveModeExtensions, preserveLiveDecorationsForSearchEffect, publishPreparedLivePresentation, refreshLiveDecorationsAfterSearchEffect, setLiveDocumentIdleEffect } from './liveMode';
 import { setLivePointerSelectionActiveEffect } from './editor/livePointerSelection';
 import { detailsBlockStateExtensions } from './helpers/detailsBlocks';
 import { insertMountedTableCellBreak } from './helpers/tables';
-import { insertCodeBlock, sourceCodeBlockField } from './helpers/codeBlocks';
+import { insertCodeBlock, sourceCodeBlockLines } from './helpers/codeBlocks';
+import { continueLiteralSourceNewline, insertIndentedCodeNewline, insertLiteralSourceNewline } from './editor/indentedCodeEditing';
 import { getCodeBlockSourceLines } from './helpers/blockIndent';
 import { markdownInlineStyleTheme } from './helpers/inlineStyles';
 import { markdownTagField } from './helpers/tags';
@@ -44,9 +60,11 @@ import {
   gitDiffGutterRenderExtensions,
   gitDiffLineFlagsField,
   getGitDiffSummary,
-  setGitBaselineEffect
+  getGitDiffComparison,
+  setGitBaselineEffect,
+  isGitDiffResultRefresh
 } from './helpers/gitDiffGutter';
-import type { ChangesReviewDiffSummary } from './application/changesReview';
+import type { ChangesReviewComparison, ChangesReviewDiffSummary } from './application/changesReview';
 import { gitDiffLineHighlightsField } from './helpers/gitDiffLineHighlights';
 import { gitDiffDetailsExtensions } from './helpers/gitDiffDetails';
 import { createTableTransactionProvenance } from './application/tableTransactionProvenance';
@@ -54,6 +72,7 @@ import { createCodeMirrorTableTransactionProvenanceAdapter } from './adapters/co
 import { createCodeMirrorTableHistoryFocusAdapter } from './adapters/codeMirrorTableHistoryFocusAdapter';
 import { createCodeMirrorDomTableColumnWidthAdapter } from './editor/tableColumnWidthAdapter';
 import { tableColumnWidthPolicy } from './editor/tableColumnWidthPolicy';
+import { beginTableColumnResizeViewport, finishTableColumnResizeViewport, preserveTableColumnResizeLayout } from './helpers/tableColumnResizeViewport';
 import { createCodeMirrorDomTableStickyHeaderAdapter } from './editor/internal/codeMirrorDomTableStickyHeaderAdapter';
 import { tableStickyHeaderPolicy } from './editor/tableStickyHeaderPolicy';
 import {
@@ -73,7 +92,7 @@ import { createGitDiffOverviewRulerController } from './helpers/gitDiffOverviewR
 import type { SearchMatchAnchor } from './application/searchMatchAnchor';
 import { createSearchOverviewRulerController } from './helpers/searchOverviewRuler';
 import { mergeConflictSourceExtensions } from './helpers/mergeConflicts';
-import { resolvedSyntaxTree, extractHeadings } from './helpers/markdownSyntax';
+import { resolvedSyntaxTree, resolvedSyntaxTreeAt, extractHeadings } from './helpers/markdownSyntax';
 import {
   sourceListMarkerField,
   listMarkerData,
@@ -99,12 +118,16 @@ import {
   tableHeaderAlignmentOverrideField,
   commitPendingTableEdits,
   endTableCellEditing,
+  restoreTablePointerSelection,
+  tablePointerTarget,
   focusHistoryChange,
   focusTableHistoryChange,
   refreshMountedTablePositions,
   projectMountedTablePositions,
   refreshMountedTableUiLanguage,
   flushMountedTableLayouts,
+  mountedTableEntryInput,
+  mountedTableInputsForLine,
   tableUsableViewportBounds
 } from './helpers/tables';
 import { parseFrontmatter, parseFrontmatterCandidate } from './helpers/frontmatter';
@@ -115,10 +138,10 @@ import { diagnosticDataField, diagnosticField, setDiagnosticsEffect, type Editor
 import type { GitBaselinePayload } from '../../src/protocol/git';
 import type { SelectionMenuState } from './helpers/selectionMenu';
 import {
-  focusMermaidEditingOffset, getMermaidBlockMode, mermaidEditingStateField,
-  restoreMermaidModeSelection, setMermaidBlockModeEffect, setMermaidSearchRevealEffect,
-  takeMermaidModeSelection
+  focusMermaidEditingOffset, finishMermaidEditing, getMermaidBlockMode, mermaidEditingStateField,
+  setMermaidLayoutEffect, setMermaidSearchRevealEffect
 } from './helpers/mermaidEditing';
+import { mermaidPasteText, insertMermaidNewline, indentMermaidSource } from './helpers/mermaidSource';
 import {
   focusLatexMathEditingOffset, getLatexMathBlockMode, latexMathEditingStateField,
   restoreLatexMathModeSelection, setLatexMathBlockModeEffect, setLatexMathSearchRevealEffect,
@@ -126,7 +149,7 @@ import {
 } from './helpers/latexMathEditing';
 import { getLiveRenderedBlocks } from './helpers/liveRenderedBlocks';
 import { parseBlockLinePrefix } from './helpers/blockIndent';
-import { canFormatDisplayMathSource, formatActiveDisplayMathSource, displayMathPasteText, indentDisplayMathSource, insertDisplayMathNewline, selectedDisplayMathBody } from './helpers/displayMathEditing';
+import { canFormatDisplayMathSource, formatActiveDisplayMathSource, displayMathPasteText, indentDisplayMathSource, insertDisplayMathNewline, selectedDisplayMathBody, isDisplayMathEditing } from './helpers/displayMathEditing';
 import { createHtmlSourceEditing } from './editor/htmlSource';
 import { formatActiveHtmlSource, getHtmlEditingRange } from './helpers/htmlContent';
 import { supportedHtmlTags } from '../../src/shared/htmlPolicy';
@@ -164,7 +187,9 @@ import {
   beginLiveInputComposition,
   completeLiveInputComposition,
   isLiveInputDerivedWorkPending,
+  isLiveInputDerivedWorkReady,
   isLiveInputDerivedWorkRefresh,
+  liveInputDerivedWorkExtensions,
   mapLiveInputDerivedDecorations,
   requestLiveInputDerivedWork,
   requestLiveInputDerivedWorkOnFrame,
@@ -231,8 +256,8 @@ type SourcePositionChange = {
 
 type CreateEditorOptions = {
   parent: HTMLElement;
-  text: string;
-  onApplyChanges: (text: string) => void;
+  text: string | Text;
+  onApplyTransaction: (edit: DocumentTextEdit) => void;
   onOpenLink?: (href: string) => void;
   onCommentBlocked?: () => void;
   onSelectionChange?: (state: SelectionMenuState & { from?: number; to?: number }) => void;
@@ -241,7 +266,7 @@ type CreateEditorOptions = {
   /** Reports both native replay and interaction-restore failures, including keyboard actions. */
   onHistoryError?: () => void;
   onSourcePositionChange?: (change: SourcePositionChange) => void;
-  onGitDiffSummaryChange?: (summary: ChangesReviewDiffSummary) => void;
+  onGitDiffSummaryChange?: (summary: ChangesReviewDiffSummary, comparison: ChangesReviewComparison) => void;
   onViewportChange?: () => void;
   initialMode?: EditableEditorMode;
   initialGitGutter?: boolean;
@@ -250,6 +275,7 @@ type CreateEditorOptions = {
   initialInputAssistance?: InputAssistance;
   requestLinkCandidates?: (input: { kind: 'documents' | 'paths' | 'headings'; query: string; target: string; wiki?: boolean }) => Promise<readonly LinkCandidate[]>;
   initialDiagnostics?: readonly EditorDiagnostic[];
+  initialImageIntrinsicSizes?: readonly import('../../src/foundation/imageDimensions').ImageIntrinsicSize[];
   mermaidDiagramPresentationFactory: MermaidDiagramPresentationFactory;
   previewViewportSurface?: PreviewViewportSurface;
   uiLanguage?: UiLanguage;
@@ -257,7 +283,8 @@ type CreateEditorOptions = {
 };
 
 type PointerClickState = { pointerId: number };
-type InlineCodeClickState = PointerClickState & { inInlineCode: boolean };
+type NativePointerCaretHit = { doc: Text; position: number; x: number; y: number };
+type InlineCodeClickState = PointerClickState & { inInlineCode: boolean; nativeHit?: NativePointerCaretHit };
 type FrontmatterBoundaryClickState = PointerClickState & { cursorEnd: number };
 type PointerPosition = { x: number; y: number };
 type TableTextTransform = (value: string, start: number, end: number) => boolean;
@@ -352,7 +379,7 @@ const searchMatchField = StateField.define<SearchMatchFieldValue>({
     if (tr.docChanged || changedQuery || isLiveInputDerivedWorkRefresh(tr)) {
       const searchQuery = changedQuery ?? tr.state.field(searchQueryField);
       const matches = searchQuery.text
-        ? findSearchMatchRanges(tr.state.doc.toString(), searchQuery.text, searchQuery)
+        ? findSearchMatchRanges(readDocumentTextProjection(tr.state.doc), searchQuery.text, searchQuery)
         : [];
       return {
         matches,
@@ -385,8 +412,8 @@ function lineNumberExtensions(
 
 export function createEditor({
   parent,
-  text,
-  onApplyChanges,
+  text: initialDocument,
+  onApplyTransaction,
   onOpenLink,
   onCommentBlocked,
   onSelectionChange,
@@ -402,11 +429,13 @@ export function createEditor({
   initialInputAssistance = defaultInputAssistance,
   requestLinkCandidates,
   initialDiagnostics = [],
+  initialImageIntrinsicSizes = [],
   mermaidDiagramPresentationFactory,
   previewViewportSurface,
   uiLanguage = 'en',
   sourceLineNumbers = 'on'
 }: CreateEditorOptions) {
+  const text = typeof initialDocument === 'string' ? initialDocument : readDocumentTextProjection(initialDocument);
   // VS Code webviews can hit cross-origin window access issues in the EditContext path.
   // Disable it explicitly for stability in embedded Chromium.
   const editorViewConstructor: typeof EditorView & { EDIT_CONTEXT?: boolean } = EditorView;
@@ -417,26 +446,42 @@ export function createEditor({
   const mermaidDiagramPresentationConsumer = mermaidDiagramPresentationFactory.createConsumer();
 
   const modeCompartment = new Compartment();
+  const sourcePreparationCompartment = new Compartment();
   const gitGutterCompartment = new Compartment();
   const lineNumberCompartment = new Compartment();
   const longCodeBlockPreferenceCompartment = new Compartment();
   const uiLanguageCompartment = new Compartment();
   let currentSourceLineNumbers = sourceLineNumbers;
   const startMode = initialMode === 'live' ? 'live' : 'source';
-  const largeDocument = assessLargeDocument(text).preferSource;
+  let documentAssessment = assessLargeDocument(text);
+  let boundedEditorWork = documentAssessment.boundedEditorWork;
+  let lightweightSourceSyntax = documentAssessment.lightweightSourceSyntax;
+  let unassessedCharacters = 0;
+  let assessedLines = documentAssessment.dimensions.lines;
+  let assessmentTimer: ReturnType<typeof setTimeout> | null = null;
+  let assessmentIdle: number | null = null;
   let gitGutterVisible = initialGitGutter !== false;
   let currentDiagnostics: EditorDiagnostic[] = Array.isArray(initialDiagnostics) ? initialDiagnostics : [];
   let applyingExternal = false;
   let imeCompositionActive = false;
   let imeCompositionChanged = false;
-  let imeCompositionBaseText: string | null = null;
+  let imeCompositionBaseText: Text | null = null;
+  let unpublishedChanges: { before: Text; changes: ChangeSet } | null = null;
+  let outlinePending = false;
+  let outlineChanges: ChangeDesc | null = null;
+  let outlineCache: {
+    doc: Text; tree: ReturnType<typeof resolvedSyntaxTree> | null; headings: ReturnType<typeof extractHeadings>;
+  } | null = null;
   let imeCompositionFlushTimer: number | null = null;
   let capturedPointerId: number | null = null;
   let selectionMenuPointerId: number | null = null;
   let liveSelectionPointerId: number | null = null;
+  let tablePointerFocus: { pointerId: number; nativeTarget: HTMLElement | null;
+    released?: boolean; isCurrent?: () => boolean } | null = null;
   let gitDiffSelectionPointerId: number | null = null;
   let liveSelectionGeneration = 0;
   let inlineCodeClick: InlineCodeClickState | null = null;
+  let pendingNativeCaretHit: NativePointerCaretHit | null = null;
   let checkboxClick: PointerClickState | null = null;
   let frontmatterBoundaryClick: FrontmatterBoundaryClickState | null = null;
   let quoteContentClick: { pointerId: number; position: number; x: number; y: number } | null = null;
@@ -444,6 +489,7 @@ export function createEditor({
   let lastFocusedEditorTarget: HTMLElement | null = null;
   let lastTextareaSelection: { target: HTMLTextAreaElement; start: number; end: number; direction: 'forward' | 'backward' | 'none' } | null = null;
   let onEditorFocusIn: ((event: FocusEvent) => void) | null = null;
+  let onEditorFocusCapture: ((event: FocusEvent) => void) | null = null;
   let onEditorFocusOut: ((event: FocusEvent) => void) | null = null;
   let onEditorPointerDown: ((event: PointerEvent) => void) | null = null;
   let mermaidDocumentPreloader: MermaidDocumentPreloader | null = null;
@@ -462,6 +508,8 @@ export function createEditor({
   let interactionContinuity: EditorInteractionContinuity | null = null;
   let onWindowPointerUp: ((event: PointerEvent) => void) | null = null;
   let onWindowPointerCancel: ((event: PointerEvent) => void) | null = null;
+  let onWindowLostPointerCapture: ((event: PointerEvent) => void) | null = null;
+  let onWindowMouseUp: ((event: MouseEvent) => void) | null = null;
   let onWindowBlur: (() => void) | null = null;
   let onDocumentSelectionChange: (() => void) | null = null;
   let onHtmlContentPointerDown: ((event: PointerEvent) => void) | null = null;
@@ -497,6 +545,57 @@ export function createEditor({
   const tablePositionDerivedConsumer = {};
   const bootstrapDerivedConsumer = {};
   let editorDestroyed = false;
+
+  function scheduleLargeDocumentAssessment(): void {
+    if ((boundedEditorWork && lightweightSourceSyntax) || editorDestroyed) return;
+    const doc = view.state.doc;
+    if (!unassessedCharacters) return;
+    // Ordinary keystrokes do not scan the whole document. Reassess material
+    // edits, or a document already close to the shared startup threshold.
+    if (unassessedCharacters < 512 && Math.abs(doc.lines - assessedLines) < 16
+      && documentAssessment.pressure < 0.8) return;
+    if (assessmentTimer !== null) clearTimeout(assessmentTimer);
+    if (assessmentIdle !== null) cancelIdleCallback(assessmentIdle);
+    assessmentIdle = null;
+    assessmentTimer = setTimeout(() => {
+      assessmentTimer = null;
+      const assess = (): void => {
+        assessmentIdle = null;
+        if ((boundedEditorWork && lightweightSourceSyntax) || editorDestroyed) return;
+        if (imeCompositionActive || view.composing || isLiveInputDerivedWorkPending(view.state)
+          || viewportController.isUserScrolling() || view.dom.querySelector(':active')) {
+          scheduleLargeDocumentAssessment();
+          return;
+        }
+        const host = view.dom.closest<HTMLElement>('.editor-host');
+        const focused = view.dom.ownerDocument.activeElement;
+        if (host?.hidden || host?.inert || host?.hasAttribute('data-preview-cover')
+          || (focused instanceof HTMLElement && view.contentDOM.contains(focused)
+            && focused.matches('textarea,input'))) return;
+        const current = view.state.doc;
+        documentAssessment = assessLargeDocument(readDocumentTextProjection(current));
+        unassessedCharacters = 0;
+        assessedLines = current.lines;
+        const nextBoundedEditorWork = boundedEditorWork || documentAssessment.boundedEditorWork;
+        const nextLightweightSource = lightweightSourceSyntax || documentAssessment.lightweightSourceSyntax;
+        if (nextBoundedEditorWork === boundedEditorWork && nextLightweightSource === lightweightSourceSyntax) return;
+        // Latch for this session. Shrinking or crossing a nearby threshold must
+        // not repeatedly rebuild the presentation or change the user's mode.
+        viewportController.runAnchorTransaction(null, 'editor', () => {
+          boundedEditorWork = nextBoundedEditorWork;
+          lightweightSourceSyntax = nextLightweightSource;
+          view.dispatch({ effects: [sourcePreparationCompartment.reconfigure(lightweightSourceSyntax ? [] : sourceSyntaxPreparation), modeCompartment.reconfigure(
+            currentMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({ largeDocument: boundedEditorWork })] : sourceMode(boundedEditorWork, lightweightSourceSyntax)
+          )], annotations: Transaction.addToHistory.of(false) });
+          flushEditorLayout(view);
+        });
+        mermaidDocumentPreloader?.dispose();
+        mermaidDocumentPreloader = null;
+      };
+      if (typeof requestIdleCallback === 'function') assessmentIdle = requestIdleCallback(assess, { timeout: 500 });
+      else assess();
+    }, 250);
+  }
   const emitSourcePositionChange = (active: boolean, revealIfOutside = false): void => {
     if (!view || currentMode !== 'source') return;
     onSourcePositionChange?.({
@@ -506,7 +605,7 @@ export function createEditor({
     });
   };
   const startImeComposition = () => {
-    imeCompositionBaseText ??= view.state.doc.toString();
+    imeCompositionBaseText ??= view.state.doc;
     imeCompositionActive = true;
     beginLiveInputComposition(view);
     if (imeCompositionFlushTimer !== null) {
@@ -519,15 +618,18 @@ export function createEditor({
       return;
     }
     imeCompositionBaseText = null;
-    onApplyChanges(view.state.doc.toString());
+    const pending = unpublishedChanges;
+    unpublishedChanges = null;
+    if (pending) onApplyTransaction(documentEdit(pending.changes, pending.before, view.state.doc));
   };
   const emitGitDiffSummary = (state: EditorState) => {
     if (typeof onGitDiffSummaryChange !== 'function') return;
     const summary = getGitDiffSummary(state);
-    const signature = `${summary.status}:${summary.status === 'unavailable' ? summary.reason : ''}:${summary.added}:${summary.deleted}`;
+    const comparison = getGitDiffComparison(state);
+    const signature = `${comparison.baseline}:${comparison.generation}:${summary.status}:${summary.status === 'unavailable' ? summary.reason : ''}:${summary.added}:${summary.deleted}`;
     if (signature === lastGitDiffSummarySignature) return;
     lastGitDiffSummarySignature = signature;
-    onGitDiffSummaryChange(summary);
+    onGitDiffSummaryChange(summary, comparison);
   };
   const scheduleImeCompositionFlush = () => {
     if (imeCompositionFlushTimer !== null) {
@@ -610,7 +712,12 @@ export function createEditor({
       return;
     }
 
-    const position = editorView.posAtCoords({ x: event.clientX, y: event.clientY });
+    // Hover only needs the owning source block. A mounted outer line already
+    // supplies that position without forcing layout before the next pointerdown.
+    const sourceLine = targetElement?.closest('.cm-line');
+    const position = sourceLine && sourceLine.closest('.cm-editor') === editorView.dom
+      ? editorView.posAtDOM(sourceLine, sourceLine.childNodes.length)
+      : editorView.posAtCoords({ x: event.clientX, y: event.clientY });
     if (position === null) {
       setHoveredBlockActionToolbar(null);
       return;
@@ -657,6 +764,9 @@ export function createEditor({
     }
     event.preventDefault();
     event.stopPropagation();
+    // Navigation supersedes a cell press before its release can project that
+    // cell's caret over the newly accepted link destination.
+    clearPointerSelection();
     return openHref(href, editorView);
   };
   const setEditableLinkHoverCursor = (editorView: EditorView, active: boolean) => {
@@ -778,7 +888,8 @@ export function createEditor({
     if (!isLiveMode(editorView) || !isPlainPrimaryPointerEvent(event)) {
       return;
     }
-    const clickedPos = editorView.posAtCoords({ x: event.clientX, y: event.clientY });
+    const clickedPos = sourceLinePositionAtTarget(editorView, event.target)
+      ?? editorView.posAtCoords({ x: event.clientX, y: event.clientY });
     if (clickedPos === null) {
       return;
     }
@@ -855,14 +966,7 @@ export function createEditor({
       }
     }
 
-    if (direction === 'down') {
-      const first = wrap.querySelector('textarea');
-      return first instanceof HTMLTextAreaElement ? first : null;
-    }
-
-    const inputs = wrap.querySelectorAll('textarea');
-    const last = inputs.length ? inputs[inputs.length - 1] : null;
-    return last instanceof HTMLTextAreaElement ? last : null;
+    return mountedTableEntryInput(wrap, direction) ?? null;
   };
 
   const tryEnterAdjacentTable = (editorView: EditorView, direction: 'up' | 'down') => {
@@ -919,47 +1023,74 @@ export function createEditor({
     return false;
   };
 
-  const tryEnterRenderedBlockSource = (editorView: EditorView, forward: boolean, vertical: boolean) => {
+  const tryMoveAcrossRenderedBlockSource = (editorView: EditorView, forward: boolean, vertical: boolean) => {
     if (currentMode !== 'live') return false;
     const selection = editorView.state.selection.main;
-    if (!selection.empty) return false;
+    if (!selection.empty || editorView.state.selection.ranges.length !== 1) return false;
     const line = editorView.state.doc.lineAt(selection.head);
     if (!vertical && selection.head !== (forward ? line.to : line.from)) return false;
-    const block = getLiveRenderedBlocks(editorView.state, { includeSelectedMath: true }).find(block =>
-      block.kind === 'math'
-        ? forward ? line.number === block.startLine || line.number === block.startLine - 1
-          : line.number === block.endLine || line.number === block.endLine + 1
-        : block.kind === 'mermaid' && (forward ? line.number === block.startLine : line.number === block.endLine));
-    if (!block || block.endLine <= block.startLine + 1) return false;
-    const opening = editorView.state.doc.line(block.startLine);
-    const first = editorView.state.doc.line(block.startLine + 1);
-    const last = editorView.state.doc.line(block.endLine - 1);
-    const target = forward ? first : last;
-    const column = selection.head - line.from;
-    if (block.kind === 'math') {
-      const prefix = parseBlockLinePrefix(editorView.state.doc.line(block.endLine).text, editorView.state.tabSize).prefix.length;
-      const targetColumn = vertical ? Math.min(target.length, Math.max(prefix, column)) : forward ? Math.min(prefix, target.length) : target.length;
-      editorView.dispatch({ selection: { anchor: target.from + targetColumn }, scrollIntoView: true });
-      return true;
+    const adjacent = (block: { startLine: number; endLine: number }) => line.number === block.startLine || line.number === block.endLine ||
+      line.number === (forward ? block.startLine - 1 : block.endLine + 1);
+    const html = collectRenderableHtmlBlocks(editorView.state).find(block => block.visible && adjacent(block));
+    const code = codeEditingBlockAt(editorView.state, selection.head)
+      ?? (line.number + (forward ? 1 : -1) > 0 && line.number + (forward ? 1 : -1) <= editorView.state.doc.lines
+        ? codeEditingBlockAt(editorView.state, editorView.state.doc.line(line.number + (forward ? 1 : -1)).from) : null);
+    if (code && code.hiddenFrom !== null && forward
+      && editorView.state.doc.lineAt(code.hiddenFrom).number === line.number + 1
+      && (!vertical || editorView.moveToLineBoundary(selection, true).head === line.to)) {
+      const target = editorView.state.doc.lineAt(code.hiddenFrom);
+      return moveAcrossBlockBoundary(editorView, true, null, () => {
+        editorView.dispatch({ selection: { anchor: target.from + (vertical ? Math.min(selection.head - line.from, target.length) : 0) }, userEvent: 'select' });
+      });
     }
-    const offset = target.from - first.from + (vertical ? Math.min(column, target.length) : forward ? 0 : target.length);
-    // These helpers only focus a mounted Source/Split editor. Preview retains
-    // the document's normal navigation and does not change presentation.
-    return focusMermaidEditingOffset(editorView, opening.from, offset);
+    const block = html ? { ...html, kind: 'html' as const } : getLiveRenderedBlocks(editorView.state, { includeSelectedMath: true })
+      .find(block => (block.kind === 'math' || block.kind === 'mermaid') && adjacent(block)) ?? (code && adjacent(code) ? code : null);
+    if (!block) return false;
+    const opening = editorView.state.doc.line(block.startLine);
+    const first = editorView.state.doc.line(Math.min(block.startLine + 1, editorView.state.doc.lines));
+    const column = selection.head - line.from;
+    const closing = editorView.state.doc.line(block.endLine);
+    const inside = line.number >= block.startLine && line.number <= block.endLine;
+    const before = opening.number > 1 ? editorView.state.doc.line(opening.number - 1).to : null;
+    const after = closing.number < editorView.state.doc.lines ? editorView.state.doc.line(closing.number + 1).from : null;
+    const editing = block.kind === 'mermaid' ? getMermaidBlockMode(editorView.state, opening.from, closing.to).manual === 'edit'
+      : block.kind === 'math' ? isDisplayMathEditing(editorView.state, opening.number, closing.number)
+        : block.kind === 'html' ? !!getHtmlEditingRange(editorView.state) : true;
+    if (inside && editing) {
+      if (editorView.state.selection.ranges.length !== 1 || line.number !== (forward ? closing.number : opening.number)) return false;
+      const next = vertical ? editorView.moveVertically(selection, forward) : editorView.moveByChar(selection, forward);
+      if (next.head >= opening.from && next.head <= closing.to) return false;
+      return moveAcrossBlockBoundary(editorView, forward, forward ? after : before, () => {
+        editorView.dispatch({ selection: EditorSelection.create([next]), userEvent: 'select' });
+        return true;
+      });
+    }
+    if (inside && line.number !== (forward ? opening.number : closing.number)) return false;
+    // A wrapped prose line must finish moving within itself before entering the block.
+    if (vertical && !inside && editorView.moveToLineBoundary(selection, forward).head !== (forward ? line.to : line.from)) return false;
+    const fence = forward ? opening : closing;
+    const offset = fence.from - first.from + (vertical ? Math.min(column, fence.length) : forward ? 0 : fence.length);
+    return moveAcrossBlockBoundary(editorView, forward, forward ? before : after, isCurrent => {
+      if (block.kind === 'mermaid') focusMermaidEditingOffset(editorView, opening.from, offset, isCurrent);
+      else {
+        editorView.dispatch({ selection: { anchor: first.from + offset }, userEvent: 'select', effects: [
+          supersedeLiveInputDerivedWork(), ...(block.kind === 'html' ? [setHtmlEditingRangeEffect.of({ from: html!.from, to: html!.to })] : [])
+        ] });
+        editorView.focus();
+      }
+    });
   };
 
   const finishDisplayMathEditing = (editorView: EditorView) => {
-    if (currentMode !== 'live') return false;
+    if (currentMode !== 'live' || editorView.composing || editorView.state.selection.ranges.length !== 1) return false;
     const lineNo = editorView.state.doc.lineAt(editorView.state.selection.main.head).number;
     const block = getLiveRenderedBlocks(editorView.state, { includeSelectedMath: true })
       .find(block => block.kind === 'math' && block.startLine <= lineNo && block.endLine >= lineNo);
     if (!block) return false;
-    if (block.endLine < editorView.state.doc.lines) {
-      editorView.dispatch({ selection: { anchor: editorView.state.doc.line(block.endLine + 1).from }, scrollIntoView: true });
-    } else {
-      editorView.dispatch({ changes: { from: editorView.state.doc.length, insert: '\n' },
-        selection: { anchor: editorView.state.doc.length + 1 }, scrollIntoView: true });
-    }
+    const selection = editorView.state.selection.main;
+    if (selection.from < editorView.state.doc.line(block.startLine).from || selection.to > editorView.state.doc.line(block.endLine).to) return false;
+    focusBlockReading(editorView, { kind: 'math', from: editorView.state.doc.line(block.startLine).from,
+      to: editorView.state.doc.line(block.endLine).to });
     return true;
   };
 
@@ -1013,7 +1144,9 @@ export function createEditor({
     gitDiffSelectionPointerId = null;
   };
 
-  const clearPointerSelection = (preserveGitDiffDomain = false) => {
+  const clearPointerSelection = (preserveGitDiffDomain = false, preserveTableFocus: 'held' | 'released' | false = false) => {
+    if (!preserveTableFocus || !tablePointerFocus ||
+      (preserveTableFocus === 'released') !== (tablePointerFocus.released === true)) tablePointerFocus = null;
     quoteContentClick = null;
     if (view) {
       view.dom.classList.remove('meo-pointer-selecting');
@@ -1025,9 +1158,25 @@ export function createEditor({
     }
     liveSelectionPointerId = null;
     if (view && currentMode === 'live') {
-      view.dispatch({
-        effects: setLivePointerSelectionActiveEffect.of({ active: false, preservedLine: null })
-      });
+      const mutate = () => {
+        // Native table controls bypass CodeMirror's selection handler. Retiring
+        // the held-pointer presentation must adopt the clicked cell, even when
+        // a reused table DOM follows an external document replacement.
+        const input = getActiveTableInput();
+        const range = input ? getTableInputSourceRange(input) : null;
+        const head = view.state.selection.main.head;
+        const selection = input && range && (head < range.from || head > range.to)
+          ? { anchor: Math.min(range.to, range.from + tableCellEditorOffsetToSourceOffset(input.value, input.selectionStart ?? 0)) }
+          : undefined;
+        view.dispatch({ selection, effects: setLivePointerSelectionActiveEffect.of({ active: false, preservedLine: null }) });
+      };
+      const top = view.hasFocus && view.state.selection.main.empty ? view.coordsAtPos(view.state.selection.main.head)?.top : undefined;
+      // Table focus is accepted after the viewport's capture-phase pointerup.
+      // Adopt its native geometry before retiring the held block presentation.
+      if (viewportController.hasNativeInputViewportOwner() ||
+        viewportController.captureNativeInputViewport(getActiveTableInput())) mutate();
+      else if (top !== undefined) retainBlockCaret(view, top, mutate);
+      else mutate();
     }
   };
 
@@ -1045,7 +1194,7 @@ export function createEditor({
         const generation = liveSelectionGeneration;
         requestAnimationFrame(() => {
           if (liveSelectionPointerId === pointerId && liveSelectionGeneration === generation) {
-            clearPointerSelection(preserveGitDiffDomain);
+            clearPointerSelection(preserveGitDiffDomain, 'released');
           }
         });
       } else {
@@ -1112,12 +1261,7 @@ export function createEditor({
   };
 
   const getTableInputSourceRange = (input: HTMLTextAreaElement): { from: number; to: number } | null => {
-    const from = Number.parseInt(input.dataset.tableCellFrom ?? '', 10);
-    const to = Number.parseInt(input.dataset.tableCellTo ?? '', 10);
-    if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to < from) {
-      return null;
-    }
-    return { from, to };
+    return view ? tableCellSourceRangeForInput(view, input) : null;
   };
 
   const getTableInputDocumentSelection = (
@@ -1182,10 +1326,7 @@ export function createEditor({
     refreshMountedTablePositions(view, currentDiagnostics, view.state.field(gitDiffLineFlagsField, false));
     const lineNumber = view.state.doc.lineAt(from).number;
     if (view.state.doc.lineAt(to).number !== lineNumber) return false;
-    for (const input of view.dom.querySelectorAll<HTMLTextAreaElement>(
-      '.meo-md-html-table:not(.meo-md-html-table-sticky-table) ' +
-      `tr[data-source-line-number="${lineNumber}"] textarea[data-table-col]`
-    )) {
+    for (const input of mountedTableInputsForLine(view, lineNumber)) {
       const range = getTableInputSourceRange(input);
       if (!range || from < range.from || to > range.to) continue;
       const start = tableCellSourceOffsetToEditorOffset(input.value, from - range.from);
@@ -1205,7 +1346,7 @@ export function createEditor({
     const frontmatter = parseFrontmatterCandidate(state);
     if (frontmatter && position >= frontmatter.from && position <= frontmatter.to) return 'excluded';
     let ranges = inputMathRanges.get(state.doc);
-    if (!ranges) { ranges = collectLatexMathRanges(state.doc.toString()); inputMathRanges.set(state.doc, ranges); }
+    if (!ranges) { ranges = collectLatexMathRanges(readDocumentTextProjection(state.doc)); inputMathRanges.set(state.doc, ranges); }
     if (ranges.some(range => position > range.from && position < range.to)) return 'excluded';
     return markdownSyntaxContext(state, position);
   };
@@ -1864,22 +2005,29 @@ export function createEditor({
       return null;
     }
 
-    if (block.kind === 'math') {
+    if (block.kind === 'math' || block.kind === 'mermaid') {
       const contentFrom = view.state.doc.line(block.startLine + 1).from;
       const contentTo = Math.max(contentFrom, view.state.doc.line(block.endLine).from - 1);
-      // A newline edit can map the history end to the closing fence. Keep the
-      // restored caret in the editable formula body, as for embedded Mermaid.
-      const mathTargetPosition = Math.max(contentFrom, Math.min(targetPosition, contentTo));
-      view.dispatch({ selection: { anchor: mathTargetPosition } });
-      // Opening native formula source can move its caret beyond the old reading
+      // Mermaid uses the native document selection, including editable fences.
+      // A textual changed range can include the following newline and point at
+      // the closing fence even when native history restored a caret in the body.
+      const nativeHead = view.state.selection.main.head;
+      const sourceTargetPosition = block.kind === 'math'
+        ? Math.max(contentFrom, Math.min(targetPosition, contentTo))
+        : nativeHead >= view.state.doc.line(block.startLine).from
+          && nativeHead <= view.state.doc.line(block.endLine).to ? nativeHead : targetPosition;
+      view.dispatch({ selection: { anchor: sourceTargetPosition } });
+      // Opening native source can move its caret beyond the old reading
       // viewport even when the logical line was visible in the collapsed result.
-      const coords = view.coordsAtPos(mathTargetPosition);
+      const coords = view.coordsAtPos(sourceTargetPosition);
       const viewport = editorViewportBounds(view);
       const scrollDelta = view.scrollDOM.scrollTop - previousViewport.scrollTop;
       const wasVisible = coords !== null && coords.top + scrollDelta >= viewport.top
         && coords.bottom + scrollDelta <= viewport.bottom;
       if (wasVisible) viewportController.lockScrollTop(previousViewport.scrollTop, isCurrent);
-      else viewportController.revealPositionUntilStable(mathTargetPosition, { y: 'center-if-outside' }, isCurrent);
+      else viewportController.revealPositionUntilStable(sourceTargetPosition, {
+        y: 'center-if-outside', retainOnLayout: true
+      }, isCurrent);
       return () => {
         if (!isCurrent()) return false;
         view.contentDOM.focus({ preventScroll: true });
@@ -1887,98 +2035,7 @@ export function createEditor({
       };
     }
 
-    const openingLine = view.state.doc.line(block.startLine);
-    const contentFrom = view.state.doc.line(block.startLine + 1).from;
-    const closingLine = view.state.doc.line(block.endLine);
-    const contentTo = Math.max(contentFrom, closingLine.from - 1);
-    const offset = Math.max(0, Math.min(targetPosition - contentFrom, contentTo - contentFrom));
-    const targetWasVisibleBeforeReplay = targetLineNumber >= previousViewport.selection.visibleFromLineNumber
-      && targetLineNumber <= previousViewport.selection.visibleToLineNumber;
-    const manualMode = block.kind === 'mermaid'
-      ? getMermaidBlockMode(view.state, openingLine.from, contentFrom, contentTo).manual
-      : getLatexMathBlockMode(view.state, openingLine.from, contentFrom, contentTo).manual;
-    view.dispatch({
-      selection: { anchor: manualMode === 'preview' ? openingLine.from : targetPosition },
-      effects: targetWasVisibleBeforeReplay
-        ? []
-        : EditorView.scrollIntoView(openingLine.from, { y: 'center' })
-    });
-    if (targetWasVisibleBeforeReplay) {
-      viewportController.lockScrollTop(previousViewport.scrollTop, isCurrent);
-    } else {
-      viewportController.revealPositionUntilStable(openingLine.from, { y: 'center', geometry: 'line-block' }, isCurrent);
-    }
-    // Undo/Redo follows the user's chosen presentation. Preview has no source
-    // editor to focus, so restoring the visible block and outer editor is the
-    // complete interaction outcome; Source and Split restore the inner caret.
-    const renderedBlockRoots = () => manualMode === 'preview'
-      ? Array.from(view.dom.querySelectorAll<HTMLElement>(
-          `[data-meo-rendered-block-start-line="${block.startLine}"]`
-        ))
-      : Array.from(view.dom.querySelectorAll<HTMLElement>(
-          block.kind === 'mermaid'
-            ? `.meo-mermaid-editing-block[data-meo-mermaid-anchor="${openingLine.from}"]`
-            : `.meo-latex-math-editing-block[data-meo-latex-math-anchor="${openingLine.from}"]`
-        ));
-    const renderedBlockIsReady = () => {
-      const viewport = view.scrollDOM.getBoundingClientRect();
-      return renderedBlockRoots().some((element) => {
-        const rect = element.getBoundingClientRect();
-        const visibleHeight = Math.min(rect.bottom, viewport.bottom) - Math.max(rect.top, viewport.top);
-        const requiredVisibleHeight = Math.min(
-          rect.height,
-          Math.max(96, viewport.height * 0.4)
-        );
-        return visibleHeight >= requiredVisibleHeight;
-      });
-    };
-    // Retrying focus must not restart the settling navigation every frame.
-    // That starves distant nested blocks until the history adapter falls back.
-    let boundaryRevealRequested = !targetWasVisibleBeforeReplay;
-    const requestBoundaryReveal = () => {
-      if (boundaryRevealRequested) return;
-      boundaryRevealRequested = true;
-      viewportController.revealPositionUntilStable(openingLine.from, { y: 'center', geometry: 'line-block' }, isCurrent);
-    };
-    if (manualMode === 'preview') {
-      return () => {
-        if (!isCurrent()) return false;
-        if (!renderedBlockIsReady()) {
-          requestBoundaryReveal();
-          return false;
-        }
-        view.contentDOM.focus({ preventScroll: true });
-        return true;
-      };
-    }
-    let stableFocusedElement: Element | null = null;
-    return () => {
-      const blockIsReady = renderedBlockIsReady();
-      if (!blockIsReady) {
-        requestBoundaryReveal();
-      }
-      const focused = block.kind === 'mermaid'
-        ? focusMermaidEditingOffset(view, openingLine.from, offset, isCurrent)
-        : focusLatexMathEditingOffset(view, openingLine.from, offset, isCurrent);
-      const activeElement = view.dom.ownerDocument.activeElement;
-      if (
-        !focused || !(activeElement instanceof Element) ||
-        !activeElement.isConnected ||
-        !renderedBlockRoots().some((root) => root.contains(activeElement))
-      ) {
-        stableFocusedElement = null;
-        return false;
-      }
-      if (!blockIsReady) {
-        stableFocusedElement = activeElement;
-        return false;
-      }
-      if (stableFocusedElement !== activeElement) {
-        stableFocusedElement = activeElement;
-        return false;
-      }
-      return true;
-    };
+    return null;
   };
 
   const revealRenderedSourceLine = (lineNumber: number) => {
@@ -2023,34 +2080,9 @@ export function createEditor({
       return true;
     }
     const contentFrom = view.state.doc.line(block.startLine + 1).from;
-    const offset = targetLine.from - contentFrom;
-    const modeEffect = block.kind === 'mermaid'
-      ? setMermaidBlockModeEffect.of({ anchor: openingLine.from, mode: 'source' })
-      : setLatexMathBlockModeEffect.of({ anchor: openingLine.from, mode: 'source' });
-
     const isRevealCurrent = viewportController.beginNavigationReveal();
-    view.dispatch({
-      selection: { anchor: targetLine.from },
-      effects: modeEffect
-    });
-    viewportController.revealPosition(openingLine.from, {
-      y: isPositionVisible(openingLine.from) ? 'nearest' : 'center'
-    }, isRevealCurrent);
-    view.requestMeasure({
-      read() {
-        return null;
-      },
-      write() {
-        const focusSource = () => block.kind === 'mermaid'
-          ? focusMermaidEditingOffset(view, openingLine.from, offset, isRevealCurrent)
-          : focusLatexMathEditingOffset(view, openingLine.from, offset, isRevealCurrent);
-        requestAnimationFrame(() => {
-          if (isRevealCurrent() && !focusSource()) {
-            requestAnimationFrame(focusSource);
-          }
-        });
-      }
-    });
+    if (!focusMermaidEditingOffset(view, openingLine.from, targetLine.from - contentFrom, isRevealCurrent)) return false;
+    viewportController.revealPosition(targetLine.from, { y: isPositionVisible(openingLine.from) ? 'nearest' : 'center' }, isRevealCurrent);
     return true;
   };
 
@@ -2168,7 +2200,7 @@ export function createEditor({
     ) {
       return searchResultCache.matches;
     }
-    const matches = findSearchMatchRanges(view.state.doc.toString(), query, { wholeWord, caseSensitive });
+    const matches = findSearchMatchRanges(readDocumentTextProjection(view.state.doc), query, { wholeWord, caseSensitive });
     searchResultCache = { doc: view.state.doc, query, wholeWord, caseSensitive, matches };
     return matches;
   };
@@ -2272,7 +2304,12 @@ export function createEditor({
   const tableColumnWidthAdapter = createCodeMirrorDomTableColumnWidthAdapter({
     root: parent,
     policy: tableColumnWidthPolicy,
+    onResizeStart(table) {
+      beginTableColumnResizeViewport(view, table, () => currentMode === 'live');
+    },
+    onResizeEnd: finishTableColumnResizeViewport,
     preserveLayout(table, apply) {
+      if (preserveTableColumnResizeLayout(table, apply)) return;
       const active = table.ownerDocument.activeElement;
       if (viewportController && active instanceof HTMLTextAreaElement && table.contains(active)
         && !table.closest('.is-context-menu-open') && !viewportController.isUserScrolling()) {
@@ -2327,6 +2364,7 @@ export function createEditor({
     resources: imagePresentationResourcePool,
     resourceContextKey: 'editor-document'
   });
+  imagePresentationFactory.seedIntrinsicSizes(initialImageIntrinsicSizes);
   let releaseImagePresentationResources = startMode === 'live'
     ? imagePresentationFactory.acquire()
     : null;
@@ -2336,16 +2374,22 @@ export function createEditor({
   const historyCompartment = new Compartment();
   const inputAssistanceCompartment = new Compartment();
   const state = EditorState.create({
-    doc: text,
+    doc: initialDocument,
     selection: { anchor: initialCursorPos },
     extensions: [
+      backgroundMarkdownStructureExtensions(document.body.dataset.meoMarkdownWorkerSrc,
+        (editorMarkdownLanguage.language.parser as MarkdownParser).nodeSet, {
+          enabled: () => currentMode === 'live',
+          receive: (doc, tree, tabSize, part) => adoptMarkdownDocumentContext(doc, tree, tabSize, part, editorMarkdownLanguage.language.parser)
+        }),
+      markdownSyntaxPublication,
       EditorState.tabSize.of(4),
       indentUnit.of('  '),
       inputAssistanceCompartment.of(inputAssistanceFacet.of(initialInputAssistance)),
       Prec.highest(htmlCommentEditing),
       Prec.highest(typingAssistance),
-      Prec.highest(pasteAssistance(displayMathPasteText)),
-      Prec.highest(createInputSuggestions({ inputContext, mathContext: getMathCompletionBody, requestLinks: requestLinkCandidates, currentHeadings: () => currentHeadingSuggestions(view.state.doc.toString()),
+      Prec.highest(pasteAssistance((view, text) => mermaidPasteText(view, text) ?? displayMathPasteText(view, text))),
+      Prec.highest(createInputSuggestions({ inputContext, mathContext: getMathCompletionBody, requestLinks: requestLinkCandidates, currentHeadings: () => currentHeadingSuggestions(readDocumentTextProjection(view.state.doc)),
         renderMathPreview: source => renderLatexMathToHtml(source, 'inline'),
         cellCoords: measureTextareaSelectionStart,
         focusTable: focusInsertedTable,
@@ -2371,17 +2415,26 @@ export function createEditor({
       keymap.of([
         { key: 'Mod-/', run: () => runCommentCommand(true) },
         { key: 'Alt-A', run: () => runCommentCommand(false) },
-        { key: 'Tab', run: (view) => indentDisplayMathSource(view, false) || indentListByTwoSpaces(view) || indentMore(view) },
-        { key: 'Shift-Tab', run: (view) => indentDisplayMathSource(view, true) || outdentListByTwoSpaces(view) || indentLess(view) },
+        { key: 'Escape', run: editorView => {
+          if (currentMode !== 'live' || editorView.composing || blockReadingFocusAt(editorView.state)) return false;
+          if (finishMermaidEditing(editorView) || finishDisplayMathEditing(editorView)) return true;
+          const block = codeEditingBlockAt(editorView.state, editorView.state.selection.main.head);
+          if (!block || editorView.state.selection.ranges.length !== 1
+            || editorView.state.selection.main.from < block.from || editorView.state.selection.main.to > block.to) return false;
+          focusBlockReading(editorView, block); return true;
+        } },
+        { key: 'Tab', run: (view) => indentMermaidSource(view, false) || indentDisplayMathSource(view, false) || indentListByTwoSpaces(view) || indentMore(view) },
+        { key: 'Shift-Tab', run: (view) => indentMermaidSource(view, true) || indentDisplayMathSource(view, true) || outdentListByTwoSpaces(view) || indentLess(view) },
         { key: 'Alt-]', run: indentListByTwoSpaces },
         { key: 'Alt-[', run: outdentListByTwoSpaces },
         { key: 'Backspace', run: deleteBackwardSmart },
-        { key: 'ArrowLeft', run: (view) => tryEnterRenderedBlockSource(view, false, false) || isLiveMode(view) && handleArrowLeftAtListContentStart(view) },
-        { key: 'ArrowRight', run: (view) => tryEnterRenderedBlockSource(view, true, false) || isLiveMode(view) && handleArrowRightAtListLineStart(view) },
+        { key: 'ArrowLeft', run: (view) => tryMoveAcrossRenderedBlockSource(view, false, false) || isLiveMode(view) && handleArrowLeftAtListContentStart(view) },
+        { key: 'ArrowRight', run: (view) => tryMoveAcrossRenderedBlockSource(view, true, false) || isLiveMode(view) && handleArrowRightAtListLineStart(view) },
         {
           key: 'Enter',
           run: (view) =>
-            insertDisplayMathNewline(view) ||
+            continueLiteralSourceNewline(view) || insertMermaidNewline(view) || insertDisplayMathNewline(view) ||
+            insertIndentedCodeNewline(view, resolvedSyntaxTreeAt(view.state, view.state.selection.main.to)) ||
             handleEnterContinueContainedCodeBlock(view) ||
             (view.state.facet(inputAssistanceFacet).lists && (
               handleEnterOnEmptyListItem(view) ||
@@ -2389,18 +2442,32 @@ export function createEditor({
               handleEnterContinueList(view) ||
               handleEnterBeforeNestedList(view)))
         },
-        { key: 'Shift-Enter', run: insertTableCellLineBreak },
+        { key: 'Shift-Enter', run: (view) => insertIndentedCodeNewline(view, resolvedSyntaxTreeAt(view.state, view.state.selection.main.to), false) || insertTableCellLineBreak(view) },
         { key: 'Ctrl-Enter', run: (view) => finishDisplayMathEditing(view) || insertTableCellLineBreak(view) },
-        { key: 'ArrowUp', run: (view) => tryEnterAdjacentTable(view, 'up') || tryEnterRenderedBlockSource(view, false, true) },
-        { key: 'ArrowDown', run: (view) => tryEnterAdjacentTable(view, 'down') || tryEnterRenderedBlockSource(view, true, true) },
+        { key: 'ArrowUp', run: (view) => tryEnterAdjacentTable(view, 'up') || tryMoveAcrossRenderedBlockSource(view, false, true) },
+        { key: 'ArrowDown', run: (view) => tryEnterAdjacentTable(view, 'down') || tryMoveAcrossRenderedBlockSource(view, true, true) },
         ...markdownKeymap.map(binding => ({ ...binding, run: (view: EditorView) =>
           (binding.key === 'Backspace' && selectedDisplayMathBody(view.state))
           || (binding.key === 'Enter' && !view.state.facet(inputAssistanceFacet).lists)
             ? false : binding.run?.(view) ?? false })),
-        ...defaultKeymap,
+        ...defaultKeymap.map(binding => binding.key === 'Enter'
+          ? { ...binding, run: insertLiteralSourceNewline, shift: insertLiteralSourceNewline } : binding),
         ...editorHistoryKeymap
       ]),
       historyCompartment.of(history()),
+      ...blockInteractionExtensions((editorView, block) => {
+        const top = editorView.coordsAtPos(block.from)?.top ?? null;
+        retainBlockCaret(editorView, top === null ? null : top + editorView.defaultLineHeight, isCurrent => {
+          if (block.kind === 'mermaid') focusMermaidEditingOffset(editorView, block.from, 0, isCurrent);
+          else {
+            const line = editorView.state.doc.lineAt(block.from);
+            const position = block.kind === 'html' ? block.from : editorView.state.doc.line(Math.min(line.number + 1, editorView.state.doc.lines)).from;
+            editorView.dispatch({ selection: { anchor: position }, effects: block.kind === 'html'
+              ? [setHtmlEditingRangeEffect.of({ from: block.from, to: block.to })] : [] });
+            editorView.focus();
+          }
+        });
+      }, () => viewportController),
       lineNumberCompartment.of(lineNumberExtensions(startMode, currentSourceLineNumbers)),
       longCodeBlockPreferenceCompartment.of(longCodeBlockEnabledFacet.of(initialLongCodeBlockFolding)),
       tableTransactionProvenanceAdapter.extension,
@@ -2439,6 +2506,7 @@ export function createEditor({
           return false;
         },
         pointerdown(event, view) {
+          pendingNativeCaretHit = null;
           if (event.button !== 0) {
             frontmatterBoundaryClick = null;
             return false;
@@ -2482,16 +2550,16 @@ export function createEditor({
 
           inlineCodeClick = {
             pointerId: event.pointerId,
+            ...(currentMode === 'live' ? { nativeHit: nativePointerCaretHit(view, event) } : {}),
             inInlineCode: Boolean(
               currentMode === 'live' &&
               targetElement?.closest('.meo-md-inline-code')
             )
           };
 
-          view.dom.classList.add('meo-pointer-selecting');
-
           if (currentMode === 'live') {
-            const pointerPos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+            const pointerPos = sourceLinePositionAtTarget(view, event.target)
+              ?? view.posAtCoords({ x: event.clientX, y: event.clientY });
             const pointerLine = pointerPos === null ? null : view.state.doc.lineAt(pointerPos).number;
             const preservedLine = pointerLine !== null && view.state.selection.ranges.some(
               (range) => view.state.doc.lineAt(range.head).number === pointerLine
@@ -2500,7 +2568,9 @@ export function createEditor({
             liveSelectionGeneration += 1;
             liveSelectionPointerId = event.pointerId;
             view.dispatch({
-              effects: setLivePointerSelectionActiveEffect.of({ active: true, preservedLine })
+              // pointerdown precedes CodeMirror's mousedown hit test. Hiding
+              // the old source line here can move the glyph being clicked.
+              effects: setLivePointerSelectionActiveEffect.of({ active: true, preservedLine, awaitingSelection: true })
             });
           }
 
@@ -2603,9 +2673,9 @@ export function createEditor({
         mermaidDiagramPresentationConsumer
       ),
       markdownInlineStyleTheme,
-      sourceSyntaxPreparation,
+      sourcePreparationCompartment.of(lightweightSourceSyntax ? [] : sourceSyntaxPreparation),
       createHtmlSourceEditing(getHtmlEditingRange, supportedHtmlTags),
-      modeCompartment.of(startMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({ largeDocument })] : sourceMode()),
+      modeCompartment.of(startMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({ largeDocument: boundedEditorWork })] : sourceMode(boundedEditorWork, lightweightSourceSyntax)),
       searchQueryField,
       searchAnchorField,
       Prec.high(searchMatchField),
@@ -2616,6 +2686,10 @@ export function createEditor({
         return suppressHistoryAutoScrollAt(range.head);
       }),
       EditorView.updateListener.of((update) => {
+        if (update.docChanged && outlineCache) {
+          outlineChanges = outlineChanges?.composeDesc(update.changes) ?? update.changes.desc;
+        }
+        if (update.focusChanged || update.viewportChanged || update.geometryChanged) scheduleLargeDocumentAssessment();
         // Rebuilt widgets already contain current positions. Only the deferred
         // suffix still carries mapped DOM whose datasets must move before paint.
         let mappedTableChanges: ChangeDesc | undefined;
@@ -2625,6 +2699,7 @@ export function createEditor({
         }
         if (mappedTableChanges) projectMountedTablePositions(update.view, mappedTableChanges);
         const liveDerivedRefresh = update.transactions.some(isLiveInputDerivedWorkRefresh);
+        const gitDiffResultRefresh = update.transactions.some(isGitDiffResultRefresh);
         const searchQueryChanged = update.transactions.some((transaction) => (
           transaction.effects.some((effect) => effect.is(setSearchQueryEffect))
         ));
@@ -2633,7 +2708,7 @@ export function createEditor({
         ));
         const renderedPresentationChanged = update.transactions.some((transaction) => (
           transaction.effects.some((effect) => (
-            effect.is(setMermaidBlockModeEffect) || effect.is(setLatexMathBlockModeEffect)
+            effect.is(setMermaidLayoutEffect) || effect.is(setLatexMathBlockModeEffect)
           ))
         ));
         const presentationMayHaveChanged = update.docChanged
@@ -2641,7 +2716,7 @@ export function createEditor({
           || update.selectionSet
           || update.geometryChanged
           || renderedPresentationChanged;
-        if (update.docChanged || gitBaselineChanged || liveDerivedRefresh) {
+        if (update.docChanged || gitBaselineChanged || liveDerivedRefresh || gitDiffResultRefresh) {
           emitGitDiffSummary(update.state);
         }
         if (!liveDerivedRefresh && presentationMayHaveChanged) {
@@ -2649,7 +2724,7 @@ export function createEditor({
             scheduleBlockActionToolbarReconcile();
           });
         }
-        if (!liveDerivedRefresh && (update.docChanged || gitBaselineChanged)) {
+        if (!liveDerivedRefresh && (update.docChanged || gitBaselineChanged || gitDiffResultRefresh)) {
           requestLiveInputDerivedWorkOnFrame(update.view, tablePositionDerivedConsumer, () => {
             refreshMountedTablePositions(
               update.view,
@@ -2670,7 +2745,7 @@ export function createEditor({
         }
 
         syncModeClasses();
-        if (!liveDerivedRefresh && presentationMayHaveChanged) {
+        if (!liveDerivedRefresh && (presentationMayHaveChanged || gitDiffResultRefresh)) {
           requestLiveInputDerivedWork(update.view, gitDerivedConsumer, () => {
             syncGitGutterVisibility();
           });
@@ -2679,7 +2754,16 @@ export function createEditor({
           suppressSelectionMenuForNativeHtml = false;
           syncSelectionClass();
           emitSelectionChange();
+          // Native cursor/selection commands request a reveal and carry the
+          // plain select event. Pointer, search, history and select-all differ.
+          const navigation = currentMode === 'source' && !update.docChanged && update.view.hasFocus
+            && update.startState.selection.main.head !== update.state.selection.main.head
+            && update.transactions.some(transaction => transaction.selection && transaction.scrollIntoView
+              && transaction.annotation(Transaction.userEvent) === 'select');
           emitSourcePositionChange(update.view.hasFocus);
+          if (navigation) viewportController?.navigateLinkedSourcePosition(
+            update.state.doc.lineAt(update.state.selection.main.head).number,
+            update.startState.doc.lineAt(update.startState.selection.main.head).number);
         } else if (update.docChanged) {
           emitSourcePositionChange(update.view.hasFocus);
         } else if (update.viewportChanged) {
@@ -2687,6 +2771,10 @@ export function createEditor({
         }
 
         if (update.docChanged) {
+          update.changes.iterChangedRanges((from, to, nextFrom, nextTo) => {
+            unassessedCharacters = Math.min(512, unassessedCharacters + to - from + nextTo - nextFrom);
+          });
+          scheduleLargeDocumentAssessment();
           if (currentMode === 'live') mermaidDocumentPreloader?.schedule(update.state);
           if (!applyingExternal && !isHistoryReplayUpdate(update)) {
             void editorHistoryRuntime?.dispatch({ type: 'localDocumentEdited' });
@@ -2694,17 +2782,18 @@ export function createEditor({
         }
 
         if (update.docChanged && !applyingExternal) {
+          unpublishedChanges = unpublishedChanges
+            ? { before: unpublishedChanges.before, changes: unpublishedChanges.changes.compose(update.changes) }
+            : { before: update.startState.doc, changes: update.changes };
           if (imeCompositionActive) {
             imeCompositionChanged = true;
           } else {
             imeCompositionChanged = false;
-            if (isHistoryReplayUpdate(update)) {
-              imeCompositionBaseText = null;
-              onApplyChanges(update.state.doc.toString());
-            } else {
-              publishComposedDocumentChange();
-            }
+            publishComposedDocumentChange();
           }
+        } else if (update.docChanged && applyingExternal) {
+          unpublishedChanges = null;
+          if (imeCompositionBaseText !== null) imeCompositionBaseText = update.state.doc;
         }
 
         // Search indicators consume accepted Document/Selection and must not
@@ -2722,6 +2811,7 @@ export function createEditor({
   });
 
   view = new EditorView({
+    dispatchTransactions: applyPrimaryEditorTransactions,
     state,
     parent
   });
@@ -2731,9 +2821,48 @@ export function createEditor({
     const editable = target.closest<HTMLElement>('textarea, input, [contenteditable="true"]');
     return editable && view.contentDOM.contains(editable) ? editable : view.contentDOM;
   };
+  onEditorFocusCapture = (event) => {
+    const target = editableTarget(event.target);
+    if (tablePointerFocus?.released) {
+      if (tablePointerFocus.isCurrent?.() === false || tablePointerFocus.nativeTarget?.isConnected === false) {
+        tablePointerFocus = null;
+      } else if (target instanceof HTMLTextAreaElement && target.closest('.meo-md-html-table-shell') &&
+        target.parentElement?.classList.contains('is-editing')) {
+        // The table prepares its accepted target before focusing it on release.
+        // A native restore has not run that preparation for a stale input.
+        tablePointerFocus.nativeTarget = target;
+      } else if (tablePointerFocus.nativeTarget instanceof HTMLTextAreaElement && !tablePointerFocus.nativeTarget.parentElement?.classList.contains('is-editing')) {
+        tablePointerFocus = null;
+      }
+    }
+    if (!tablePointerFocus || !target || target !== event.target || target === tablePointerFocus.nativeTarget) return;
+    // Native activation can restore an old target during or after a new table
+    // click. Keep the gesture and its accepted cell until another explicit
+    // intent takes ownership, without repainting the stale native target.
+    event.stopImmediatePropagation();
+    // A click inside the already-editing textarea uses the browser's native
+    // selection, rather than a preview gesture with a pointerup focus effect.
+    if (tablePointerFocus.nativeTarget) {
+      const input = tablePointerFocus.nativeTarget;
+      const selection = lastTextareaSelection?.target === input ? lastTextareaSelection : null;
+      if (input === view.contentDOM) view.focus();
+      else input.focus({ preventScroll: true });
+      if (input instanceof HTMLTextAreaElement && selection) input.setSelectionRange(selection.start, selection.end, selection.direction);
+      return;
+    }
+    // DOM text selection may focus its contenteditable ancestor. Leave that
+    // native focus intact, without CodeMirror restoring its suspended range.
+    restoreTablePointerSelection(view, tablePointerFocus.released === true);
+  };
   onEditorFocusIn = (event) => {
     const target = editableTarget(event.target);
     if (target) {
+      // Selecting rendered table text can itself focus the contenteditable
+      // ancestor. It must not end the table's still-held pointer interaction.
+      if (tablePointerFocus && target === view.contentDOM) {
+        restoreTablePointerSelection(view, tablePointerFocus.released === true);
+        return;
+      }
       // Table controls borrow focus without replacing the suspended cell's
       // native selection as the document's return point.
       const shell = event.target instanceof Element ? event.target.closest('.meo-md-html-table-shell') : null;
@@ -2745,6 +2874,9 @@ export function createEditor({
     }
   };
   onEditorFocusOut = (event) => {
+    if (tablePointerFocus?.released && event.relatedTarget instanceof Node && !view.dom.contains(event.relatedTarget)) {
+      tablePointerFocus = null;
+    }
     const target = event.target;
     if (target instanceof HTMLTextAreaElement && target === lastFocusedEditorTarget) {
       lastTextareaSelection = {
@@ -2754,17 +2886,63 @@ export function createEditor({
         direction: target.selectionDirection
       };
     }
+    const next = editableTarget(event.relatedTarget);
+    const acceptedTableTarget = target === tablePointerFocus?.nativeTarget ||
+      !tablePointerFocus?.nativeTarget && target instanceof HTMLTableElement && target.classList.contains('meo-md-html-table');
+    if (tablePointerFocus?.released && acceptedTableTarget && next &&
+      next !== target && tablePointerFocus.isCurrent?.() !== false &&
+      !(next instanceof HTMLTextAreaElement && next.closest('.meo-md-html-table-shell') && next.parentElement?.classList.contains('is-editing'))) {
+      // Focusout precedes the new focus event. Keep the accepted cell session
+      // intact until capture can reject a stale native return; otherwise the
+      // table's bubbling handler ends it before the destination is checked.
+      event.stopImmediatePropagation();
+    }
   };
   onEditorPointerDown = (event) => {
     if (event.button === 0) {
+      tablePointerFocus = null;
       suppressRenderedBlockPointerFocus(view.dom);
       if (currentMode === 'live' && event.target instanceof Element &&
         event.target.closest('.meo-md-html-table-shell')) {
+        const hit = tablePointerTarget(event);
+        if (hit.kind === 'control') {
+          viewportController.markInteraction();
+          return;
+        }
+        if (hit.kind !== 'cell') {
+          // A border has no text hit. Keep the accepted native/document caret;
+          // only the column-width owner may change geometry during a drag.
+          const previous = lastFocusedEditorTarget;
+          tablePointerFocus = { pointerId: event.pointerId,
+            nativeTarget: previous?.isConnected && view.contentDOM.contains(previous) ? previous : view.contentDOM };
+          if (hit.kind === 'border') {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+          return;
+        }
         // Table widgets bypass CodeMirror's pointer handlers. Keep the same
         // source presentation until their own pointerup resolves the cell.
-        liveSelectionGeneration += 1;
-        liveSelectionPointerId = event.pointerId;
-        view.dispatch({ effects: setLivePointerSelectionActiveEffect.of({ active: true, preservedLine: null }) });
+        // Column resizing preserves its own interaction and must not reveal
+        // the document caret when the resize pointer is released.
+        // This capture listener precedes the scroller's pointer listener.
+        // Retire the old native cell anchor before dispatch can reconcile it
+        // and move a different row under the new pointer.
+        viewportController.markInteraction();
+        // Buttons retire old caret/scroll work too, but borrow focus without
+        // selecting text. A text-pointer session would hide the current source
+        // line until release, even though the document caret never moved.
+        if (!event.target.closest('button')) {
+          tablePointerFocus = { pointerId: event.pointerId,
+            nativeTarget: event.target instanceof HTMLTextAreaElement ? event.target : null };
+          liveSelectionGeneration += 1;
+          liveSelectionPointerId = event.pointerId;
+          view.dispatch({ effects: setLivePointerSelectionActiveEffect.of({ active: true, preservedLine: null }) });
+        }
+        // A preview press has not accepted a new editable target yet. Updating
+        // the return point to contentDOM here loses the suspended native caret
+        // if activation blurs again before the table resolves pointerup.
+        return;
       }
       const target = editableTarget(event.target);
       if (target) {
@@ -2775,13 +2953,21 @@ export function createEditor({
     }
   };
   view.dom.addEventListener('focusin', onEditorFocusIn, true);
+  view.dom.addEventListener('focus', onEditorFocusCapture, true);
   view.dom.addEventListener('focusout', onEditorFocusOut, true);
   view.dom.addEventListener('pointerdown', onEditorPointerDown, true);
   emitGitDiffSummary(view.state);
   if (startMode === 'live') tableColumnWidthAdapter.adapter.acquire();
   // CodeMirror deliberately suppresses editor handlers for some block widgets.
   // Native listeners keep hover behavior consistent across code, Mermaid, and math blocks.
-  onBlockActionPointerMove = (event) => updateBlockActionToolbarHover(event, view);
+  onBlockActionPointerMove = (event) => {
+    updateBlockActionToolbarHover(event, view);
+    // Applying the descendant cursor override invalidates every mounted table
+    // cell's style. A caret click is not a drag and needs no subtree restyle.
+    if ((event.buttons & 1) && selectionMenuPointerId === event.pointerId) {
+      view.dom.classList.add('meo-pointer-selecting');
+    }
+  };
   onBlockActionPointerLeave = () => setHoveredBlockActionToolbar(null);
   view.dom.addEventListener('pointermove', onBlockActionPointerMove);
   view.dom.addEventListener('pointerleave', onBlockActionPointerLeave);
@@ -2790,7 +2976,8 @@ export function createEditor({
       event.button !== 0 || currentMode !== 'source' ||
       !(event.target instanceof Node) || !view.contentDOM.contains(event.target)
     ) return;
-    const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
+    const position = sourceLinePositionAtTarget(view, event.target)
+      ?? view.posAtCoords({ x: event.clientX, y: event.clientY });
     if (position === null) return;
     onSourcePositionChange?.({
       line: view.state.doc.lineAt(position).number,
@@ -2829,7 +3016,9 @@ export function createEditor({
     getMode: () => currentMode === 'live' ? 'live' : 'source',
     previewSurface: previewViewportSurface
   });
-  mermaidDocumentPreloader = createMermaidDocumentPreloader(
+  // Large Live documents already mount visible diagram widgets on demand.
+  // Warming every distant diagram competes with input and defeats that window.
+  mermaidDocumentPreloader = boundedEditorWork ? null : createMermaidDocumentPreloader(
     mermaidDiagramPresentationConsumer,
     () => {
       if (!editorDestroyed && currentMode === 'live') {
@@ -2838,7 +3027,7 @@ export function createEditor({
     },
     () => viewportController.isUserScrolling()
   );
-  if (startMode === 'live') mermaidDocumentPreloader.schedule(view.state);
+  if (startMode === 'live') mermaidDocumentPreloader?.schedule(view.state);
   interactionContinuity = createEditorInteractionContinuity({
     view,
     viewport: {
@@ -2873,7 +3062,7 @@ export function createEditor({
       // bounded scrollToLine observation before the native transaction can
       // replace a rendered target and schedule its own history reveal.
       interactionContinuity?.cancel();
-      viewportController.beginNavigationReveal();
+      viewportController.beginNavigationReveal({ preserveLinkedPreviewAttention: true });
       const beforeDocument = view.state.doc;
       try {
         const applied = direction === 'undo' ? undo(view) : redo(view);
@@ -2895,18 +3084,21 @@ export function createEditor({
     },
     attemptBoundaryRestore(request: EditorHistoryRestoreRequest, isCurrent) {
       if (!isCurrent()) return 'not-rendered';
-      const changedRangeIsTable = request.changedRange
+      if (currentMode !== 'live') return 'not-rendered';
+      const tableTarget = tableHistoryFocusAdapter.read(view.state);
+      if (!isLiveInputDerivedWorkReady(view.state) && !tableTarget?.contentOnly) return 'retry';
+      const changedRangeIsTable = tableTarget?.contentOnly || (request.changedRange
         ? isTableHistoryRange(view.state, request.changedRange)
-        : false;
+        : false);
       if (changedRangeIsTable) {
         if (!request.changedRange) return 'not-rendered';
         const tableAttempt = focusTableHistoryChange(
           view,
           request.changedRange,
-          request.previousViewport.scrollTop,
+          request.previousViewport,
           request.targetPosition ?? undefined,
           isCurrent,
-          tableHistoryFocusAdapter.read(view.state) ?? undefined
+          tableTarget ?? undefined
         );
         if (tableAttempt === 'retry') {
           pendingTableHistoryFocus = null;
@@ -3044,6 +3236,9 @@ export function createEditor({
   );
   setEditorHistoryRunner(view, (direction) => requestEditorHistoryReplay(direction));
   onHistoryKeyDown = (event) => {
+    // Keyboard input supersedes a pointer, including one whose release was
+    // swallowed while the native window was away.
+    if (tablePointerFocus) tablePointerFocus = null;
     const key = event.key.toLowerCase();
     const isHistory = (event.ctrlKey || event.metaKey) && (key === 'z' || key === 'y');
     const isModifier = key === 'control' || key === 'shift' || key === 'alt' || key === 'meta' || key === 'altgraph';
@@ -3245,6 +3440,14 @@ export function createEditor({
   };
   document.addEventListener('selectionchange', onDocumentSelectionChange);
   onWindowPointerUp = (event) => {
+    if (tablePointerFocus?.pointerId === event.pointerId) {
+      tablePointerFocus.released = true;
+      tablePointerFocus.isCurrent = viewportController.captureNavigationCurrentness();
+    }
+    const nativeHit = inlineCodeClick?.nativeHit;
+    if (inlineCodeClick?.pointerId === event.pointerId && nativeHit
+      && Math.abs(nativeHit.x - event.clientX) <= 3 && Math.abs(nativeHit.y - event.clientY) <= 3)
+      pendingNativeCaretHit = nativeHit;
     const completedSelection = selectionMenuPointerId === event.pointerId;
     const quoteClick = quoteContentClick;
     if (gitDiffSelectionPointerId === event.pointerId) gitDiffSelectionPointerId = null;
@@ -3255,7 +3458,7 @@ export function createEditor({
       event.target.closest('.meo-md-html-table-shell')) {
       // The table still needs the original hit geometry during this release.
       finishPointerSelection(event.pointerId, true, true);
-    } else clearPointerSelection(true);
+    } else clearPointerSelection(true, 'released');
     if (completedSelection && quoteClick?.pointerId === event.pointerId && isLiveMode(view)
       && isPlainPrimaryPointerEvent(event) && view.state.selection.ranges.length === 1
       && view.state.selection.main.empty && Math.hypot(event.clientX - quoteClick.x, event.clientY - quoteClick.y) <= 3) {
@@ -3264,7 +3467,8 @@ export function createEditor({
     // Pointer capture targets view.dom, bypassing contentDOM's pointerup handler.
     // Only clicks beyond an empty quote's prefix should snap to its content start.
     if (completedSelection && isLiveMode(view) && isPlainPrimaryPointerEvent(event)
-      && view.state.selection.ranges.length === 1 && view.state.selection.main.empty) {
+      && view.state.selection.ranges.length === 1 && view.state.selection.main.empty
+      && /^[ \t]*(?:>[ \t]*)+$/.test(view.state.doc.lineAt(view.state.selection.main.head).text)) {
       const clickedPos = view.posAtCoords({ x: event.clientX, y: event.clientY });
       const cursorEnd = clickedPos === null ? null : emptyBlockquoteLineCursorEnd(view.state, clickedPos);
       if (cursorEnd !== null) {
@@ -3294,17 +3498,45 @@ export function createEditor({
     });
   };
   onWindowPointerCancel = (event) => {
+    inlineCodeClick = null;
+    pendingNativeCaretHit = null;
     if (gitDiffSelectionPointerId === event.pointerId) gitDiffSelectionPointerId = null;
     clearPointerSelection();
     onSelectionChange?.({ visible: false });
   };
+  onWindowLostPointerCapture = (event) => {
+    if (tablePointerFocus?.pointerId === event.pointerId && !tablePointerFocus.released) tablePointerFocus = null;
+  };
   onWindowBlur = () => {
+    inlineCodeClick = null;
+    pendingNativeCaretHit = null;
     onLinkPointerLeave();
-    clearPointerSelection();
+    // Electron can blur/refocus the Webview during an activation press, before
+    // its matching pointerup. Retire the presentation hold, but keep that
+    // gesture's focus destination until release/cancel or a newer intent.
+    clearPointerSelection(false, 'held');
     onSelectionChange?.({ visible: false });
   };
   window.addEventListener('pointerup', onWindowPointerUp, true);
   window.addEventListener('pointercancel', onWindowPointerCancel, true);
+  window.addEventListener('lostpointercapture', onWindowLostPointerCapture, true);
+  onWindowMouseUp = event => {
+    const hit = pendingNativeCaretHit;
+    pendingNativeCaretHit = null;
+    inlineCodeClick = null;
+    if (!hit || editorDestroyed || event.button !== 0 || !isLiveMode(view) || !view.hasFocus
+      || hit.doc !== view.state.doc || !(event.target instanceof Node) || !view.dom.contains(event.target)
+      || Math.abs(hit.x - event.clientX) > 3 || Math.abs(hit.y - event.clientY) > 3) return;
+    const selection = view.state.selection;
+    if (selection.ranges.length !== 1 || !selection.main.empty || hit.position <= selection.main.head
+      || hit.position - selection.main.head > 16 || !/^[*~`_^=]+$/.test(view.state.doc.sliceString(selection.main.head, hit.position))) return;
+    // Window bubbling follows CodeMirror's document mouseup selection. A
+    // collapsed closing marker must not displace the painted-text hit.
+    view.dispatch({ selection: { anchor: hit.position }, annotations: [
+      Transaction.userEvent.of('select.pointer'), Transaction.addToHistory.of(false)
+    ] });
+  };
+  window.addEventListener('mouseup', onWindowMouseUp);
   window.addEventListener('blur', onWindowBlur);
   onScroll = () => {
     emitSelectionChange();
@@ -3351,9 +3583,19 @@ export function createEditor({
   return {
     view,
     state: view.state,
+    setImageIntrinsicSizes: imagePresentationFactory.seedIntrinsicSizes,
     prepareSourceSyntax(isCurrent: () => boolean) {
       commitActiveTableInput();
+      if (lightweightSourceSyntax) return Promise.resolve(!editorDestroyed && isCurrent());
       return prepareSourceSyntax(view, isCurrent);
+    },
+    async prepareLiveSyntax(isCurrent: () => boolean) {
+      const current = () => !editorDestroyed && isCurrent();
+      if (!boundedEditorWork) return current();
+      const prepared = await prepareLiveSyntax(view, current);
+      if (!prepared || !current()) return false;
+      if (currentMode === 'live') publishPreparedLivePresentation(view);
+      return true;
     },
     async whenVisiblePresentationReady(timeoutMs: number) {
       if (editorDestroyed) return;
@@ -3417,12 +3659,12 @@ export function createEditor({
     },
     getText() {
       commitActiveTableInput();
-      return view.state.doc.toString();
+      return readDocumentTextProjection(view.state.doc);
     },
     /** Save confirmed input without committing or cancelling an active IME candidate. */
     getTextForSave() {
       commitActiveTableInput();
-      return imeCompositionBaseText ?? view.state.doc.toString();
+      return readDocumentTextProjection(imeCompositionBaseText ?? view.state.doc);
     },
     revealDocumentFragment(href: string) {
       const fragmentHref = href.startsWith('#') ? href : `#${href}`;
@@ -3593,8 +3835,11 @@ export function createEditor({
     previewViewportChanged(): void {
       viewportController.previewViewportChanged();
     },
-    linkedPreviewReady(): void {
-      viewportController.linkedPreviewReady();
+    linkedPreviewReady(project = true): void {
+      viewportController.linkedPreviewReady(project);
+    },
+    locateLinkedSourcePosition(line: number): void {
+      viewportController.locateLinkedSourcePosition(line);
     },
     runPreviewPresentationTransaction(
       mutate: () => void,
@@ -3605,8 +3850,20 @@ export function createEditor({
     setLinkedPreviewEnabled(enabled: boolean, activationOwner?: LinkedPreviewActivationOwner): void {
       viewportController.setLinkedPreviewEnabled(enabled, activationOwner);
     },
+    retainViewportOnWindowReturn(isCurrent: () => boolean) {
+      return viewportController.retainViewportOnWindowReturn(isCurrent);
+    },
     focus() {
-      const target = lastFocusedEditorTarget;
+      if (tablePointerFocus?.released && (tablePointerFocus.isCurrent?.() === false ||
+        tablePointerFocus.nativeTarget?.isConnected === false)) tablePointerFocus = null;
+      if (tablePointerFocus && !tablePointerFocus.nativeTarget) {
+        // A pending text hit or accepted cell range owns focus before the old
+        // document return point. CodeMirror.focus would reapply its suspended
+        // prose range after the native focus event and scroll away from the hit.
+        restoreTablePointerSelection(view, tablePointerFocus.released === true);
+        return;
+      }
+      const target = tablePointerFocus?.nativeTarget ?? lastFocusedEditorTarget;
       // A modal can move the browser selection away from the document. CodeMirror
       // restores that selection as well as focus; DOM focus alone cannot do so.
       const focusedView = target?.isConnected && view.contentDOM.contains(target) ? EditorView.findFromDOM(target) : null;
@@ -3633,8 +3890,14 @@ export function createEditor({
     },
     destroy() {
       editorDestroyed = true;
+      pendingNativeCaretHit = null;
+      if (onWindowMouseUp) {
+        window.removeEventListener('mouseup', onWindowMouseUp);
+        onWindowMouseUp = null;
+      }
       stopImageAvailability();
       if (onEditorFocusIn) view.dom.removeEventListener('focusin', onEditorFocusIn, true);
+      if (onEditorFocusCapture) view.dom.removeEventListener('focus', onEditorFocusCapture, true);
       if (onEditorFocusOut) view.dom.removeEventListener('focusout', onEditorFocusOut, true);
       if (onEditorPointerDown) view.dom.removeEventListener('pointerdown', onEditorPointerDown, true);
       for (const event of nestedCompositionEvents) view.dom.removeEventListener(event, onNestedComposition, true);
@@ -3703,6 +3966,10 @@ export function createEditor({
         window.removeEventListener('pointercancel', onWindowPointerCancel, true);
         onWindowPointerCancel = null;
       }
+      if (onWindowLostPointerCapture) {
+        window.removeEventListener('lostpointercapture', onWindowLostPointerCapture, true);
+        onWindowLostPointerCapture = null;
+      }
       if (onWindowBlur) {
         window.removeEventListener('blur', onWindowBlur);
         onWindowBlur = null;
@@ -3727,13 +3994,14 @@ export function createEditor({
       tableColumnWidthAdapter.adapter.dispose();
       mermaidDocumentPreloader?.dispose();
       mermaidDocumentPreloader = null;
+      if (assessmentTimer !== null) clearTimeout(assessmentTimer);
+      if (assessmentIdle !== null) cancelIdleCallback(assessmentIdle);
       view.destroy();
       mermaidDiagramPresentationConsumer.dispose();
       imagePresentationFactory.dispose();
       imagePresentationResourcePool.dispose();
     },
     setText(textValue: string, resetHistory = false) {
-      if (imeCompositionBaseText !== null) imeCompositionBaseText = textValue;
       document.dispatchEvent(new CustomEvent('meo-table-selection-external-presentation', {
         detail: { owner: view.dom }
       }));
@@ -3755,7 +4023,7 @@ export function createEditor({
         imagePresentationFactory.externalDocumentPresented();
         void editorHistoryRuntime?.dispatch({ type: 'externalDocumentPresented' });
         mermaidDiagramPresentationConsumer.externalDocumentPresented();
-        const currentText = view.state.doc.toString();
+        const currentText = readDocumentTextProjection(view.state.doc);
         const syncChange = findSyncChange(currentText, textValue);
         if (!syncChange) {
           dispatchTextUpdate({
@@ -3806,6 +4074,7 @@ export function createEditor({
       { deferViewportRestore = false }: { deferViewportRestore?: boolean } = {}
     ) {
       const applyMode = (isTransactionCurrent: () => boolean): void => {
+        clearBlockReadingFocus(view);
         interactionContinuity?.cancel();
         const tableInput = currentMode === 'live' ? getActiveTableInput() ?? (
           lastFocusedEditorTarget instanceof HTMLTextAreaElement &&
@@ -3826,15 +4095,15 @@ export function createEditor({
         commitActiveTableInput();
         const nextMode = mode === 'live' ? 'live' : 'source';
         if (nextMode === currentMode) {
+          scheduleLargeDocumentAssessment();
           return;
         }
 
         const activeElement = view.dom.ownerDocument.activeElement;
         const editingTarget = activeElement instanceof HTMLElement && view.contentDOM.contains(activeElement)
           ? activeElement : lastFocusedEditorTarget;
-        const mermaidSelection = takeMermaidModeSelection(view, editingTarget);
         const latexMathSelection = takeLatexMathModeSelection(view, editingTarget);
-        const nestedSelection = mermaidSelection ?? latexMathSelection;
+        const nestedSelection = latexMathSelection;
         let modeSelection = nestedSelection ?? {
           anchor: view.state.selection.main.anchor,
           head: view.state.selection.main.head
@@ -3879,7 +4148,7 @@ export function createEditor({
               setMermaidSearchRevealEffect.of(null),
               setLatexMathSearchRevealEffect.of(null),
               modeCompartment.reconfigure(
-                nextMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({ largeDocument })] : sourceMode()
+                nextMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({ largeDocument: boundedEditorWork })] : sourceMode(boundedEditorWork, lightweightSourceSyntax)
               ),
               gitGutterCompartment.reconfigure(
                 nextMode === 'live' ? gitDiffGutterLiveRenderExtensions() : gitDiffGutterRenderExtensions()
@@ -3907,10 +4176,7 @@ export function createEditor({
           releaseMermaidPresentationResources = acquiredMermaidPresentationResources;
         }
         if (nextMode === 'live') {
-          // Live decorations consume the full Markdown tree. Bound the synchronous
-          // attempt; a false result keeps the published partial tree, and the Live
-          // field refreshes when CodeMirror publishes later parser transactions.
-          forceParsing(view, view.state.doc.length, 500);
+          refreshLiveSyntax(view, boundedEditorWork);
           tableColumnWidthAdapter.adapter.acquire();
           mermaidDocumentPreloader?.schedule(view.state);
         }
@@ -3925,8 +4191,7 @@ export function createEditor({
         // navigation wins over the discarded widget, and viewport ownership stays here.
         if (nextMode === 'live') {
           if (!restoreTableModeSelection(modeSelection, restoreFocus) && view.state.selection.ranges.length === 1) {
-            const target = restoreMermaidModeSelection(view, modeSelection, restoreFocus)
-              ?? restoreLatexMathModeSelection(view, modeSelection, restoreFocus);
+            const target = restoreLatexMathModeSelection(view, modeSelection, restoreFocus);
             if (target) {
               lastFocusedEditorTarget = target;
               lastTextareaSelection = null;
@@ -3945,6 +4210,7 @@ export function createEditor({
             force: true
           });
         }
+        scheduleLargeDocumentAssessment();
       };
 
       if (deferViewportRestore && viewport) {
@@ -4036,7 +4302,7 @@ export function createEditor({
       if (command === 'cellBreak') { if (getActiveTableInput()) return insertMountedTableCellBreak(view); return insertTableCellLineBreak(view); }
       return runEditorCommand(view, command);
     },
-    pastePlainText(text: string) { return insertPlainClipboardText(view, text, displayMathPasteText); },
+    pastePlainText(text: string) { return insertPlainClipboardText(view, text, (view, text) => mermaidPasteText(view, text) ?? displayMathPasteText(view, text)); },
     setInputAssistance(preferences: InputAssistance) {
       view.dispatch({ effects: inputAssistanceCompartment.reconfigure(inputAssistanceFacet.of(preferences)) });
     },
@@ -4139,8 +4405,28 @@ export function createEditor({
       });
     },
     getHeadings() {
-      return extractHeadings(view.state);
+      const state = view.state, tree = resolvedSyntaxTree(state, 8);
+      outlinePending = state.doc.length > 0 && !isCompleteMarkdownStructure(tree, state.doc.length);
+      // Keep the last accepted outline navigable while its replacement parses.
+      // Accumulate edits on input; map heading offsets only when the UI reads.
+      if (outlinePending) {
+        if (outlineCache && outlineChanges) {
+          outlineCache = { doc: state.doc, tree: null, headings: outlineCache.headings.map(heading => {
+            const from = outlineChanges!.mapPos(heading.from, 1);
+            return { ...heading, from, line: state.doc.lineAt(from).number };
+          }) };
+          outlineChanges = null;
+        }
+        return outlineCache?.headings ?? [];
+      }
+      const identity = markdownStructureIdentity(tree);
+      if (outlineCache?.doc === state.doc && outlineCache.tree === identity) return outlineCache.headings;
+      const headings = extractHeadings(state, tree);
+      outlineCache = { doc: state.doc, tree: identity, headings };
+      outlineChanges = null;
+      return headings;
     },
+    isOutlinePending: () => outlinePending,
     getViewportAnchorOffset(ratio = 0.2) {
       const normalizedRatio = Math.min(1, Math.max(0, Number.isFinite(ratio) ? ratio : 0.2));
       const height = view.scrollDOM.scrollTop + view.scrollDOM.clientHeight * normalizedRatio;
@@ -4168,6 +4454,9 @@ export function createEditor({
         return;
       }
       if (align === 'top') {
+        // An explicit line-top jump supersedes an older document's queued
+        // reading correction, even when this target already starts at the top.
+        viewportController.markInteraction();
         // Let CodeMirror choose the first atomic landing for content and
         // gutters, then retain that exact on-screen Y while late height-map
         // measurements settle. A second forced line-top restore would expose
@@ -4175,7 +4464,7 @@ export function createEditor({
         const isRevealCurrent = viewportController.beginNavigationReveal();
         view.dispatch({
           selection: { anchor: line.from, head: line.from },
-          effects: EditorView.scrollIntoView(line.from, { y: 'start' })
+          effects: editorScrollIntoView(line.from, { y: 'start' })
         });
         view.focus();
         requestAnimationFrame(() => {
@@ -4207,7 +4496,7 @@ export function createEditor({
         const isRevealCurrent = viewportController.beginNavigationReveal();
         view.dispatch({
           selection: { anchor: line.from, head: line.from },
-          effects: EditorView.scrollIntoView(line.from, { y: 'center' })
+          effects: editorScrollIntoView(line.from, { y: 'center' })
         });
         view.focus();
         viewportController.revealPositionUntilStable(
@@ -4249,7 +4538,7 @@ export function createEditor({
           }
           previousVisibleSignature = null;
           stableVisibleFrames = 0;
-          view.dispatch({ effects: EditorView.scrollIntoView(targetLine.from, { y: 'center' }) });
+          view.dispatch({ effects: editorScrollIntoView(targetLine.from, { y: 'center' }) });
           viewportController.revealPositionUntilStable(
             targetLine.from,
             { y: 'center' },
@@ -4273,7 +4562,7 @@ export function createEditor({
             targetBlock.bottom > viewportTop &&
             targetBlock.top < viewportTop + view.scrollDOM.clientHeight
           ) return;
-          view.dispatch({ effects: EditorView.scrollIntoView(targetLine.from, { y: 'center' }) });
+          view.dispatch({ effects: editorScrollIntoView(targetLine.from, { y: 'center' }) });
           viewportController.revealPositionUntilStable(
             targetLine.from,
             { y: 'center' },
@@ -4322,12 +4611,21 @@ export function createEditor({
     },
     setDiagnostics(diagnostics: EditorDiagnostic[]) {
       currentDiagnostics = Array.isArray(diagnostics) ? diagnostics : [];
+      const previous = view.state.field(diagnosticDataField);
+      // The host can republish identical diagnostics after every keystroke.
+      // Compare mapped positions too: unchanged messages may have moved in the document.
+      if (previous.length === currentDiagnostics.length && previous.every((diagnostic, index) => {
+        const next = currentDiagnostics[index];
+        return diagnostic.from === next.from && diagnostic.to === next.to
+          && diagnostic.severity === next.severity && diagnostic.message === next.message
+          && diagnostic.source === next.source && diagnostic.code === next.code;
+      })) return;
       view.dispatch({ effects: setDiagnosticsEffect.of(currentDiagnostics) });
     },
     refreshLayout() {
       view.requestMeasure();
       if (currentMode === 'live') {
-        forceParsing(view, view.state.doc.length, 500);
+        refreshLiveSyntax(view, boundedEditorWork);
       }
       emitSelectionChange();
     },
@@ -4366,27 +4664,24 @@ function insertTableCellLineBreak(view: EditorView): boolean {
 function handleEnterContinueContainedCodeBlock(view: EditorView): boolean {
   const { state } = view;
   const selection = state.selection.main;
-  if (!selection.empty) {
+  if (state.selection.ranges.length !== 1 || !selection.empty) {
     return false;
   }
 
-  const quotePrefix = getContainedCodeBlockLinePrefix(state, selection.from);
-  if (!quotePrefix) {
+  const continuation = getContainedCodeBlockLineContinuation(state, selection.from);
+  if (!continuation?.prefix) {
     return false;
   }
 
-  const insert = `\n${quotePrefix}`;
-  const nextPos = selection.from + insert.length;
-  view.dispatch({
-    changes: { from: selection.from, to: selection.from, insert },
-    selection: { anchor: nextPos }
-  });
-  return true;
+  return insertLiteralSourceNewline(view, continuation.prefix, continuation.literal);
 }
 
-function getContainedCodeBlockLinePrefix(state: EditorState, position: number): string | null {
+function getContainedCodeBlockLineContinuation(state: EditorState, position: number): { prefix: string; literal: boolean } | null {
   const line = state.doc.lineAt(position);
-  let node: SyntaxNode | null = syntaxTree(state).resolveInner(position, -1);
+  const resolved = resolvedSyntaxTreeAt(state, position);
+  const tree = isCompleteMarkdownStructure(resolved, state.doc.length)
+    ? resolved : boundedMarkdownInputPrefix(state, line.to) ?? resolved;
+  let node: SyntaxNode | null = tree.resolveInner(position, -1);
   let codeBlock: SyntaxNode | null = null;
   let insideContainer = false;
   while (node) {
@@ -4395,12 +4690,18 @@ function getContainedCodeBlockLinePrefix(state: EditorState, position: number): 
     node = node.parent;
   }
   if (!codeBlock || !insideContainer) return null;
-  const source = getCodeBlockSourceLines(state, codeBlock).find(candidate => candidate.from === line.from);
+  const source = getCodeBlockSourceLines(state, codeBlock, line.number)[0];
   if (!source) return null;
   // Continue the complete container and payload indentation. A quote-only
   // prefix or generic Markdown indentation loses nested lists and footnotes.
   const payloadIndent = /^[ \t]*/.exec(state.doc.sliceString(source.prefixTo, line.to))?.[0] ?? '';
-  return state.doc.sliceString(line.from, source.prefixTo) + payloadIndent;
+  const opening = codeBlock.firstChild, closing = codeBlock.lastChild;
+  // Splitting before/inside a delimiter can change the block boundary. Only
+  // carry the receipt when the resulting caret is still in its literal body.
+  const literal = !source.isFence
+    || opening?.name === 'CodeMark' && line.from === state.doc.lineAt(opening.from).from && position >= opening.to
+    || closing?.name === 'CodeMark' && closing.from !== opening?.from && position === closing.from;
+  return { prefix: state.doc.sliceString(line.from, source.prefixTo) + payloadIndent, literal };
 }
 
 function deleteTableCellLineBreakBackward(view: EditorView): boolean {
@@ -4465,6 +4766,7 @@ function isTableHistoryRange(
     }
   }
   const changedLines = [...positions].map((position) => state.doc.lineAt(position).number);
+  if (!changedLines.some(line => state.doc.line(line).text.includes('|'))) return false;
   return getLiveRenderedBlocks(state).some((block) => (
     block.kind === 'table' && changedLines.some((line) => line >= block.startLine && line <= block.endLine)
   ));
@@ -4953,21 +5255,66 @@ function insertWikiLink(
   });
 }
 
-function sourceMode(): Extension[] {
+function sourceMode(boundedEditorWork: boolean, lightweightSourceSyntax: boolean): Extension[] {
   return [
+    // The viewport owner already reveals the requested source line. Keep a
+    // visible native caret from adding a second five-pixel vertical scroll.
+    EditorView.cursorScrollMargin.of({ x: 5, y: 1 }),
+    ...(boundedEditorWork ? liveInputDerivedWorkExtensions({ largeDocument: boundedEditorWork }) : []),
     // Block display choices belong to the editing session, including Source.
     mermaidEditingStateField,
     latexMathEditingStateField,
     editorMarkdownLanguage,
-    sourceSyntax,
+    // Preserve parser context and viewport coloring without preparing TextMate
+    // tokens for every line before a large Source surface can become editable.
+    lightweightSourceSyntax ? viewportSyntaxHighlighting(sourceHighlightStyle) : sourceSyntax,
     sourceCriticField,
     crossBlockCriticField,
     criticReviewField,
-    sourceCodeBlockField,
+    sourceCodeBlockLines,
     gitDiffLineHighlightsField,
     ...gitDiffDetailsExtensions(),
     ...mergeConflictSourceExtensions()
   ];
+}
+
+function nativePointerCaretHit(view: EditorView, event: PointerEvent): NativePointerCaretHit | undefined {
+  if (event.pointerType !== 'mouse' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+  const range = view.dom.ownerDocument.caretRangeFromPoint?.(event.clientX, event.clientY);
+  if (!range || range.startContainer.nodeType !== 3 || !view.contentDOM.contains(range.startContainer)
+    || range.startContainer.parentElement?.closest('.cm-editor') !== view.dom) return;
+  try {
+    const position = view.posAtDOM(range.startContainer, range.startOffset);
+    if (position > 0 && /[*~`_^=]/.test(view.state.doc.sliceString(position - 1, position)))
+      return { doc: view.state.doc, position, x: event.clientX, y: event.clientY };
+    // At an italic overhang Chromium can prefer the preceding text endpoint.
+    // A collapsed marker run and the following glyph's leading caret disambiguate it.
+    const marker = /^[*~`_^=]+/.exec(view.state.doc.sliceString(position, Math.min(view.state.doc.length, position + 16)));
+    const line = range.startContainer.parentElement?.closest('.cm-line');
+    if (!marker || !line) return;
+    const after = position + marker[0].length;
+    const document = view.dom.ownerDocument;
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    walker.currentNode = range.startContainer;
+    for (let steps = 0; steps < 32; steps++) {
+      const node = walker.nextNode();
+      if (!node) return;
+      const from = view.posAtDOM(node, 0);
+      if (from > after) return;
+      if (from !== after || !node.textContent) continue;
+      const caret = document.createRange();
+      caret.setStart(node, 0);
+      caret.collapse(true);
+      const rect = caret.getBoundingClientRect();
+      if (rect.height < 1 || Math.abs(event.clientX - rect.left) > 1
+        || event.clientY < rect.top || event.clientY > rect.bottom) continue;
+      const hidden = document.createRange();
+      hidden.setStart(range.startContainer, range.startOffset);
+      hidden.setEnd(node, 0);
+      if ([...hidden.getClientRects()].every(rect => rect.width < 0.5 || rect.height < 1))
+        return { doc: view.state.doc, position: after, x: event.clientX, y: event.clientY };
+    }
+  } catch { /* A non-source widget keeps its own pointer owner. */ }
 }
 
 const blockedInlineSelectionAncestors = new Set([
@@ -5002,7 +5349,7 @@ function getLatexSelectionBlockRanges(state: EditorState): Array<{ from: number;
     return cached;
   }
 
-  const text = state.doc.toString();
+  const text = readDocumentTextProjection(state.doc);
   if (text.indexOf('$') === -1) {
     latexSelectionBlockCache.set(docKey, []);
     return [];

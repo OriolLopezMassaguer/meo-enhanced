@@ -190,10 +190,18 @@ try {
   });
   const initialRequest = await latestPreviewRequest();
   await renderPreview(initialRequest.id, initialRequest.size);
+  // Hidden font changes can invalidate the initial preload. Let the owner
+  // request its replacement instead of requiring that obsolete payload to paint.
+  await page.waitForFunction(previous => {
+    const latest = window.__hostMessages.findLast((message: { type: string; requestId?: string }) => message.type === 'requestPreviewRender');
+    return latest?.requestId !== previous || document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('[data-source-line="75"]');
+  }, {}, initialRequest.id);
+  const activatedRequest = await latestPreviewRequest();
+  if (activatedRequest.id !== initialRequest.id) await renderPreview(activatedRequest.id, activatedRequest.size);
   await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('[data-source-line="75"]'));
   await new Promise((resolve) => setTimeout(resolve, 100));
   const settledRequest = await latestPreviewRequest();
-  if (settledRequest.id !== initialRequest.id) await renderPreview(settledRequest.id, settledRequest.size);
+  if (settledRequest.id !== activatedRequest.id) await renderPreview(settledRequest.id, settledRequest.size);
   await page.evaluate(async () => { for (let i = 0; i < 8; i++) await new Promise(requestAnimationFrame); });
   await page.evaluate(() => { document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!.scrollTop = 1400; });
   const previewFrameRect = await page.$eval('.preview-frame', (frame) => frame.getBoundingClientRect().toJSON());
@@ -203,9 +211,14 @@ try {
   await page.click('.more-tools-wrapper > button');
   const previewBefore = await page.evaluate(() => {
     const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-    const anchor = Array.from(doc.querySelectorAll<HTMLElement>('[data-source-line]'))
-      .find((element) => element.getBoundingClientRect().bottom > 0)!;
-    return { line: anchor.dataset.sourceLine, top: anchor.getBoundingClientRect().top, scroll: doc.scrollingElement!.scrollTop };
+    const root = doc.querySelector<HTMLElement>('main.meo-export-doc')!;
+    // Font and preset reflow retain the actual text in the reading band.
+    const range = doc.caretRangeFromPoint(Math.max(4, root.getBoundingClientRect().left + 12), doc.defaultView!.innerHeight / 3);
+    if (!range || range.startContainer.nodeType !== Node.TEXT_NODE) throw new Error('Missing painted Preview reading witness');
+    const text = range.startContainer as Text;
+    const line = text.parentElement!.closest<HTMLElement>('[data-source-line]')!.dataset.sourceLine!;
+    (window as any).__previewFontReadingWitness = { text: text.data, offset: range.startOffset, line };
+    return { line, top: range.getBoundingClientRect().top, scroll: doc.scrollingElement!.scrollTop };
   });
   await page.click('.editor-font-size-stepper-button:last-child');
   await page.waitForFunction((previous) => window.__hostMessages.findLast((message: { type: string; requestId?: string }) => message.type === 'requestPreviewRender')?.requestId !== previous, {}, settledRequest.id);
@@ -214,13 +227,20 @@ try {
   const previewAfter = await page.evaluate(async (line) => {
     for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
     const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+    const witness = (window as any).__previewFontReadingWitness;
+    const root = doc.querySelector<HTMLElement>(`[data-source-line="${line}"]`)!;
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node: Text | null = null;
+    while (walker.nextNode()) if (walker.currentNode.textContent === witness.text) { node = walker.currentNode as Text; break; }
+    if (!node) throw new Error('Font reflow lost the original reading text');
+    const range = doc.createRange(); range.setStart(node, witness.offset); range.collapse(true);
     return {
-      top: doc.querySelector<HTMLElement>(`[data-source-line="${line}"]`)!.getBoundingClientRect().top,
+      top: range.getBoundingClientRect().top,
       scroll: doc.scrollingElement!.scrollTop,
       fontSize: getComputedStyle(doc.querySelector<HTMLElement>('.meo-export-doc')!).fontSize
     };
   }, previewBefore.line);
-  if (previewAfter.fontSize !== `${nextRequest.size}px` || Math.abs(previewAfter.top - previewBefore.top) > 12) {
+  if (previewAfter.fontSize !== `${nextRequest.size}px` || Math.abs(previewAfter.top - previewBefore.top) > 2) {
     const requests = await page.evaluate(() => window.__hostMessages.filter((message: { type: string }) => message.type === 'requestPreviewRender').map((message: { requestId: string; text?: string; environment?: { editorFontSizePx?: number } }) => ({ id: message.requestId, length: message.text?.length, size: message.environment?.editorFontSizePx })));
     throw new Error(`Preview font size step moved the reading line: ${JSON.stringify({ previewBefore, previewAfter, requests })}`);
   }

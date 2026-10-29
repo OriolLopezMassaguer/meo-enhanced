@@ -1,8 +1,214 @@
 import { inlineScriptFixtures } from './inline-script-fixtures';
-import { renderMarkdownToHtml } from '../src/export/renderMarkdown';
+import { prepareMarkdownPresentation, renderMarkdownToHtml } from '../src/export/renderMarkdown';
+import assert from 'node:assert/strict';
+import { createPreviewDocument } from '../src/export/previewDocument';
+import { previewBlockAtLine } from '../src/foundation/previewDocument';
+import { createPreviewBlockLayout } from '../webview/src/application/previewBlockLayout';
 import { buildExportStyles, buildPreviewStyles } from '../src/export/exportStyles';
 import exportRuntime from '../src/export/runtime';
+import { DomUtils, parseDocument } from 'htmlparser2';
 import { getBuiltInVisuals } from '../src/shared/builtInVisualBaseline';
+import { prepareMarkdownWithFootnotes } from '../src/export/footnotes';
+import MarkdownIt from 'markdown-it';
+import { readFileSync } from 'node:fs';
+
+{
+  const text = 'Reference[^middle] and[^end].\n\nBefore.\n\n[^middle]: Moved note.\n    Continued note.\n\nAfter.\n\n[^end]: Natural tail note.\n';
+  const parsed = createPreviewDocument('footnote-reading-flow', { markdownText: text, sourceDocumentPath: '/fixture/notes.md', uiLanguage: 'en' });
+  try {
+    const blocks = parsed.open(1).document.blocks;
+    for (const line of [5, 6]) {
+      assert.equal(blocks[previewBlockAtLine(blocks, line)!]!.kind, 'footnotes', 'explicit definition lookup retains its exact note');
+      assert.notEqual(blocks[previewBlockAtLine(blocks, line, true)!]!.kind, 'footnotes', 'continuous reading skips a relocated definition and its continuation');
+    }
+    assert.equal(blocks[previewBlockAtLine(blocks, 10, true)!]!.kind, 'footnotes', 'naturally ordered tail definitions remain in the reading flow');
+    assert.equal(previewBlockAtLine([], 1, true), null);
+  } finally { parsed.dispose(); }
+}
+
+{
+  const prototype = Object.getPrototypeOf(new MarkdownIt().inline);
+  const parse = prototype.parse;
+  let parsed = 0;
+  prototype.parse = function (source: string, ...args: unknown[]) {
+    if (source.includes('DEFER-PARAGRAPH')) parsed++;
+    return parse.call(this, source, ...args);
+  };
+  try {
+    const markdownText = '# Global heading\n\n' + Array.from({ length: 2_000 }, (_, index) => `DEFER-PARAGRAPH ${index}: **bold** and [link][ref].\n\n`).join('')
+      + '[ref]: https://example.com\n';
+    const options = { markdownText, markdownFilePath: '/fixture/deferred.md', target: 'html' as const, windowedPresentation: true };
+    const prepared = prepareMarkdownPresentation(options);
+    assert.equal(parsed, 0, 'global block context must not parse offscreen prose');
+    const first = prepared.renderBlock(1).html;
+    assert.match(first, /<strong>bold<\/strong>/); assert.match(first, /href="https:\/\/example.com"/);
+    prepared.renderBlock(1); assert.equal(parsed, 1, 'a requested root prepares once');
+    prepared.renderBlock(1_000); assert.equal(parsed, 2, 'distant roots retain global reference definitions');
+    const complete = prepared.renderAll().html;
+    assert.equal(parsed, 2_000);
+    assert.equal(complete, renderMarkdownToHtml({ ...options, windowedPresentation: false }).html);
+  } finally { prototype.parse = parse; }
+}
+
+const compatibility = JSON.parse(readFileSync('scripts/fixtures/github-readme/compatibility.json', 'utf8'));
+for (const preset of ['default', 'github-readme'] as const) for (const probe of compatibility.probes) {
+  if (probe.pending) continue;
+  const options = { markdownText: probe.markdown, markdownFilePath: '/fixture/compatibility.md', target: 'html' as const,
+    preset, deferImages: true, deferDisplayMath: true };
+  const complete = renderMarkdownToHtml(options).html;
+  const deferred = prepareMarkdownPresentation({ ...options, windowedPresentation: true });
+  for (const block of [...deferred.blocks].reverse()) deferred.renderBlock(block.index);
+  assert.equal(deferred.renderAll().html, complete, `${preset} deferred ${probe.id} preserves complete output`);
+}
+
+for (const preset of ['default', 'github-readme'] as const) {
+  const markdownText = '[Earlier target](#later) and reference[^note].\n\n[^note]: <a title=">" id="later">Target</a>\n\n    ## Note heading\n';
+  const options = { markdownText, markdownFilePath: '/fixture/anchors.md', target: 'html' as const, preset };
+  const complete = renderMarkdownToHtml(options).html;
+  const deferred = prepareMarkdownPresentation({ ...options, windowedPresentation: true });
+  const first = deferred.renderBlock(0).html;
+  assert.equal(first, prepareMarkdownPresentation(options).renderBlock(0).html,
+    'an earlier reading block retains the existing HTML-anchor presentation');
+  assert.equal(deferred.renderAll().html, complete);
+}
+
+{
+  let normalizations = 0, preparations = 0;
+  const fences: string[] = [];
+  const markdown = 'Reference[^note].\n\n[^note]: ## Definition\n\n    ```mermaid\n    flowchart LR; A --> B\n    ```\n';
+  const prepared = prepareMarkdownWithFootnotes({ markdown, sourceLines: markdown.split('\n').map((_, index) => index + 1) }, {
+    target: 'html', deferDefinitionPreparation: true,
+    normalizeMarkdown: source => { normalizations++; return source; },
+    prepareMarkdown: source => { preparations++; return () => `<p>${source}</p>`; },
+    renderMarkdown: source => source, onFenceInfo: info => fences.push(info),
+    backToReference: 'Back', backToNumberedReference: () => 'Back', backToReferenceOccurrence: () => 'Back'
+  });
+  assert.deepEqual([normalizations, preparations], [0, 0], 'window preparation must not normalize or parse any offscreen definition');
+  assert.ok(fences.includes('mermaid'), 'opaque fence discovery must retain the offscreen diagram resource hint');
+  const html = prepared.footnotes[0]!.render();
+  assert.equal(prepared.footnotes[0]!.render(), html);
+  assert.deepEqual([normalizations, preparations], [1, 1], 'a requested definition prepares exactly once');
+}
+
+for (const preset of ['default', 'github-readme'] as const) {
+  let formats = 0;
+  const markdownText = '# Same\n\nReference[^b] and repeated[^b], then[^a].\n\n'
+    + '[^a]: ## Same\n\n    ```js\n    const a = 1;\n    ```\n\n    ![image](image.gif)\n\n'
+    + '[^b]: ## Same\n\n    ```js\n    const b = 2;\n    ```\n';
+  const prepared = prepareMarkdownPresentation({ markdownText, markdownFilePath: 'C:/tmp/windowed-notes.md', target: 'html',
+    preset, windowedPresentation: true, deferImages: true, highlightCode: source => { formats += 1; return source; } });
+  assert.equal(formats, 0, 'preparing footnote context must not format its offscreen code');
+  const footers = prepared.blocks.filter(block => block.kind === 'footnotes');
+  assert.equal(footers.length, 2);
+  const headings = JSON.stringify(prepared.headings);
+  const last = prepared.renderBlock(footers[1]!.index).html;
+  assert.equal(formats, 1, 'requesting one endnote must not format the other definition');
+  assert.equal(prepared.renderBlock(footers[1]!.index).html, last, 'endnotes must render idempotently out of order');
+  const complete = parseDocument(prepared.renderAll().html);
+  assert.equal(JSON.stringify(prepared.headings), headings, 'lazy endnote headings must not mutate the document outline');
+  const items = DomUtils.findAll(element => element.name === 'li' && (element.attribs.class ?? '').includes('footnote-item'), complete.children);
+  for (const footer of footers) {
+    const fragment = parseDocument(prepared.renderBlock(footer.index).html);
+    const item = DomUtils.findOne(element => element.name === 'li' && (element.attribs.class ?? '').includes('footnote-item'), fragment.children)!;
+    assert.equal(DomUtils.getOuterHTML(item), DomUtils.getOuterHTML(items.find(entry => entry.attribs.id === item.attribs.id)!),
+      `${preset} windowed endnotes must preserve complete-render headings, images, numbering and backlinks`);
+  }
+}
+
+{
+  const markdownText = Array.from({ length: 1000 }, (_, index) => `Reference[^n${999 - index}].\n\n`).join('')
+    + Array.from({ length: 1000 }, (_, index) => `[^n${index}]: Definition-${index} with **formatting**.\n\n`).join('');
+  const prepared = createPreviewDocument('many-notes', { markdownText, sourceDocumentPath: '/fixture/many-notes.md', uiLanguage: 'en' });
+  const opened = prepared.open(1);
+  assert.equal(opened.document.blocks.filter(block => block.kind === 'footnotes').length, 1000,
+    'a thousand endnotes must not become a single giant DOM root');
+  const line = markdownText.slice(0, markdownText.indexOf('[^n700]:')).split('\n').length;
+  const located = await prepared.run({ kind: 'locate', sourceLine: line });
+  assert.equal(located.kind, 'locate');
+  if (located.kind !== 'locate' || located.block === null) throw new Error('Endnote source location missing');
+  const chunks = await prepared.run({ kind: 'blocks', indices: [located.block] });
+  if (chunks.kind !== 'blocks') throw new Error('Endnote block missing');
+  assert.ok(chunks.chunks[0]!.html.includes('Definition-700'));
+  assert.ok(chunks.chunks[0]!.html.length < 2000, 'one requested endnote must not return all definitions');
+  prepared.dispose();
+}
+
+{
+  const blocks = Array.from({ length: 1000 }, (_, index) => ({ index, sourceLine: index + 1,
+    sourceEndLine: index + 1, kind: 'paragraph_open', sourceCharacters: 20 }));
+  const layout = createPreviewBlockLayout(blocks, { width: 800, fontSize: 16, lineHeight: 24 });
+  const heights = blocks.map((_, index) => layout.height(index));
+  for (let index = 0; index < 300; index += 1) {
+    const changed = index * 17 % blocks.length;
+    const height = index % 23 + 1;
+    layout.measure(changed, height); heights[changed] = height;
+    const position = index * 31 % blocks.length;
+    const top = heights.slice(0, position).reduce((sum, value) => sum + value, 0);
+    assert.equal(layout.top(position), top);
+    assert.equal(layout.at(top + heights[position]! / 2), position);
+    const band = layout.window(top, 720);
+    assert.ok(band.from <= position && layout.top(band.to) >= Math.min(layout.total(), top + 720),
+      'a block-count prefetch budget must never omit currently visible content');
+  }
+}
+
+{
+  const document = createPreviewDocument('fixture', { markdownText: '# Heading\n\nvisible **needle** and [needle](hidden-target.md).\n\n'
+    + '<details>\n<summary>Summary</summary>\n\nclosed needle\n\n</details>\n\n[^note]: note needle\n\nreference[^note]',
+    sourceDocumentPath: 'C:/tmp/worker-document.md', uiLanguage: 'en' });
+  const opened = document.open(1);
+  assert.equal(opened.html, '', 'opening a window must not return a complete HTML document');
+  assert.equal(opened.document.headings[0]?.text, 'Heading');
+  const search = await document.run({ kind: 'search', query: 'needle', caseSensitive: false, wholeWord: true, selectIndex: 3 });
+  assert.equal(search.kind, 'search');
+  if (search.kind !== 'search') throw new Error('Search result was lost');
+  assert.equal(search.total, 4);
+  assert.equal(search.active?.index, 3);
+  const hidden = await document.run({ kind: 'search', query: 'hidden-target.md', caseSensitive: false, wholeWord: false });
+  assert.equal(hidden.kind === 'search' && hidden.total, 0, 'Preview search must use rendered text, not Markdown destinations');
+  const located = await document.run({ kind: 'locate', anchor: 'fn-1' });
+  assert.equal(located.kind === 'locate' && located.block, opened.document.blocks.length - 1);
+  const copied = await document.run({ kind: 'copy', from: { block: 0, offset: 2 }, to: { block: 1, offset: 14 } });
+  assert.equal(copied.kind, 'copy');
+  if (copied.kind !== 'copy') throw new Error('Copy result was lost');
+  assert.ok(copied.text.startsWith('ading\nvisible needle'));
+  assert.ok(copied.html.includes('<strong>needle</strong>'));
+  document.dispose();
+  await assert.rejects(document.run({ kind: 'blocks', indices: [0] }), /released/);
+}
+
+for (const preset of ['default', 'github-readme'] as const) {
+  const markdownText = '---\ntitle: Properties\n---\n\n# Same\n\n# Same\n\n'
+    + '<details open>\n<summary>Details</summary>\n\n**inside**\n\n- nested\n  - child\n\n</details>\n\n'
+    + '[ref][target] and [^note].\n\n| A | B |\n| --- | --- |\n| **one** | two |\n\n'
+    + '```js\nconst value = 42;\n```\n\n```mermaid\nflowchart LR\n A --> B\n```\n\n'
+    + '$x^2$\n\n$$\nx+1\n$$\n\n![image](image.png)\n\n'
+    + '[target]: https://example.com\n[^note]: **Note**\n';
+  const options = { markdownText, markdownFilePath: 'C:/tmp/blocks.md', target: 'html' as const,
+    preset, deferImages: true, deferDisplayMath: true, deferLocalLinks: true, windowedPresentation: true };
+  const prepared = prepareMarkdownPresentation(options);
+  const complete = prepared.renderAll().html;
+  assert.equal(complete, renderMarkdownToHtml({ ...options, windowedPresentation: false }).html);
+  const chunks = prepared.blocks.map(block => prepared.renderBlock(block.index).html).join('');
+  assert.equal(chunks, complete, `${preset} block rendering must preserve complete render semantics`);
+  assert.ok(prepared.blocks.length > 8);
+  assert.ok(chunks.includes('id="same-'));
+  const details = prepared.blocks.map(block => prepared.renderBlock(block.index).html).filter(html => html.includes('<details'));
+  assert.equal(details.length, 1);
+  assert.ok(details[0]!.includes('<strong>inside</strong>') && details[0]!.includes('</details>'),
+    'HTML containers spanning Markdown roots must stay balanced in one presentation block');
+}
+{
+  let highlighted = 0;
+  const markdownText = '# First viewport\n\n' + '```js\nconst value = 42;\n```\n\n'.repeat(1000);
+  const prepared = prepareMarkdownPresentation({ markdownText, markdownFilePath: 'C:/tmp/demand.md', target: 'html',
+    highlightCode: source => { highlighted += 1; return source; } });
+  assert.equal(highlighted, 0, 'preparing the document must not format offscreen code blocks');
+  assert.ok(prepared.renderBlock(0).html.includes('First viewport'));
+  assert.equal(highlighted, 0);
+  prepared.renderBlock(1);
+  assert.equal(highlighted, 1, 'one requested code block must not format the remaining 999 blocks');
+}
 
 for (const [index, fixture] of inlineScriptFixtures.entries()) {
   const results = [
@@ -505,6 +711,15 @@ const maliciousFontStyles = buildPreviewStyles({
   previewFontFamily: 'MEO Synthetic Sans";color:red;}'
 }, 'dark');
 const customSizeStyles = buildPreviewStyles({ ...environment, editorFontSizePx: 12 }, 'dark');
+for (const appearance of ['light', 'dark'] as const) {
+  for (const lineHeight of [1.2, 1.5, 1.6, 2]) {
+    for (const buildStyles of [buildPreviewStyles, buildExportStyles]) {
+      const styles = buildStyles({ ...environment, liveLineHeight: lineHeight, sourceLineHeight: lineHeight }, appearance);
+      assert.ok(styles.includes(`--meo-line-height: ${lineHeight};`), 'default reading typography uses the selected line spacing, including values below 1.7');
+      assert.ok(styles.includes(`--meo-code-line-height: ${lineHeight};`), 'code and body accept the same line spacing preference');
+    }
+  }
+}
 const lightVisuals = getBuiltInVisuals('light');
 const darkVisuals = getBuiltInVisuals('dark');
 if (lightVisuals.semanticColors.strongForeground !== 'var(--meo-foreground)') {

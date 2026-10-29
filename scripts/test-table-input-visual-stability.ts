@@ -15,14 +15,115 @@ async function waitForFrames(page: import('puppeteer-core').Page, count = 6): Pr
 }
 
 async function focusCell(page: import('puppeteer-core').Page, value: string): Promise<void> {
-  await page.evaluate((targetValue) => {
+  const point = await page.evaluate((targetValue) => {
     const input = Array.from(document.querySelectorAll<HTMLTextAreaElement>('.meo-md-html-table textarea'))
       .find((candidate) => candidate.value === targetValue);
     if (!input) throw new Error(`Missing table input: ${targetValue}`);
-    input.focus({ preventScroll: true });
+    const preview = input.closest('td')!.querySelector<HTMLElement>('.meo-md-html-table-cell-preview')!;
+    const bounds = preview.getBoundingClientRect();
+    return { x: bounds.left + Math.min(12, bounds.width / 2), y: bounds.top + bounds.height / 2 };
+  }, value);
+  await page.mouse.click(point.x, point.y);
+  await page.evaluate((targetValue) => {
+    const input = Array.from(document.querySelectorAll<HTMLTextAreaElement>('.meo-md-html-table textarea'))
+      .find((candidate) => candidate.value === targetValue)!;
+    if (document.activeElement !== input) throw new Error(`Table click did not activate: ${targetValue}`);
     input.setSelectionRange(input.value.length, input.value.length);
   }, value);
   await waitForFrames(page, 8);
+}
+
+async function assertPendingCellSurvivesPresentation(page: import('puppeteer-core').Page): Promise<void> {
+  await page.evaluate(() => {
+    (window as any).__tableVisualEditor?.destroy();
+    document.getElementById('app')!.replaceChildren();
+    (window as any).__tableVisualEditor = (window as any).EmbeddedInputViewportHarness.createEditor({
+      parent: document.getElementById('app')!, initialMode: 'live', onApplyChanges() {},
+      text: '# Pending native edit\n\n| Kind | Content |\n| --- | --- |\n| Row | Value |\n\nAfter table.'
+    });
+  });
+  await waitForFrames(page, 12);
+  const selector = '.meo-md-html-table:not(.meo-md-html-table-sticky-table) textarea[data-table-row="0"][data-table-col="1"]';
+  await page.$eval(selector, (input: HTMLTextAreaElement) => { input.focus({ preventScroll: true }); input.setSelectionRange(0, 0); });
+  await page.keyboard.type('4');
+  await page.evaluate(() => (window as any).__tableVisualEditor.commitTransientEdits());
+  await waitForFrames(page, 8);
+  await page.keyboard.type('4');
+  // The frame refresh reads the accepted document while the native textarea
+  // already owns the next edit. getText() would flush that edit and hide this race.
+  await page.evaluate(() => {
+    const editor = (window as any).__tableVisualEditor, from = editor.view.state.doc.toString().indexOf('4Content');
+    editor.setDiagnostics([{ from, to: from + 1, severity: 1, message: 'Late presentation fixture' }]);
+  });
+  await waitForFrames(page, 4);
+  const value = await page.$eval(selector, (input: HTMLTextAreaElement) => ({ value: input.value, start: input.selectionStart,
+    end: input.selectionEnd, active: document.activeElement === input }));
+  if (value.value !== '44Content' || value.start !== 2 || value.end !== 2 || !value.active) {
+    throw new Error(`Late table presentation overwrote a newer native edit: ${JSON.stringify(value)}`);
+  }
+  await page.evaluate(() => (window as any).__tableVisualEditor.commitTransientEdits());
+  if (!(await page.evaluate(() => (window as any).__tableVisualEditor.getText())).includes('44Content')) {
+    throw new Error('The surviving native edit did not reach the document');
+  }
+  for (const scene of [
+    { row: 0, col: 1, start: 3, end: 6, insert: '75', key: '' },
+    { row: 0, col: 1, start: 2, end: 2, insert: '', key: 'Backspace' },
+    { row: 0, col: 1, start: 1, end: 1, insert: '', key: 'Delete' },
+    { row: 1, col: 0, start: 1, end: 1, insert: '4'.repeat(70), key: '' },
+    { row: 0, col: 1, start: 1, end: 4, insert: '**paste**', key: '' }
+  ]) {
+    const target = `.meo-md-html-table:not(.meo-md-html-table-sticky-table) textarea[data-table-row="${scene.row}"][data-table-col="${scene.col}"]`;
+    const before = await page.$eval(target, (input: HTMLTextAreaElement, scene) => {
+      input.focus({ preventScroll: true }); input.setSelectionRange(scene.start, scene.end); return input.value;
+    }, scene);
+    const from = scene.key === 'Backspace' ? scene.start - 1 : scene.start;
+    const to = scene.key === 'Delete' ? scene.end + 1 : scene.end;
+    const expected = before.slice(0, from) + scene.insert + before.slice(to), caret = from + scene.insert.length;
+    // Deliver the older accepted presentation in the same trusted input task,
+    // after the native editor records its draft and before its commit timer can
+    // run. A second CDP round trip can otherwise miss the pending-edit race.
+    await page.$eval(target, (input: HTMLTextAreaElement, before) => {
+      const probe = { baseline: 0, delivered: false, error: '' };
+      (window as any).__pendingPresentationProbe = probe;
+      input.addEventListener('input', () => {
+        const editor = (window as any).__tableVisualEditor;
+        const from = editor.view.state.doc.toString().indexOf(before);
+        probe.baseline = input.getBoundingClientRect().top;
+        if (from < 0) { probe.error = 'Pending edit fixture lost its accepted source'; return; }
+        editor.setDiagnostics([{ from, to: from + 1, severity: 1, message: `Late presentation ${from}` }]);
+        probe.delivered = true;
+      }, { once: true });
+    }, before);
+    if (scene.key) await page.keyboard.press(scene.key);
+    else await page.keyboard.sendCharacter(scene.insert);
+    const baseline = await page.evaluate(() => {
+      const probe = (window as any).__pendingPresentationProbe;
+      if (probe.error || !probe.delivered) throw new Error(probe.error || 'Pending input listener did not deliver the presentation');
+      return probe.baseline as number;
+    });
+    await waitForFrames(page, 4);
+    const result = await page.$eval(target, (input: HTMLTextAreaElement) => ({ value: input.value,
+      start: input.selectionStart, end: input.selectionEnd, top: input.getBoundingClientRect().top,
+      active: document.activeElement === input }));
+    if (result.value !== expected || result.start !== caret || result.end !== caret || !result.active
+      || Math.abs(result.top - baseline) > 1) throw new Error(`Late presentation damaged ${JSON.stringify(scene)}: ${JSON.stringify(result)}`);
+    await page.evaluate(() => (window as any).__tableVisualEditor.commitTransientEdits());
+    if (!(await page.evaluate(() => (window as any).__tableVisualEditor.view.state.doc.toString())).includes(expected)) {
+      throw new Error('Replacement, deletion or inserted text was not committed');
+    }
+  }
+  const accepted = await page.$eval(selector, (input: HTMLTextAreaElement) => { input.focus({ preventScroll: true }); input.setSelectionRange(0, 0); return input.value; });
+  const external = await page.evaluate(accepted => (window as any).__tableVisualEditor.view.state.doc.toString().replace(accepted, 'External'), accepted);
+  await page.keyboard.type('X');
+  await page.evaluate(external => (window as any).__tableVisualEditor.setText(external), external);
+  await waitForFrames(page, 6);
+  const externalValue = await page.$eval(selector, (input: HTMLTextAreaElement) => input.value);
+  if (externalValue !== 'External') throw new Error(`Explicit external replacement retained an obsolete native edit: ${externalValue}`);
+  await page.evaluate(() => (window as any).__tableVisualEditor.commitTransientEdits());
+  if (await page.evaluate(() => (window as any).__tableVisualEditor.view.state.doc.toString()) !== external) {
+    throw new Error('A discarded native edit resurfaced after external replacement');
+  }
+  await page.evaluate(() => { (window as any).__tableVisualEditor.destroy(); document.getElementById('app')!.replaceChildren(); });
 }
 
 async function assertColumnReflowKeepsActiveCell(page: import('puppeteer-core').Page): Promise<void> {
@@ -390,6 +491,20 @@ async function main(): Promise<void> {
       content: ':root{--meo-background:#24292e;--meo-foreground:#e6edf3;--meo-code-background:#1b1f23;--meo-surface-background:#24292e;--meo-semantic-mutedForeground:#8b949e;--meo-font-live:Arial;--meo-font-live-weight:400;--meo-font-live-size:16px;--meo-font-source:monospace;--meo-font-source-weight:400;--meo-font-source-size:14px;--vscode-editor-font-family:monospace;--vscode-editor-font-size:14px;--vscode-editor-line-height:20px}'
     });
     await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
+    if (process.argv.includes('--pending-presentation-only')) {
+      await assertPendingCellSurvivesPresentation(page);
+      console.log('pending table input presentation passed');
+      return;
+    }
+    await assertPendingCellSurvivesPresentation(page);
+    if (process.argv.includes('--column-reflow-only')) {
+      await page.evaluate(() => {
+        (window as any).__tableVisualEditor = { destroy() {} };
+      });
+      await assertColumnReflowKeepsActiveCell(page);
+      console.log('table column reflow visual stability passed');
+      return;
+    }
     await page.evaluate(() => {
       const text = [
         '# Long table',

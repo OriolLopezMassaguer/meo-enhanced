@@ -3,14 +3,16 @@ import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 export type SettingsTab = 'general' | 'appearance' | 'typing' | 'presets' | 'shortcuts';
 
 export const appearanceCatalog = [
-  { id: 'fontSize', title: ['字号大小', 'Font size'], description: ['自动跟随 VS Code 字号，或设置自定义大小。修改后立即保存。', 'Follow the VS Code font size or choose a custom size. Changes save immediately.'], keywords: ['字号 字体大小 文字大小 放大 缩小 缩放 自动字号 自定义字号 排版', 'font size text size zoom scale larger smaller auto custom typography'], advanced: false },
-  { id: 'lineHeight', title: ['行间距', 'Line spacing'], description: ['默认 1.5 倍，每次调整 0.1。用于 Live、Source 和默认预览；独立预设保留自身排版。', 'Default: 1.5×, in steps of 0.1. Applies to Live, Source and Default preview; independent presets retain their typography.'], keywords: ['行距 行间距 行高 疏密 紧凑 宽松 排版 倍数', 'line height line-height spacing leading density compact loose typography multiplier'], advanced: false },
+  { id: 'fontSize', title: ['字号大小', 'Font size'], description: ['字号用于编辑、预览和导出。自动时跟随 VS Code 字号，修改后立即保存。', 'Font size applies to editing, preview and export. Auto follows VS Code. Changes save immediately.'], keywords: ['字号 字体大小 文字大小 放大 缩小 缩放 自动字号 自定义字号 排版', 'font size text size zoom scale larger smaller auto custom typography'], advanced: false },
+  { id: 'mouseWheelZoom', title: ['滚轮调整字号', 'Mouse wheel font size'], description: ['调整后自动保存。自动模式下，从当前显示字号开始调整，并切换为自定义。', 'Changes save automatically. Auto switches to Custom, starting from the currently displayed font size.'], keywords: ['Ctrl + 滚轮调整字号 Cmd + 滚轮调整字号 鼠标 滚轮 滚动 缩放 放大 缩小 字号 字体大小 启用 禁用 开启 关闭', 'Ctrl + wheel font size Cmd + wheel font size mouse wheel scroll zoom enable disable on off'], advanced: false },
+  { id: 'lineHeight', title: ['行间距', 'Line spacing'], description: ['默认 1.5 倍，每次调整 0.1。用于 Live、Source 和默认预览；独立预设保留自身排版。', 'Default: 1.5×, in steps of 0.1. Applies to Live, Source and Default preview; independent presets retain their typography.'], keywords: ['行距 行间距 行高 疏密 紧凑 宽松 排版 倍数', 'line height line-height spacing leading density compact loose typography multiplier'], advanced: false, beta: true },
   { id: 'mode', title: ['模式', 'Mode'], description: ['自动跟随 VS Code 主题，切换后立即保存。', 'Auto follows the VS Code theme. Mode changes save immediately.'], keywords: ['主题 深色 暗色 夜间 浅色 亮色 自动 跟随 外观', 'theme dark night light auto appearance'], advanced: false },
   { id: 'surface', title: ['界面背景', 'UI background'], description: ['菜单栏、面板与弹出菜单的背景来源。', 'Base surface for toolbars, panels and menus.'], keywords: ['背景 底色 面板 菜单', 'background surface panel menu'], advanced: false },
   { id: 'documentBackground', title: ['文档背景', 'Document background'], description: ['Live、Source、目录及默认预览的背景颜色。', 'Background for Live, Source, outline and default preview.'], keywords: ['正文 文档 背景 底色 画布', 'document content background canvas live source'], advanced: false },
   { id: 'text', title: ['界面文字', 'UI text'], description: ['控件文字与图标共用的颜色。', 'Shared text and icon color for controls.'], keywords: ['前景 字体 图标 文字', 'foreground text font icon'], advanced: false },
   { id: 'accent', title: ['操作强调', 'Action accent'], description: ['开关、焦点与操作状态的强调色。', 'Accent for switches, focus and action states.'], keywords: ['强调 开关 焦点 选中', 'accent switch focus selected'], advanced: false },
-  { id: 'textEmphasis', title: ['内容强调', 'Content emphasis'], description: ['Live 标题、列表、目录强调、菜单匹配文字与脚注底色。', 'Live headings, lists, outline emphasis, menu matches and footnote tint.'], keywords: ['标题 列表 目录 斜杠 匹配 脚注', 'heading list outline slash match footnote'], advanced: false },
+  { id: 'textEmphasis', title: ['标题与列表', 'Headings and lists'], description: ['Live 标题、列表标记、目录强调与菜单匹配，默认跟随 Source 标题色。', 'Live headings, list markers, outline emphasis and menu matches. Follows Source heading color by default.'], keywords: ['内容强调 标题 列表 圆点 编号 目录 斜杠 匹配', 'content emphasis heading list bullet number outline slash match'], advanced: false },
+  { id: 'link', title: ['链接', 'Links'], description: ['Live 正文与表格链接、脚注引用及淡底，默认跟随 Source 链接色。', 'Live text and table links, footnote references and tint. Follows Source link color by default.'], keywords: ['链接 超链接 脚注 引用 底色', 'link hyperlink footnote reference tint'], advanced: false },
   { id: 'success', title: ['成功', 'Success'], description: ['成功状态的文字与图标。', 'Text and icons indicating success.'], keywords: ['成功 状态 高级', 'success status advanced'], advanced: true },
   { id: 'warning', title: ['警告', 'Warning'], description: ['警告状态的文字与图标。', 'Text and icons indicating a warning.'], keywords: ['警告 状态 高级', 'warning status advanced'], advanced: true },
   { id: 'danger', title: ['危险', 'Danger'], description: ['错误与危险操作的文字与图标。', 'Text and icons for errors and destructive actions.'], keywords: ['危险 错误 状态 高级', 'danger error status advanced'], advanced: true }
@@ -45,7 +47,8 @@ export const typingCatalog: readonly { key: keyof InputAssistance; section: Typi
   { key: 'slash', section: 'candidates', title: ['斜杠命令', 'Slash commands'], description: ['在正文输入 / 搜索命令；/table3x4 插入 3 数据行 × 4 列的表格。', 'Type / in prose to search commands. /table3x4 inserts 3 data rows × 4 columns.'] },
   { key: 'emoji', section: 'candidates', title: ['表情名称候选', 'Emoji name suggestions'], description: ['输入 :名称 并选择候选后插入表情；未选择时保留原文。', 'Type :name and choose a suggestion to insert an emoji. Unselected text stays literal.'] },
   { key: 'math', section: 'candidates', title: ['公式自动补全', 'Math autocomplete'], description: ['在公式内输入反斜杠和命令名称显示候选，选择后用 Tab 填写参数。', 'Type a backslash and command name in math to show suggestions. Use Tab to fill template arguments.'] },
-  { key: 'slashPreferAbove', section: 'candidates', title: ['候选菜单优先在上方显示', 'Prefer suggestion menus above'], description: ['斜杠、路径、表情和公式菜单优先显示在输入行上方，推荐输入法用户开启。', 'Prefer slash, path, emoji and math menus above the input line. Recommended for IME users.'] }
+  { key: 'html', section: 'candidates', title: ['HTML 自动补全', 'HTML autocomplete'], description: ['编辑 HTML 时显示标签、属性和预设属性值候选；Ctrl+Space 可手动唤起。', 'Suggest tags, attributes and predefined values while editing HTML. Press Ctrl+Space to open manually.'] },
+  { key: 'slashPreferAbove', section: 'candidates', title: ['候选菜单优先在上方显示', 'Prefer suggestion menus above'], description: ['斜杠、路径、表情、公式和 HTML 菜单优先显示在输入行上方，推荐输入法用户开启。', 'Prefer slash, path, emoji, math and HTML menus above the input line. Recommended for IME users.'] }
 ];
 export const tablePasteContexts = [
   { title: ['正文', 'Prose'], description: ['开启时将 Excel 等复制的单元格转换为表格，关闭时保留文本。', 'When enabled, convert cells copied from Excel and other spreadsheets to a table. Otherwise, keep the text.'] },
@@ -99,7 +102,7 @@ export const generalSearchKeywords = {
   criticMarkup: ['修订标记 批注 审阅 高亮 增加 删除 替换', 'CriticMarkup revision review comment track changes addition deletion substitution highlight'],
   stickyHeader: ['表头固定 冻结表头 表头吸顶 表格滚动', 'sticky header freeze pin table header scrolling'],
   restorePosition: ['恢复位置 记住位置 继续阅读 阅读进度 上次位置', 'restore remember position resume reading progress last location'],
-  largeDocument: ['大文件 长文档 启动速度 打开速度 性能 源码优先', 'large file long document startup performance speed source first'],
+  largeDocument: ['大文档优化 快速打开大文档 大文件 长文档 启动速度 打开速度 性能 源码优先', 'large file long document startup performance optimization faster speed source first'],
   language: ['语言 中文 英文 英语 简体 翻译 本地化 自动', 'language Chinese English translation localization locale automatic'],
 } as const satisfies Record<string, SearchKeywords>;
 export const typingSearchKeywords: Readonly<Record<keyof InputAssistance, SearchKeywords>> = {
@@ -114,13 +117,14 @@ export const typingSearchKeywords: Readonly<Record<keyof InputAssistance, Search
   pasteHtml: ['网页粘贴 富文本 保留格式 样式转换 HTML Markdown', 'paste rich text formatting HTML webpage Markdown conversion'],
   documentSuggestions: ['自动完成 文件候选 路径补全 标题补全 双向链接 双链 维基链接 锚点', 'autocomplete file path heading completion wiki link backlink anchor suggestions'],
   slash: ['斜线 斜杠 快速插入 命令菜单 命令面板 /table', 'slash quick insert command menu command palette /table'],
-  slashPreferAbove: ['候选菜单 斜杠 路径 文档 标题 表情 公式 上方 向上 输入法 候选窗 排列 顺序', 'suggestion menus slash path document heading emoji math above upward IME input method candidate order placement'],
+  slashPreferAbove: ['候选菜单 斜杠 路径 文档 标题 表情 公式 HTML 上方 向上 输入法 候选窗 排列 顺序', 'suggestion menus slash path document heading emoji math HTML above upward IME input method candidate order placement'],
+  html: ['HTML 自动补全 标签 属性 属性值 网页 源码 候选 闭合标签', 'HTML autocomplete completion tag attribute value source suggestions closing tags'],
   math: ['公式 自动补全 数学 LaTeX TeX KaTeX 分式 根式 希腊字母 参数 模板', 'math autocomplete completion formula latex tex katex fraction square root greek snippet template arguments'],
   emoji: ['表情符号 颜文字 小黄脸 图标 笑脸 冒号', 'emoji emoticon smiley face colon shortcode suggestions']
 };
 export const imageLocationSearchKeywords: SearchKeywords = [
-  '图片保存位置 图片存储 截图保存 自动保存图片 文档旁的文件夹（默认） 文档旁，按文档名分开 自定义路径（高级） 文件夹名称 图片目录或路径规则 选择文件夹… 图片目录 图片文件夹 自定义路径 高级路径 相对路径 绝对路径 文档旁 文档名 扩展名 路径变量 ${fileDirname} ${fileBasename} ${fileBasenameNoExtension} ${fileExtname} assets images',
-  'Image save location Beside document (default) Beside document, by name Custom path (advanced) Folder name Image folder or path rule Choose folder… storage pasted screenshot save folder directory custom advanced path relative absolute beside document file name extension variables assets images'
+  '图片命名 自动重命名 文件名 日期时间 图片序号 文档名＋序号（默认） 文档名＋序号 文档名加序号 毫秒时间戳 保存示例 图片保存位置 图片存储 截图保存 自动保存图片 文档旁的文件夹（默认） 文档旁，按文档名分开 自定义路径（高级） 文件夹名称 图片目录或路径规则 选择文件夹… 图片目录 图片文件夹 自定义路径 高级路径 相对路径 绝对路径 文档旁 文档名 扩展名 路径变量 ${fileDirname} ${fileBasename} ${fileBasenameNoExtension} ${fileExtname} assets images',
+  'Image naming Date and time Image number Document name + number (default) Timestamp in milliseconds Save example rename filename sequence Image save location Beside document (default) Beside document, by name Custom path (advanced) Folder name Image folder or path rule Choose folder… storage pasted screenshot save folder directory custom advanced path relative absolute beside document file name extension variables assets images'
 ];
 export const shortcutSearchKeywords: Readonly<Record<EditorCommandId, SearchKeywords>> = {
   formatHtml: ['整理代码 排版 缩进 换行 HTML片段 块状公式 数学 LaTeX 源码 美化', 'format HTML fragment formula math LaTeX source code pretty print indentation line breaks'],

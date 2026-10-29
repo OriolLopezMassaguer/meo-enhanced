@@ -1,5 +1,6 @@
 import { isolateHistory } from '@codemirror/commands';
-import { StateEffect, StateField, type Extension } from '@codemirror/state';
+import { StateEffect, StateField, type Extension, type ChangeDesc } from '@codemirror/state';
+import { mapLiveWidgetPositions } from '../editor/liveWidgetPositions';
 import {
   Decoration,
   ViewPlugin,
@@ -115,7 +116,7 @@ function replaceActiveHexColor(view: EditorView, current: ActiveHexColorAdjustme
     ...(value === current.value ? {} : { changes: { from: current.from, to: current.to, insert: value } }),
     effects: setActiveHexColorAdjustment.of(null),
     annotations: isolateHistory.of('full'),
-    userEvent: 'change.color'
+    userEvent: 'input.hex-color'
   });
 }
 
@@ -124,6 +125,19 @@ function closeHexColorAdjustment(view: EditorView): void {
 }
 
 function createHexColorAdjustmentPanel(view: EditorView, active: ActiveHexColorAdjustment): HexColorAdjustmentPanel {
+  // A popup borrows focus from a native cell just as a table toolbar does.
+  // Returning to the outer document would abandon that cell's edit/selection.
+  const returnTarget = view.dom.ownerDocument.activeElement;
+  const returnSelection = returnTarget instanceof HTMLTextAreaElement
+    ? { start: returnTarget.selectionStart, end: returnTarget.selectionEnd, direction: returnTarget.selectionDirection }
+    : null;
+  const restoreFocus = () => {
+    if (returnTarget instanceof HTMLTextAreaElement && returnTarget.isConnected
+      && view.contentDOM.contains(returnTarget) && returnSelection) {
+      returnTarget.focus({ preventScroll: true });
+      returnTarget.setSelectionRange(returnSelection.start, returnSelection.end, returnSelection.direction);
+    } else view.focus();
+  };
   const strings = getUiStrings(view.state.facet(uiLanguageFacet));
   const dom = document.createElement('div');
   dom.className = 'cm-tooltip meo-hex-color-adjustment';
@@ -262,7 +276,7 @@ function createHexColorAdjustmentPanel(view: EditorView, active: ActiveHexColorA
   const apply = () => {
     if (applyButton.disabled) return;
     replaceActiveHexColor(view, active, draftValue);
-    view.focus();
+    restoreFocus();
   };
 
   hue.input.addEventListener('input', updateFromControls);
@@ -288,11 +302,11 @@ function createHexColorAdjustmentPanel(view: EditorView, active: ActiveHexColorA
   });
   closeButton.addEventListener('click', () => {
     closeHexColorAdjustment(view);
-    view.focus();
+    restoreFocus();
   });
   cancelButton.addEventListener('click', () => {
     closeHexColorAdjustment(view);
-    view.focus();
+    restoreFocus();
   });
   applyButton.addEventListener('click', apply);
 
@@ -306,7 +320,7 @@ function createHexColorAdjustmentPanel(view: EditorView, active: ActiveHexColorA
     event.preventDefault();
     event.stopPropagation();
     closeHexColorAdjustment(view);
-    view.focus();
+    restoreFocus();
   };
   let above: boolean | null = null;
   const position = (): boolean => {
@@ -385,7 +399,7 @@ function createHexColorAdjustmentPanel(view: EditorView, active: ActiveHexColorA
   document.addEventListener('keydown', onDocumentKeyDown, true);
   view.scrollDOM.addEventListener('scroll', onEditorScroll, { passive: true });
   view.dom.ownerDocument.defaultView?.addEventListener('resize', onEditorScroll);
-  valueInput.focus();
+  valueInput.focus({ preventScroll: true });
   return {
     position,
     destroy() {
@@ -472,7 +486,12 @@ export function createInteractiveColorSwatchElement(
   swatch.setAttribute('aria-label', strings.adjustColor(range.value));
   swatch.setAttribute('aria-haspopup', 'dialog');
   const openAdjustment = () => {
-    view.dispatch({ effects: setActiveHexColorAdjustment.of({ ...range, anchor: swatch }) });
+    // A retained table cell can move without changing its rendered content.
+    // Its owner rebases this source coordinate alongside the table metadata.
+    const from = Number(swatch.dataset.colorFrom), to = from + range.value.length;
+    if (!Number.isInteger(from) || from < 0 || to > view.state.doc.length
+      || view.state.doc.sliceString(from, to) !== range.value) return;
+    view.dispatch({ effects: setActiveHexColorAdjustment.of({ ...range, from, to, anchor: swatch }) });
   };
   swatch.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
@@ -492,6 +511,10 @@ export function createInteractiveColorSwatchElement(
 }
 
 export class ColorSwatchWidget extends UiLanguageSensitiveWidget {
+  [mapLiveWidgetPositions](changes: ChangeDesc): WidgetType {
+    const from = changes.mapPos(this.range.from, 1), to = changes.mapPos(this.range.to, -1);
+    return from === this.range.from && to === this.range.to ? this : new ColorSwatchWidget({ ...this.range, from, to });
+  }
   readonly range: HexColorRange;
 
   constructor(range: HexColorRange) {

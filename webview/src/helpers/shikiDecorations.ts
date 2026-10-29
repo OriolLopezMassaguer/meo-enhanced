@@ -1,3 +1,4 @@
+import { readDocumentTextProjection } from '../application/documentTextProjection';
 import {
   RangeSetBuilder,
   StateEffect,
@@ -22,10 +23,14 @@ import {
 } from './shikiHighlighter';
 import {
   isLiveInputDerivedWorkRefresh,
+  isLiveInputDerivedWorkPending,
+  isMappedLiveInputRefresh,
   mapLiveInputDerivedDecorations,
-  shouldDeferLiveInputDerivedWork
+  shouldDeferLiveInputDerivedWork,
+  usesLargeDocumentDerivedWorkBudget
 } from '../editor/liveInputDerivedWork';
 import { getFencedCodeBodyRange, getFencedCodeInfo, syntaxTreeChanged } from './markdownSyntax';
+import { getCodeBlockSourceLines } from './blockIndent';
 import { getViewportController } from './viewportController';
 import { collectDocumentMathRanges, getDisplayMathCopySource, getDisplayMathSource, getMathCompletionBody } from './displayMathBlocks';
 
@@ -108,11 +113,14 @@ function addPendingTokenDecorations(
       || isFencedCodeAt(transaction.startState, toA);
     const isFencedCode = isFencedCodeAt(transaction.state, fromB)
       || isFencedCodeAt(transaction.state, toB);
-    let wasMath = false;
+    let hadAcceptedToken = false;
     decorations.between(Math.max(0, fromB - 1), toB, (_from, _to, decoration) => {
-      if (decoration.spec.shikiLanguage === 'meo-math') wasMath = true;
+      if (decoration.spec.shikiLanguage && decoration.spec.shikiThemeVersion === getShikiThemeVersion()) hadAcceptedToken = true;
     });
-    if (!wasFencedCode && !isFencedCode && !wasMath) return;
+    // Consecutive keys can see placeholder trees on both sides of the edit.
+    // A mapped token from this theme still proves the local highlighting surface;
+    // keep its style until the existing worker publishes authoritative tokens.
+    if (!wasFencedCode && !isFencedCode && !hadAcceptedToken) return;
 
     const startLine = transaction.newDoc.lineAt(fromB).number;
     const endLine = transaction.newDoc.lineAt(Math.max(fromB, toB - 1)).number;
@@ -348,6 +356,13 @@ function addBlockDecorations(
     return;
   }
 
+  if (lang === 'mermaid') {
+    const lines = getCodeBlockSourceLines(state, node.node).filter(line => !line.isFence);
+    const code = lines.map(line => state.doc.sliceString(line.prefixTo, line.to)).join('\n');
+    addTokenDecorations(builder, markCache, lang, code, contentFrom, contentTo, previous, allowUnseen, isNeeded,
+      lines.map(line => ({ from: line.prefixTo, to: line.to })));
+    return;
+  }
   const code = state.doc.sliceString(contentFrom, contentTo);
   addTokenDecorations(builder, markCache, lang, code, contentFrom, contentTo, previous, allowUnseen, isNeeded);
 }
@@ -408,21 +423,39 @@ const shikiPlugin = ViewPlugin.fromClass(
     decorations: DecorationSet;
     private inView: boolean;
     private destroyed = false;
-    private scrollRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    private caretFrame: number | null = null;
+    private caretPending = false;
+    private highlightRetryTimer: ReturnType<typeof setTimeout> | null = null;
     private readonly canHighlight = (): boolean => {
       if (this.destroyed) return false;
-      if (!getViewportController(this.view)?.isUserScrolling()) return true;
+      if (!(usesLargeDocumentDerivedWorkBudget(this.view.state)
+        && (this.caretPending || isLiveInputDerivedWorkPending(this.view.state)))
+        && !getViewportController(this.view)?.isUserScrolling()) return true;
       // First-use grammar compilation can exceed a frame even for a short
-      // fence. Keep its current presentation and retry after native momentum;
-      // input retires the reading gesture, so editing need not wait for it.
-      if (this.scrollRefreshTimer === null) {
-        this.scrollRefreshTimer = setTimeout(() => {
-          this.scrollRefreshTimer = null;
+      // fence. Keep its current presentation while native reading or primary
+      // input owns the frame, then retry from the current document and viewport.
+      if (this.highlightRetryTimer === null) {
+        this.highlightRetryTimer = setTimeout(() => {
+          this.highlightRetryTimer = null;
           if (this.canHighlight()) this.view.dispatch({ effects: shikiRefreshEffect.of(null) });
         }, 50);
       }
       return false;
     };
+    deferHighlightForCaret(): void {
+      if (!usesLargeDocumentDerivedWorkBudget(this.view.state)) return;
+      if (this.caretFrame !== null) window.cancelAnimationFrame(this.caretFrame);
+      this.caretPending = true;
+      this.caretFrame = window.requestAnimationFrame(() => {
+        this.caretFrame = window.requestAnimationFrame(() => {
+          this.caretFrame = null;
+          this.caretPending = false;
+          // canHighlight's timer retries in a later task. Do not compile a cold
+          // grammar in this second frame before the caret has actually painted.
+        });
+      });
+      this.canHighlight();
+    }
     private prepareUnseen = true;
     private readonly allowUnseen: () => boolean;
     private readonly unsubscribe: () => void;
@@ -456,7 +489,7 @@ const shikiPlugin = ViewPlugin.fromClass(
           );
         }
       }
-      if (update.transactions.some(shouldDeferLiveInputDerivedWork)) {
+      if (update.transactions.some(transaction => isMappedLiveInputRefresh(transaction) || shouldDeferLiveInputDerivedWork(transaction))) {
         return;
       }
       const refreshed = update.transactions.some((transaction) =>
@@ -471,13 +504,15 @@ const shikiPlugin = ViewPlugin.fromClass(
 
     destroy(): void {
       this.destroyed = true;
-      if (this.scrollRefreshTimer !== null) clearTimeout(this.scrollRefreshTimer);
+      if (this.caretFrame !== null) window.cancelAnimationFrame(this.caretFrame);
+      if (this.highlightRetryTimer !== null) clearTimeout(this.highlightRetryTimer);
       this.unsubscribe();
       this.releaseHighlighting();
     }
   },
   {
-    decorations: (plugin) => plugin.decorations
+    decorations: (plugin) => plugin.decorations,
+    eventObservers: { pointerdown() { this.deferHighlightForCaret(); } }
   }
 );
 
@@ -537,7 +572,7 @@ export function shikiDocumentHighlight(language: string): Extension {
           builder,
           new Map<string, Decoration>(),
           lang,
-          view.state.doc.toString(),
+          readDocumentTextProjection(view.state.doc),
           0,
           view.state.doc.length,
           previous,

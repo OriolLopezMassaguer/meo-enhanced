@@ -1,4 +1,10 @@
+import { editorScrollIntoView } from '../editor/scrollEffects';
+import { tableHeaderFitsStickyViewport } from '../editor/tableStickyHeaderPolicy';
+import { createTableRowWindow, type TableRowWindow } from '../editor/tableRowWindow';
 import { blockInsertion, type MarkdownInputContext } from '../editor/blockInsertion';
+import { mapLiveWidgetPositions } from '../editor/liveWidgetPositions';
+import { markLiveInputNestedProjection, usesLargeDocumentDerivedWorkBudget } from '../editor/liveInputDerivedWork';
+import { renderedBlockPreviewHeight, RenderedBlockPreviewHeight } from './renderedBlockPreview';
 import { matchInlineScript } from '../../../src/foundation/inlineScript';
 import { markdownTableSeparatorPipes } from '../../../src/foundation/markdownTableRow';
 import { matchInlineHtmlCode } from '../../../src/shared/htmlPolicy';
@@ -7,7 +13,7 @@ import { wireNativeSymbolInput, nativeSymbolInput } from '../editor/nativeTyping
 import { automaticSymbolPairs, symbolOriginEpoch, replaceAutomaticSymbolPairArea, inputAssistanceFacet, type AutomaticSymbolPair } from '../editor/typingAssistance';
 import { emptyMarkdownTable, markdownTableFromCells, serializeDelimitedTable, parseMarkdownTable, externalTableCellToMarkdown } from '../application/delimitedTable';
 import { defaultInputAssistance, type EditorCommandId } from '../../../src/foundation/editingPreferences';
-import { countColumn, EditorState, RangeSet, RangeValue, StateEffect, StateField, type Annotation, type ChangeDesc, type Range, type SelectionRange as CodeMirrorSelectionRange, type Transaction } from '@codemirror/state';
+import { countColumn, EditorState, RangeSet, RangeValue, StateEffect, StateField, Transaction, type Annotation, type ChangeDesc, type Range, type SelectionRange as CodeMirrorSelectionRange } from '@codemirror/state';
 import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
 import type { SyntaxNode, SyntaxNodeRef, Tree } from '@lezer/common';
@@ -28,6 +34,7 @@ import { normalizeSourceHref } from './rawUrls';
 import type { EditorDiagnostic } from './diagnostics';
 import { continuedListMarker, listMarkerData, listMarkerDataInContainerLine, nextOrderedSequenceNumber } from './listMarkers';
 import { getViewportController, visualLineContextMargin } from './viewportController';
+import { preserveTableColumnResizeLayout } from './tableColumnResizeViewport';
 import { changedDocumentRange, runEditorHistoryCommand } from './historyCommands';
 import { createOpenLinkButton } from './linkOpenButton';
 import { collectHexColorRangesFromText, isHexColorLikeLiteral } from '../../../src/shared/hexColorSwatches';
@@ -44,6 +51,7 @@ import {
   type InlineDomCaret
 } from './inlinePresentation';
 import { updateGitDiffMarkerElement } from './gitDiffMarkerDom';
+import { gitDiffLineFlagsFacet } from './gitDiffPresentation';
 import { UiLanguageSensitiveWidget, uiLanguageFacet } from '../editor/uiLanguage';
 import { getUiStrings, type UiLanguage } from '../application/uiLanguage';
 import { getTableHistoryFocus, type TableHistoryFocusTarget } from '../adapters/tableHistoryFocus';
@@ -98,7 +106,7 @@ import {
   parseTsvTableClipboard,
   type TableClipboardMatrix
 } from '../editor/tableClipboard';
-import { estimateBlockWidgetHeight } from '../editor/blockWidgetHeight';
+import { estimateBlockWidgetHeight, estimateTableLayout } from '../editor/blockWidgetHeight';
 import {
   AlignCenter,
   AlignLeft,
@@ -212,6 +220,7 @@ interface CellMatrix {
 }
 
 interface WidgetTableData extends TableData {
+  diffBaseline?: object;
   from: number;
   to: number;
   startLine: number;
@@ -303,6 +312,24 @@ const tableCellAutoCommitDelayMs = 250;
 const tableCellCaretRevealEpsilon = 1;
 let nextTableCellEditSequence = 0;
 let nextTableContextMenuSequence = 0;
+
+/** One hit policy for native inputs, rendered text, grid pixels and controls. */
+export function tablePointerTarget(event: PointerEvent):
+  { kind: 'cell'; cell: HTMLTableCellElement } | { kind: 'border' | 'resize' | 'control' } {
+  const target = event.target;
+  if (!(target instanceof Element)) return { kind: 'border' };
+  if (target.closest('.meo-md-html-table-column-resize-handle')) return { kind: 'resize' };
+  if (isTableControlTarget(target)) return { kind: 'control' };
+  const cell = target.closest<HTMLTableCellElement>(tableCellSelector);
+  if (!cell) return { kind: 'border' };
+  // An absolutely positioned textarea can receive the collapsed grid's pixel
+  // outside its cell. Native event.target alone is not a valid text hit there.
+  const rect = cell.getBoundingClientRect();
+  const inset = Math.max(0.5, cell.clientLeft / 2);
+  return event.clientX > rect.left + inset && event.clientX < rect.right - inset &&
+    event.clientY > rect.top + inset && event.clientY < rect.bottom - inset
+    ? { kind: 'cell', cell } : { kind: 'border' };
+}
 
 export function commitPendingTableEdits(view: EditorView): boolean {
   const detail: PendingTableCommitDetail = {
@@ -397,6 +424,8 @@ function stabilizeHistoryScrollTop(
 
 export function tableUsableViewportBounds(view: EditorView, element: Element) {
   const viewport = view.scrollDOM.getBoundingClientRect();
+  // Editing the primary header must never compete with its passive clone.
+  if (element.closest('thead')) return { top: viewport.top, bottom: viewport.bottom };
   const shell = element.closest('.meo-md-html-table-shell');
   const stickyChrome = shell?.querySelector<HTMLElement>('.meo-md-html-table-sticky-chrome.is-visible')
     ?? view.dom.querySelector<HTMLElement>('.meo-md-html-table-sticky-chrome.is-visible');
@@ -411,7 +440,8 @@ export function tableUsableViewportBounds(view: EditorView, element: Element) {
     headerRect && element.closest('tbody')
     && elementRect.top < viewport.top + headerRect.height
   );
-  const inferredStickyBottom = tableRect && headerRect
+  const headerFits = !headerRect || tableHeaderFitsStickyViewport(viewport.height, headerRect.height);
+  const inferredStickyBottom = headerFits && tableRect && headerRect
     && tableRect.bottom > viewport.top
     && (headerRect.bottom <= viewport.top || bodyOverlapsStickyBand)
     ? viewport.top + headerRect.height
@@ -419,7 +449,7 @@ export function tableUsableViewportBounds(view: EditorView, element: Element) {
   return {
     top: Math.max(
       viewport.top,
-      stickyChrome?.getBoundingClientRect().bottom ?? viewport.top,
+      headerFits ? stickyChrome?.getBoundingClientRect().bottom ?? viewport.top : viewport.top,
       inferredStickyBottom
     ),
     bottom: viewport.bottom
@@ -429,30 +459,35 @@ export function tableUsableViewportBounds(view: EditorView, element: Element) {
 export function focusTableHistoryChange(
   view: EditorView,
   changed: { from: number; to: number },
-  previousScrollTop: number,
+  previousViewport: { scrollTop: number; selection: { lineNumber: number; viewportOffset?: number } },
   targetPosition?: number,
   isCurrent: () => boolean = () => true,
   semanticTarget?: TableHistoryFocusTarget
 ): 'not-rendered' | 'restored' | 'retry' {
   if (!isCurrent()) return 'not-rendered';
+  const previousScrollTop = previousViewport.scrollTop;
 
   const changedLine = view.state.doc.lineAt(Math.min(changed.from, view.state.doc.length)).number;
   const refreshCurrentInputRange = (input: HTMLTextAreaElement): boolean => {
-    const sourceLine = Number.parseInt(input.closest('tr')?.dataset.sourceLineNumber ?? '', 10);
-    const column = Number.parseInt(input.dataset.tableCol ?? '', 10);
-    if (!Number.isInteger(sourceLine) || !Number.isInteger(column)) return false;
-    const currentLine = view.state.doc.line(sourceLine);
-    const currentSegment = parseTableRowCells(currentLine.text, currentLine.from).segments[column];
-    const from = currentSegment?.from ?? Number.parseInt(input.dataset.tableCellFrom ?? '', 10);
-    const to = currentSegment?.to ?? Number.parseInt(input.dataset.tableCellTo ?? '', 10);
-    if (!Number.isFinite(from) || !Number.isFinite(to)) return false;
+    const range = tableCellSourceRangeForInput(view, input);
+    if (!range) return false;
+    const { from, to } = range;
     // A history transaction updates the document before Live's derived table
     // presentation is replaced. Never focus that stale textarea: it would be
     // detached on the next frame and the restored focus would immediately vanish.
     const currentSource = view.state.doc.sliceString(from, to).trim();
-    if (tableCellEditorValueToSource(input.value).trim() !== currentSource) return false;
-    input.dataset.tableCellFrom = String(from);
-    input.dataset.tableCellTo = String(to);
+    if (tableCellEditorValueToSource(input.value).trim() !== currentSource) {
+      if (!semanticTarget?.contentOnly) return false;
+      // This history event proves the table topology is unchanged. The
+      // accepted cell source can update its retained native owner immediately,
+      // independently of the whole-document Worker presentation.
+      input.value = tableCellSourceToEditorValue(currentSource);
+      const shell = input.closest<HTMLElement>('.meo-md-html-table-shell');
+      const owner = shell ? tableDomOwners.get(shell) : undefined;
+      owner?.refreshCellPreviewFromInput(input);
+      const row = input.closest('tr');
+      if (row) owner?.resizeRow(row);
+    }
     return true;
   };
   const findInput = () => {
@@ -460,23 +495,16 @@ export function focusTableHistoryChange(
       const tableStartLine = view.state.doc.lineAt(
         Math.max(0, Math.min(semanticTarget.tableFrom, view.state.doc.length))
       ).number;
-      const input = view.dom.querySelector<HTMLTextAreaElement>(
-        `.meo-md-html-table-shell[data-meo-rendered-block-start-line="${tableStartLine}"] ` +
-        `.meo-md-html-table:not(.meo-md-html-table-sticky-table) ` +
-        `textarea[data-table-row="${semanticTarget.row}"][data-table-col="${semanticTarget.col}"]`
-      );
+      const input = ensureMountedTableCell(view, tableStartLine, semanticTarget.row, semanticTarget.col);
       if (input && refreshCurrentInputRange(input)) return input;
     }
     let closest: { input: HTMLTextAreaElement; distance: number; viewportDistance: number } | null = null;
     const viewport = view.scrollDOM.getBoundingClientRect();
-    for (const input of view.dom.querySelectorAll<HTMLTextAreaElement>(
-      '.meo-md-html-table-wrap textarea[data-table-cell-from][data-table-cell-to]'
-    )) {
+    for (const input of mountedTableInputsForLine(view, changedLine)) {
       const sourceLine = Number.parseInt(input.closest('tr')?.dataset.sourceLineNumber ?? '', 10);
       if (sourceLine !== changedLine) continue;
       if (!refreshCurrentInputRange(input)) continue;
-      const from = Number.parseInt(input.dataset.tableCellFrom ?? '', 10);
-      const to = Number.parseInt(input.dataset.tableCellTo ?? '', 10);
+      const { from, to } = tableCellSourceRangeForInput(view, input)!;
       const distance = changed.to < from
         ? from - changed.to
         : changed.from > to
@@ -504,10 +532,11 @@ export function focusTableHistoryChange(
     if (!isCurrent()) return 'not-rendered' as const;
     const input = findInput();
     if (!input) return 'not-rendered' as const;
-    const cellFrom = Number.parseInt(input.dataset.tableCellFrom ?? '', 10);
-    const cellTo = Number.parseInt(input.dataset.tableCellTo ?? '', 10);
+    const range = tableCellSourceRangeForInput(view, input);
+    if (!range) return 'not-rendered' as const;
+    const { from: cellFrom, to: cellTo } = range;
     const sourceCaret = Math.min(Math.max((targetPosition ?? changed.to) - cellFrom, 0), cellTo - cellFrom);
-    const caret = semanticTarget
+    const caret = semanticTarget && !semanticTarget.contentOnly
       ? Math.min(Math.max(semanticTarget.caret, 0), input.value.length)
       : tableCellSourceOffsetToEditorOffset(input.value, sourceCaret);
     input.focus({ preventScroll: true });
@@ -516,6 +545,18 @@ export function focusTableHistoryChange(
     const cell = input.closest<HTMLElement>(tableCellSelector);
     if (!cell) return 'restored' as const;
     const scrollerRect = view.scrollDOM.getBoundingClientRect();
+    const priorOffset = previousViewport.selection.viewportOffset;
+    if (priorOffset !== undefined && previousViewport.selection.lineNumber === changedLine) {
+      // A rebuilt row window may have different estimates above this cell.
+      // Preserve its painted source row rather than an obsolete absolute offset.
+      const row = input.closest('tr')!;
+      const controller = getViewportController(view);
+      if (controller) controller.retainElementTopWhileMutation(row,
+        () => mountedTableInputsForLine(view, changedLine)[0]?.closest('tr') ?? null,
+        () => {}, () => true, scrollerRect.top + priorOffset);
+      else view.scrollDOM.scrollTop += row.getBoundingClientRect().top - scrollerRect.top - priorOffset;
+      return 'restored' as const;
+    }
     const usableViewport = tableUsableViewportBounds(view, cell);
     const caretRect = tableCellCaretViewportBounds(input);
     const caretTop = caretRect.top - scrollerRect.top + view.scrollDOM.scrollTop;
@@ -634,11 +675,12 @@ export function focusHistoryChange(
       viewport.revealPositionUntilStable(selection.head, {
         geometry: 'line-block',
         marginMode: 'comfort-band',
+        retainOnLayout: true,
         y: 'nearest',
         yMargin: visualLineContextMargin(view, 2.5)
       }, () => isCurrent() && navigationIsCurrent());
     } else {
-      view.dispatch({ effects: EditorView.scrollIntoView(selection.head, { y: 'nearest' }) });
+      view.dispatch({ effects: editorScrollIntoView(selection.head, { y: 'nearest' }) });
     }
   };
   const revealSelectionIfNeeded = () => {
@@ -741,7 +783,7 @@ function isTableControlTarget(target: EventTarget | null): boolean {
 
 
 function isEditingMenuTarget(target: EventTarget | null): boolean {
-  return Boolean(target instanceof Element && target.closest('.selection-inline-menu, .meo-input-suggestions'));
+  return Boolean(target instanceof Element && target.closest('.selection-inline-menu, .meo-input-suggestions, .meo-hex-color-adjustment'));
 }
 
 function targetElementFrom(target: EventTarget | null): Element | null {
@@ -936,17 +978,25 @@ export function tableCellSourceOffsetToEditorOffset(value: string, offset: numbe
   return tableCellSourceToEditorValue(source.slice(0, Math.max(0, offset))).length;
 }
 
-/** Resolve against the committed row; a textarea's dataset can lag a pending cell edit. */
+/** Source coordinates belong to the committed row, not every cell DOM node.
+ * Row/column identity survives position-only edits without per-cell mutations. */
 export function tableCellSourceRangeForInput(
   view: EditorView,
   input: HTMLTextAreaElement
 ): { from: number; to: number } | null {
+  if (!view.contentDOM.contains(input)) return null;
   const lineNumber = Number.parseInt(input.closest('tr')?.dataset.sourceLineNumber ?? '', 10);
   const column = Number.parseInt(input.dataset.tableCol ?? '', 10);
   if (!Number.isInteger(lineNumber) || lineNumber < 1 || lineNumber > view.state.doc.lines ||
     !Number.isInteger(column) || column < 0) return null;
   const line = view.state.doc.line(lineNumber);
-  return parseTableRowCells(line.text, line.from).segments[column] ?? null;
+  const segment = parseTableLine(line.number, line.from, line.to, line.text).segments[column];
+  if (segment) return { from: segment.from, to: segment.to };
+  // Short source rows still render normalized empty cells. Their source owner
+  // uses a zero-width range at the row start until a structural edit adds it.
+  const shell = input.closest<HTMLElement>('.meo-md-html-table-shell');
+  const row = Number.parseInt(input.dataset.tableRow ?? '', 10);
+  return shell && tableDomOwners.get(shell)?.cellSourceRange(row, column) ? { from: line.from, to: line.from } : null;
 }
 
 function withTableCellVisualLineProbe<T>(
@@ -1449,7 +1499,7 @@ function appendTableInlinePreviewLink(parent: HTMLElement, label: string, href: 
   el.className = 'meo-md-link';
   if (href) el.setAttribute('data-meo-link-href', href);
   if (options.literalLabel) appendTablePlainText(el, label, options.baseOffset ?? 0, options.diagnostics ?? [], options.searchState ?? null, options.sourceRange ?? null);
-  else appendTableInlinePreviewNodes(el, label, { ...options, disableLinkParsers: true });
+  else appendTableInlinePreviewNodes(el, label, { ...options, disableLinkParsers: true, imageLinkHref: href });
   if (isMissingLocalLinkTarget(href)) {
     parent.appendChild(createMissingLocalLinkIndicator(options.uiLanguage));
   }
@@ -1484,7 +1534,8 @@ function appendTableInlinePreviewImage(
   sourceRange: TableCellRange,
   presentationFactory: ImagePresentationFactory,
   uiLanguage: UiLanguage,
-  dimensions: { width?: number; height?: number } = {}
+  dimensions: { width?: number; height?: number } = {},
+  linkUrl = ''
 ) {
   if (!url) {
     appendInlineMappedText(parent, `![${altText}]()`, sourceRange);
@@ -1492,12 +1543,12 @@ function appendTableInlinePreviewImage(
   }
   // Table cells own pointer selection so image clicks enter the cell editor on
   // pointerup instead of being consumed by the standalone image interaction.
-  const dom = new ImageWidget(url, decodeTableInlineEscapes(altText), '', null, presentationFactory, {
+  const dom = new ImageWidget(url, decodeTableInlineEscapes(altText), linkUrl, null, presentationFactory, {
     pointerInteractionOwner: 'parent',
     uiLanguage, ...dimensions
   }).toDOM();
   if (dom instanceof HTMLElement) {
-    dom.setAttribute('data-meo-link-href', url);
+    dom.setAttribute('data-meo-link-href', linkUrl || url);
     setInlineSourceRange(dom, sourceRange, { atomic: true });
   }
   parent.appendChild(dom);
@@ -1509,6 +1560,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
   baseOffset?: number;
   diagnostics?: TableCellDiagnostics[];
   disableLinkParsers?: boolean;
+  imageLinkHref?: string;
   searchState?: TableSearchState | null;
   sourceRange?: TableCellRange | null;
   presentationFactory: ImagePresentationFactory;
@@ -1665,8 +1717,8 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'meo-md-footnote-ref';
-      button.title = getUiStrings(options.uiLanguage).jumpToFootnote(footnote.number!);
-      button.setAttribute('aria-label', button.title);
+      button.dataset.tooltip = getUiStrings(options.uiLanguage).jumpToFootnote(footnote.number!);
+      button.setAttribute('aria-label', button.dataset.tooltip);
       const number = document.createElement('sup');
       number.textContent = String(footnote.number);
       button.appendChild(number);
@@ -1680,7 +1732,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
         const reveal = viewport?.beginNavigationReveal();
         options.view.dispatch({ selection: { anchor: definition.lineFrom } });
         if (viewport && reveal) viewport.revealPosition(definition.lineFrom, { y: 'center' }, reveal);
-        else options.view.dispatch({ effects: EditorView.scrollIntoView(definition.lineFrom, { y: 'center' }) });
+        else options.view.dispatch({ effects: editorScrollIntoView(definition.lineFrom, { y: 'center' }) });
         options.view.focus();
       });
       parent.appendChild(button);
@@ -1692,7 +1744,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
     if (wikiImage?.embed && isWikiImageTarget(wikiImage.target)) {
       flushBuffer();
       appendTableInlinePreviewImage(parent, wikiImage.label, wikiImageSrc(wikiImage.target),
-        { from: baseOffset + i, to: baseOffset + wikiImage.to }, options.presentationFactory, options.uiLanguage, wikiImage);
+        { from: baseOffset + i, to: baseOffset + wikiImage.to }, options.presentationFactory, options.uiLanguage, wikiImage, options.imageLinkHref);
       i = wikiImage.to;
       continue;
     }
@@ -1706,7 +1758,9 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
         decodeTableInlineEscapes(image.url),
         { from: baseOffset + i, to: baseOffset + image.nextIndex },
         options.presentationFactory,
-        options.uiLanguage
+        options.uiLanguage,
+        {},
+        options.imageLinkHref
       );
       i = image.nextIndex;
       continue;
@@ -2385,6 +2439,7 @@ function buildWidgetTableData(
   const headerCells = normalizeRow(headerLine.cells, colCount, '');
   const rows = dataLines.map((line) => normalizeRow(line.cells, colCount, ''));
   const diffFlagsByLine = collectTableDiffFlags(data, diffLineFlags);
+  const comparison = state.facet(gitDiffLineFlagsFacet);
   const tableDiagnostics = collectTableDiagnostics(data, diagnostics);
   return {
     from,
@@ -2404,23 +2459,79 @@ function buildWidgetTableData(
       diffFlagsByLine,
       footnoteReferences: parseFootnotes(state).references
         .filter(reference => reference.from >= from && reference.to <= to)
-        .map(reference => [reference.from - from, reference.number, reference.definition?.lineFrom])
+        // Click handlers resolve the current definition by label. Its absolute
+        // position is not table content and must not invalidate measured DOM.
+        .map(reference => [reference.from - from, reference.number])
     }),
     startLine,
     endLine,
     diagnostics: tableDiagnostics,
     sourceRanges: collectTableSourceRanges(data),
+    diffBaseline: comparison?.lines === diffLineFlags ? comparison.baseline : undefined,
     diffFlagsByLine
   };
 }
 
-const mountedTableWidgets = new WeakMap<EditorView, Set<HtmlTableWidget>>();
-const tableDomOwners = new WeakMap<HTMLElement, HtmlTableWidget>();
+const mountedTableWidgets = new WeakMap<EditorView, Set<HtmlTableController>>();
+const tableDomOwners = new WeakMap<HTMLElement, HtmlTableController>();
+const cellPreviewSignatures = new WeakMap<WidgetTableData, string>();
+
+/** Navigation names a source cell; the reading projection mounts it on demand. */
+export function ensureMountedTableCell(view: EditorView, startLine: number, row: number, col: number): HTMLTextAreaElement | undefined {
+  const shell = view.dom.querySelector<HTMLElement>(`.meo-md-html-table-shell[data-meo-rendered-block-start-line="${startLine}"]`);
+  return shell ? tableDomOwners.get(shell)?.cellInput(row, col) : undefined;
+}
+
+/** Source navigation can address a row that has never had cell DOM. */
+export function mountedTableInputsForLine(view: EditorView, line: number): readonly HTMLTextAreaElement[] {
+  for (const owner of mountedTableWidgets.get(view) ?? []) {
+    const start = owner.tableData.startLine;
+    if (line < start || line > owner.tableData.endLine || line === start + 1) continue;
+    const row = line === start ? 0 : line - start - 1;
+    owner.cellInput(row, 0);
+    return owner.domRefs?.allRowInputs[row] ?? [];
+  }
+  return [];
+}
+
+export function mountedTableEntryInput(wrap: HTMLElement, direction: 'up' | 'down'): HTMLTextAreaElement | undefined {
+  const shell = wrap.closest<HTMLElement>('.meo-md-html-table-shell');
+  const owner = shell ? tableDomOwners.get(shell) : undefined;
+  return owner?.cellInput(direction === 'down' ? 0 : owner.tableData.rows.length,
+    direction === 'down' ? 0 : owner.tableData.colCount - 1);
+}
+
+function cellPreviewSignature(data: WidgetTableData): string {
+  let signature = cellPreviewSignatures.get(data);
+  if (signature === undefined) {
+    const { diffFlagsByLine: _diff, ...presentation } = JSON.parse(data.signature);
+    signature = JSON.stringify(presentation);
+    cellPreviewSignatures.set(data, signature);
+  }
+  return signature;
+}
 
 /** Ends native cell presentation when document navigation supersedes its return point. */
 export function endTableCellEditing(view: EditorView): void {
   for (const widget of mountedTableWidgets.get(view) ?? []) {
     if (widget.cellInteraction.snapshot().editingTarget) widget.clearSelection('external');
+  }
+}
+
+/** Retain a table gesture or its accepted cell range across native focus restoration. */
+export function restoreTablePointerSelection(view: EditorView, includeCompletedRange = false): void {
+  for (const widget of mountedTableWidgets.get(view) ?? []) {
+    const { phase, range } = widget.cellSelection.snapshot();
+    if (phase === 'text-candidate') {
+      widget.projectPointerTextSelection(widget.selectionDomHead);
+      return;
+    }
+    if ((phase === 'dragging' || includeCompletedRange && phase === 'persisted' && range &&
+      (range.fromRow !== range.toRow || range.fromCol !== range.toCol)) && widget.domRefs) {
+      widget.setTableInteractionActive(widget.domRefs.wrap, true);
+      widget.domRefs.table.focus({ preventScroll: true });
+      return;
+    }
   }
 }
 
@@ -2455,7 +2566,123 @@ export function flushMountedTableLayouts(view: EditorView): boolean {
   return flushed;
 }
 
+function sameTableSourceRanges(left: TableCellRange[][] | undefined, right: TableCellRange[][] | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  for (let row = 0; row < left.length; row++) {
+    if (left[row].length !== right[row].length) return false;
+    for (let cell = 0; cell < left[row].length; cell++) {
+      if (left[row][cell].from !== right[row][cell].from || left[row][cell].to !== right[row][cell].to) return false;
+    }
+  }
+  return true;
+}
+
+function sameTableShape(left: WidgetTableData, right: WidgetTableData): boolean {
+  return left.indent === right.indent
+    && liveBlockIndentKey(left.visualIndent) === liveBlockIndentKey(right.visualIndent)
+    && left.colCount === right.colCount && left.headerCells.length === right.headerCells.length
+    && left.rows.length === right.rows.length
+    && left.rows.every((row, index) => row.length === right.rows[index]?.length)
+    && left.alignments.every((alignment, index) => alignment === right.alignments[index]);
+}
+
+function tablePreviewHeight(data: WidgetTableData): RenderedBlockPreviewHeight {
+  return new RenderedBlockPreviewHeight(JSON.stringify([
+    'table', data.indent, liveBlockIndentKey(data.visualIndent), data.colCount,
+    data.headerCells.length, data.rows.map(row => row.length), data.alignments
+  ]));
+}
+
+/** A decoration is an immutable source value, even when TileCache recycles its DOM. */
 class HtmlTableWidget extends UiLanguageSensitiveWidget {
+  private measuredHeightCache: RenderedBlockPreviewHeight;
+  private mountedController: WeakRef<HtmlTableController> | undefined;
+
+  constructor(
+    readonly tableData: WidgetTableData,
+    readonly stickyHeaderAdapterFactory: TableStickyHeaderAdapterFactory,
+    readonly tableCommandEnvironment: TableCommandEnvironment
+  ) {
+    super();
+    this.measuredHeightCache = tablePreviewHeight(tableData);
+  }
+
+  get [renderedBlockPreviewHeight](): RenderedBlockPreviewHeight { return this.measuredHeightCache; }
+  get measuredHeight(): number { return this.measuredHeightCache.height; }
+  get estimatedHeight(): number {
+    return estimateBlockWidgetHeight({ kind: 'table', headerCells: this.tableData.headerCells,
+      rows: this.tableData.rows, measuredHeight: this.measuredHeight });
+  }
+
+  [mapLiveWidgetPositions](changes: ChangeDesc, state: EditorState): WidgetType {
+    const previous = this.tableData;
+    const from = changes.mapPos(previous.from, 1), to = changes.mapPos(previous.to, -1);
+    // The eligibility proof keeps this table's contents and global references
+    // unchanged. Edits above it can still move both offsets and source lines.
+    const startLine = state.doc.lineAt(from).number, endLine = state.doc.lineAt(Math.max(from, to - 1)).number;
+    const delta = startLine - previous.startLine;
+    const diffFlagsByLine = previous.diffFlagsByLine && Object.fromEntries(Object.entries(previous.diffFlagsByLine)
+      .map(([line, flags]) => [Number(line) + delta, flags]));
+    const signature = JSON.parse(previous.signature);
+    signature.diffFlagsByLine = diffFlagsByLine;
+    const nextSignature = JSON.stringify(signature);
+    if (from === previous.from && to === previous.to && startLine === previous.startLine && endLine === previous.endLine && nextSignature === previous.signature) return this;
+    const next = new HtmlTableWidget({ ...previous, from, to, startLine, endLine, diffFlagsByLine, signature: nextSignature,
+      sourceRanges: previous.sourceRanges?.map(row => row.map(range => ({ ...range,
+        from: changes.mapPos(range.from, 1), to: changes.mapPos(range.to, -1) })))
+    }, this.stickyHeaderAdapterFactory, this.tableCommandEnvironment);
+    next.measuredHeightCache = this.measuredHeightCache;
+    next.mountedController = this.mountedController;
+    return next;
+  }
+
+  private currentController(): HtmlTableController | undefined {
+    const owner = this.mountedController?.deref();
+    return owner?.domRefs?.shell.isConnected && owner.tableData.from === this.tableData.from
+      && owner.tableData.to === this.tableData.to && owner.tableData.signature === this.tableData.signature ? owner : undefined;
+  }
+
+  eq(other: WidgetType): boolean {
+    if (!(other instanceof HtmlTableWidget) || !this.hasSameUiLanguageEpoch(other)
+      || this.stickyHeaderAdapterFactory !== other.stickyHeaderAdapterFactory
+      || this.tableCommandEnvironment !== other.tableCommandEnvironment
+      || !sameTableShape(this.tableData, other.tableData)
+      || this.tableData.signature !== other.tableData.signature
+      || this.tableData.from !== other.tableData.from || this.tableData.to !== other.tableData.to
+      || this.tableData.startLine !== other.tableData.startLine || this.tableData.endLine !== other.tableData.endLine
+      || !sameTableSourceRanges(this.tableData.sourceRanges, other.tableData.sourceRanges)) return false;
+    const mounted = this.currentController() ?? other.currentController();
+    const cache = mounted?.measuredHeightCache ?? (
+      this.measuredHeight >= other.measuredHeight ? this.measuredHeightCache : other.measuredHeightCache
+    );
+    this.measuredHeightCache = other.measuredHeightCache = cache;
+    if (mounted) this.mountedController = other.mountedController = new WeakRef(mounted);
+    return true;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const owner = new HtmlTableController(this.tableData, this.stickyHeaderAdapterFactory,
+      this.tableCommandEnvironment, this.measuredHeightCache);
+    this.mountedController = new WeakRef(owner);
+    return owner.toDOM(view);
+  }
+
+  updateDOM(dom: HTMLElement, view: EditorView, _previous: WidgetType): boolean {
+    const owner = tableDomOwners.get(dom);
+    if (!owner || owner.destroyed || owner.view !== view || !owner.canReuseTableDom(this)) return false;
+    owner.adoptPresentation(this.tableData, this.measuredHeightCache, view.state.doc);
+    this.mountedController = new WeakRef(owner);
+    return true;
+  }
+
+  ignoreEvent(): boolean { return true; }
+  destroy(dom: HTMLElement): void { tableDomOwners.get(dom)?.destroy(dom); }
+}
+
+/** Native input, resources and projected positions belong to this DOM alone. */
+class HtmlTableController extends UiLanguageSensitiveWidget {
+  private positionDocument: WeakRef<EditorState['doc']> | null = null;
   tableData: WidgetTableData;
   view: EditorView | null;
   layoutFrame: number;
@@ -2478,17 +2705,20 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
   tableCommandTargetId: string;
   tableCommandTargetRegistration: TableCommandTargetRegistration | null;
   selectionDomAnchor: { node: Node; offset: number } | null;
-  measuredHeightCache: { height: number };
+  selectionDomHead: { node: Node; offset: number } | null = null;
+  measuredHeightCache: RenderedBlockPreviewHeight;
   pendingContextMenuRestore: boolean;
   contextPage: TableContextPage;
   deleteTableConfirmationTimer: number | null = null;
   tableCaretRevealGeneration: number;
   destroyed: boolean;
+  rowWindow: TableRowWindow | undefined;
 
   constructor(
     tableData: WidgetTableData,
     stickyHeaderAdapterFactory: TableStickyHeaderAdapterFactory,
-    tableCommandEnvironment: TableCommandEnvironment
+    tableCommandEnvironment: TableCommandEnvironment,
+    measuredHeightCache: RenderedBlockPreviewHeight
   ) {
     super();
     this.tableData = tableData;
@@ -2507,7 +2737,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     this.tableCommandTargetId = '';
     this.tableCommandTargetRegistration = null;
     this.selectionDomAnchor = null;
-    this.measuredHeightCache = { height: -1 };
+    this.measuredHeightCache = measuredHeightCache;
     this.pendingContextMenuRestore = false;
     this.contextPage = 'structure';
     this.tableCaretRevealGeneration = 0;
@@ -2546,56 +2776,24 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     return this.measuredHeightCache.height;
   }
 
-  get estimatedHeight(): number {
-    return estimateBlockWidgetHeight({
-      kind: 'table',
-      headerCells: this.tableData.headerCells,
-      rows: this.tableData.rows,
-      measuredHeight: this.measuredHeight
-    });
+  canReuseTableDom(other: HtmlTableWidget): boolean {
+    return this.hasSameUiLanguageEpoch(other) && sameTableShape(this.tableData, other.tableData)
+      && this.stickyHeaderAdapterFactory === other.stickyHeaderAdapterFactory
+      && this.tableCommandEnvironment === other.tableCommandEnvironment;
   }
 
-  private hasCompatibleDom(other: HtmlTableWidget): boolean {
-    return (
-      this.hasSameUiLanguageEpoch(other) &&
-      other.tableData.indent === this.tableData.indent &&
-      liveBlockIndentKey(other.tableData.visualIndent) === liveBlockIndentKey(this.tableData.visualIndent) &&
-      other.tableData.colCount === this.tableData.colCount &&
-      other.tableData.headerCells.length === this.tableData.headerCells.length &&
-      other.tableData.rows.length === this.tableData.rows.length &&
-      other.tableData.rows.every((row, index) => row.length === this.tableData.rows[index]?.length) &&
-      other.tableData.alignments.every((alignment, index) => alignment === this.tableData.alignments[index]) &&
-      other.stickyHeaderAdapterFactory === this.stickyHeaderAdapterFactory
-    );
-  }
-
-  eq(other: WidgetType): boolean {
-    const equivalent = other instanceof HtmlTableWidget && this.hasCompatibleDom(other)
-      && this.tableData.from === other.tableData.from && this.tableData.to === other.tableData.to
-      && this.tableData.startLine === other.tableData.startLine && this.tableData.endLine === other.tableData.endLine
-      && this.tableData.signature === other.tableData.signature
-      && JSON.stringify(this.tableData.sourceRanges) === JSON.stringify(other.tableData.sourceRanges);
-    if (equivalent && other instanceof HtmlTableWidget) {
-      const mounted = this.domRefs ? this : other.domRefs ? other : null;
-      const cache = mounted?.measuredHeightCache ?? (
-        this.measuredHeight >= other.measuredHeight ? this.measuredHeightCache : other.measuredHeightCache
-      );
-      this.measuredHeightCache = other.measuredHeightCache = cache;
-    }
-    return equivalent;
-  }
-
-  updateDOM(dom: HTMLElement, view: EditorView): boolean {
-    // Equality is also checked for candidates CodeMirror never mounts. Apply
-    // source and content changes only when it actually reuses this DOM.
-    const owner = tableDomOwners.get(dom);
-    if (!owner || owner.view !== view || !this.hasCompatibleDom(owner)) return false;
-    this.measuredHeightCache = owner.measuredHeightCache;
-    owner.adoptEquivalentTableData(this.tableData);
-    return true;
+  adoptPresentation(tableData: WidgetTableData, height: RenderedBlockPreviewHeight, document: EditorState['doc']): void {
+    // Seed a new value numerically; recycling DOM must never alias the previous
+    // source value's cache and overwrite its geometry with a different table.
+    if (height.height <= 0) height.height = this.measuredHeight;
+    this.measuredHeightCache = height;
+    this.adoptEquivalentTableData(tableData);
+    this.positionDocument = new WeakRef(document);
   }
 
   projectPosition(state: EditorState, changes: ChangeDesc): void {
+    if (this.positionDocument?.deref() === state.doc) return;
+    this.positionDocument = new WeakRef(state.doc);
     const previous = this.tableData;
     let touched = false;
     changes.iterChangedRanges((from, to) => {
@@ -2615,7 +2813,12 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
   }
 
   adoptEquivalentTableData(tableData: WidgetTableData): void {
-    const contentChanged = this.tableData.signature !== tableData.signature;
+    // Git row flags own their separate gutter; changing their line coordinates
+    // does not change cell text, diagnostics or footnote presentation.
+    const contentChanged = this.tableData.signature !== tableData.signature
+      && cellPreviewSignature(this.tableData) !== cellPreviewSignature(tableData);
+    const previousData = this.tableData;
+    const previousStartLine = previousData.startLine;
     this.tableData = tableData;
     if (!this.domRefs) return;
     const { shell, table, rowEntries, allRowInputs } = this.domRefs;
@@ -2630,28 +2833,46 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     setSourceData(table, 'tableFrom', String(tableData.from));
     setSourceData(table, 'tableTo', String(tableData.to));
     setSourceData(table, 'tableSignature', tableWidthIdentity(tableData));
-    rowEntries.forEach(({ row }, index) => {
-      setSourceData(row, 'sourceLineNumber', String(tableData.startLine + (index === 0 ? 0 : index + 1)));
+    if (previousStartLine !== tableData.startLine) rowEntries.forEach(({ row }) => {
+      const bodyIndex = row.dataset.tableBodyRow;
+      setSourceData(row, 'sourceLineNumber', String(tableData.startLine + (bodyIndex === undefined ? 0 : Number(bodyIndex) + 2)));
     });
-    for (let row = 0; row < allRowInputs.length; row += 1) {
-      for (let col = 0; col < allRowInputs[row].length; col += 1) {
-        const input = allRowInputs[row][col];
-        const range = tableData.sourceRanges?.[row]?.[col];
-        if (!range) continue;
-        setSourceData(input, 'tableCellFrom', String(range.from));
-        setSourceData(input, 'tableCellTo', String(range.to));
+    if (previousData.sourceRanges !== tableData.sourceRanges) {
+      // Absolute action coordinates are metadata, not a reason to rebuild an
+      // unchanged preview (and reload its images). Rebase only those controls.
+      for (const swatch of table.querySelectorAll<HTMLElement>('.meo-md-color-swatch-interactive')) {
+        const input = swatch.closest('.meo-md-html-table-cell-content')?.querySelector<HTMLTextAreaElement>('textarea');
+        const coords = input && this.parseCellCoords(input.dataset.tableRow, input.dataset.tableCol);
+        if (!coords) continue;
+        const previousRange = previousData.sourceRanges?.[coords.row]?.[coords.col];
+        const nextRange = tableData.sourceRanges?.[coords.row]?.[coords.col];
+        const from = Number(swatch.dataset.colorFrom);
+        if (previousRange && nextRange && previousRange.from !== nextRange.from && Number.isInteger(from)) {
+          swatch.dataset.colorFrom = String(from + nextRange.from - previousRange.from);
+        }
       }
     }
     if (contentChanged) {
       const values = [tableData.headerCells, ...tableData.rows];
+      const previousValues = [previousData.headerCells, ...previousData.rows];
+      const footnotesChanged = JSON.stringify(JSON.parse(previousData.signature).footnoteReferences)
+        !== JSON.stringify(JSON.parse(tableData.signature).footnoteReferences);
+      const pending = this.cellInteraction.snapshot().pending;
       for (let row = 0; row < allRowInputs.length; row += 1) {
         for (let col = 0; col < allRowInputs[row].length; col += 1) {
           const input = allRowInputs[row][col];
           const value = tableCellSourceToEditorValue(values[row]?.[col] ?? '');
-          // A confirmed edit can reach the document while the same textarea
-          // already holds the next IME candidate. Preserve that native input.
-          if (input !== this.composingInput && input.value !== value) input.value = value;
-          this.refreshCellPreviewFromInput(input);
+          // A late parse or diagnostic still describes the accepted source.
+          // The native textarea may already own a newer, uncommitted edit.
+          const ownsPending = pending.some(edit => edit.row === row && edit.col === col);
+          if (input !== this.composingInput && !ownsPending && input.value !== value) input.value = value;
+          // A cell owns its preview; reference numbering remains a dependency
+          // even when the cell's own source text has not changed.
+          if (previousValues[row]?.[col] !== values[row]?.[col]
+            || JSON.stringify(previousData.diagnostics?.[row]?.[col] ?? []) !== JSON.stringify(tableData.diagnostics?.[row]?.[col] ?? [])
+            || footnotesChanged && /\[\^|\^\[/.test(values[row]?.[col] ?? '')) {
+            this.refreshCellPreviewFromInput(input);
+          }
         }
       }
       this.stickyHeaderAdapter.update();
@@ -2668,7 +2889,9 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
   ): void {
     if (!view || !this.domRefs?.shell.isConnected) return;
     const pos = view.posAtDOM(this.domRefs.wrap, 0);
-    let node: SyntaxNode | null = syntaxTree(view.state).resolveInner(pos, -1);
+    // Offset zero of the retained block DOM is the table's opening boundary.
+    // Looking left can resolve Document/the preceding block and skip refresh.
+    let node: SyntaxNode | null = syntaxTree(view.state).resolveInner(pos, 1);
     while (node && node.name !== 'Table') node = node.parent;
     if (!node) {
       this.resolveCurrentTableRange(view, this.domRefs.wrap);
@@ -2800,7 +3023,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
   }
 
   resolveCurrentTableStartLine(view: EditorView, row: number, fallbackRange: TableRange | null = null): number | null {
-    const renderedRow = this.domRefs?.rowEntries[row]?.row;
+    const renderedRow = this.domRefs?.allRowInputs[row]?.[0]?.closest('tr');
     const renderedLine = Number.parseInt(renderedRow?.dataset.sourceLineNumber ?? '', 10);
     const candidate = renderedLine - (row === 0 ? 0 : row + 1);
     if (
@@ -2816,19 +3039,37 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
   readCellMatrix(): CellMatrix {
     if (!this.domRefs) return { headerCells: [], rows: [], alignments: [] };
     const { headerInputs, rowInputs } = this.domRefs;
+    const sourceHeader = this.sourceRow(0);
     const headerCells = normalizeRow(
-      headerInputs.map((input) => tableCellEditorValueToSource(input.value).trim()),
+      Array.from({ length: this.tableData.colCount }, (_, column) => headerInputs[column]
+        ? tableCellEditorValueToSource(headerInputs[column].value).trim() : sourceHeader[column] ?? ''),
       this.tableData.colCount,
       ''
     );
 
-    const rows = rowInputs.map((inputs) => normalizeRow(
-      inputs.map((input) => tableCellEditorValueToSource(input.value).trim()),
-      this.tableData.colCount,
-      ''
-    ));
+    const rows = this.tableData.rows.map((_source, row) => {
+      const source = this.sourceRow(row + 1);
+      return normalizeRow(
+        Array.from({ length: this.tableData.colCount }, (_, column) => rowInputs[row]?.[column]
+          ? tableCellEditorValueToSource(rowInputs[row][column].value).trim() : source[column] ?? ''),
+        this.tableData.colCount,
+        ''
+      );
+    });
 
     return { headerCells, rows, alignments: this.tableData.alignments };
+  }
+
+  sourceRow(row: number): readonly string[] {
+    const line = this.tableData.startLine + (row === 0 ? 0 : row + 1);
+    const doc = this.view?.state.doc;
+    // The accepted source may be newer than the asynchronous presentation.
+    // Evicting a row must never restore that older presentation's cell text.
+    if (doc && line >= 1 && line <= doc.lines) {
+      const source = doc.line(line);
+      return parseTableLine(line, source.from, source.to, source.text).cells;
+    }
+    return row === 0 ? this.tableData.headerCells : this.tableData.rows[row - 1] ?? [];
   }
 
   updateBodyRowDatasets(rowInputs: HTMLTextAreaElement[][], cellGrid: HTMLTableCellElement[][]) {
@@ -3063,6 +3304,8 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
 
   focusTableInput(input: HTMLTextAreaElement, caret: number | null = null, { scrollCellIntoView = true }: { scrollCellIntoView?: boolean } = {}) {
     if (!(input instanceof HTMLTextAreaElement)) return false;
+    const viewport = this.view ? getViewportController(this.view) : null;
+    const top = !scrollCellIntoView ? input.getBoundingClientRect().top : undefined;
     this.setCellEditingState(input, true);
     input.focus({ preventScroll: true });
     const nextCaret = Math.min(Math.max(caret ?? input.value.length, 0), input.value.length);
@@ -3070,7 +3313,6 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     if (scrollCellIntoView) {
       const cell = input.closest<HTMLElement>(tableCellSelector);
       if (cell) {
-        const viewport = this.view ? getViewportController(this.view) : null;
         if (viewport) {
           const isRevealCurrent = viewport.beginNavigationReveal();
           viewport.revealElement(cell, isRevealCurrent);
@@ -3078,6 +3320,11 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
           cell.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
         }
       }
+    }
+    // A pointer-selected cell keeps its pre-activation position through row
+    // sizing and the previous block's deferred source/preview transition.
+    if (top !== undefined && viewport?.captureNativeInputViewport(input, top)) {
+      viewport.reconcileAfterEditorUpdate();
     }
     const container = input.closest('.meo-md-html-table-wrap');
     if (container instanceof HTMLElement) {
@@ -3125,8 +3372,13 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
   }
 
   focusCellInputAt(row: number, col: number, caret: number | null = null) {
-    const input = this.domRefs?.allRowInputs?.[row]?.[col];
+    const input = this.cellInput(row, col);
     return input ? this.focusTableInput(input, caret) : false;
+  }
+
+  cellInput(row: number, col: number): HTMLTextAreaElement | undefined {
+    if (row > 0) this.rowWindow?.ensure(row - 1);
+    return this.domRefs?.allRowInputs[row]?.[col];
   }
 
   moveVerticalOutOfTable(
@@ -3164,7 +3416,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
         y: 'nearest',
         yMargin: visualLineContextMargin(view, 1)
       }, isRevealCurrent);
-      else view.dispatch({ effects: EditorView.scrollIntoView(targetPos, { y: 'nearest' }) });
+      else view.dispatch({ effects: editorScrollIntoView(targetPos, { y: 'nearest' }) });
       view.focus();
       return true;
     }
@@ -3181,7 +3433,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       y: 'nearest',
       yMargin: visualLineContextMargin(view, 1)
     }, isRevealCurrent);
-    else view.dispatch({ effects: EditorView.scrollIntoView(targetPos, { y: 'nearest' }) });
+    else view.dispatch({ effects: editorScrollIntoView(targetPos, { y: 'nearest' }) });
     view.focus();
     return true;
   }
@@ -3251,25 +3503,12 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     };
     const clearNativeTextSelection = (onlyOwned = false) => {
       this.selectionDomAnchor = null;
+      this.selectionDomHead = null;
       const selection = document.getSelection();
       // Virtual widget disposal must not clear a caret owned by another editor.
       if (onlyOwned && !wrap?.contains(selection?.anchorNode ?? null) &&
         !wrap?.contains(selection?.focusNode ?? null)) return;
       selection?.removeAllRanges();
-    };
-    const projectNativeTextSelection = (domHead: { node: Node; offset: number } | null | undefined) => {
-      if (!this.selectionDomAnchor || !domHead) return;
-      const selection = document.getSelection();
-      try {
-        selection?.setBaseAndExtent(
-          this.selectionDomAnchor.node,
-          this.selectionDomAnchor.offset,
-          domHead.node,
-          domHead.offset
-        );
-      } catch {
-        selection?.removeAllRanges();
-      }
     };
 
     for (const effect of transition.effects) {
@@ -3337,16 +3576,26 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
         runPrimary(() => {
           this.selectionDomAnchor = context.domCaret ?? null;
         });
-        runPrimary(() => projectNativeTextSelection(context.domCaret));
+        runPrimary(() => {
+          const active = document.activeElement;
+          if (active instanceof HTMLTextAreaElement && this.view?.contentDOM.contains(active)
+            && active.closest('.meo-md-html-table-shell')) {
+            // Activation may restore the old input before the new press. Hand
+            // focus to the accepted table gesture, without a body blur that
+            // would prematurely commit pending input as a separate history step.
+            table?.focus({ preventScroll: true });
+          }
+        });
+        runPrimary(() => this.projectPointerTextSelection(context.domCaret));
         continue;
       }
       if (effect.phase === 'preview') {
         runPrimary(() => this.applySelection(null));
-        runPrimary(() => projectNativeTextSelection(context.domCaret));
+        runPrimary(() => this.projectPointerTextSelection(context.domCaret));
         continue;
       }
       runPrimary(clearNativeTextSelection);
-      const input = this.domRefs?.allRowInputs[effect.cell.row]?.[effect.cell.col];
+      const input = this.cellInput(effect.cell.row, effect.cell.col);
       if (!(input instanceof HTMLTextAreaElement)) continue;
       runPrimary(() => this.focusTableInput(input, effect.anchorCaret, { scrollCellIntoView: false }));
       runPrimary(() => input.setSelectionRange(
@@ -3369,6 +3618,19 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       throw new AggregateError(cleanupErrors, 'Table cell selection cleanup failed', { cause: cleanupErrors[0] });
     }
     return true;
+  }
+
+  projectPointerTextSelection(domHead: { node: Node; offset: number } | null | undefined) {
+    if (!this.selectionDomAnchor || !domHead) return;
+    this.selectionDomHead = domHead;
+    const selection = document.getSelection();
+    try {
+      selection?.setBaseAndExtent(
+        this.selectionDomAnchor.node, this.selectionDomAnchor.offset, domHead.node, domHead.offset
+      );
+    } catch {
+      selection?.removeAllRanges();
+    }
   }
 
   setSingleCellSelection(coords: CellCoords, origin: 'focus' | 'command') {
@@ -3422,7 +3684,10 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
 
   tableCellCopyValue(row: number, col: number): TableCellCopyValue {
     const input = this.domRefs?.allRowInputs[row]?.[col];
-    const preview = this.domRefs?.cellGrid[row]?.[col]?.querySelector('.meo-md-html-table-cell-preview');
+    const source = input ? tableCellEditorValueToSource(input.value).trim()
+      : this.sourceRow(row)[col]?.trim() ?? '';
+    const mounted = this.domRefs?.cellGrid[row]?.[col]?.querySelector('.meo-md-html-table-cell-preview');
+    const preview = mounted ?? this.createCellPreview(source, this.cellDiagnostics(row, col), this.cellSourceRange(row, col));
     const readInline = (parent: Node): TableCellCopyInline[] => {
       const inline: TableCellCopyInline[] = [];
       for (const node of parent.childNodes) {
@@ -3440,10 +3705,18 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       }
       return inline;
     };
-    return {
-      plain: tableCellEditorValueToSource(input?.value ?? '').trim(),
-      inline: preview ? readInline(preview) : []
-    };
+    try { return { plain: source, inline: readInline(preview) }; }
+    finally { if (!mounted) disposeImagePresentations(preview); }
+  }
+
+  copyCellMatrix(range: TableSelectionRange): TableCellCopyValue[][] {
+    const cells: TableCellCopyValue[][] = [];
+    for (let row = range.fromRow; row <= range.toRow; row++) {
+      const values: TableCellCopyValue[] = [];
+      for (let col = range.fromCol; col <= range.toCol; col++) values[col] = this.tableCellCopyValue(row, col);
+      cells[row] = values;
+    }
+    return cells;
   }
 
   clipboardPayload(event: ClipboardEvent): TableClipboardMatrix | null {
@@ -3508,7 +3781,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     executeTableCellCommitBoundary(confirmations, () => {
       if (!plan.transaction) return;
       for (const pending of confirmations) pending.applied = true;
-      this.preserveTableCommandViewport(() => view.dispatch(plan.transaction!));
+      this.preserveTableCommandViewport(() => view.dispatch({ userEvent: 'input.table-command.paste', ...plan.transaction! }));
       plan.restoreInteraction?.();
     });
   }
@@ -3568,7 +3841,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     executeTableCellCommitBoundary(confirmations, () => {
       if (!plan.transaction) return;
       for (const pending of confirmations) pending.applied = true;
-      this.preserveTableCommandViewport(() => view.dispatch(plan.transaction!));
+      this.preserveTableCommandViewport(() => view.dispatch({ userEvent: 'input.table-command.clear', ...plan.transaction! }));
       this.scheduleFocusCellAfterCommit(
         view,
         tableStartLine,
@@ -3598,6 +3871,11 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     let pendingOutsidePointerId: number | null = null;
     let pendingTableSwitchPointerId: number | null = null;
     let outsidePointerExitTimer: number | null = null;
+    const cancelOutsidePointerExit = () => {
+      pendingOutsidePointerId = null;
+      if (outsidePointerExitTimer !== null) window.clearTimeout(outsidePointerExitTimer);
+      outsidePointerExitTimer = null;
+    };
 
     const applyPointerTransition = (
       transition: TableCellSelectionTransition,
@@ -3642,6 +3920,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
 
     const onPointerDown = (event: PointerEvent) => {
       if (event.button !== 0) return;
+      cancelOutsidePointerExit();
       const modifierHref = getModifierLinkActivationHref(event);
       if (modifierHref) {
         event.preventDefault();
@@ -3653,8 +3932,15 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
         return;
       }
       if (isTableControlTarget(event.target)) return;
-      const cell = this.findCellElement(event.target);
-      if (!cell) return;
+      const hit = tablePointerTarget(event);
+      if (hit.kind !== 'cell') {
+        // Grid pixels have no text caret. Prevent CodeMirror's outer hit test
+        // without inventing a neighbouring cell or changing the prior range.
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      const cell = hit.cell;
       this.setContextMenuOpen(false);
       const current = this.coordsFromCell(cell);
       if (!current) return;
@@ -3698,10 +3984,12 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       applyPointerTransition(transition, event, cell);
     };
 
-    const findDragCell = (event: PointerEvent): HTMLTableCellElement | null => {
+    const findDragCell = (event: PointerEvent, preserveTextCandidate = true): HTMLTableCellElement | null => {
       const hit = this.findCellElement(document.elementFromPoint(event.clientX, event.clientY));
       if (hit) return hit;
-      const grid = this.domRefs?.cellGrid;
+      const grid = this.rowWindow && this.domRefs
+        ? this.domRefs.rowEntries.map(({ row }) => Array.from(row.cells))
+        : this.domRefs?.cellGrid;
       if (!grid?.length || !grid[0].length) return null;
       // Project onto this table's nearest row and column, including beyond its edges.
       // Binary search uses current geometry without scanning every cell in a large table.
@@ -3722,7 +4010,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       }
       const state = this.cellSelection.snapshot();
       // Leaving a text drag in its original cell still ends the native text preview.
-      if (state.phase === 'text-candidate' && state.anchor?.row === row && state.anchor.col === col) return null;
+      if (preserveTextCandidate && state.phase === 'text-candidate' && state.anchor?.row === Number(cells[col].dataset.tableRow) && state.anchor.col === col) return null;
       return cells[col];
     };
 
@@ -3747,14 +4035,15 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     };
 
     const endPointerSelection = (event: PointerEvent) => {
-      const releaseCell = event.type === 'pointerup'
-        ? this.findCellElement(document.elementFromPoint(event.clientX, event.clientY))
-        : null;
-      const releaseCoords = releaseCell ? this.coordsFromCell(releaseCell) : null;
       const hit = event.type === 'pointerup' ? document.elementFromPoint(event.clientX, event.clientY) : null;
       const endedInsideTable = (hit instanceof Node && table.contains(hit)) || (
         !event.isTrusted && event.target instanceof Node && table.contains(event.target)
       );
+      const releaseCell = event.type === 'pointerup'
+        ? this.findCellElement(hit) ?? (endedInsideTable && this.cellSelection.ownsPointer(event.pointerId)
+          ? findDragCell(event, false) : null)
+        : null;
+      const releaseCoords = releaseCell ? this.coordsFromCell(releaseCell) : null;
       const transition = event.type === 'pointerup'
         ? this.cellSelection.accept({
             type: 'end',
@@ -3772,9 +4061,9 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
 
     const onCopy = (event: ClipboardEvent) => {
       if (!this.domRefs) return;
-      const values = this.domRefs.allRowInputs.map((row, rowIndex) => row.map((_input, colIndex) => (
-        this.tableCellCopyValue(rowIndex, colIndex)
-      )));
+      const { range } = this.cellSelection.snapshot();
+      if (!range || range.fromRow === range.toRow && range.fromCol === range.toCol) return;
+      const values = this.copyCellMatrix(range);
       const serialized = this.cellSelection.copy(values);
       if (!serialized) return;
       event.preventDefault();
@@ -3847,7 +4136,12 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     };
 
     const onFocusOut = (event: FocusEvent) => {
+      const phase = this.cellSelection.snapshot().phase;
+      // A native focus return must not retire a newer held pointer, including
+      // a multi-cell range whose former editing target has already ended.
+      if (phase === 'text-candidate' || phase === 'dragging') return;
       const nextTarget = event.relatedTarget;
+      if (nextTarget instanceof Element && nextTarget.closest('.meo-hex-color-adjustment')) return;
       const wrap = this.domRefs?.wrap ?? table;
       const container = this.domRefs?.container ?? wrap;
       if (nextTarget instanceof Node && container.contains(nextTarget)) return;
@@ -3956,12 +4250,17 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     table.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('keydown', onDocumentKeyDown, true);
     table.addEventListener('focusout', onFocusOut);
+    // Find and other explicit navigation can return to a cell before a prior
+    // outside click's deferred commit runs. That old gesture must not end the
+    // new native editing session or blur its selection on the following frame.
+    table.addEventListener('focusin', cancelOutsidePointerExit);
     document.addEventListener('pointerdown', onDocumentPointerDown, true);
     document.addEventListener('pointermove', onDocumentPointerMove, true);
     document.addEventListener('pointerup', onDocumentPointerEnd, true);
     document.addEventListener('pointercancel', onDocumentPointerEnd, true);
     const onExternalPresentation = (event: Event) => {
       if (!(event instanceof CustomEvent) || event.detail?.owner !== this.view?.dom) return;
+      this.discardPendingCellEdits();
       this.exitTableInteraction(getWrap(), 'external');
     };
     document.addEventListener('meo-table-selection-external-presentation', onExternalPresentation);
@@ -3990,6 +4289,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       table.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('keydown', onDocumentKeyDown, true);
       table.removeEventListener('focusout', onFocusOut);
+      table.removeEventListener('focusin', cancelOutsidePointerExit);
       document.removeEventListener('pointerdown', onDocumentPointerDown, true);
       document.removeEventListener('pointermove', onDocumentPointerMove, true);
       document.removeEventListener('pointerup', onDocumentPointerEnd, true);
@@ -4040,18 +4340,29 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
             if (tableStartLine === null) return null;
             const change = this.pendingCellSourceChange(state, edit, tableStartLine);
             if (!change) return null;
-            const next = state.update({ changes: change }).state;
-            const line = next.doc.line(tableStartLine + (edit.row === 0 ? 0 : edit.row + 1));
-            const segment = parseTableRowCells(line.text, line.from).segments[edit.col];
+            // Only the next line's coordinates are needed here. Constructing a
+            // speculative EditorState also runs every presentation field before
+            // the real native-input transaction below can defer its parsing.
+            const next = state.changes(change).apply(state.doc);
+            const line = next.line(tableStartLine + (edit.row === 0 ? 0 : edit.row + 1));
+            const segment = parseTableLine(line.number, line.from, line.to, line.text).segments[edit.col];
             const origins = this.cellSymbolSnapshots.get(edit.sequence) ?? [];
             this.cellSymbolSnapshots.delete(edit.sequence);
             const source = tableCellEditorValueToSource(edit.value);
             const sourcePadding = source.length - source.trimStart().length;
-            const content = segment ? next.doc.sliceString(segment.from, segment.to) : '';
+            const content = segment ? next.sliceString(segment.from, segment.to) : '';
             const start = segment ? segment.from + content.length - content.trimStart().length : 0;
             const pairs = origins.map(pair => ({ ...pair, from: start + tableCellEditorOffsetToSourceOffset(edit.value, pair.from) - sourcePadding, to: start + tableCellEditorOffsetToSourceOffset(edit.value, pair.to) - sourcePadding }))
               .filter(pair => !!segment && pair.from >= segment.from && pair.to <= segment.to);
-            return state.update({ changes: change, effects: segment ? replaceAutomaticSymbolPairArea(segment.from, segment.to, pairs) : [], annotations: isolateHistory.of('full') });
+            const stableRow = next.lines === state.doc.lines
+              && parseTableLine(line.number, 0, 0, state.doc.line(line.number).text).cells.length === parseTableLine(line.number, 0, 0, line.text).cells.length
+              && !(edit.row === 0 && isTableDelimiterLine(line.text));
+            return state.update({ changes: change, effects: [
+              ...(segment ? [replaceAutomaticSymbolPairArea(segment.from, segment.to, pairs)] : []),
+              ...(stableRow ? [getTableHistoryFocus(state).effect({ tableFrom: next.line(tableStartLine).from,
+                row: edit.row, col: edit.col, caret: 0, contentOnly: true })] : [])
+            ],
+              annotations: [isolateHistory.of('full'), ...(usesLargeDocumentDerivedWorkBudget(state) ? [markLiveInputNestedProjection()] : [])] });
           }
         }))
       };
@@ -4063,7 +4374,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       builders: changes.length ? [{
         sequence: ++nextTableCellEditSequence,
         confirmation,
-        build: (state) => state.update({ changes, annotations: isolateHistory.of('full') })
+        build: (state) => state.update({ changes, annotations: [isolateHistory.of('full'), ...(usesLargeDocumentDerivedWorkBudget(state) ? [markLiveInputNestedProjection()] : [])] })
       }] : []
     };
   }
@@ -4129,12 +4440,15 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     if (confirmation) this.cancelPendingCellAutoCommit();
     try {
       const plan = this.buildTableCommandTransactionPlan(command, target);
-      if (!confirmation) return plan.transaction ? { ...plan, preserveViewport: true } : plan;
+      // Removing the anchor transfers ownership to the document caret. Keeping
+      // the old table's absolute viewport would leave that caret off-screen.
+      const preserveViewport = command !== 'delete-table';
+      if (!confirmation) return plan.transaction ? { ...plan, preserveViewport } : plan;
       if (!plan.transaction) {
         confirmation.settle('failed');
         return plan;
       }
-      return { ...plan, preserveViewport: true, confirmations: [confirmation] };
+      return { ...plan, preserveViewport, confirmations: [confirmation] };
     } catch (error) {
       confirmation?.settle('failed');
       throw error;
@@ -4218,7 +4532,11 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
         this.pendingContextMenuRestore = false;
         this.setContextMenuOpen(false);
       },
-      restoreInteraction: () => view.focus()
+      restoreInteraction: () => {
+        view.focus();
+        const viewport = getViewportController(view);
+        if (viewport) viewport.revealPositionUntilStable(from, { yMargin: view.defaultLineHeight }, viewport.beginNavigationReveal());
+      }
     };
   }
 
@@ -4235,13 +4553,15 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     const values = matrix.rows.map((row, index) => {
       const input = this.domRefs?.rowInputs[index]?.[column];
       if (input && row[column] !== this.tableData.rows[index]?.[column]) this.refreshCellPreviewFromInput(input);
-      const preview = this.domRefs?.cellGrid[index + 1]?.[column]
-        ?.querySelector('.meo-md-html-table-cell-preview')?.cloneNode(true) as HTMLElement | undefined;
-      if (!preview) return row[column] ?? '';
+      const mounted = this.domRefs?.cellGrid[index + 1]?.[column]?.querySelector('.meo-md-html-table-cell-preview');
+      const preview = mounted ? mounted.cloneNode(true) as HTMLElement
+        : this.createCellPreview(row[column] ?? '', this.cellDiagnostics(index + 1, column), this.cellSourceRange(index + 1, column));
       preview.querySelectorAll('button, svg, .katex-mathml').forEach((element) => element.remove());
       preview.querySelectorAll('br').forEach((element) => element.replaceWith(' '));
       preview.querySelectorAll('img').forEach((element) => element.replaceWith(element.alt));
-      return (preview.textContent ?? '').trim();
+      const value = (preview.textContent ?? '').trim();
+      if (!mounted) disposeImagePresentations(preview);
+      return value;
     });
     const numeric = values.every((value) => !value || (
       /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(Number(value))
@@ -4290,14 +4610,11 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       const tableStartLine = this.resolveCurrentTableStartLine(view, row, currentRange);
       if (tableStartLine === null) return;
       const focusTarget = { row, col, caret: input.selectionStart ?? 0 };
-      const scrollTop = view.scrollDOM.scrollTop;
       if (commitPendingTableEdits(view)) {
-        // A cell edit has already resized its row before the source transaction.
-        // Re-anchoring to the document here interprets the widget replacement as
-        // fresh layout and shifts the viewport by one source line. Keep the owned
-        // scroller absolute and restore focus without treating the autosave as
-        // navigation: typing must not make the document chase the caret.
-        getViewportController(view)?.lockScrollTop(scrollTop);
+        // Source confirmation stays within the native editing session. Its
+        // painted anchor survives later parser and layout updates; no absolute
+        // scroll lock, new navigation or caret rewrite is needed for this DOM.
+        if (input.isConnected && document.activeElement === input) return;
         this.scheduleFocusCellAfterCommit(
           view,
           tableStartLine,
@@ -4369,8 +4686,9 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
         const input = inputs[index];
         const insert = tableCellEditorValueToSource(input.value).trim();
         if ((originalCells[index] ?? '') === insert) continue;
-        const from = Number.parseInt(input.dataset.tableCellFrom ?? '', 10);
-        const to = Number.parseInt(input.dataset.tableCellTo ?? '', 10);
+        const range = tableCellSourceRangeForInput(view, input);
+        if (!range) { requiresRowReplacement = true; continue; }
+        const { from, to } = range;
         if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to > view.state.doc.length) {
           requiresRowReplacement = true;
           continue;
@@ -4457,7 +4775,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     const { revealCaret = true } = options;
     const viewport = getViewportController(view);
     const restoreContextMenu = this.pendingContextMenuRestore;
-    const isRevealCurrent = restoreContextMenu
+    const isRevealCurrent = restoreContextMenu || !revealCaret
       ? viewport?.captureNavigationCurrentness() ?? (() => true)
       : viewport?.beginNavigationReveal() ?? (() => true);
     let observer: MutationObserver | null = null;
@@ -4473,9 +4791,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
         dispose();
         return false;
       }
-      const input = view.dom.querySelector(
-        `.meo-md-html-table-shell[data-meo-rendered-block-start-line="${tableStartLine}"] textarea[data-table-row="${focusTarget.row}"][data-table-col="${focusTarget.col}"]`
-      );
+      const input = ensureMountedTableCell(view, tableStartLine, focusTarget.row, focusTarget.col);
       if (!(input instanceof HTMLTextAreaElement)) return false;
       const shell = input.closest<HTMLElement>('.meo-md-html-table-shell');
       if (replacedShell && shell === replacedShell) return false;
@@ -4485,6 +4801,15 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       if (input === replacedInput && !input.isConnected) return false;
       const caret = Math.min(Math.max(focusTarget.caret ?? 0, 0), input.value.length);
       input.focus({ preventScroll: true });
+      // Structural replacements can map the outer caret to the table header.
+      // Adopt the restored cell explicitly; toolbar/keyboard commands do not
+      // own a text-pointer release that could project this position for them.
+      const range = tableCellSourceRangeForInput(view, input), head = view.state.selection.main.head;
+      if (range && (head < range.from || head > range.to)) {
+        view.dispatch({ selection: { anchor: Math.min(range.to,
+          range.from + tableCellEditorOffsetToSourceOffset(input.value, caret)) },
+          annotations: Transaction.addToHistory.of(false) });
+      }
       input.setSelectionRange(caret, caret);
       if (restoreContextMenu) {
         const owner = shell ? tableDomOwners.get(shell) : null;
@@ -4493,10 +4818,16 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
         this.pendingContextMenuRestore = false;
       }
       dispose();
-      // A contextual command is an in-place table operation. Revealing the
-      // restored caret would make the document chase rows changed by the
-      // command even though focus was restored with preventScroll.
       if (revealCaret && !restoreContextMenu) this.revealTableCellCaretIfNeeded(input, isRevealCurrent);
+      else if (revealCaret) {
+        // Most contextual commands stay in place. Sorting/moving can relocate
+        // the focused cell outside the viewport; only that case transfers
+        // ownership from the old table anchor to a minimal caret reveal.
+        const caret = tableCellCaretViewportBounds(input), bounds = tableUsableViewportBounds(view, input);
+        if (caret.top < bounds.top || caret.bottom > bounds.bottom) {
+          this.revealTableCellCaretIfNeeded(input, viewport?.beginNavigationReveal() ?? isRevealCurrent);
+        }
+      }
       return true;
     };
 
@@ -4848,6 +5179,13 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     if (!range) return null;
 
     const tableStartLine = view.state.doc.lineAt(range.from).number;
+    // Presentation can retain the previous comparison while its replacement is
+    // computing. Its row identities must never become provenance for a new
+    // baseline. With no accepted mapping, the actual diff resolves the deletion.
+    const comparison = view.state.facet(gitDiffLineFlagsFacet);
+    const currentLines = comparison?.baselineCurrent && comparison.doc === view.state.doc ? comparison.lines : null;
+    const projectedBaselineCurrent = comparison?.baselineCurrent !== false
+      && (!comparison || this.tableData.diffBaseline === comparison.baseline);
     const sortedIndexes = [...rowIndexes].sort((left, right) => left - right);
     const removedIndexes = new Set(sortedIndexes);
     const groups: Array<{ from: number; to: number }> = [];
@@ -4863,7 +5201,9 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     >> = groups.flatMap((group) => {
       const baselineLines = sortedIndexes
         .filter((index) => index >= group.from && index <= group.to)
-        .map((index) => this.tableData.diffFlagsByLine?.[tableStartLine + 2 + index]?.baselineLineNumber)
+        .map((index) => currentLines
+          ? currentLines[tableStartLine + 1 + index]?.baselineLineNumber
+          : projectedBaselineCurrent ? this.tableData.diffFlagsByLine?.[tableStartLine + 2 + index]?.baselineLineNumber : undefined)
         .filter((lineNumber): lineNumber is number => typeof lineNumber === 'number' && lineNumber > 0)
         .sort((left, right) => left - right);
       const baselineRanges: Array<[number, number]> = [];
@@ -5199,7 +5539,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       if (keyboard?.type === 'focus-cell') {
         event.preventDefault();
         event.stopPropagation();
-        const target = this.domRefs?.allRowInputs?.[keyboard.target.row]?.[keyboard.target.col];
+        const target = this.cellInput(keyboard.target.row, keyboard.target.col);
         if (target) this.focusTableInput(target, Math.min(keyboard.caretColumn, target.value.length));
         return;
       }
@@ -5235,6 +5575,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       }
     });
     input.addEventListener('focus', () => {
+      const { selectionStart, selectionEnd, selectionDirection } = input;
       const view = this.view;
       const wrap = this.domRefs?.wrap;
       if (view && wrap) this.resolveCurrentTableRange(view, wrap);
@@ -5270,6 +5611,9 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       }
       this.setTableInteractionActive(container, true);
       this.setSingleCellSelection({ row: rowIndex, col: colIndex }, 'focus');
+      // Clearing the former document selection also resets Chromium's native
+      // textarea range. A focus return must retain the cell's caret/selection.
+      input.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
       notifySelectionChange();
     });
     input.addEventListener('blur', (event) => {
@@ -5278,6 +5622,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       this.cellInteraction.accept({ type: 'blur', target: { row: rowIndex, col: colIndex } });
       notifySelectionChange();
       const nextTarget = event.relatedTarget;
+      if (nextTarget instanceof Element && nextTarget.closest('.meo-hex-color-adjustment')) return;
       const nextTableShell = nextTarget instanceof Element
         ? nextTarget.closest('.meo-md-html-table-shell')
         : null;
@@ -5369,28 +5714,55 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     if (!this.domRefs) return;
     const { table, rowEntries } = this.domRefs;
     const resize = () => this.resizeRows(rowEntries);
+    if (preserveTableColumnResizeLayout(table, resize)) return;
     const active = table.ownerDocument.activeElement;
     const controller = this.view ? getViewportController(this.view) : null;
     if (
       active instanceof HTMLTextAreaElement && table.contains(active) && controller &&
       !this.domRefs.shell.classList.contains('is-context-menu-open')
     ) {
-      // Column redistribution can unwrap an earlier row. Preserve the active
-      // input at the row measurement boundary, after content projection settles.
-      controller.preserveElementPositionWhileMutation(
+      // Intrinsic sizing can shrink rows before CodeMirror's next measurement.
+      // Correct within this mutation and retain through that measurement, rather
+      // than paint the shifted input while waiting for a scheduled scroll write.
+      controller.retainElementTopWhileMutation(
         active,
         () => table.ownerDocument.activeElement === active ? active : null,
         resize,
-        'immediate'
+        () => table.ownerDocument.activeElement === active && !controller.isUserScrolling()
       );
     } else {
       resize();
     }
   }
 
+  tableRowsForGutter() {
+    const entries = this.domRefs?.rowEntries ?? [];
+    const entry = ({ row }: RowEntry, index: number) => ({ row, rowIndex: this.rowWindow
+      ? row.dataset.tableBodyRow === undefined ? 0 : Number(row.dataset.tableBodyRow) + 1 : index });
+    if (entries.length < 256 || !this.view) return entries.map(entry);
+    // Table rows stay in source order even when a cell wraps. Locate a reading
+    // band by geometry without measuring every offscreen row on focus/scroll.
+    const viewport = this.view.scrollDOM.getBoundingClientRect();
+    const top = viewport.top - viewport.height, bottom = viewport.bottom + viewport.height;
+    let low = 0, high = entries.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (entries[middle]!.row.getBoundingClientRect().bottom < top) low = middle + 1;
+      else high = middle;
+    }
+    const first = low;
+    high = entries.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (entries[middle]!.row.getBoundingClientRect().top <= bottom) low = middle + 1;
+      else high = middle;
+    }
+    return entries.slice(first, low).map((row, index) => entry(row, first + index));
+  }
+
   syncTableLineNumbers() {
     if (this.destroyed || !this.domRefs?.shell.isConnected) return;
-    const { table, lineNumberLayer } = this.domRefs;
+    const { lineNumberLayer } = this.domRefs;
     const gutter = this.view?.dom.querySelector('.cm-lineNumbers');
     if (!(gutter instanceof HTMLElement)) return;
     if (lineNumberLayer.parentElement !== gutter) {
@@ -5398,8 +5770,8 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     }
 
     const gutterRect = gutter.getBoundingClientRect();
-    const rows = Array.from(table.querySelectorAll<HTMLTableRowElement>('thead tr, tbody tr'))
-      .map((row, rowIndex) => ({ row, rowIndex, lineNumber: row.dataset.sourceLineNumber }))
+    const rows = this.tableRowsForGutter()
+      .map(({ row, rowIndex }) => ({ row, rowIndex, lineNumber: row.dataset.sourceLineNumber }))
       .filter(({ lineNumber }) => Boolean(lineNumber))
       .map(({ row, rowIndex, lineNumber }) => ({
         rowIndex, lineNumber: lineNumber!, top: row.getBoundingClientRect().top - gutterRect.top
@@ -5432,8 +5804,15 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
   }
 
   recalcLayout() {
+    const recalc = () => this.recalcTableLayout();
+    if (!this.domRefs || !preserveTableColumnResizeLayout(this.domRefs.table, recalc)) recalc();
+  }
+
+  recalcTableLayout() {
+    if (this.pendingResizeRows) this.rowWindow?.invalidate();
+    this.rowWindow?.update();
     if (this.pendingResizeRows) {
-      this.resizeAllRows();
+      if (!this.rowWindow) this.resizeAllRows();
       this.domRefs?.shell.style.removeProperty('min-height');
     }
     this.syncTableLineNumbers();
@@ -5444,14 +5823,14 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
 
   syncTableDiffMarkers() {
     if (this.destroyed || !this.domRefs?.shell.isConnected) return;
-    const { table, diffMarkerLayer } = this.domRefs;
+    const { diffMarkerLayer } = this.domRefs;
     const gutter = this.view?.dom.querySelector('.meo-git-gutter');
     if (!(gutter instanceof HTMLElement)) return;
     if (diffMarkerLayer.parentElement !== gutter) gutter.appendChild(diffMarkerLayer);
 
     const gutterRect = gutter.getBoundingClientRect();
-    const rows = Array.from(table.querySelectorAll<HTMLTableRowElement>('thead tr, tbody tr'))
-      .flatMap((row) => {
+    const rows = this.tableRowsForGutter()
+      .flatMap(({ row }) => {
         const lineNumber = Number.parseInt(row.dataset.sourceLineNumber ?? '', 10);
         const flags = this.tableData.diffFlagsByLine?.[lineNumber];
         if (!flags || (!flags.added && !flags.modified && !flags.deleted)) return [];
@@ -5635,11 +6014,6 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     input.value = tableCellSourceToEditorValue(value);
     input.dataset.tableRow = String(rowIndex);
     input.dataset.tableCol = String(colIndex);
-    const sourceRange = this.cellSourceRange(rowIndex, colIndex);
-    if (sourceRange) {
-      input.dataset.tableCellFrom = String(sourceRange.from);
-      input.dataset.tableCellTo = String(sourceRange.to);
-    }
     return input;
   }
 
@@ -5802,10 +6176,10 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     // layout will position controls; measuring here or during disposal only
     // flushes unrelated document layout for geometry we cannot use.
     if (this.destroyed || !this.domRefs?.shell.isConnected) return;
-    const { shell, wrap, rowEntries, contextTrigger, contextMenu } = this.domRefs;
+    const { shell, wrap, contextTrigger, contextMenu } = this.domRefs;
     const rowIndex = this.cellSelection.snapshot().anchor?.row ?? this.activeTarget.row;
-    const row = rowEntries[Math.min(Math.max(rowIndex, 0), rowEntries.length - 1)]?.row;
-    if (!row) return;
+    const row = this.domRefs.allRowInputs[rowIndex]?.[0]?.closest('tr');
+    if (!row) { contextTrigger.hidden = true; return; }
     const shellRect = shell.getBoundingClientRect();
     const wrapRect = wrap.getBoundingClientRect();
     const viewportRect = this.view?.scrollDOM.getBoundingClientRect() ?? {
@@ -6140,13 +6514,13 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
   }
 
   toDOM(view: EditorView) {
-    // CodeMirror can draw a widget instance again after destroying its previous DOM.
-    if (this.destroyed) {
-      this.cellSelection = new TableCellSelection();
-      this.cellInteraction = createTableCellInteraction();
-      this.stickyHeaderAdapter = this.createStickyHeaderAdapter();
-      this.destroyed = false;
+    const acceptedDiff = view.state.facet(gitDiffLineFlagsFacet);
+    if (acceptedDiff?.doc === view.state.doc) {
+      const diffFlagsByLine = collectTableDiffFlags(buildTableData(view.state, this.tableData), acceptedDiff.lines);
+      const signature = { ...JSON.parse(this.tableData.signature), diffFlagsByLine };
+      this.tableData = { ...this.tableData, diffFlagsByLine, diffBaseline: acceptedDiff.baseline, signature: JSON.stringify(signature) };
     }
+    this.positionDocument = new WeakRef(view.state.doc);
     this.view = view;
     const existingSearchState = (view.dom as any).__meoSearchState;
     if (existingSearchState && typeof existingSearchState === 'object') {
@@ -6208,6 +6582,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
 
     const thead = document.createElement('thead');
     const headerRow = document.createElement('tr');
+    headerRow.setAttribute('aria-rowindex', '1');
     headerRow.dataset.sourceLineNumber = String(this.tableData.startLine ?? '');
     rowEntries.push({ row: headerRow, inputs: headerInputs });
     const headerCells: HTMLTableCellElement[] = [];
@@ -6241,13 +6616,19 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     table.appendChild(thead);
 
     const tbody = document.createElement('tbody');
-    const bodyRowInputs: HTMLTextAreaElement[][] = [];
-    for (let rowIdx = 0; rowIdx < this.tableData.rows.length; rowIdx++) {
+    const bodyRowInputs: HTMLTextAreaElement[][] = Array.from({ length: this.tableData.rows.length }, () => []);
+    allRowInputs.push(...bodyRowInputs);
+    cellGrid.push(...Array.from({ length: this.tableData.rows.length }, () => [] as HTMLTableCellElement[]));
+    const renderBodyRow = (rowIdx: number) => {
+      const source = this.sourceRow(rowIdx + 1);
       const tr = document.createElement('tr');
+      tr.setAttribute('aria-rowindex', String(rowIdx + 2));
       tr.dataset.sourceLineNumber = String((this.tableData.startLine ?? 0) + rowIdx + 2);
-      const inputs: HTMLTextAreaElement[] = [];
+      tr.dataset.tableBodyRow = String(rowIdx);
+      tr.dataset.tableRowEven = String(rowIdx % 2 === 1);
+      const inputs = bodyRowInputs[rowIdx]!;
       rowEntries.push({ row: tr, inputs });
-      const bodyCells: HTMLTableCellElement[] = [];
+      const bodyCells = cellGrid[rowIdx + 1]!;
       const tableRowIndex = rowIdx + 1;
       for (let col = 0; col < this.tableData.colCount; col++) {
         const td = document.createElement('td');
@@ -6256,7 +6637,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
         td.dataset.tableCol = String(col);
         td.style.textAlign = columnAlignment;
         const { content, input } = this.createCellEditor(
-          this.tableData.rows[rowIdx][col] ?? '',
+          source[col] ?? '',
           tr,
           inputs,
           wrap,
@@ -6271,11 +6652,13 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
 
         tr.appendChild(td);
       }
-      cellGrid.push(bodyCells);
-      allRowInputs.push(inputs);
-      bodyRowInputs.push(inputs);
-      tbody.appendChild(tr);
-    }
+      return tr;
+    };
+    // Three-round comparisons found gains at 512+ rows, while forcing a
+    // 256-row/four-column table added startup work. Keep both row/cell floors.
+    const windowRows = this.tableData.rows.length >= 512 && this.tableData.rows.length * this.tableData.colCount >= 1024
+      && !view.dom.ownerDocument.body.classList.contains('vscode-using-screen-reader');
+    if (!windowRows) for (let row = 0; row < this.tableData.rows.length; row++) tbody.append(renderBodyRow(row));
     table.appendChild(tbody);
 
     const stickyChrome = document.createElement('div');
@@ -6334,9 +6717,53 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
       contextPages,
       contextButtons
     };
+    if (windowRows) {
+      table.dataset.meoTableWindowed = 'true';
+      table.setAttribute('aria-rowcount', String(this.tableData.rows.length + 1));
+      table.setAttribute('aria-colcount', String(this.tableData.colCount));
+      const layout = estimateTableLayout({ kind: 'table', headerCells: this.tableData.headerCells,
+        rows: this.tableData.rows, contentWidth: Math.max(352, view.scrollDOM.clientWidth - 24) });
+      table.style.tableLayout = 'fixed';
+      table.style.width = `${layout.columnWidths.reduce((sum, width) => sum + width, 0)}px`;
+      colgroup.forEach((col, index) => { col.style.width = `${layout.columnWidths[index]}px`; });
+      this.rowWindow = createTableRowWindow({ body: tbody, viewport: view.scrollDOM,
+        rowCount: this.tableData.rows.length, columnCount: this.tableData.colCount,
+        estimateHeight: 32, estimatedHeights: layout.rowHeights.slice(1),
+        render: renderBodyRow,
+        scrollbarDragging: () => getViewportController(view)?.isScrollbarDragging() ?? false,
+        release: (index, row) => {
+          disposeImagePresentations(row);
+          bodyRowInputs[index]!.length = 0; cellGrid[index + 1]!.length = 0;
+          const entry = rowEntries.findIndex(item => item.row === row);
+          if (entry >= 0) rowEntries.splice(entry, 1);
+        },
+        retain: () => {
+          if (view.dom.ownerDocument.body.classList.contains('vscode-using-screen-reader')) return bodyRowInputs.map((_, index) => index);
+          const interaction = this.cellInteraction.snapshot(), selection = this.cellSelection.snapshot();
+          return [interaction.editingTarget?.row, ...interaction.pending.map(edit => edit.row),
+            selection.anchor?.row, selection.range?.fromRow, selection.range?.toRow]
+            .filter((row): row is number => row !== undefined && row > 0).map(row => row - 1);
+        },
+        size: rows => this.resizeRows(rows.map(row => ({ row,
+          inputs: bodyRowInputs[Number(row.dataset.tableBodyRow)]! }))),
+        changed: () => {
+          rowEntries.sort((left, right) => Number(left.row.dataset.tableBodyRow ?? -1) - Number(right.row.dataset.tableBodyRow ?? -1));
+          view.requestMeasure();
+        }
+      });
+      this.rowWindow.update();
+      let screenReader = false;
+      const accessibility = new MutationObserver(() => {
+        const next = view.dom.ownerDocument.body.classList.contains('vscode-using-screen-reader');
+        if (next !== screenReader) { screenReader = next; this.rowWindow?.update(); }
+      });
+      accessibility.observe(view.dom.ownerDocument.body, { attributes: true, attributeFilter: ['class'] });
+      this.cleanupFns.push(() => accessibility.disconnect());
+    }
     const cancelCaretReveal = () => { this.tableCaretRevealGeneration += 1; };
     const updateActiveContextControls = () => {
-      if (!this.domRefs?.shell.matches(':focus-within, .is-interacting, .is-context-menu-open')) return;
+      if (!this.domRefs || (!this.rowWindow && this.domRefs.rowEntries.length < 256 &&
+        !this.domRefs.shell.matches(':focus-within, .is-interacting, .is-context-menu-open'))) return;
       this.scheduleLayout();
     };
     view.scrollDOM.addEventListener('wheel', cancelCaretReveal, { passive: true });
@@ -6399,13 +6826,6 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
   }
 
   destroy(dom: HTMLElement) {
-    // CodeMirror may retain the DOM while replacing an equivalent widget.
-    // Dispose the instance that actually allocated this DOM's resources.
-    const owner = tableDomOwners.get(dom);
-    if (owner && owner !== this) {
-      owner.destroy(dom);
-      return;
-    }
     tableDomOwners.delete(dom);
     this.clearDeleteTableConfirmation();
     this.destroyed = true;
@@ -6416,6 +6836,7 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
     this.tableCommandTargetRegistration = null;
     this.stickyHeaderAdapter.unmount();
     this.stickyHeaderAdapter.dispose();
+    this.rowWindow?.dispose(); this.rowWindow = undefined;
     for (const dispose of this.cleanupFns) dispose();
     this.cleanupFns = [];
     if (this.layoutFrame) {
@@ -6435,6 +6856,30 @@ class HtmlTableWidget extends UiLanguageSensitiveWidget {
 
 export function isTableDelimiterLine(lineText: string): boolean {
   return tableDelimiterRegex.test(parseBlockLinePrefix(lineText).content.trimEnd());
+}
+
+/** Source geometry does not need cell segmentation, inline Markdown or widget
+ * data. Keep the same header/delimiter/body bounds as the detailed table model. */
+export function getTableSourceBounds(state: EditorState, tableNode: Pick<SyntaxNodeRef, 'from' | 'to'>) {
+  const first = state.doc.lineAt(tableNode.from);
+  const last = state.doc.lineAt(Math.max(tableNode.to - 1, tableNode.from));
+  let delimiterLine: number | null = null, headerLine = first.number, endLine = last.number;
+  for (let number = first.number; number <= last.number; number++) {
+    const line = state.doc.line(number);
+    const content = parseBlockLinePrefix(line.text).content;
+    if (delimiterLine === null) {
+      if (isTableDelimiterLine(content)) {
+        delimiterLine = number;
+        headerLine = Math.max(first.number, number - 1);
+        endLine = number;
+      }
+    } else {
+      if (!isTableContentLine(content)) break;
+      endLine = number;
+    }
+  }
+  return { from: state.doc.line(headerLine).from, to: state.doc.line(endLine).to,
+    startLine: headerLine, endLine, delimiterLine };
 }
 
 export function parseTableInfo(state: EditorState, tableNode: Pick<SyntaxNodeRef, 'from' | 'to'>) {
@@ -6636,6 +7081,7 @@ function addTableWidgetDecoration(
   builder.push(
     Decoration.replace({
       block: true,
+      meoTable: true,
       widget: new HtmlTableWidget(
         tableData,
         stickyHeaderAdapterFactory,
@@ -6760,7 +7206,8 @@ export function mountedTableClipboardText(view: EditorView, format: 'markdown' |
   const owner = shell ? tableDomOwners.get(shell) : null;
   if (!owner?.domRefs) return null;
   const selection = owner.cellSelection.snapshot().range;
-  const cells = owner.domRefs.allRowInputs.map((row, rowIndex) => row.map((_input, columnIndex) => owner.tableCellCopyValue(rowIndex, columnIndex).plain));
+  const matrix = owner.readCellMatrix();
+  const cells = [matrix.headerCells, ...matrix.rows];
   const selected = selection ? cells.slice(selection.fromRow, selection.toRow + 1).map(row => row.slice(selection.fromCol, selection.toCol + 1)) : cells;
   return format === 'csv' ? serializeDelimitedTable(selected, ',') : markdownTableFromCells(selected, true);
 }

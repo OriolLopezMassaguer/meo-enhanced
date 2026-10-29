@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { EditorState, Transaction } from '@codemirror/state';
+import { markdown } from '@codemirror/lang-markdown';
+import { Decoration, WidgetType } from '@codemirror/view';
+import { mapStableLiveDecorations, prepareLiveWidgetPositions, replaceLivePresentationRanges } from '../webview/src/editor/liveWidgetPositions';
+import { displayMathResultField } from '../webview/src/helpers/displayMathEditing';
 import {
   createLiveInputDerivedWorkScheduler,
   isLiveInputNestedProjection,
@@ -9,6 +13,17 @@ import {
   shouldDeferLiveInputDerivedWork,
   supersedeLiveInputDerivedWork
 } from '../webview/src/editor/liveInputDerivedWork';
+
+class UnknownPositionWidget extends WidgetType {
+  toDOM(): HTMLElement { throw new Error('This projection contract does not mount DOM'); }
+}
+const widgetState = EditorState.create({ doc: 'unchanged' });
+const preparedMarks = prepareLiveWidgetPositions(Decoration.set([Decoration.mark({ class: 'stable' }).range(0, 1)]));
+const withUnknownControl = replaceLivePresentationRanges(preparedMarks, 2, 3,
+  [Decoration.widget({ widget: new UnknownPositionWidget(), side: 1 }).range(2)]);
+const controlInput = widgetState.update({ changes: { from: 0, insert: 'X' } });
+assert.equal(mapStableLiveDecorations(withUnknownControl, controlInput.changes, controlInput.state), undefined,
+  'a locally added unmappable control must use the existing rebuild path, not enter a certified widget cache');
 
 const unrelatedState = EditorState.create({ doc: 'source-mode' });
 assert.equal(
@@ -83,6 +98,17 @@ assert.equal(
   false,
   'History must supersede pending input and rebuild its current document'
 );
+const budgetedHistory = EditorState.create({ doc: 'large input', extensions: liveInputDerivedWorkExtensions({ largeDocument: true }) });
+for (const userEvent of ['undo', 'redo']) {
+  const replay = budgetedHistory.update({ changes: { from: 0, insert: 'restored ' }, annotations: Transaction.userEvent.of(userEvent) });
+  assert.equal(shouldDeferLiveInputDerivedWork(replay), true,
+    'large-document history accepts text while waiting for the matching presentation revision');
+}
+for (const userEvent of ['delete.backward', 'delete.forward', 'delete.cut']) {
+  const deletion = budgetedHistory.update({ changes: { from: 2, to: 4 }, annotations: Transaction.userEvent.of(userEvent) });
+  assert.equal(shouldDeferLiveInputDerivedWork(deletion), true,
+    `${userEvent}: deletion must wait for its matching background presentation`);
+}
 const inputBeforeEqualReload = historyReplay.state.update({
   changes: { from: historyReplay.state.doc.length, insert: '#' },
   annotations: Transaction.userEvent.of('input.type')
@@ -283,4 +309,28 @@ assert.deepEqual(
 );
 second.dispose();
 
-console.log('Live input derived-work scheduler tests passed');
+const mathState = EditorState.create({
+  doc: 'prose\n\n$$\nx^2\n$$',
+  extensions: [markdown(), ...liveInputDerivedWorkExtensions({ largeDocument: true }), displayMathResultField]
+});
+const firstResult = mathState.field(displayMathResultField)[0]!;
+assert.ok(firstResult.html.includes('katex'), 'the formula starts with a valid rendered result');
+const proseInput = mathState.update({ changes: { from: 0, insert: 'Z' }, annotations: Transaction.userEvent.of('input.type') });
+const mappedResult = proseInput.state.field(displayMathResultField)[0]!;
+assert.deepEqual(mappedResult, { ...firstResult, from: firstResult.from + 1, to: firstResult.to + 1 },
+  'deferred prose input must preserve the formula and map both source boundaries');
+const invalidFormula = proseInput.state.update({
+  changes: { from: mappedResult.to - 3, insert: '\\frac{' },
+  annotations: Transaction.userEvent.of('input.type')
+});
+assert.equal(invalidFormula.state.field(displayMathResultField)[0]?.html, firstResult.html,
+  'input within a known formula retains its last valid result when TeX becomes incomplete');
+const previousFormula = invalidFormula.state.field(displayMathResultField)[0]!;
+const replacement = invalidFormula.state.update({
+  changes: { from: previousFormula.from, to: previousFormula.to, insert: '$$\n\\frac{\n$$' },
+  annotations: Transaction.userEvent.of('input.paste')
+});
+assert.equal(replacement.state.field(displayMathResultField).length, 0,
+  'replacing the entire formula must not reuse a previous block result');
+
+console.log('Live input derived-work scheduler and large-document formula budget tests passed');

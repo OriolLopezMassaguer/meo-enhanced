@@ -1,3 +1,4 @@
+import { readDocumentTextProjection } from '../application/documentTextProjection';
 import { currentMarkdownHeadings } from '../editor/headingSuggestions';
 import type { EditorState } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
@@ -78,7 +79,7 @@ export function findDocumentFragmentPosition(state: EditorState, rawHref: string
   if (htmlTargetPosition !== null) return htmlTargetPosition;
 
   // Canonical Preview anchors take precedence; older Live aliases remain a fallback.
-  const canonical = currentMarkdownHeadings(state.doc.toString()).find(heading => heading.anchor === decodedFragment.toLowerCase());
+  const canonical = currentMarkdownHeadings(readDocumentTextProjection(state.doc)).find(heading => heading.anchor === decodedFragment.toLowerCase());
   if (canonical) return state.doc.line(canonical.line).from;
   const decodedTarget = decodedFragment.toLowerCase();
   const normalizedTarget = headingSlug(decodedTarget);
@@ -111,7 +112,7 @@ function parseReferenceLabel(text: string): string {
 
 function linkTextLabel(state: EditorState, linkNode: any): string {
   const text = state.doc.sliceString(linkNode.from, linkNode.to);
-  const match = text.match(/^\[([^\]]+)\]/);
+  const match = text.match(/^!?\[([^\]]+)\]/);
   return match ? normalizeReferenceLabel(match[1]) : '';
 }
 
@@ -171,7 +172,7 @@ function inlineLinkDestinationFromText(linkText: string): string {
   return normalizeSourceHref(unwrapped);
 }
 
-function hrefFromSourceLinkNode(state: EditorState, linkNode: any, referenceState = state): string {
+export function hrefFromSourceLinkNode(state: EditorState, linkNode: any, referenceState = state): string {
   if (isWikiLinkNode(state, linkNode)) {
     return parseWikiLinkData(state, linkNode)?.href ?? '';
   }
@@ -188,6 +189,14 @@ function hrefFromSourceLinkNode(state: EditorState, linkNode: any, referenceStat
     return '';
   }
   return getReferenceLinkMap(referenceState).get(referenceLabel) ?? '';
+}
+
+export function getEnclosingSourceLinkHref(state: EditorState, node: SyntaxNode, referenceState = state): string {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (parent.name === 'Link') return hrefFromSourceLinkNode(state, parent, referenceState);
+    if (!['Emphasis', 'StrongEmphasis', 'Strikethrough', 'Highlight'].includes(parent.name)) break;
+  }
+  return '';
 }
 
 function isPosInsideRange(pos: number, from: number, to: number, exactTextHit: boolean): boolean {
@@ -292,6 +301,10 @@ export function getLinkHrefAtSourcePosition(state: EditorState, pos: number, opt
       }
 
       if (node.name === 'Autolink' || node.name === 'Image') {
+        if (node.name === 'Image') {
+          const href = getEnclosingSourceLinkHref(state, node, referenceState);
+          if (href) return href;
+        }
         const urlNode = childNodeByName(node, 'URL');
         const href = urlNode ? normalizeSourceHref(state.doc.sliceString(urlNode.from, urlNode.to)) : '';
         if (href) {

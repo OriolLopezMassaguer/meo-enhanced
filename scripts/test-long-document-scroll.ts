@@ -176,6 +176,18 @@ try {
             `.meo-md-html-table-shell[data-meo-rendered-block-start-line="${startLine}"]`
           )!;
           const settle = async () => {
+            // History accepts source before the bounded Live presentation is
+            // published. Start geometry checks only after that exact revision
+            // reaches the widget, without waiting on the height being asserted.
+            let published = false;
+            for (let frame = 0; frame < 90; frame++) {
+              await new Promise(requestAnimationFrame);
+              const widget = current(), range = widget?.tableData.sourceRanges?.[1]?.[0];
+              if (range && view.state.doc.sliceString(range.from, range.to).trim() === widget.tableData.rows[0][0]) {
+                published = true; break;
+              }
+            }
+            if (!published) throw new Error('Accepted table history revision was not published');
             for (let frame = 0; frame < 12; frame++) await new Promise(requestAnimationFrame);
           };
           const originalDocument = view.state.doc.toString();
@@ -201,13 +213,16 @@ try {
               { y: 'start', geometry: 'line-block' }, controller.beginNavigationReveal());
             for (let frame = 0; frame < 20; frame++) await new Promise(requestAnimationFrame);
           };
+          // A viewport presentation can retire the offscreen widget value as
+          // well as its DOM. Capture the real mount boundary while it exists;
+          // retaining the class does not force the table to remain mounted.
+          const prototype = Object.getPrototypeOf(current());
           await reveal(Math.min(startLine + 400, view.state.doc.lines));
           const unmounted = !document.querySelector(
             `.meo-md-html-table-shell[data-meo-rendered-block-start-line="${startLine}"]`
           );
           // Observe the actual DOM at the WidgetType mount boundary, before the
           // queued row sizing can conceal a provisional height in a later frame.
-          const prototype = Object.getPrototypeOf(current());
           const originalToDOM = prototype.toDOM;
           const remountedHeights: number[] = [];
           prototype.toDOM = function (...args: any[]) {

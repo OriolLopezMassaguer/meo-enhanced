@@ -17,6 +17,40 @@ Optimized project. New MEO Enhanced releases start from version 0.1.0.
 - Nested marks are reviewed with their parent: accepting all in `{++A {--B--} C++}` gives `A  C`, rejecting gives nothing; changes inside an open note's highlight are resolved while the note stays. The Accept / Reject buttons act on the innermost mark under the cursor, and the comments list includes comments nested inside other marks.
 - Live tables render CriticMarkup in cells (delimiters hidden, raw text while the setting is off), and Preview/export render a mark that spans blocks as one span per block, so the HTML stays valid and source lines keep their positions. A comment that spans blocks renders as styled text rather than a numbered note.
 
+## 0.3.37
+- Kept the toolbar fixed within the VS Code window during Preview navigation, focus changes and document scrolling, including windowed large documents.
+- Preserved native Preview scrolling and reading positions as rendering windows and collapsed content change geometry.
+- Improved Source/Preview synchronization around relocated footnotes, including keyboard navigation into and out of definitions, and kept footnotes out of outline highlights.
+- Applied current typography when returning to retained Preview surfaces and made newly installed fonts available without restarting VS Code.
+- Preserved Live pointer targets and Mermaid reading geometry through delayed layout changes, and stabilized menus across editor lifecycle transitions.
+- Retained change-review counts while comparisons update and kept background summaries quiet.
+- Improved Whitey light inline-code contrast consistently in Preview, exports and the example preset.
+
+## 0.3.36
+- Fixed pasted-image folder validation on Linux: relative-only settings now reject Windows drive paths, rooted paths and network paths consistently across platforms. Advanced image-folder rules retain their explicit absolute-path support.
+- Added POSIX and Windows path regressions alongside the existing image creation, collision and symbolic-link checks.
+
+## 0.3.35
+- Improved large and complex documents with background Markdown parsing and syntax highlighting, incremental updates, and bounded rendering for long tables, code fences, lists, quotes and footnotes. Copy, search, navigation, history and exports retain the complete document.
+- Separated the optional large-file startup mode from automatic runtime optimizations, and added delayed loading feedback while Live, Source or Preview prepares a document.
+- Preserved reading positions and unchanged rendered content during typing, font or preset changes, linked scrolling, delayed resources and native wheel scrolling. Improved cold Source input, table activation and caret continuity when returning to the VS Code window.
+- Prevented font changes from replacing a visible Live table with another table's content, while retaining native cell input after preceding edits.
+- Added independent heading and link appearance colors, and expanded supported HTML document styles across Live, Preview and exports.
+- Edit Mermaid source directly in the Live document with syntax coloring and a live preview. Switch between stacked and side-by-side layouts, resize the split, and finish editing to return to the diagram; narrow panels adapt automatically.
+- Unified block editing transitions and reading focus across Mermaid, formulas, HTML and code. Preserved caret visibility, selections and reading positions through keyboard navigation, pointer release, folding, history and delayed layout updates.
+- Improved Mermaid navigation, localized diagnostics, theme and Gantt colors, and split-preview alignment. Kept block feedback stable during unrelated updates and refined layout controls and resize indicators.
+- Expanded Mermaid and image zoom beyond the previous 4x limit, with proportional button and wheel steps while preserving reset, panning and document layout.
+- Added an independent Ctrl/Cmd + mouse wheel font-size setting, enabled by default, with saved sizes across Live, Source and Preview.
+- Added HTML tag, attribute and value completion through the shared input suggestion menu. Preserved unfinished-tag completion, improved candidate sizing and detail alignment, and added Beta feature indicators.
+- Added pasted-image naming presets with document-name numbering, date/time, image numbers and millisecond timestamps, including concurrent creation and escaped Markdown paths.
+- Kept local-link navigation and missing-file hints synchronized with filesystem changes, retained reading positions on native window return, and improved wrapped formula spacing and Preview export-menu dismissal.
+- Preserved the reading position when releasing a floating table-header column resize instead of scrolling to the document caret.
+- Prevented an intermediate viewport jump during rich-document input when virtual block measurements changed the scroll offset while the caret stayed in place.
+- Kept Windows Ctrl+A selection within search, line-jump and other native input fields so a delayed VS Code command cannot replace newly typed text or select the Source document after navigation.
+- Preserved fractional scroll progress between Source and its linked Preview, including wrapped lines and compact rendered blocks. Prevented cold tail-to-start scrolling from replaying Source height corrections as Preview jumps, retained the synchronized top when late images resize inside the Preview viewport, and released the previous Preview scrollbar boundary when Source navigation takes over.
+- Kept table cells in place when leaving Mermaid, formula, HTML or expanded code editors to enter a native cell input.
+- Preserved outer destinations on linked images and formatted table links, and unified authored title hints to prevent duplicate native tooltips.
+
 ## 0.3.34
 - Added in-place HTML fragment editing with syntax-colored source, live previews, visible placeholders for non-rendering fragments, and feedback for filtered content. Improved fragment rendering, inline styles, tables, images and disclosure elements.
 - Added explicit HTML and block-math source formatting with a configurable shortcut. Formatting preserves protected content, command spelling and local source structure, and remains a single undoable edit.

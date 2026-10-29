@@ -3,7 +3,7 @@ import { EditorView, ViewPlugin, type ViewUpdate, type WidgetType } from '@codem
 import type { SyntaxNode } from '@lezer/common';
 import { currentSyntaxTree, getFencedCodeInfo } from './markdownSyntax';
 import { createCodeBlockActionsWidget } from './codeBlocks';
-import { createFloatingMermaidToolbarWidget, getMermaidBlockMode } from './mermaidEditing';
+import { createFloatingMermaidToolbarWidget, createMermaidPreviewHeading, getMermaidBlockMode } from './mermaidEditing';
 import { getLiveRenderedBlocks } from './liveRenderedBlocks';
 import { getFencedCodeContent } from './mermaidDiagram';
 import { getUiStrings } from '../application/uiLanguage';
@@ -11,6 +11,7 @@ import { uiLanguageFacet } from '../editor/uiLanguage';
 import { measureFixedContainingBlockMapping } from '../editor/fixedChromeDomGeometry';
 import { projectFixedChromeGeometry, type FixedChromeRect } from '../editor/fixedChromeGeometry';
 import { getRenderedBlockPreviewControlsOwner, mountFloatingRenderedBlockPreviewControls } from './renderedBlockModeControls';
+import { isLiveInputDerivedWorkPending, usesLargeDocumentDerivedWorkBudget } from '../editor/liveInputDerivedWork';
 
 const HEADER_HEIGHT = 30;
 const shellSelector = '.meo-rendered-block-preview, .meo-rendered-block-mode-shell';
@@ -28,6 +29,8 @@ type Measurement = {
   block: BlockHeader;
   rect: FixedChromeRect;
   previewOwner: ReturnType<typeof getRenderedBlockPreviewControlsOwner>;
+  sourceWidth?: number;
+  inlinePreview: HTMLElement | null;
 };
 
 function codeNodeAt(view: EditorView, position: number): SyntaxNode | null {
@@ -66,6 +69,10 @@ function mountedSourceLine(view: EditorView, position: number): HTMLElement | nu
 function readBlockHeader(view: EditorView, position: number): BlockHeader | null {
   const state = view.state;
   const line = state.doc.lineAt(position);
+  // Prose never owns this header. Resolve the local syntax before consulting
+  // rich-block discovery, which otherwise scans the new document on each key.
+  const node = codeNodeAt(view, position);
+  if (!node) return null;
   let quoted = false;
   for (let node: SyntaxNode | null = currentSyntaxTree(state).resolveInner(line.to, -1); node; node = node.parent) {
     if (node.name === 'Blockquote') { quoted = true; break; }
@@ -82,16 +89,14 @@ function readBlockHeader(view: EditorView, position: number): BlockHeader | null
       if (!node) return null;
       const content = getFencedCodeContent(state, node);
       const mode = getMermaidBlockMode(
-        state, opening.from, state.doc.line(opening.number + 1).from, state.doc.line(ending.number - 1).to
-      ).decision.effectiveMode;
+        state, opening.from, ending.to
+      );
       return { from: opening.from, to: ending.to, language: 'mermaid', kind: 'mermaid', quoted,
-        languageClass: mode === 'preview' ? 'meo-rendered-block-preview-language' : 'meo-code-language-label',
-        widget: createFloatingMermaidToolbarWidget(opening.from, opening.number, mode, content, ending.to) };
+        languageClass: mode.decision.effectiveMode === 'preview' ? 'meo-rendered-block-preview-language' : 'meo-code-language-label',
+        widget: createFloatingMermaidToolbarWidget(opening.from, opening.number, mode.decision.effectiveMode, content, ending.to, state.facet(uiLanguageFacet)) };
     }
     return null;
   }
-  const node = codeNodeAt(view, position);
-  if (!node) return null;
   const widget = createCodeBlockActionsWidget(state, node);
   if (!widget) return null;
   return { from: state.doc.lineAt(node.from).from, to: state.doc.lineAt(Math.max(node.from, node.to - 1)).to,
@@ -108,8 +113,12 @@ class BlockStickyHeader {
   private previewCleanup: () => void = () => undefined;
   private readonly contentObserver: MutationObserver;
   private readonly fullscreenObserver: MutationObserver;
+  private readonly inlineResizeObserver: ResizeObserver;
+  private inlinePreview: HTMLElement | null = null;
   private destroyed = false;
   private measurePending = false;
+  private stale = false;
+  private pendingRange: { from: number; to: number } | null = null;
 
   constructor(readonly view: EditorView) {
     this.header.className = 'meo-block-sticky-header';
@@ -117,6 +126,12 @@ class BlockStickyHeader {
     view.dom.append(this.header);
     // The bar is passive document chrome. It must not move the caret below it.
     for (const type of ['pointerdown', 'click', 'dblclick', 'contextmenu']) {
+      this.header.addEventListener(type, (event) => {
+        if (!this.stale) return;
+        // Retain paint across input, but never execute a toolbar callback with
+        // source coordinates from the previous revision.
+        event.preventDefault(); event.stopImmediatePropagation();
+      }, true);
       this.header.addEventListener(type, (event) => {
         const target = event.target instanceof Element ? event.target : null;
         if (type === 'pointerdown' || !target?.closest('button, [role="button"], summary')) event.preventDefault();
@@ -134,12 +149,18 @@ class BlockStickyHeader {
     this.contentObserver.observe(view.contentDOM, { childList: true, subtree: true });
     this.fullscreenObserver = new MutationObserver(this.requestMeasure);
     this.fullscreenObserver.observe(view.dom.ownerDocument.body, { childList: true });
+    this.inlineResizeObserver = new ResizeObserver(this.requestMeasure);
     this.requestMeasure();
   }
 
   update(update: ViewUpdate): void {
-    // Do not leave old document offsets clickable before the next geometry read.
-    if (update.docChanged) this.clear();
+    if (update.docChanged) {
+      this.stale = true;
+      if (this.pendingRange) this.pendingRange = {
+        from: update.changes.mapPos(this.pendingRange.from, -1),
+        to: update.changes.mapPos(this.pendingRange.to, 1)
+      };
+    }
     if (update.transactions.length > 0) {
       this.requestMeasure();
     } else if (!this.measurePending) {
@@ -158,9 +179,11 @@ class BlockStickyHeader {
     this.view.requestMeasure({ key: this, read: () => this.measure(), write: (value) => this.render(value) });
   };
 
-  private measure(): Measurement | 'fullscreen' | null {
+  private measure(): Measurement | 'fullscreen' | 'pending' | null {
     const view = this.view;
     if (this.destroyed) return null;
+    // Header geometry must not rediscover every rich block between keystrokes.
+    // The accepted presentation refresh schedules another measurement.
     if (view.dom.ownerDocument.querySelector('.meo-mermaid-fullscreen-scrim, .meo-latex-math-fullscreen-scrim')) return 'fullscreen';
     const scroller = view.scrollDOM.getBoundingClientRect();
     if (scroller.height < HEADER_HEIGHT * 2) return null;
@@ -173,6 +196,9 @@ class BlockStickyHeader {
       .map(element => mountedLine(view, element)).find(line => line !== null);
     const position = paintedLine ? view.posAtDOM(paintedLine, 0)
       : view.lineBlockAtHeight(Math.max(0, (scroller.top - view.documentTop + 1) / view.scaleY)).from;
+    if (usesLargeDocumentDerivedWorkBudget(view.state) && isLiveInputDerivedWorkPending(view.state)) {
+      return this.pendingRange && position >= this.pendingRange.from && position <= this.pendingRange.to ? 'pending' : null;
+    }
     const block = blockHeaderAt(view, position);
     if (!block) return null;
     const shell = Array.from(view.contentDOM.querySelectorAll<HTMLElement>(shellSelector)).find((candidate) => (
@@ -211,11 +237,17 @@ class BlockStickyHeader {
       rect: { left, top: scroller.top, width: right - left, height: HEADER_HEIGHT }, vectors: []
     });
     if (!projection.ok) return null;
-    return { block, rect: projection.geometry.rect, previewOwner: shell ? getRenderedBlockPreviewControlsOwner(shell) : null };
+    const inline = block.kind === 'mermaid'
+      ? view.scrollDOM.querySelector<HTMLElement>(`.meo-mermaid-inline-preview[data-meo-mermaid-anchor="${block.from}"]:not([hidden])`)
+      : null;
+    return { block, rect: projection.geometry.rect, previewOwner: shell ? getRenderedBlockPreviewControlsOwner(shell) : null,
+      inlinePreview: inline,
+      sourceWidth: inline ? Math.max(0, inline.getBoundingClientRect().left - left) / (right - left) * projection.geometry.rect.width : undefined };
   }
 
-  private render(value: Measurement | 'fullscreen' | null): void {
+  private render(value: Measurement | 'fullscreen' | 'pending' | null): void {
     if (this.destroyed) return;
+    if (value === 'pending') return;
     if (value === 'fullscreen') {
       // Keep the originating button attached so fullscreen exit can restore focus.
       this.header.hidden = true;
@@ -224,10 +256,20 @@ class BlockStickyHeader {
     }
     if (!value) { this.clear(); return; }
     const { block, rect } = value;
+    this.pendingRange = { from: block.from, to: block.to };
+    const focused = this.view.dom.ownerDocument.activeElement;
+    const layoutHadFocus = focused?.classList.contains('meo-mermaid-layout-btn')
+      && (this.header.contains(focused) || !!value.inlinePreview?.contains(focused));
+    if (this.inlinePreview !== value.inlinePreview) {
+      this.inlinePreview?.classList.remove('has-sticky-header');
+      this.inlineResizeObserver.disconnect();
+      this.inlinePreview = value.inlinePreview;
+      if (this.inlinePreview) this.inlineResizeObserver.observe(this.inlinePreview);
+    }
     Object.assign(this.header.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
     const identity = `${block.kind}:${block.from}:${this.view.state.doc.lineAt(block.from).number}:${this.view.state.facet(uiLanguageFacet)}`;
     if (identity !== this.identity || !this.toolbar || !this.widget ||
-        (!block.widget.eq(this.widget) && !block.widget.updateDOM(this.toolbar, this.view))) {
+        (!block.widget.eq(this.widget) && !block.widget.updateDOM(this.toolbar, this.view, this.widget))) {
       this.previewCleanup(); this.previewOwner = null;
       this.toolbar = block.widget.toDOM(this.view);
       const label = document.createElement('span');
@@ -237,15 +279,26 @@ class BlockStickyHeader {
       this.identity = identity;
     }
     this.header.classList.toggle('is-quoted', block.quoted);
+    this.header.classList.toggle('is-mermaid-side', value.sourceWidth !== undefined);
+    const heading = this.header.querySelector('.meo-native-source-preview-label');
+    if (value.sourceWidth !== undefined) {
+      this.header.style.setProperty('--meo-mermaid-source-width', value.sourceWidth + 'px');
+      if (!heading) this.header.insertBefore(createMermaidPreviewHeading(this.view, block.from), this.toolbar);
+      this.inlinePreview?.classList.add('has-sticky-header');
+    } else heading?.remove();
     this.header.classList.toggle('meo-md-code-block-start',
       block.kind === 'math' || codeNodeAt(this.view, this.view.state.doc.lineAt(block.from).to)?.name === 'FencedCode');
     const label = this.header.firstElementChild!;
     label.className = `meo-code-block-pill meo-block-sticky-language ${block.languageClass}`;
     label.setAttribute('aria-hidden', 'true');
     this.widget = block.widget;
+    this.stale = false;
     this.header.dataset.meoBlockFrom = String(block.from);
     this.header.dataset.meoBlockTo = String(block.to);
     this.header.hidden = false;
+    if (layoutHadFocus && value.sourceWidth !== undefined) {
+      this.header.querySelector<HTMLButtonElement>('.meo-mermaid-layout-btn')?.focus({ preventScroll: true });
+    }
     this.view.scrollDOM.dataset.meoBlockHeaderInset = String(HEADER_HEIGHT);
     if (this.previewOwner !== value.previewOwner) {
       this.previewCleanup();
@@ -256,6 +309,13 @@ class BlockStickyHeader {
   }
 
   private clear(): void {
+    this.pendingRange = null; this.stale = false;
+    this.inlinePreview?.classList.remove('has-sticky-header');
+    if (!this.destroyed && this.inlinePreview?.isConnected &&
+        this.header.querySelector('.meo-mermaid-layout-btn') === this.view.dom.ownerDocument.activeElement) {
+      this.inlinePreview.querySelector<HTMLButtonElement>('.meo-mermaid-layout-btn')?.focus({ preventScroll: true });
+    }
+    this.inlineResizeObserver.disconnect(); this.inlinePreview = null;
     this.header.hidden = true;
     delete this.view.scrollDOM.dataset.meoBlockHeaderInset;
     this.previewCleanup(); this.previewCleanup = () => undefined;
@@ -264,6 +324,7 @@ class BlockStickyHeader {
   }
 
   destroy(): void {
+    this.inlineResizeObserver.disconnect();
     this.destroyed = true;
     this.view.scrollDOM.removeEventListener('scroll', this.requestMeasure);
     this.contentObserver.disconnect(); this.fullscreenObserver.disconnect();

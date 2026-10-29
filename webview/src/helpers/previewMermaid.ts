@@ -1,7 +1,8 @@
 import { syncPreviewRenderedActions } from './previewBlockActions';
 import type { EditorAppearance } from '../../../src/protocol/editorCommands';
 import { getGithubMermaidConfig } from '../../../src/preview/githubMermaid';
-import { getMermaidPalette } from '../../../src/shared/mermaidPalette';
+import { getMermaidColorVariables, getMermaidPalette } from '../../../src/shared/mermaidPalette';
+import { getPreviewMermaidResourceIndex, getPreviewViewportResources } from './previewViewportResources';
 
 type PreviewAppearance = Exclude<EditorAppearance, 'auto'>;
 import {
@@ -19,22 +20,19 @@ import {
 const PREVIEW_MERMAID_CACHE_LIMIT = 100;
 const previewMermaidSvgCache = new Map<string, string>();
 
-type PreviewMermaidPalette = {
-  background: string;
-  nodeBackground: string;
-  secondaryBackground: string;
-  tertiaryBackground: string;
-  clusterBackground: string;
-  foreground: string;
-  border: string;
-  line: string;
-  chartColors: string[];
-  chartTextColor: string;
-};
+function isNearPreviewViewport(block: HTMLElement, frameDocument: Document): boolean {
+  if (frameDocument.documentElement.dataset.meoPreviewLargeDocument !== 'true') return true;
+  const height = frameDocument.defaultView?.innerHeight ?? 0;
+  const bounds = block.getBoundingClientRect();
+  return bounds.height > 0 && bounds.bottom >= -height && bounds.top <= height * 2;
+}
+
+type PreviewMermaidPalette = ReturnType<typeof getMermaidPalette> & { background: string };
 
 export function createPreviewMermaidRenderer(
   resources: MermaidDiagramRenderResources,
-  reportError: (error: unknown) => void = () => undefined
+  reportError: (error: unknown) => void = () => undefined,
+  isInteracting: () => boolean = () => false
 ) {
   let activeGroup: ReturnType<MermaidDiagramRenderResources['acquireGroup']> | null = null;
   let latestRenderGeneration = 0;
@@ -54,9 +52,9 @@ export function createPreviewMermaidRenderer(
     const revision = frameDocument.documentElement.dataset.meoPreviewPresetRevision ?? '';
     // A preserved SVG can outlive a theme change with the same appearance.
     let themeKey: string | undefined;
-    const hasPendingBlocks = Array.from(frameDocument.querySelectorAll<HTMLElement>(
+    const hasPendingBlocks = (getPreviewViewportResources(frameDocument, 'mermaid') ?? Array.from(frameDocument.querySelectorAll<HTMLElement>(
       '.meo-export-mermaid[data-source-b64]'
-    )).some((block) => (
+    ))).some((block) => isNearPreviewViewport(block, frameDocument) && (
       !block.classList.contains('is-rendered')
       || block.dataset.meoPreviewMermaidAppearance !== appearance
       || (block.dataset.meoPreviewMermaidPreset ?? 'default') !== preset
@@ -66,7 +64,7 @@ export function createPreviewMermaidRenderer(
     if (!hasPendingBlocks) return Promise.resolve();
     const scheduled = renderTail.catch(() => undefined).then(async () => {
       const requestIsCurrent = () => renderGeneration === latestRenderGeneration && isCurrent();
-      if (!requestIsCurrent()) return;
+      if (!await waitForPreviewGesture(frameDocument, requestIsCurrent, isInteracting)) return;
       const group = resources.acquireGroup();
       activeGroup = group;
       try {
@@ -78,7 +76,8 @@ export function createPreviewMermaidRenderer(
               appearance,
               onDiagramRendered,
               requestIsCurrent,
-              commit
+              commit,
+              isInteracting
             );
           } finally {
             await restoreMermaidEditorTheme();
@@ -105,12 +104,21 @@ export function createPreviewMermaidRenderer(
   };
 }
 
+/** A queued or in-flight batch can outlive the gesture check that scheduled it.
+ * Retire obsolete work promptly, and leave the UI thread to native dragging. */
+async function waitForPreviewGesture(document: Document, isCurrent: () => boolean, isInteracting: () => boolean): Promise<boolean> {
+  while (isCurrent() && document.documentElement.dataset.meoPreviewLargeDocument === 'true' && isInteracting())
+    await new Promise<void>(resolve => setTimeout(resolve, 50));
+  return isCurrent();
+}
+
 async function renderMermaidBlocks(
   frameDocument: Document,
   appearance: PreviewAppearance,
   onDiagramRendered: (() => void) | undefined,
   isCurrent: () => boolean,
-  commit: (mutate: () => void) => void
+  commit: (mutate: () => void) => void,
+  isInteracting: () => boolean
 ): Promise<void> {
   if (!isCurrent()) return;
   syncPreviewRenderedActions(frameDocument);
@@ -119,7 +127,8 @@ async function renderMermaidBlocks(
   const palette = readPreviewMermaidPalette(frameDocument, appearance);
   const themeKey = JSON.stringify(palette);
   const viewportCenter = (frameDocument.defaultView?.innerHeight ?? 0) / 2;
-  const blocks = Array.from(frameDocument.querySelectorAll<HTMLElement>('.meo-export-mermaid[data-source-b64]'))
+  const blocks = (getPreviewViewportResources(frameDocument, 'mermaid')
+    ?? Array.from(frameDocument.querySelectorAll<HTMLElement>('.meo-export-mermaid[data-source-b64]')))
     .filter((block) => (
       !block.classList.contains('is-rendered')
       || block.dataset.meoPreviewMermaidAppearance !== appearance
@@ -127,15 +136,14 @@ async function renderMermaidBlocks(
       || (block.dataset.meoPreviewMermaidPresetRevision ?? '') !== revision
       || block.dataset.meoPreviewMermaidTheme !== themeKey
     ))
-    .map((block, documentIndex) => ({ block, documentIndex }))
-    .sort((left, right) =>
-      Math.abs(left.block.getBoundingClientRect().top - viewportCenter)
-      - Math.abs(right.block.getBoundingClientRect().top - viewportCenter)
-    );
+    .map((block, documentIndex) => ({ block, documentIndex: getPreviewMermaidResourceIndex(frameDocument, block) ?? documentIndex }))
+    .filter(({ block }) => isNearPreviewViewport(block, frameDocument))
+    .map((entry) => ({ ...entry, distance: Math.abs(entry.block.getBoundingClientRect().top - viewportCenter) }))
+    .sort((left, right) => left.distance - right.distance);
   if (blocks.length === 0) return;
 
   const mermaid = await loadMermaidRuntime();
-  if (!isCurrent()) return;
+  if (!await waitForPreviewGesture(frameDocument, isCurrent, isInteracting)) return;
   const github = frameDocument.documentElement.dataset.meoPreviewRenderer === 'github-readme' || preset === 'github-readme';
   mermaid.initialize(github ? getGithubMermaidConfig(appearance === 'dark') : {
     startOnLoad: false,
@@ -143,38 +151,10 @@ async function renderMermaidBlocks(
     theme: 'base',
     look: 'classic',
     themeVariables: {
-      background: palette.background,
-      mainBkg: palette.nodeBackground,
-      secondBkg: palette.secondaryBackground,
-      secondaryColor: palette.secondaryBackground,
-      tertiaryColor: palette.tertiaryBackground,
-      primaryColor: palette.nodeBackground,
-      primaryTextColor: palette.foreground,
-      secondaryTextColor: palette.foreground,
-      tertiaryTextColor: palette.foreground,
-      primaryBorderColor: palette.border,
-      secondaryBorderColor: palette.border,
-      tertiaryBorderColor: palette.border,
-      nodeBorder: palette.border,
-      lineColor: palette.line,
-      signalColor: palette.line,
+      ...getMermaidColorVariables(palette),
       sequenceNumberColor: appearance === 'dark' ? palette.chartTextColor : '#ffffff',
-      textColor: palette.foreground,
-      nodeTextColor: palette.foreground,
-      edgeLabelBackground: palette.background,
-      clusterBkg: palette.clusterBackground,
-      clusterBorder: palette.border,
-      titleColor: palette.foreground,
-      noteBkgColor: palette.secondaryBackground,
-      noteTextColor: palette.foreground,
-      noteBorderColor: palette.border,
       ...Object.fromEntries(palette.chartColors.map((color, index) => [`pie${index + 1}`, color])),
-      pieSectionTextColor: palette.chartTextColor,
-      pieLegendTextColor: palette.foreground,
-      pieTitleTextColor: palette.foreground,
       pieOpacity: 1,
-      pieStrokeColor: palette.border,
-      pieOuterStrokeColor: palette.border,
       darkMode: appearance === 'dark'
     },
     htmlLabels: true,
@@ -191,7 +171,8 @@ async function renderMermaidBlocks(
     // Mermaid's promises can resolve in one task. Let input and paint run
     // between diagrams while retaining the exclusive theme lease.
     await new Promise<void>(resolve => setTimeout(resolve, 0));
-    if (!isCurrent()) return;
+    if (!await waitForPreviewGesture(frameDocument, isCurrent, isInteracting)) return;
+    if (!isNearPreviewViewport(block, frameDocument)) continue;
     const source = decodeBase64Utf8(block.dataset.sourceB64 ?? '');
     if (!source) continue;
 
@@ -234,7 +215,7 @@ async function renderMermaidBlocks(
       failed.push(block);
     }
   }
-  if (!isCurrent() || (prepared.length === 0 && failed.length === 0)) return;
+  if (prepared.length === 0 && failed.length === 0 || !await waitForPreviewGesture(frameDocument, isCurrent, isInteracting)) return;
   commit(() => {
     if (!isCurrent()) return;
     for (const { block, source, svg } of prepared) {
@@ -278,6 +259,7 @@ function readPreviewMermaidPalette(
   };
 
   return {
+    ...palette,
     background: readColor('--meo-mermaid-background', appearance === 'dark' ? '#20252b' : '#ffffff'),
     nodeBackground: readColor('--meo-mermaid-node-background', palette.nodeBackground),
     secondaryBackground: readColor('--meo-mermaid-secondary-background', palette.secondaryBackground),

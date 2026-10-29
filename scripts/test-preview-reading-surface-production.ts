@@ -332,7 +332,8 @@ function createOpenLinkWaiter(options: {
 
 async function activateAndWaitForOpenLink(
   waiter: ReturnType<typeof createOpenLinkWaiter>,
-  action: () => Promise<void>
+  action: () => Promise<void>,
+  context?: string
 ): Promise<PreviewOpenLink> {
   const observedResult = waiter.wait().then(
     (value) => ({ status: 'fulfilled', value } as const),
@@ -347,7 +348,10 @@ async function activateAndWaitForOpenLink(
     throw primaryError;
   }
   const outcome = await observedResult;
-  if (outcome.status === 'rejected') throw outcome.error;
+  if (outcome.status === 'rejected') {
+    if (!context) throw outcome.error;
+    throw new Error(`Preview link activation failed (${context})`, { cause: outcome.error });
+  }
   return outcome.value;
 }
 
@@ -925,6 +929,113 @@ async function main(): Promise<void> {
   const previewFontFamilyCommands: string[] = [];
   let previewRenderRequestCount = 0;
   try {
+    const anchorBuild = await Bun.build({
+      entrypoints: [path.join(root, 'scripts', 'test-preview-reading-anchor-entry.ts')],
+      outdir: temp, target: 'browser', format: 'iife', naming: 'anchor.js'
+    });
+    if (!anchorBuild.success) throw new Error(anchorBuild.logs.map(String).join('\n'));
+    const anchorPage = await browser.newPage();
+    try {
+      await anchorPage.setViewport({ width: 800, height: 600 });
+      await anchorPage.setContent('<style>html{overflow-anchor:none}body{margin:0}pre{height:600px;margin:0}</style><main class="meo-export-doc"><div id="prefix" style="height:300px"></div><pre data-source-line="1"><code>short</code></pre><div style="height:1200px"></div></main>');
+      await anchorPage.addScriptTag({ path: path.join(temp, 'anchor.js') });
+      const result = await anchorPage.evaluate(() => {
+        const api = window as typeof window & {
+          capturePreviewReadingAnchor: typeof import('../webview/src/helpers/previewReadingAnchor').capturePreviewReadingAnchor;
+          restoreFullPreviewReadingScrollTop: typeof import('../webview/src/helpers/previewReadingAnchor').restoreFullPreviewReadingScrollTop;
+        };
+        const block = document.querySelector('pre')!;
+        window.scrollTo(0, 300);
+        const top = block.getBoundingClientRect().top;
+        const capture = () => api.capturePreviewReadingAnchor(document,
+          value => { api.restoreFullPreviewReadingScrollTop(document, value); }, 1 / 3);
+        const restore = capture();
+        document.querySelector<HTMLElement>('#prefix')!.style.height = '425.375px';
+        const restored = restore?.() ?? false;
+        const drift = block.getBoundingClientRect().top - top;
+        const resized = capture();
+        (block as HTMLElement).style.width = '50%';
+        const rejectsReflow = resized?.() === false;
+        (block as HTMLElement).style.width = '';
+        const detached = capture();
+        block.remove();
+        return { restored, drift, rejectsReflow, rejectsDetached: detached?.() === false };
+      });
+      assert.deepEqual(result, { restored: true, drift: 0, rejectsReflow: true, rejectsDetached: true },
+        'Blank space inside an unchanged reading block must retain its physical position');
+      const endText = await anchorPage.evaluate(() => {
+        const api = window as any;
+        document.documentElement.style.paddingTop = '';
+        document.body.innerHTML = '<main class="meo-export-doc" style="font:16px/1.5 Arial"><div style="height:1000px"></div><p style="margin:0" data-source-line="1">'
+          + Array.from({ length: 80 }, (_, index) => `<span>Reading line ${index} with a stable character.</span><br>`).join('')
+          + '</p><div style="height:80px"></div></main>';
+        const scroll = document.scrollingElement!;
+        scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+        const point = document.caretRangeFromPoint(16, window.innerHeight / 3)!;
+        if (point.startContainer.nodeType !== Node.TEXT_NODE) throw new Error('End fixture needs painted reading text');
+        const text = point.startContainer, offset = point.startOffset, top = point.getBoundingClientRect().top;
+        const restore = api.capturePreviewReadingAnchor(document,
+          (value: number) => api.restoreFullPreviewReadingScrollTop(document, value), 1 / 3);
+        document.querySelector<HTMLElement>('main')!.style.fontSize = '20px';
+        const restored = restore?.() ?? false;
+        const current = document.createRange(); current.setStart(text, offset); current.collapse(true);
+        return { restored, drift: current.getBoundingClientRect().top - top,
+          remainingScroll: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop };
+      });
+      assert.equal(endText.restored, true);
+      assert.ok(Math.abs(endText.drift) <= 1 && endText.remainingScroll > 20,
+        `Font growth at the document end must retain the painted reading character when scroll space exists: ${JSON.stringify(endText)}`);
+      const emptyEnd = await anchorPage.evaluate(() => {
+        const api = window as any;
+        document.documentElement.style.paddingTop = '';
+        document.body.innerHTML = '<main class="meo-export-doc"><div style="height:3000px"></div></main>';
+        const scroll = document.scrollingElement!;
+        scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+        const restore = api.capturePreviewReadingAnchor(document,
+          (value: number) => api.restoreFullPreviewReadingScrollTop(document, value), 1 / 3);
+        document.querySelector<HTMLElement>('main > div')!.style.height = '3500px';
+        return { restored: restore?.() ?? false,
+          deficit: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop };
+      });
+      assert.deepEqual(emptyEnd, { restored: true, deficit: 0 },
+        'An estimated document tail without painted reading text must retain its end boundary');
+      const gapReading = await anchorPage.evaluate(() => {
+        const api = window as any;
+        document.documentElement.style.paddingTop = '';
+        document.body.innerHTML = '<main class="meo-export-doc" style="font:16px/1.5 Arial"><div style="height:1200px"></div>'
+          + '<p data-source-line="1" style="margin:0">Before the reading gap.</p>'
+          + '<h2 data-source-line="3" style="margin:4em 0 0;font:inherit">After the reading gap.</h2><div style="height:1200px"></div></main>';
+        const before = document.querySelector('p')!, after = document.querySelector('h2')!;
+        const middle = () => (before.getBoundingClientRect().bottom + after.getBoundingClientRect().top) / 2;
+        window.scrollBy(0, middle() - window.innerHeight / 3);
+        const top = middle();
+        const capture = () => api.capturePreviewReadingAnchor(document,
+          (value: number) => api.restoreFullPreviewReadingScrollTop(document, value), 1 / 3);
+        const restore = capture();
+        document.querySelector<HTMLElement>('main')!.style.fontSize = '20px';
+        const restored = restore?.() ?? false, drift = middle() - top;
+        const edited = capture(); before.textContent += ' changed';
+        const rejectsEdit = edited?.() === false;
+        const detached = capture(); after.remove();
+        return { restored, drift, rejectsEdit, rejectsDetached: detached?.() === false };
+      });
+      assert.deepEqual(gapReading, { restored: true, drift: 0, rejectsEdit: true, rejectsDetached: true },
+        'A real reading gap retains its source-backed position through font reflow and rejects changed or detached boundaries');
+      const rejectsEstimatedGap = await anchorPage.evaluate(() => {
+        const api = window as any;
+        document.documentElement.style.paddingTop = '';
+        document.body.innerHTML = '<main class="meo-export-doc" style="font:16px/1.5 Arial"><div style="height:1200px"></div>'
+          + '<p data-source-line="1" style="margin:0">Before the estimated gap.</p>'
+          + '<div class="meo-preview-viewport-gap" style="height:64px;pointer-events:none"></div>'
+          + '<h2 data-source-line="3" style="margin:0;font:inherit">After the estimated gap.</h2><div style="height:1200px"></div></main>';
+        const gap = document.querySelector<HTMLElement>('.meo-preview-viewport-gap')!;
+        window.scrollBy(0, gap.getBoundingClientRect().top + gap.offsetHeight / 2 - window.innerHeight / 3);
+        return api.capturePreviewReadingAnchor(document,
+          (value: number) => api.restoreFullPreviewReadingScrollTop(document, value), 1 / 3) === null;
+      });
+      assert.equal(rejectsEstimatedGap, true, 'Estimated viewport gaps must keep their existing semantic projection owner');
+    } finally { await anchorPage.close(); }
+    if (process.argv.includes('--anchor-only')) return;
     await assertPreviewProjectionTransactions(browser, path.join(temp, 'bundle.js'));
     if (process.argv.includes('--projection-only')) {
       console.log('Preview projection transaction regression test passed');
@@ -1037,7 +1148,14 @@ async function main(): Promise<void> {
     await page.evaluate((message) => window.dispatchEvent(new MessageEvent('message', { data: message })), initMessage);
     await page.waitForFunction(() => {
       const frame = document.querySelector<HTMLIFrameElement>('.preview-frame');
-      return frame?.contentDocument?.body.textContent?.includes('continues */') === true;
+      const host = document.querySelector<HTMLElement>('.preview-host');
+      // The document is mounted before the production opening transition has
+      // painted it. Font/layout scenarios require its accepted reading surface.
+      return frame?.contentDocument?.body.textContent?.includes('continues */') === true
+        && !frame.contentDocument.documentElement.inert
+        && host?.hidden === false && !host.inert && !host.hasAttribute('aria-busy')
+        && document.querySelector<HTMLElement>('.preview-loading')?.hidden === true
+        && !document.querySelector('.editor-host')?.hasAttribute('data-preview-cover');
     });
     const initialPreviewRenderRequestCount = previewRenderRequestCount;
     const initialPreviewSurfaceColors = await page.evaluate(() => {
@@ -1186,6 +1304,10 @@ async function main(): Promise<void> {
       datalistCount: 0
     }, 'Preview font control must expose one custom non-editable dropdown backed by one hidden select');
     await page.click('.preview-options-trigger');
+    const collapsedFontStyle = await page.$eval('.preview-font-family-dropdown', element => ({
+      background: getComputedStyle(element).backgroundColor,
+      shadow: getComputedStyle(element).boxShadow
+    }));
     await page.click('.preview-font-family-dropdown');
     const dropdownThemeContract = await page.evaluate(() => {
       const control = document.querySelector<HTMLElement>('.preview-font-family-control')!;
@@ -1202,6 +1324,14 @@ async function main(): Promise<void> {
         panelClientHeight: panel.clientHeight,
         panelBackground: panelStyle.backgroundColor,
         triggerBackground: triggerStyle.backgroundColor,
+        fieldBackground: (() => {
+          const probe = document.createElement('span');
+          probe.style.backgroundColor = 'var(--meo-ui-surface-field)';
+          document.body.append(probe);
+          const value = getComputedStyle(probe).backgroundColor;
+          probe.remove();
+          return value;
+        })(),
         selectedBackground: (() => {
           const probe = document.createElement('span');
           probe.style.backgroundColor = 'var(--meo-ui-surface-selected)';
@@ -1236,8 +1366,10 @@ async function main(): Promise<void> {
       'Preview font dropdown must use the export menu surface');
     assert.equal(dropdownThemeContract.panelScrollHeight, dropdownThemeContract.panelClientHeight,
       'Font options and their gaps fit without a scrollbar when the viewport has enough space');
+    assert.equal(collapsedFontStyle.background, dropdownThemeContract.fieldBackground,
+      'Collapsed Preview font trigger must use the shared field surface');
     assert.equal(dropdownThemeContract.triggerBackground, dropdownThemeContract.selectedBackground,
-      'The open Preview font trigger must use the shared selected surface');
+      'Expanded Preview font trigger must use the shared selected surface');
     assert.equal(dropdownThemeContract.triggerShadow, dropdownThemeContract.selectedShadow,
       'The open Preview font trigger must use the shared selected border');
     assert.equal(dropdownThemeContract.panelShadow, dropdownThemeContract.floatingShadow,
@@ -1246,12 +1378,14 @@ async function main(): Promise<void> {
       controlAppearance: dropdownThemeContract.controlAppearance,
       panelAppearance: dropdownThemeContract.panelAppearance,
       panelHidden: dropdownThemeContract.panelHidden,
-      panelRadius: dropdownThemeContract.panelRadius
+      panelRadius: dropdownThemeContract.panelRadius,
+      triggerShadow: collapsedFontStyle.shadow
     }, {
       controlAppearance: 'light',
       panelAppearance: 'light',
       panelHidden: false,
-      panelRadius: 6
+      panelRadius: 6,
+      triggerShadow: 'none'
     }, 'Preview dropdown popup must keep its rounded native UI surface and shadow');
     await page.keyboard.press('Escape');
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -1412,7 +1546,27 @@ async function main(): Promise<void> {
       selection.removeAllRanges();
       selection.addRange(range);
       doc.defaultView!.scrollTo(0, 120);
-      return { frame, selection: selection.toString(), scrollTop: doc.scrollingElement!.scrollTop };
+      const root = doc.querySelector('main.meo-export-doc')!;
+      const bounds = root.getBoundingClientRect(), y = doc.defaultView!.innerHeight / 3;
+      let reading = [Math.max(4, bounds.left + 12), Math.max(4, bounds.left + 48), bounds.left + bounds.width / 2]
+        .map(x => doc.caretRangeFromPoint(x, y))
+        .find(range => range?.startContainer.nodeType === Node.TEXT_NODE && range.getBoundingClientRect().height > 0);
+      if (!reading) {
+        const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let distance = Number.POSITIVE_INFINITY;
+        while (walker.nextNode()) {
+          const node = walker.currentNode;
+          if (!node.textContent?.trim() || node.parentElement?.closest('script,style,svg')) continue;
+          const range = doc.createRange(); range.setStart(node, 0); range.collapse(true);
+          const rect = range.getBoundingClientRect();
+          if (rect.height > 0 && rect.top >= 0 && rect.bottom <= doc.defaultView!.innerHeight && Math.abs(rect.top - y) < distance) {
+            distance = Math.abs(rect.top - y); reading = range;
+          }
+        }
+      }
+      if (!reading) throw new Error('Font interaction needs painted reading text');
+      return { frame, selection: selection.toString(), scrollTop: doc.scrollingElement!.scrollTop,
+        reading: { node: reading.startContainer, offset: reading.startOffset, top: reading.getBoundingClientRect().top } };
     });
     await page.select('.preview-font-family-select', 'SimSun');
     const enumeratedFontOptions = await page.evaluate(() => ({
@@ -1447,15 +1601,21 @@ async function main(): Promise<void> {
         expectedSelection: before.selection,
         scrollTop: doc.scrollingElement!.scrollTop,
         expectedScrollTop: before.scrollTop,
+        readingDrift: (() => {
+          if (!before.reading.node.isConnected) throw new Error('Font preference replaced unchanged reading text');
+          const range = doc.createRange(); range.setStart(before.reading.node, before.reading.offset); range.collapse(true);
+          return range.getBoundingClientRect().top - before.reading.top;
+        })(),
         maxScrollTop: Math.max(0, doc.scrollingElement!.scrollHeight - doc.scrollingElement!.clientHeight)
       };
     }, fontInteractionState);
     await fontInteractionState.dispose();
-    assert.deepEqual(preservedFontInteraction, {
+    assert.ok(Math.abs(preservedFontInteraction.readingDrift) <= 2, 'Font preference preserves the same painted reading character');
+    const { readingDrift, scrollTop: _physicalTop, ...fontPresentation } = preservedFontInteraction;
+    assert.deepEqual(fontPresentation, {
       sameFrame: true,
       selection: preservedFontInteraction.expectedSelection,
       expectedSelection: preservedFontInteraction.expectedSelection,
-      scrollTop: Math.min(preservedFontInteraction.expectedScrollTop, preservedFontInteraction.maxScrollTop),
       expectedScrollTop: preservedFontInteraction.expectedScrollTop,
       maxScrollTop: preservedFontInteraction.maxScrollTop
     });
@@ -1567,7 +1727,7 @@ async function main(): Promise<void> {
       `Preview fenced math must preserve the reading surface 0.45em spacing: ${JSON.stringify(fencedMathSpacing)}`
     );
 
-    const initialNative = await page.evaluate(() => {
+    await page.evaluate(() => {
       const frame = document.querySelector<HTMLIFrameElement>('.preview-frame')!;
       const doc = frame.contentDocument!;
       const paragraph = Array.from(doc.querySelectorAll<HTMLParagraphElement>('p'))
@@ -1578,6 +1738,29 @@ async function main(): Promise<void> {
       before.style.cssText = after.style.cssText = 'display:inline-block;width:0;height:0;padding:0;margin:0;border:0;';
       root.before(before);
       root.after(after);
+    });
+    // Installing baseline markers can queue a geometry correction even without
+    // a viewport change. Finish that preparation before the resize baseline.
+    await page.evaluate(async () => {
+      const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+      await doc.fonts.ready;
+      let previous = '', stable = 0;
+      for (let frame = 0; frame < 30; frame++) {
+        await new Promise(requestAnimationFrame);
+        const signature = [doc.scrollingElement!.scrollTop, doc.documentElement.style.paddingTop,
+          doc.querySelector<HTMLElement>('.meo-export-doc')!.getBoundingClientRect().height].join(':');
+        stable = signature === previous ? stable + 1 : 0;
+        if (stable >= 3) return;
+        previous = signature;
+      }
+      throw new Error('Native math baseline preparation did not settle');
+    });
+    const initialNative = await page.evaluate(() => {
+      const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+      const paragraph = Array.from(doc.querySelectorAll<HTMLParagraphElement>('p'))
+        .find(candidate => candidate.textContent?.includes('Medium prefix'))!;
+      const root = paragraph.querySelector<HTMLElement>('.meo-export-math-inline')!;
+      const before = root.previousElementSibling!, after = root.nextElementSibling!;
       return {
         html: root.innerHTML,
         className: root.className,
@@ -1684,7 +1867,8 @@ async function main(): Promise<void> {
       }, { probe: zoom === 0.8 ? 0.81 : 1.24, target: zoom });
       const enterActivation = await activateAndWaitForOpenLink(
         openLinkWaiter,
-        () => page.keyboard.press('Enter')
+        () => page.keyboard.press('Enter'),
+        `linked image Enter: width=${width}, zoom=${zoom}, dpr=${deviceScaleFactor}`
       );
       assert.deepEqual(enterActivation, {
         type: 'openLink', href: 'https://example.com/linked-image', source: 'preview'
@@ -1695,7 +1879,8 @@ async function main(): Promise<void> {
       assert.ok(linkedImageHandle, 'Linked Markdown image must remain reachable in the Preview iframe');
       const clickActivation = await activateAndWaitForOpenLink(
         openLinkWaiter,
-        () => linkedImageHandle.click()
+        () => linkedImageHandle.click(),
+        `linked image pointer: width=${width}, zoom=${zoom}, dpr=${deviceScaleFactor}`
       );
       assert.deepEqual(clickActivation, {
         type: 'openLink', href: 'https://example.com/linked-image', source: 'preview'
@@ -2279,7 +2464,8 @@ async function main(): Promise<void> {
       assert.equal(result.math.brokenFallbackVisible, true);
       const safeMathActivation = await activateAndWaitForOpenLink(
         openLinkWaiter,
-        () => page.keyboard.press('Enter')
+        () => page.keyboard.press('Enter'),
+        `inline formula link Enter: width=${width}, zoom=${zoom}, dpr=${deviceScaleFactor}`
       );
       assert.deepEqual(safeMathActivation, {
         type: 'openLink', href: 'https://example.com/safe', source: 'preview'

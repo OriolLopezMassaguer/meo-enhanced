@@ -1,6 +1,17 @@
 import { Text } from '@codemirror/state';
 import { ViewportController } from '../webview/src/helpers/viewportController';
 
+const uniformLineGeometry = (doc: Text, height = 20) => {
+  const block = (number: number) => {
+    const line = doc.line(Math.min(doc.lines, Math.max(1, number)));
+    return { from: line.from, to: line.to, top: (line.number - 1) * height, bottom: line.number * height };
+  };
+  return {
+    lineBlockAt: (position: number) => block(doc.lineAt(position).number),
+    lineBlockAtHeight: (top: number) => block(Math.floor(top / height) + 1)
+  };
+};
+
 const flushFrames = async (animationFrames: FrameRequestCallback[]): Promise<void> => {
   await Promise.resolve();
   while (animationFrames.length > 0) {
@@ -542,7 +553,8 @@ const dragScrollDOM = Object.assign(new FakeEventTarget(), {
   scrollWidth: 900,
   clientHeight: 500,
   clientWidth: 900,
-  getBoundingClientRect: () => ({ top: 0, bottom: 500, height: 500 })
+  clientTop: 0, clientLeft: 0, offsetWidth: 910,
+  getBoundingClientRect: () => ({ top: 0, bottom: 500, height: 500, left: 0, right: 910 })
 });
 const dragAnchorElement = {
   isConnected: true,
@@ -582,6 +594,36 @@ await flushFrames(dragFrames);
 if (dragScrollDOM.scrollTop !== 2100) {
   throw new Error(`Layout preservation did not resume after scrollbar release: ${dragScrollDOM.scrollTop}`);
 }
+// Deferred row measurements can leave the actual thumb at the track edge while
+// scrollTop is short of the new range. Preserve that explicit navigation intent.
+dragScrollDOM.dispatch('pointerdown', { button: 0, target: dragScrollDOM, clientX: 905, clientY: 12 });
+dragScrollDOM.scrollTop = 4400;
+dragDocument.dispatch('pointerup', { type: 'pointerup', clientY: 499 });
+if (dragScrollDOM.scrollTop !== 4500) throw new Error('Thumb release lost the requested document end');
+dragScrollDOM.scrollHeight += 300;
+dragController.reconcileAfterEditorUpdate();
+if (dragScrollDOM.scrollTop !== 4800) throw new Error('Late row height publication lost the native document end');
+dragScrollDOM.dispatch('pointerdown', { button: 0, target: dragScrollDOM, clientX: 905, clientY: 480 });
+dragScrollDOM.scrollTop = 30;
+dragDocument.dispatch('pointerup', { type: 'pointerup', clientY: 1 });
+dragScrollDOM.scrollTop = 70;
+dragScrollDOM.dispatch('scroll', {});
+if (dragScrollDOM.scrollTop !== 0) throw new Error('Late browser anchoring lost the native document start');
+dragController.markInteraction();
+dragScrollDOM.scrollTop = 2000;
+dragController.reconcileAfterEditorUpdate();
+if (dragScrollDOM.scrollTop !== 2000) throw new Error('A newer navigation did not release the native boundary');
+dragScrollDOM.dispatch('pointerdown', { button: 0, target: dragScrollDOM, clientX: 905, clientY: 12 });
+dragScrollDOM.scrollTop = 3000;
+dragDocument.dispatch('pointercancel', { type: 'pointercancel', clientY: 499 });
+dragController.reconcileAfterEditorUpdate();
+if (dragScrollDOM.scrollTop !== 3000) throw new Error('A canceled thumb gesture invented a boundary');
+dragScrollDOM.dispatch('pointerdown', { button: 0, target: dragScrollDOM, clientX: 905, clientY: 499 });
+dragDocument.dispatch('pointerup', { type: 'pointerup', clientY: 499 });
+if (dragScrollDOM.scrollTop !== 3000) throw new Error('A stationary track click invented a boundary');
+dragScrollDOM.dispatch('pointerdown', { button: 0, target: dragScrollDOM, clientX: 100, clientY: 12 });
+dragDocument.dispatch('pointerup', { type: 'pointerup', clientY: 499 });
+if (dragScrollDOM.scrollTop !== 3000) throw new Error('A content-margin gesture invented a native boundary');
 dragController.destroy();
 globalThis.requestAnimationFrame = originalDragRequestAnimationFrame;
 
@@ -1421,10 +1463,10 @@ if (revealScrollDOM.scrollTop !== 420) {
   throw new Error(`A stale reveal moved the viewport to ${revealScrollDOM.scrollTop}`);
 }
 
-type GeometryShiftInterruption = 'none' | 'stale-frame' | 'destroy' | 'late-measure' | 'editor-update-overwrite' | 'editor-update-layout' | 'read-write-layout' | 'layout-preservation' | 'overlap-layout-preservation';
+type GeometryShiftInterruption = 'none' | 'stale-frame' | 'destroy' | 'late-measure' | 'editor-update-overwrite' | 'editor-update-layout' | 'read-write-layout' | 'font-read-write-layout' | 'layout-preservation' | 'overlap-layout-preservation';
 
 const runGeometryShiftReveal = async (
-  kind: 'ordinary' | 'settled' | 'bounds' | 'retained',
+  kind: 'ordinary' | 'settled' | 'bounds' | 'retained' | 'initially-stable' | 'retained-stable',
   interruption: GeometryShiftInterruption = 'none'
 ) => {
   const frames: FrameRequestCallback[] = [];
@@ -1438,7 +1480,7 @@ const runGeometryShiftReveal = async (
     return frames.length;
   };
 
-  let targetTop = 1600;
+  let targetTop = kind === 'initially-stable' ? 1240 : kind === 'retained-stable' ? 1350 : 1600;
   let readingLineTop = 1500;
   let scrollTop = 1000;
   const writes: number[] = [];
@@ -1491,7 +1533,7 @@ const runGeometryShiftReveal = async (
 
   try {
     const isCurrent = controller.beginNavigationReveal();
-    if (kind === 'retained') controller.retainPositionTop(1600, 350, isCurrent);
+    if (kind === 'retained' || kind === 'retained-stable') controller.retainPositionTop(1600, 350, isCurrent);
     else if (kind === 'ordinary') controller.revealPosition(1600, { y: 'center' }, isCurrent);
     else if (kind === 'bounds') controller.revealVerticalBounds(
       () => ({ top: targetTop - scrollTop, bottom: targetTop + 20 - scrollTop }),
@@ -1499,7 +1541,13 @@ const runGeometryShiftReveal = async (
     );
     else controller.revealPositionUntilStable(1600, { y: 'center' }, isCurrent);
 
-    if (interruption === 'read-write-layout') {
+    if (interruption === 'font-read-write-layout') {
+      flushMeasure(() => { targetTop += 40; });
+      await Promise.resolve();
+      if (scrollTop !== 1040) throw new Error('An initially stable measurement painted a later font offset before retaining it');
+      await flushAll();
+      return { scrollTop, writes, targetVisible: true };
+    } else if (interruption === 'read-write-layout') {
       // CodeMirror redraws and changes the height map between requestMeasure's
       // read and write phases. No stale absolute target may reach the scroller.
       flushMeasure(() => { targetTop += 600; scrollTop += 600; });
@@ -1578,6 +1626,15 @@ const runGeometryShiftReveal = async (
   }
 };
 
+const initiallyStableReveal = await runGeometryShiftReveal('initially-stable');
+if (!initiallyStableReveal.targetVisible || JSON.stringify(initiallyStableReveal.writes) !== '[1600]')
+  throw new Error(`An initially stable reveal missed the following layout receipt: ${JSON.stringify(initiallyStableReveal)}`);
+const cancelledStableReveal = await runGeometryShiftReveal('initially-stable', 'stale-frame');
+if (cancelledStableReveal.writes.length !== 0)
+  throw new Error('A newer interaction must cancel an initially stable reveal before it adopts scrolling');
+await runGeometryShiftReveal('initially-stable', 'font-read-write-layout');
+await runGeometryShiftReveal('retained-stable', 'font-read-write-layout');
+
 for (const kind of ['settled', 'bounds'] as const) {
   const result = await runGeometryShiftReveal(kind, 'read-write-layout');
   const expected = kind === 'bounds' ? '[1720]' : '[1960]';
@@ -1634,6 +1691,68 @@ for (const interruption of ['stale-frame', 'destroy', 'late-measure'] as const) 
     throw new Error(`A ${interruption} settled reveal wrote after invalidation: ${JSON.stringify(interruptedReveal)}`);
   }
 }
+// History can finish its finite reveal before CodeMirror's later height-map
+// measurement. Keep the target through that receipt, but yield to new intent.
+for (const retention of ['history', 'caret'] as const)
+for (const initialTargetTop of [1400, 1600])
+for (const interruption of ['none', 'input', 'scroll', 'navigation', 'destroy'] as const) {
+  let targetTop = initialTargetTop;
+  const scroll = Object.assign(new FakeEventTarget(), {
+    scrollTop: 1000, scrollLeft: 0, scrollHeight: 5000, scrollWidth: 900,
+    clientHeight: 500, clientWidth: 900,
+    getBoundingClientRect: () => ({ top: 0, bottom: 500, left: 0, right: 900 })
+  });
+  const controller = new ViewportController({
+    dom: new FakeEventTarget(), scrollDOM: scroll, state: { doc: { length: 4999 } },
+    coordsAtPos: () => ({ top: targetTop - scroll.scrollTop, bottom: targetTop + 20 - scroll.scrollTop }),
+    lineBlockAt: () => ({ top: targetTop, bottom: targetTop + 20, height: 20 }),
+    requestMeasure: ({ read, write }: any) => write(read())
+  } as any, { attachInteractions: false });
+  try {
+    const current = controller.beginNavigationReveal();
+    if (retention === 'caret') controller.retainPositionTop(1600, 350, current, false, { retainOnLayout: true });
+    else controller.revealPositionUntilStable(1600, {
+      geometry: 'line-block', marginMode: 'comfort-band', yMargin: 40,
+      retainOnLayout: true
+    }, current);
+    if (interruption === 'scroll') {
+      await Promise.resolve();
+      while ([...(controller as any).activeNavigationReveals][0]?.phase !== 'idle' && wheelFrames.length) {
+        wheelFrames.shift()?.(0);
+        await Promise.resolve();
+      }
+    } else await flushFrames(wheelFrames);
+    if (targetTop + 20 > scroll.scrollTop + 460) throw new Error('Initial history target was not revealed');
+    if (interruption === 'input') controller.markInteraction();
+    if (interruption === 'navigation') controller.beginNavigationReveal();
+    if (interruption === 'destroy') controller.destroy();
+    if (interruption === 'scroll') {
+      scroll.scrollTop -= 200;
+      (controller as any).onScroll();
+    }
+    if (interruption !== 'none' && scroll.listenerCount('meo-viewport-layout-change') !== 0) {
+      throw new Error(`History listener survived ${interruption}`);
+    }
+    // Same ordering as EditorView.measure: height-map scroll compensation,
+    // finished geometry receipt, then the browser scroll event.
+    targetTop += 260;
+    scroll.scrollTop += 70;
+    const beforeReceipt = scroll.scrollTop;
+    scroll.dispatch('meo-viewport-layout-change', {});
+    (controller as any).onScroll();
+    await Promise.resolve();
+    await flushFrames(wheelFrames);
+    if (interruption === 'none') {
+      if (targetTop + 20 > scroll.scrollTop + 460) throw new Error('Late measured history target escaped the viewport');
+      if (retention === 'caret' && targetTop - scroll.scrollTop !== 350) throw new Error('Late block layout moved the retained caret');
+    } else if (scroll.scrollTop !== beforeReceipt) {
+      throw new Error(`History retention survived ${interruption}`);
+    }
+    controller.destroy();
+    if (scroll.listenerCount('meo-viewport-layout-change') !== 0) throw new Error('History layout listener leaked');
+  } finally { controller.destroy(); }
+}
+
 const tallScrollDOM = Object.assign(new FakeEventTarget(), {
   ownerDocument: new FakeEventTarget(),
   scrollTop: 1000,
@@ -2796,7 +2915,8 @@ for (const settledShift of [0, 40]) {
     const line = doc.line(number);
     return { from: line.from, to: line.to, top: (number - 1) * 20, bottom: number * 20 };
   };
-  let previewPosition = { line: 1, lineOffset: 0, editorLineOffset: 0 };
+  let previewPosition: { line: number; lineOffset: number; editorLineOffset: number;
+    sourceRange?: { startLine: number; endLine: number; progress: number } } = { line: 1, lineOffset: 0, editorLineOffset: 0 };
   const previewWrites: Array<{ line: number; lineOffset: number }> = [];
   const controller = new ViewportController({
     dom: {},
@@ -2839,6 +2959,15 @@ for (const settledShift of [0, 40]) {
     await flushLinkedFrames();
     if (previewWrites.length !== 1) throw new Error('Follower scroll echoed back into Preview');
 
+    previewPosition = { line: 25, lineOffset: 0, editorLineOffset: 0,
+      sourceRange: { startLine: 25, endLine: 25, progress: .75 } };
+    controller.previewViewportChanged();
+    if (Number(scrollDOM.scrollTop) !== 495) throw new Error(`Preview lost progress inside a wrapped source line: ${scrollDOM.scrollTop}`);
+    previewPosition = { line: 25, lineOffset: 0, editorLineOffset: 0,
+      sourceRange: { startLine: 25, endLine: 28, progress: .625 } };
+    controller.previewViewportChanged();
+    if (Number(scrollDOM.scrollTop) !== 530) throw new Error(`Preview lost progress through a tall source block: ${scrollDOM.scrollTop}`);
+
     controller.markInteraction();
     scrollDOM.scrollTop = 600;
     controller.editorViewportChanged();
@@ -2864,6 +2993,86 @@ for (const settledShift of [0, 40]) {
   }
 }
 
+// Cold Source height estimates can change while reverse scrolling. The same
+// source character must project to the same Preview point even when its pixel
+// position or its wrapped line height changes, without a full-map measurement.
+{
+  const doc = Text.of(Array.from({ length: 100 }, () => 'wrapped source line'));
+  const scroll = { scrollTop: 1210, scrollLeft: 17, scrollHeight: 2000, clientHeight: 400 };
+  const selection = { anchor: 3, head: 8 };
+  let prefix = 0, wrap = 0, previewTop = 0, measurements = 0, lineReads = 0;
+  const block = (number: number) => {
+    const line = doc.line(number);
+    const top = (number - 1) * 20 + (number > 50 ? prefix : 0) + (number > 61 ? wrap : 0);
+    return { from: line.from, to: line.to, top, bottom: top + 20 + (number === 61 ? wrap : 0) };
+  };
+  const controller = new ViewportController({ dom: {}, state: { doc, selection }, scrollDOM: scroll,
+    lineBlockAt: (position: number) => { lineReads++; return block(doc.lineAt(position).number); },
+    lineBlockAtHeight: (height: number) => {
+      lineReads++;
+      return Array.from({ length: doc.lines }, (_, index) => block(index + 1))
+        .find(line => line.bottom > height) ?? block(doc.lines);
+    }
+  } as any, { attachInteractions: false, getMode: () => 'source', previewSurface: {
+    captureTopVisiblePosition: () => null, restoreTopVisiblePosition() {},
+    readScrollTop: () => previewTop, writeScrollTop: top => { previewTop = top; },
+    captureLinkedGeometry: () => { measurements++; return { maximumScrollTop: 3200,
+      regions: Array.from({ length: 100 }, (_, index) => ({ startLine: index + 1, endLine: index + 1,
+        top: index * 40, bottom: (index + 1) * 40 })) }; }
+  } });
+  try {
+    controller.setLinkedPreviewEnabled(true);
+    if (previewTop !== 2420) throw new Error(`Initial Source line progress was lost: ${previewTop}`);
+    prefix = 90; wrap = 20; scroll.scrollHeight += 110; scroll.scrollTop = 1310;
+    controller.editorViewportChanged();
+    if (previewTop !== 2420) throw new Error(`Cold Source measurement became a Preview scroll: ${previewTop}`);
+    scroll.scrollTop -= 10; controller.editorViewportChanged();
+    if (previewTop !== 2410) throw new Error(`Reverse Source scrolling lost fractional wrapped progress: ${previewTop}`);
+    controller.markPreviewInteraction(); previewTop = 2420; controller.previewViewportChanged();
+    if (scroll.scrollTop !== 1310) throw new Error(`Preview follower reused estimated Source pixels: ${scroll.scrollTop}`);
+    if (measurements !== 1 || lineReads > 8) throw new Error(`Linked scrolling must use bounded local geometry: ${measurements}/${lineReads}`);
+    if (scroll.scrollLeft !== 17 || selection.anchor !== 3 || selection.head !== 8) throw new Error('Linked scrolling changed selection or horizontal position');
+  } finally { controller.destroy(); }
+}
+
+// An image below the synchronized top can grow inside the Preview viewport.
+// Source still owns that top; preserving a glyph below the image would instead
+// move it upward. Independent Preview reading retains its usual reading band.
+for (const owner of ['editor', 'preview'] as const) {
+  const doc = Text.of(Array.from({ length: 80 }, () => 'line'));
+  const scroll = { scrollTop: 600, scrollLeft: 0, scrollHeight: 2000, clientHeight: 400 };
+  let previewTop = 1200, imageGrowth = 0;
+  const controller = new ViewportController({ dom: {}, state: { doc }, scrollDOM: scroll,
+    ...uniformLineGeometry(doc)
+  } as any, { attachInteractions: false, getMode: () => 'source', previewSurface: {
+    captureTopVisiblePosition: () => null, restoreTopVisiblePosition() {},
+    readScrollTop: () => previewTop, writeScrollTop: top => { previewTop = top; },
+    captureVisualReadingAnchor: (ratio = 0) => {
+      const glyphTop = previewTop + ratio * 400, previousGrowth = imageGrowth;
+      return () => {
+        if (glyphTop >= 1320) previewTop += imageGrowth - previousGrowth;
+        return true;
+      };
+    },
+    captureLinkedGeometry: () => ({ maximumScrollTop: 3200 + imageGrowth,
+      regions: Array.from({ length: 80 }, (_, index) => ({ startLine: index + 1, endLine: index + 1,
+        top: index * 40 + (index >= 33 ? imageGrowth : 0),
+        bottom: (index + 1) * 40 + (index >= 32 ? imageGrowth : 0) })) })
+  } });
+  try {
+    controller.setLinkedPreviewEnabled(true, owner);
+    controller.runPreviewPresentationTransaction(() => { imageGrowth = 100; });
+    const expected = owner === 'editor' ? 1200 : 1300;
+    if (previewTop !== expected || scroll.scrollTop !== 600) {
+      throw new Error(`Late in-viewport image displaced ${owner} reading: ${scroll.scrollTop}/${previewTop}`);
+    }
+    if (owner === 'editor') {
+      scroll.scrollTop += 10; controller.editorViewportChanged();
+      if (previewTop !== 1220) throw new Error('Source wheel did not continue from the retained synchronized top');
+    }
+  } finally { controller.destroy(); }
+}
+
 // A geometry-refresh timer can beat the native scroll event. A driver that
 // already moved must not be pinned to the follower's still-old position.
 for (const owner of ['editor', 'preview'] as const) {
@@ -2876,10 +3085,7 @@ for (const owner of ['editor', 'preview'] as const) {
   let previewOffset = 0;
   const controller = new ViewportController({
     dom: {}, scrollDOM, state: { doc },
-    lineBlockAt: (position: number) => {
-      const number = doc.lineAt(position).number;
-      return { top: (number - 1) * 20, bottom: number * 20 };
-    }
+    ...uniformLineGeometry(doc)
   } as any, {
     attachInteractions: false, getMode: () => 'source',
     previewSurface: {
@@ -2913,6 +3119,44 @@ for (const owner of ['editor', 'preview'] as const) {
     if (scrollDOM.scrollTop !== 600 || Math.abs(previewTop - 1200) > 0.5) {
       throw new Error(`Idle linked geometry moved its synchronized reading point: ${JSON.stringify({source:scrollDOM.scrollTop,preview:previewTop})}`);
     }
+  } finally { controller.destroy(); }
+}
+
+// A preset can move the Preview's numerical scrollTop while preserving its
+// exact glyph. Rebuilding a windowed semantic map must retain the accepted pair,
+// rather than treating that layout correction as a new Preview wheel gesture.
+{
+  const doc = Text.of(Array.from({ length: 80 }, () => 'line'));
+  const scrollDOM = { scrollTop: 1050, scrollLeft: 0, scrollHeight: 8000, scrollWidth: 800, clientHeight: 400, clientWidth: 800 };
+  let previewTop = 400, progress = 0.5;
+  const controller = new ViewportController({
+    dom: {}, scrollDOM, state: { doc }, contentHeight: 8000,
+    lineBlockAt: (position: number) => {
+      const line = doc.lineAt(position);
+      return { from: line.from, to: line.to, top: (line.number - 1) * 100, bottom: line.number * 100 };
+    },
+    lineBlockAtHeight: (height: number) => {
+      const index = Math.floor(height / 100), line = doc.line(index + 1);
+      return { from: line.from, to: line.to, top: index * 100, bottom: (index + 1) * 100 };
+    }
+  } as any, { attachInteractions: false, getMode: () => 'source', previewSurface: {
+    readScrollTop: () => previewTop, writeScrollTop: value => { previewTop = value; },
+    captureTopVisiblePosition: () => ({ line: 11, lineOffset: 0, sourceRange: { startLine: 11, endLine: 11, progress } }),
+    restoreTopVisiblePosition() {}, captureLinkedGeometry: () => null,
+    captureVisualReadingAnchor: () => () => true
+  } });
+  try {
+    controller.markPreviewInteraction();
+    controller.setLinkedPreviewEnabled(true, 'last-interaction');
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const heldSource = scrollDOM.scrollTop;
+    controller.runPreviewPresentationTransaction(() => { previewTop = 800; progress = 0.8; });
+    controller.linkedPreviewReady();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    if (scrollDOM.scrollTop !== heldSource || previewTop !== 800) throw new Error('Preset reflow was replayed as a windowed linked scroll');
+    controller.markPreviewInteraction(); previewTop += 10; progress = 0.9;
+    controller.previewViewportChanged();
+    if (Math.abs(scrollDOM.scrollTop - heldSource - 10) > 0.01) throw new Error('The next real Preview gesture lost its rebased semantic origin');
   } finally { controller.destroy(); }
 }
 
@@ -2987,24 +3231,29 @@ for (const interpolatedWhitespace of [undefined, true]) {
 
 // Independent alignment measures current semantic geometry only on explicit activation.
 {
+  const frames: FrameRequestCallback[] = [];
+  const previousRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = callback => (frames.push(callback), frames.length);
   const doc = Text.of(Array.from({ length: 100 }, () => 'line'));
   const selection = { main: { anchor: 5, head: 9 } };
   const scrollDOM = { scrollTop: 300, scrollLeft: 27, scrollHeight: 2000, scrollWidth: 900, clientHeight: 400, clientWidth: 800 };
   let previewTop = 1800;
   let geometryShift = 0;
   let measurements = 0;
+  let sourceLineRendered = true;
+  const deferredAlignments: Array<{ line: number; isCurrent: () => boolean }> = [];
   const view = {
     dom: {}, scrollDOM, state: { doc, selection },
+    requestMeasure: ({ read, write }: { read: () => unknown; write: (value: unknown) => void }) => write(read()),
     dispatch: () => { throw new Error('View alignment must not dispatch a selection or document change'); },
-    lineBlockAt: (position: number) => {
-      const line = doc.lineAt(position);
-      return { from: line.from, to: line.to, top: (line.number - 1) * 20, bottom: line.number * 20 };
-    }
+    ...uniformLineGeometry(doc)
   };
   const controller = new ViewportController(view as any, {
     attachInteractions: false, getMode: () => 'source',
     previewSurface: {
-      captureTopVisiblePosition: () => null, restoreTopVisiblePosition: () => { throw new Error('Measured map should own alignment'); },
+      captureTopVisiblePosition: () => null,
+      isSourceLineRendered: () => sourceLineRendered,
+      restoreTopVisiblePosition(position, isCurrent) { deferredAlignments.push({ line: position.line, isCurrent }); },
       readScrollTop: () => previewTop, writeScrollTop: top => { previewTop = top; },
       captureLinkedGeometry: () => {
         measurements++;
@@ -3016,21 +3265,373 @@ for (const interpolatedWhitespace of [undefined, true]) {
     if (!controller.alignLinkedViewport('editor') || previewTop !== 550 || scrollDOM.scrollTop !== 300) throw new Error('Manual Source alignment ignored semantic geometry');
     if (controller.getLastViewportInteractionOwner() !== 'editor') throw new Error('Manual alignment lost its origin owner');
     scrollDOM.scrollTop = 1200;
-    if (!controller.alignLinkedViewport('preview') || scrollDOM.scrollTop !== 300 || previewTop !== 550 || scrollDOM.scrollLeft !== 27) throw new Error('Manual Preview alignment changed its origin or Source horizontal position');
+    if (!controller.alignLinkedViewport('preview')) throw new Error('Manual Preview alignment was not accepted');
+    await Promise.resolve();
+    // The newly mounted Source band can receive a native height-map correction
+    // after the first write. The explicit destination still owns settlement.
+    scrollDOM.scrollTop += 37;
+    await flushFrames(frames);
+    if (scrollDOM.scrollTop !== 300 || previewTop !== 550 || scrollDOM.scrollLeft !== 27) throw new Error('Manual Preview alignment changed its origin or Source horizontal position');
     if (controller.getLastViewportInteractionOwner() !== 'preview' || view.state.selection !== selection) throw new Error('Manual alignment changed Source selection');
+    const alignedMeasurements = measurements;
+    if (alignedMeasurements < 3 || alignedMeasurements > 19) throw new Error('Explicit alignment must use a bounded geometry settlement');
     geometryShift = 120;
     controller.alignLinkedViewport('editor');
-    if (previewTop !== 670 || measurements !== 3) throw new Error('Manual alignment reused stale geometry');
+    if (previewTop !== 670 || measurements !== alignedMeasurements + 1) throw new Error('Manual alignment reused stale geometry');
     scrollDOM.scrollTop = 1000;
     controller.editorViewportChanged();
     controller.previewViewportChanged();
     controller.linkedPreviewReady();
-    if (previewTop !== 670 || measurements !== 3) throw new Error('One-shot alignment enabled continuous sync or background measurements');
+    if (previewTop !== 670 || measurements !== alignedMeasurements + 1) throw new Error('One-shot alignment enabled continuous sync or background measurements');
+    sourceLineRendered = false;
+    controller.alignLinkedViewport('editor');
+    if (deferredAlignments.length !== 1 || deferredAlignments[0].line !== 51 || !deferredAlignments[0].isCurrent()
+      || previewTop !== 670 || measurements !== alignedMeasurements + 1) throw new Error('An unloaded Preview destination must prepare its window before a pixel-map jump');
     controller.setLinkedPreviewEnabled(true, 'last-interaction');
+    if (deferredAlignments[0].isCurrent()) throw new Error('A newer sync intent must cancel the pending one-shot alignment');
     if (controller.alignLinkedViewport('editor')) throw new Error('Automatic sync must own linked alignment');
     controller.setLinkedPreviewEnabled(false);
-  } finally { controller.destroy(); }
+  } finally { controller.destroy(); globalThis.requestAnimationFrame = previousRaf; }
   if (controller.alignLinkedViewport('editor')) throw new Error('Disposed alignment must be inert');
+}
+
+// A native Preview scrollbar owns its position until the gesture finishes.
+// Resource commits must not interrupt it with semantic or pixel restoration,
+// including when Preview is standalone rather than a linked Source split.
+{
+  let dragging = true, top = 300, captures = 0, writes = 0;
+  const surface = {
+    isInteracting: () => true,
+    isScrollbarDragging: () => dragging,
+    readScrollTop: () => top,
+    writeScrollTop: (next: number) => { writes++; top = next; },
+    captureTopVisiblePosition: () => { captures++; return { line: 3, lineOffset: 0 }; },
+    restoreTopVisiblePosition: () => { writes++; }
+  };
+  const controller = new ViewportController(anchorView as any, { attachInteractions: false, previewSurface: surface });
+  try {
+    controller.runPreviewPresentationTransaction(() => { top = 337; });
+    if (captures || writes || top !== 337) throw new Error(`Resource layout interrupted native Preview dragging: ${JSON.stringify({ captures, writes, top })}`);
+    dragging = false;
+    controller.runPreviewPresentationTransaction(() => {});
+    if (!captures || !writes) throw new Error('Preview reading-anchor preservation must resume after thumb release, including an active wheel quiet window');
+  } finally { controller.destroy(); }
+}
+
+{
+  let current: (() => boolean) | undefined;
+  const controller = new ViewportController(anchorView as any, { attachInteractions: false, previewSurface: {
+    readScrollTop: () => 300, writeScrollTop: () => {},
+    captureTopVisiblePosition: () => ({ line: 3, lineOffset: 0 }),
+    restoreTopVisiblePosition: (_position, isCurrent) => { current = isCurrent; }
+  } });
+  try {
+    controller.runPreviewPresentationTransaction(() => {});
+    if (!current?.()) throw new Error('The current standalone Preview projection must be usable');
+    controller.markPreviewInteraction();
+    if (current()) throw new Error('A new standalone Preview gesture must invalidate an older asynchronous resource projection');
+  } finally { controller.destroy(); }
+}
+
+// Switching from exact geometry to estimated large-document heights retires
+// the previous proportional map; the current source anchor owns the follower.
+{
+  const doc = Text.of(Array.from({ length: 100 }, () => 'line'));
+  let exact = true, pixelWrites = 0;
+  const projected: number[] = [];
+  const view = {
+    dom: {}, state: { doc },
+    scrollDOM: { scrollTop: 300, scrollLeft: 0, scrollHeight: 2000, clientHeight: 400 },
+    lineBlockAt: (position: number) => {
+      const line = doc.lineAt(position);
+      return { from: line.from, top: (line.number - 1) * 20, bottom: line.number * 20 };
+    },
+    lineBlockAtHeight: () => ({ from: doc.line(16).from, to: doc.line(16).to, top: 300, bottom: 320 })
+  };
+  const controller = new ViewportController(view as any, { attachInteractions: false, previewSurface: {
+    readScrollTop: () => 500, writeScrollTop: () => { pixelWrites++; },
+    captureTopVisiblePosition: () => null,
+    restoreTopVisiblePosition: position => { projected.push(position.line); },
+    captureLinkedGeometry: () => exact ? {
+      regions: [{ startLine: 11, endLine: 20, top: 400, bottom: 600 }], maximumScrollTop: 2800
+    } : null
+  } });
+  try {
+    controller.setLinkedPreviewEnabled(true);
+    if (!pixelWrites) throw new Error('The initial exact linked map must be active');
+    const previousWrites = pixelWrites;
+    exact = false;
+    controller.linkedPreviewReady();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    if (pixelWrites !== previousWrites || projected.at(-1) !== 16) {
+      throw new Error('Estimated Preview geometry must retire the stale proportional map and project the source anchor');
+    }
+  } finally { controller.destroy(); }
+}
+
+// Edits above a Preview reading range retain its fractional point. A line
+// insertion/deletion moves its source lines, without snapping to their start.
+for (const [insert, removed, expectedLine] of [['x', 0, 3], ['x\n', 0, 4], ['', 2, 2]] as const) {
+  const previousText = 'a\n\nb\n\nc\n', nextText = insert + previousText.slice(removed);
+  let restored: any;
+  const view = { ...anchorView, state: { doc: Text.of(nextText.split('\n')) } };
+  const controller = new ViewportController(view as any, { attachInteractions: false, previewSurface: {
+    readScrollTop: () => 300, writeScrollTop: () => {},
+    captureTopVisiblePosition: () => ({ line: 3, lineOffset: 10, viewportOffset: 0,
+      sourceRange: { startLine: 3, endLine: 3, progress: 0.5 } }),
+    restoreTopVisiblePosition: position => { restored = position; }
+  } });
+  try {
+    controller.runPreviewPresentationTransaction(() => {}, { previousText, nextText });
+    if (restored?.line !== expectedLine || restored.sourceRange?.startLine !== expectedLine
+      || restored.sourceRange?.endLine !== expectedLine || restored.sourceRange?.progress !== 0.5) {
+      throw new Error(`An upstream edit lost the Preview paragraph fraction: ${JSON.stringify(restored)}`);
+    }
+  } finally { controller.destroy(); }
+}
+
+// A cold linked target survives typing in the same owner while idle geometry
+// cannot turn each input into navigation. A newer scroll still supersedes it.
+{
+  const doc = Text.of(Array.from({ length: 80 }, () => 'line'));
+  const scroller = { scrollTop: 200, scrollLeft: 0, scrollHeight: 2000, clientHeight: 400 };
+  const requests: Array<{ line: number; isCurrent: () => boolean }> = [];
+  const controller = new ViewportController({
+    dom: {}, scrollDOM: scroller, state: { doc },
+    lineBlockAtHeight: (height: number) => { const line = doc.line(Math.floor(height / 20) + 1);
+      return { from: line.from, to: line.to, top: Math.floor(height / 20) * 20, bottom: (Math.floor(height / 20) + 1) * 20 }; }
+  } as any, { attachInteractions: false, getMode: () => 'source', previewSurface: {
+    captureTopVisiblePosition: () => null,
+    captureLinkedGeometry: () => null,
+    readScrollTop: () => 0, writeScrollTop() {},
+    restoreTopVisiblePosition: (position, isCurrent) => { requests.push({ line: position.line, isCurrent }); }
+  } });
+  try {
+    controller.setLinkedPreviewEnabled(true);
+    controller.markInteraction('editor');
+    controller.editorViewportChanged();
+    controller.linkedPreviewReady();
+    await new Promise(resolve => setTimeout(resolve, 400));
+    if (requests.length !== 1 || requests[0].line !== 11 || !requests[0].isCurrent()) {
+      throw new Error('Typing and idle geometry must retain the pending cold Source target');
+    }
+    scroller.scrollTop = 600;
+    controller.editorViewportChanged();
+    if (requests.length !== 2 || requests[1].line !== 31 || requests[0].isCurrent() || !requests[1].isCurrent()) {
+      throw new Error('A later position in the same drag must supersede the first cold target');
+    }
+    controller.markPreviewInteraction();
+    if (requests[1].isCurrent()) throw new Error('Preview ownership must cancel a pending Source target');
+  } finally { controller.destroy(); }
+}
+
+// Source edits, stale Preview revisions and delayed clicks share one navigation
+// owner. A render completion must not manufacture or revive a scroll intention.
+{
+  const doc = Text.of(Array.from({ length: 80 }, () => 'line'));
+  const scroll = { scrollTop: 200, scrollLeft: 0, scrollHeight: 2000, clientHeight: 400 };
+  let previewTop = 0, current = true;
+  const reveals: Array<{ line: number; isCurrent: () => boolean }> = [];
+  const controller = new ViewportController({ dom: {}, scrollDOM: scroll, state: { doc },
+    ...uniformLineGeometry(doc)
+  } as any, { attachInteractions: false, getMode: () => 'source', previewSurface: {
+    isCurrentDocument: () => current,
+    captureTopVisiblePosition: () => null, restoreTopVisiblePosition() {},
+    readScrollTop: () => previewTop, writeScrollTop: top => { previewTop = top; },
+    revealSourcePosition: (line, isCurrent) => reveals.push({ line, isCurrent }),
+    captureLinkedGeometry: () => ({ maximumScrollTop: 3200,
+      regions: Array.from({ length: 80 }, (_, i) => ({ startLine: i + 1, endLine: i + 1, top: i * 40, bottom: (i + 1) * 40 })) })
+  } });
+  try {
+    controller.setLinkedPreviewEnabled(true);
+    const initial = previewTop;
+    controller.reconcileAfterEditorUpdate(p => p);
+    (controller as any).onWheel({ ctrlKey: true, deltaX: 0, deltaY: 100 });
+    (controller as any).onWheel({ ctrlKey: false, deltaX: 0, deltaY: 0 });
+    scroll.scrollTop = 600; controller.editorViewportChanged();
+    controller.linkedPreviewReady();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    if (previewTop !== initial) throw new Error('Source caret auto-reveal escaped its input hold');
+    current = false;
+    controller.markPreviewInteraction(); previewTop = 800; controller.previewViewportChanged();
+    if (scroll.scrollTop !== 600) throw new Error('A stale Preview gesture used old source coordinates');
+    current = true; controller.linkedPreviewReady(false);
+    await new Promise(resolve => setTimeout(resolve, 350));
+    if (scroll.scrollTop !== 400) throw new Error('The latest Preview gesture was lost after the matching revision arrived');
+    current = false;
+    controller.markInteraction('editor'); scroll.scrollTop = 700; controller.editorViewportChanged();
+    controller.reconcileAfterEditorUpdate(p => p);
+    current = true; controller.linkedPreviewReady(false);
+    await new Promise(resolve => setTimeout(resolve, 350));
+    if (previewTop !== 800) throw new Error('A later edit revived an obsolete pending Source scroll');
+    current = false;
+    controller.locateLinkedSourcePosition(12); controller.locateLinkedSourcePosition(16);
+    if (reveals.length) throw new Error('A Source click revealed a stale Preview revision');
+    current = true; controller.linkedPreviewReady(false);
+    if (reveals.length !== 1 || reveals[0].line !== 16 || !reveals[0].isCurrent()) throw new Error('Only the latest Source click may reveal once');
+    controller.reconcileAfterEditorUpdate(p => p);
+    if (reveals[0].isCurrent()) throw new Error('Typing did not cancel a cold click destination');
+    current = false; controller.locateLinkedSourcePosition(20);
+    controller.markPreviewInteraction(); current = true; controller.linkedPreviewReady(false);
+    if (reveals.length !== 1) throw new Error('A Preview gesture did not cancel a pending Source click');
+    current = false; controller.locateLinkedSourcePosition(22); current = true;
+    controller.runPreviewPresentationTransaction(() => {
+      controller.linkedPreviewReady(false);
+      if (reveals.length !== 1) throw new Error('onRendered applied a click before its presentation transaction finished');
+      previewTop = 900;
+    });
+    if (reveals.length !== 2 || reveals[1].line !== 22 || !reveals[1].isCurrent()) throw new Error('A completed presentation lost its delayed click');
+    current = false; controller.locateLinkedSourcePosition(24);
+    controller.setLinkedPreviewEnabled(false); current = true; controller.linkedPreviewReady();
+    if (reveals.length !== 2) throw new Error('Disabling sync revived a queued click');
+    controller.reconcileAfterEditorUpdate(p => p); scroll.scrollTop = 950; controller.editorViewportChanged();
+    if (previewTop !== 800) throw new Error('Independent Source input moved Preview');
+  } finally { controller.destroy(); }
+}
+
+// Windowed Preview cannot reuse a global pixel map after a minimal click reveal.
+// Both owners must continue from the same measured semantic point, including
+// fractional positions inside a Source line and a delayed matching revision.
+{
+  const doc = Text.of(Array.from({ length: 100 }, () => 'line'));
+  const scroll = { scrollTop: 200, scrollLeft: 0, scrollHeight: 2000, clientHeight: 400 };
+  let previewTop = 400, current = true;
+  const block = (line: number) => ({ from: doc.line(line).from, to: doc.line(line).to, top: (line - 1) * 20, bottom: line * 20 });
+  const controller = new ViewportController({ dom: {}, state: { doc }, scrollDOM: scroll, contentHeight: 2000,
+    lineBlockAt: (pos: number) => block(doc.lineAt(pos).number),
+    lineBlockAtHeight: (height: number) => block(Math.min(100, Math.floor(height / 20) + 1))
+  } as any, { attachInteractions: false, getMode: () => 'source', previewSurface: {
+    isCurrentDocument: () => current, captureLinkedGeometry: () => null,
+    readScrollTop: () => previewTop, writeScrollTop: top => { previewTop = top; },
+    captureTopVisiblePosition: (viewportOffset = 0) => {
+      const point = previewTop + viewportOffset, line = Math.floor(point / 40) + 1;
+      return { line, lineOffset: 0, viewportOffset, sourceRange: { startLine: line, endLine: line, progress: point % 40 / 40 } };
+    },
+    restoreTopVisiblePosition: (point, isCurrent) => {
+      if (isCurrent()) previewTop = (point.line - 1) * 40 + (point.sourceRange?.progress ?? 0) * 40 - (point.viewportOffset ?? 0);
+    },
+    revealSourcePosition: () => { previewTop = 700; },
+    isLinkedSourceLine: line => line !== 31
+  } });
+  const wheel = (delta: number) => { (controller as any).onWheel({ ctrlKey: false, deltaX: 0, deltaY: delta });
+    scroll.scrollTop += delta; controller.editorViewportChanged(); };
+  try {
+    controller.setLinkedPreviewEnabled(true); controller.locateLinkedSourcePosition(30);
+    wheel(10);
+    if (previewTop !== 720) throw new Error(`First Source wheel discarded the click origin: ${previewTop}`);
+    wheel(-10);
+    if (previewTop !== 700) throw new Error('A reversed Source wheel accumulated a click offset');
+    controller.markPreviewInteraction(); previewTop += 20; controller.previewViewportChanged();
+    if (scroll.scrollTop !== 210) throw new Error('Reverse Preview ownership discarded the shared origin');
+    controller.markPreviewInteraction(); previewTop -= 20; controller.previewViewportChanged();
+    if (scroll.scrollTop !== 200) throw new Error('Reverse Preview scrolling did not return to the same Source point');
+    controller.reconcileAfterEditorUpdate(p => p); current = false;
+    wheel(10);
+    if (previewTop !== 700) throw new Error('A stale revision must retain the actual reading point');
+    current = true; controller.linkedPreviewReady(false); await new Promise(resolve => setTimeout(resolve, 350));
+    if (previewTop !== 720) throw new Error(`A delayed revision lost the pre-gesture origin: ${previewTop}`);
+    controller.beginNavigationReveal(); scroll.scrollTop = 400; controller.editorViewportChanged();
+    if (previewTop !== 800) throw new Error('Explicit Source navigation must retire a previous relative origin');
+    controller.locateLinkedSourcePosition(30); controller.setLinkedPreviewEnabled(false);
+    scroll.scrollTop = 300; controller.setLinkedPreviewEnabled(true);
+    if (previewTop !== 600) throw new Error('Re-enabling sync must not revive an old click origin');
+    scroll.scrollTop = 200;
+    controller.locateLinkedSourcePosition(31);
+    wheel(10);
+    if (previewTop !== 420) throw new Error(`A new wheel retained the relocated footnote pair: ${previewTop}`);
+    controller.locateLinkedSourcePosition(30);
+    wheel(10);
+    if (previewTop !== 720) throw new Error('A body click inherited the previous footnote exception');
+  } finally { controller.destroy(); }
+}
+
+// Keyboard handoffs retain same-note reading, supersede cold clicks and only
+// reveal a body target once. The existing request owns revision/cancellation.
+{
+  const doc = Text.of(Array.from({ length: 80 }, (_, index) => index === 33 ? '' : 'line'));
+  const scroll = { scrollTop: 200, scrollLeft: 0, scrollHeight: 2000, clientHeight: 400 };
+  let current = true, mounted = true;
+  let delayed = false;
+  const completions: Array<() => void> = [];
+  const reveals: Array<{ line: number; isCurrent: () => boolean }> = [];
+  const note = (line: number) => line >= 30 && line <= 35 ? 1 : line >= 50 && line <= 55 ? 2 : 0;
+  const controller = new ViewportController({ dom: {}, state: { doc }, scrollDOM: scroll,
+    ...uniformLineGeometry(doc)
+  } as any, { attachInteractions: false, getMode: () => 'source', previewSurface: {
+    isCurrentDocument: () => current, captureLinkedGeometry: () => null,
+    captureTopVisiblePosition: () => null, restoreTopVisiblePosition() {},
+    readScrollTop: () => 0, writeScrollTop() {},
+    isLinkedSourceLine: line => note(line) === 0,
+    isSameSourceFootnote: (fromLine, line) => note(fromLine) !== 0 && note(fromLine) === note(line),
+    isSourceLineRendered: () => mounted,
+    revealSourcePosition: (line, isCurrent) => {
+      reveals.push({ line, isCurrent });
+      if (delayed) return new Promise<void>(resolve => completions.push(resolve));
+    }
+  } });
+  try {
+    controller.setLinkedPreviewEnabled(true);
+    controller.locateLinkedSourcePosition(30);
+    controller.navigateLinkedSourcePosition(31, 30);
+    controller.navigateLinkedSourcePosition(34, 31);
+    if (reveals.length !== 1) throw new Error('Same-note movement or a separator triggered another reveal');
+    controller.navigateLinkedSourcePosition(40, 34);
+    controller.navigateLinkedSourcePosition(41, 40);
+    if (reveals.length !== 2 || reveals[1].line !== 40 || !reveals[1].isCurrent()) {
+      throw new Error('Leaving a definition must reveal the body once, without global caret following');
+    }
+    controller.locateLinkedSourcePosition(30);
+    controller.navigateLinkedSourcePosition(50, 30);
+    if (reveals.at(-1)?.line !== 50) throw new Error('Direct keyboard navigation to another note retained the first note');
+    current = false;
+    controller.navigateLinkedSourcePosition(40, 50);
+    controller.navigateLinkedSourcePosition(42, 40);
+    const count = reveals.length;
+    current = true; controller.linkedPreviewReady(false);
+    if (reveals.length !== count + 1 || reveals.at(-1)?.line !== 42 || !reveals.at(-1)?.isCurrent()) {
+      throw new Error('A delayed revision did not retain only the latest keyboard destination');
+    }
+    mounted = false;
+    controller.locateLinkedSourcePosition(30);
+    const coldClick = reveals.at(-1)!;
+    controller.navigateLinkedSourcePosition(31, 30);
+    const coldKey = reveals.at(-1)!;
+    if (coldClick.isCurrent() || coldKey.line !== 31 || !coldKey.isCurrent()) {
+      throw new Error('An unmounted same-note keyboard destination lost or revived a cold click');
+    }
+    (controller as any).onWheel({ ctrlKey: false, deltaX: 0, deltaY: 10 });
+    if (coldKey.isCurrent()) throw new Error('A newer wheel did not cancel the cold keyboard destination');
+    delayed = true;
+    controller.locateLinkedSourcePosition(30);
+    controller.navigateLinkedSourcePosition(40, 30);
+    const coldBody = reveals.at(-1)!;
+    controller.markInteraction('editor');
+    controller.navigateLinkedSourcePosition(34, 40);
+    controller.markInteraction('editor');
+    controller.navigateLinkedSourcePosition(42, 34);
+    const latestBody = reveals.at(-1)!;
+    completions[1]!(); await Promise.resolve();
+    if (coldBody.isCurrent() || latestBody.line !== 42 || !latestBody.isCurrent()) {
+      throw new Error('Continuous keys through a separator lost the latest cold body destination');
+    }
+    for (const complete of completions) complete();
+    await Promise.resolve(); delayed = false;
+    const settledCount = reveals.length;
+    controller.navigateLinkedSourcePosition(43, 42);
+    if (reveals.length !== settledCount) throw new Error('A completed keyboard handoff kept following every body key');
+    controller.setLinkedPreviewEnabled(false); controller.setLinkedPreviewEnabled(true);
+    current = false;
+    controller.locateLinkedSourcePosition(30);
+    controller.navigateLinkedSourcePosition(40, 30);
+    current = true; controller.linkedPreviewReady(false);
+    if (reveals.at(-1)?.line !== 40) throw new Error('Keyboard navigation could not supersede an unclassified pending click');
+    current = false;
+    controller.locateLinkedSourcePosition(30);
+    controller.navigateLinkedSourcePosition(40, 30);
+    const beforeDisable = reveals.length;
+    controller.setLinkedPreviewEnabled(false); current = true; controller.linkedPreviewReady(false);
+    if (reveals.length !== beforeDisable) throw new Error('Disabling sync revived a pending keyboard destination');
+  } finally { controller.destroy(); }
 }
 
 console.log('viewport controller checks passed');

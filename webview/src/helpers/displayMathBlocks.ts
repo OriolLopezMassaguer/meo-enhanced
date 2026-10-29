@@ -1,3 +1,4 @@
+import { readDocumentTextProjection } from '../application/documentTextProjection';
 import type { EditorState } from '@codemirror/state';
 import type { Tree } from '@lezer/common';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
@@ -6,30 +7,59 @@ import { isSuggestionAddress } from '../application/inputSuggestions';
 import type { MathCompletionBody } from '../editor/mathCompletion';
 import { isMathFenceLanguage, mathFenceBodyRange, mathFenceContent } from '../../../src/shared/mathFence';
 import { getCodeBlockSourceLines, parseBlockLinePrefix } from './blockIndent';
-import { collectLatexMathRanges, findFencedDisplayMathEnd, type LatexMathRange } from './math';
+import { collectLatexMathRanges, findFencedDisplayMathEnd } from './math';
 import { collectMarkdownLiteralRanges } from './markdownLiteralRanges';
 import { getFencedCodeInfo, resolvedSyntaxTree } from './markdownSyntax';
+import { markdownStructureIdentity } from '../editor/markdownStructure';
+import type { MarkdownMathRange } from '../../../src/foundation/markdownDocumentContext';
 
-export type DocumentMathRange = LatexMathRange & {
-  fenceSource?: { text: string; from: number; prefix: string };
-};
+export type DocumentMathRange = MarkdownMathRange;
+const fullRangeCache = new Map<EditorState['doc'], { tree: Tree; tabSize: number; ranges: readonly DocumentMathRange[]; bytes: number }>();
+let fullRangeBytes = 0;
+const copyRanges = (ranges: readonly DocumentMathRange[]) => ranges.map(range => ({ ...range,
+  ...(range.fenceSource ? { fenceSource: { ...range.fenceSource } } : {}) }));
+
+export function adoptDocumentMathRanges(doc: EditorState['doc'], tree: Tree, tabSize: number,
+  ranges: readonly DocumentMathRange[]): void {
+  const old = fullRangeCache.get(doc);
+  if (old) fullRangeBytes -= old.bytes;
+  fullRangeCache.delete(doc);
+  const bytes = doc.length * 2 + ranges.reduce((sum, range) => sum
+    + (range.content.length + range.raw.length + (range.fenceSource?.text.length ?? 0)) * 2 + 128, 0);
+  fullRangeCache.set(doc, { tree, tabSize, ranges: copyRanges(ranges), bytes }); fullRangeBytes += bytes;
+  while ((fullRangeBytes > 4 * 1024 * 1024 || fullRangeCache.size > 4) && fullRangeCache.size > 1) {
+    const oldest = fullRangeCache.keys().next().value!;
+    fullRangeBytes -= fullRangeCache.get(oldest)!.bytes; fullRangeCache.delete(oldest);
+  }
+}
 
 /** Delimiter scanning and parsed TeX fences feed the same display component.
  * Ordinary code remains literal, and an unclosed fence stays editable source. */
 export function collectDocumentMathRanges(
   state: EditorState,
   tree: Tree = resolvedSyntaxTree(state),
-  excludedRanges: readonly { from: number; to: number }[] = []
+  excludedRanges: readonly { from: number; to: number }[] = [],
+  scope?: { from: number; to: number }
 ): DocumentMathRange[] {
-  const literalRanges = collectMarkdownLiteralRanges(state, tree);
-  const candidates: DocumentMathRange[] = collectLatexMathRanges(state.doc.toString(), {
-    excludedRanges: [...literalRanges.filter(range => !range.script), ...excludedRanges],
+  const cacheable = !scope && excludedRanges.length === 0;
+  const cached = cacheable ? fullRangeCache.get(state.doc) : undefined;
+  if (cached && markdownStructureIdentity(cached.tree) === markdownStructureIdentity(tree) && cached.tabSize === state.tabSize) {
+    fullRangeCache.delete(state.doc); fullRangeCache.set(state.doc, cached);
+    return copyRanges(cached.ranges);
+  }
+  const literalRanges = collectMarkdownLiteralRanges(state, tree, scope);
+  const baseOffset = scope?.from ?? 0;
+  const exclusions = [...literalRanges.filter(range => !range.script), ...excludedRanges];
+  const candidates: DocumentMathRange[] = collectLatexMathRanges(scope ? state.doc.sliceString(scope.from, scope.to) : readDocumentTextProjection(state.doc), {
+    baseOffset,
+    excludedRanges: exclusions.filter(range => !scope || range.to > scope.from && range.from < scope.to)
+      .map(range => ({ from: Math.max(0, range.from - baseOffset), to: range.to - baseOffset })),
     includeEmptyDisplay: true
   });
   const scripts = literalRanges.filter(range => range.script
     && !candidates.some(math => range.from >= math.from && range.from < math.to));
   const ranges = candidates.filter(math => !scripts.some(script => math.from >= script.from && math.from < script.to));
-  tree.iterate({ enter(node) {
+  tree.iterate({ ...scope, enter(node) {
     if (node.name !== 'FencedCode') return;
     if (!isMathFenceLanguage(getFencedCodeInfo(state, node))) return false;
     const opening = state.doc.lineAt(node.from);
@@ -48,7 +78,9 @@ export function collectDocumentMathRanges(
           : parseBlockLinePrefix(closing.text, state.tabSize).prefix } });
     return false;
   } });
-  return ranges.sort((left, right) => left.from - right.from);
+  ranges.sort((left, right) => left.from - right.from);
+  if (cacheable) adoptDocumentMathRanges(state.doc, tree, state.tabSize, ranges);
+  return ranges;
 }
 
 /** Source/copy boundaries belong to document lines, regardless of delimiter length. */

@@ -1,3 +1,6 @@
+import { documentLines } from './documentLines';
+import type { ChangeDesc } from '@codemirror/state';
+import { mapLiveWidgetPositions } from '../editor/liveWidgetPositions';
 import {
   StateField,
   RangeSetBuilder,
@@ -162,35 +165,32 @@ function inferListIndentStyle(listLineTexts: readonly string[]): ListIndentStyle
   return isFourSpaceList ? listIndentStyle.fourSpaces : defaultListIndentStyle;
 }
 
-export function detectListIndentStylesByLine(state: EditorState): Map<number, ListIndentStyle> {
+const listIndentStyleCache = new WeakMap<Text, Map<number, ListIndentStyle>>();
+export function detectListIndentStylesByLine(state: EditorState, scope?: { fromLine: number; toLine: number }): Map<number, ListIndentStyle> {
+  const cached = !scope && listIndentStyleCache.get(state.doc);
+  if (cached) return cached;
   const stylesByLine = new Map<number, ListIndentStyle>();
-  let lineNo = 1;
-
-  while (lineNo <= state.doc.lines) {
-    const startLineNo = lineNo;
-    const listLineTexts: string[] = [];
-
-    while (lineNo <= state.doc.lines) {
-      const line = state.doc.line(lineNo);
-      const lineText = state.doc.sliceString(line.from, line.to);
-      if (!isListLine(lineText)) {
-        break;
-      }
-      listLineTexts.push(lineText);
-      lineNo += 1;
-    }
-
-    if (!listLineTexts.length) {
-      lineNo += 1;
-      continue;
-    }
-
+  let startLineNo = 1;
+  let listLineTexts: string[] = [];
+  const finishRun = () => {
+    if (!listLineTexts.length) return;
     const style = inferListIndentStyle(listLineTexts);
-    for (let currentLine = startLineNo; currentLine < lineNo; currentLine += 1) {
-      stylesByLine.set(currentLine, style);
+    for (let offset = 0; offset < listLineTexts.length; offset += 1) {
+      stylesByLine.set(startLineNo + offset, style);
+    }
+    listLineTexts = [];
+  };
+  for (const line of documentLines(state.doc, scope?.fromLine, scope?.toLine)) {
+    if (isListLine(line.text)) {
+      if (!listLineTexts.length) startLineNo = line.number;
+      listLineTexts.push(line.text);
+    } else {
+      finishRun();
     }
   }
+  finishRun();
 
+  if (!scope) listIndentStyleCache.set(state.doc, stylesByLine);
   return stylesByLine;
 }
 
@@ -482,6 +482,7 @@ export function listMarkerDataInContainerLine(lineText: string): ListMarkerData 
 }
 
 class ListMarkerWidget extends WidgetType {
+  [mapLiveWidgetPositions](): WidgetType { return this; }
   text: string;
   classes: string;
   widthColumns: number;
@@ -531,7 +532,11 @@ class ListMarkerWidget extends WidgetType {
   }
 }
 
-class CheckboxWidget extends UiLanguageSensitiveWidget {
+export class CheckboxWidget extends UiLanguageSensitiveWidget {
+  [mapLiveWidgetPositions](changes: ChangeDesc): WidgetType {
+    const from = changes.mapPos(this.bracketStart, 1);
+    return from === this.bracketStart ? this : new CheckboxWidget(this.status, from);
+  }
   status: TaskStatus;
   bracketStart: number;
 
@@ -549,26 +554,30 @@ class CheckboxWidget extends UiLanguageSensitiveWidget {
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const isDone = this.status === 'done';
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
+    checkbox.addEventListener('mousedown', (e) => { e.preventDefault(); });
+    this.updateDOM(checkbox, view);
+    return checkbox;
+  }
+
+  updateDOM(checkbox: HTMLElement, view: EditorView): boolean {
+    if (!(checkbox instanceof HTMLInputElement)) return false;
+    const isDone = this.status === 'done';
     checkbox.className = `meo-task-checkbox ${taskStatusCssClass(this.status)}`;
     checkbox.checked = isDone;
     const strings = getUiStrings(view.state.facet(uiLanguageFacet));
     checkbox.setAttribute('aria-label', isDone ? strings.markTaskIncomplete : strings.markTaskComplete);
 
-    checkbox.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-    });
-
-    checkbox.addEventListener('change', () => {
+    // Rebind the current immutable widget, including rebased source positions.
+    checkbox.onchange = () => {
       const newChar = checkbox.checked ? 'x' : ' ';
       view.dispatch({
-        changes: { from: this.bracketStart + 1, to: this.bracketStart + 2, insert: newChar }
+        changes: { from: this.bracketStart + 1, to: this.bracketStart + 2, insert: newChar },
+        userEvent: 'input.task'
       });
-    });
-
-    return checkbox;
+    };
+    return true;
   }
 
   ignoreEvent(): boolean {
@@ -596,9 +605,13 @@ export function addListMarkerDecoration(
   const markerEnd = line.from + marker.markerEndOffset;
   const markerTo = line.from + marker.toOffset;
 
-  // A marker without a separator has no room for the widget's trailing gap.
-  // Keep its source glyphs visible until whitespace completes the prefix.
-  if (options?.useSourceStyleLiteral || marker.toOffset === marker.markerEndOffset) {
+  // A caret or a precise marker-only selection needs editable source. A text
+  // selection spanning the item keeps its marker and stable reading geometry.
+  // A prefix without a separator also has no room for the widget's trailing gap.
+  const editingMarker = state.selection.ranges.some(range => range.empty
+    ? range.head > indentEnd && range.head < markerTo
+    : range.from >= indentEnd && range.to <= markerTo);
+  if (options?.useSourceStyleLiteral || marker.toOffset === marker.markerEndOffset || editingMarker) {
     if (markerTo > indentEnd) {
       builder.push(sourceListMarkerDeco.range(indentEnd, markerTo));
     }

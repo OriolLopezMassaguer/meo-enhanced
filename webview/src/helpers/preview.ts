@@ -1,13 +1,29 @@
 import morphdom from 'morphdom';
 import { createPreviewSearchController, previewSearchStyles } from './previewSearch';
+import { createPreviewViewport, preparePreviewWindow, previewWindowProjection } from './previewViewport';
+import { previewSourceMorphKeys, previewSourceLineMapper, type PreviewSourceLineMapper } from './previewSourceIdentity';
+import { createPreviewTableColumnPreferences } from './previewTableColumns';
+import { createPreviewDocumentSearch } from './previewDocumentSearch';
+import { createPreviewDocumentTransport } from '../adapters/previewDocumentTransport';
+import type { PreviewDocumentResponse } from '../../../src/protocol/previewDocument';
+import type { SearchMatchAnchor } from '../application/searchMatchAnchor';
 import { createElement as createIconElement, TextCursor, BookOpen, FileText, Check, Plus } from 'lucide';
 import previewPresetBrandIcons from './previewPresetBrandIcons.json';
 import { getExportStyleEnvironment } from './export';
 import { documentSurfaceVariables } from '../../../src/shared/documentSurfaceRoles';
 import { createPreviewMermaidRenderer } from './previewMermaid';
-import { addPreviewCodeCopyControls, closePreviewBlockFullscreen } from './previewBlockActions';
+import { addPreviewCodeCopyControls, previewCopyBlockSelector, closePreviewBlockFullscreen } from './previewBlockActions';
+import { setPreviewCodeSources } from './previewCodeSource';
 import { logWebviewRenderError } from './errors';
 import { normalizeDocumentText } from '../../../src/foundation/documentText';
+import { assessLargeDocument } from '../../../src/foundation/largeDocument';
+import { getPreviewViewportResources, observePreviewViewportResources } from './previewViewportResources';
+import { comparePreviewVisualSourceEntries, createPreviewSourceGeometry } from './previewSourceGeometry';
+import { capturePreviewReadingAnchor, restoreFullPreviewReadingScrollTop } from './previewReadingAnchor';
+import { createPreviewScrollRange } from './previewScrollRange';
+import { revealPreviewDocumentElement } from './previewDocumentReveal';
+import { writePreviewFrame } from './previewFrameWriter';
+import { renderDeferredPreviewMath } from './previewMath';
 import { createDocumentScrollToTopController } from './scrollToTop';
 import type { OutlineHeading } from './outline';
 import type { EditorAppearance as PreviewAppearance } from '../../../src/protocol/editorCommands';
@@ -26,7 +42,8 @@ import { getUiStrings, type UiLanguage } from '../application/uiLanguage';
 import {
   applyPreviewCodeHighlight,
   hasAppliedPreviewCodeHighlight,
-  isPreviewCodeHighlightReady
+  isPreviewCodeHighlightReady,
+  previewCodeReadingBand
 } from './previewCodeHighlight';
 import { activateShikiCodeHighlighting, subscribeShikiRefresh, setShikiTheme, type RawVscodeTheme } from './shikiHighlighter';
 import { createToolbarDropdown } from './toolbarDropdown';
@@ -48,6 +65,7 @@ type PreviewControllerOptions = {
   getEditorAppearance: () => 'light' | 'dark';
   /** Compares LF-normalized presentation text with the current Draft. */
   isCurrentText?: (text: string) => boolean;
+  getImageIntrinsicSize?: (src: string) => { width: number; height: number } | null;
   getCodePalette: (appearance: 'light' | 'dark') => PreviewCodePalette;
   applyCodeTheme: (appearance: 'light' | 'dark') => void;
   onPresetPreferencesChanged?: () => void;
@@ -57,20 +75,24 @@ type PreviewControllerOptions = {
   requestFonts?: (refresh: boolean) => Promise<readonly PreviewFont[] | null>;
   onRendered?: (options?: { readonly skipLinkedViewportProjection?: boolean }) => void;
   onPaintReady?: () => void;
+  /** A slow explicit activation may replace its old cover with loading UI. */
+  onLoadingVisible?: () => void;
   /** Publishes final document colors, including CSS-only background updates. */
   onPaletteChanged?: () => void;
   /** Return true for a handled global command; other command keys continue to VS Code. */
   onShortcut?: (event: KeyboardEvent) => boolean;
+  onFontSizeWheel?: (event: WheelEvent) => boolean;
   onSearchResultsChanged?: () => void;
   onNavigateToTop?: () => boolean;
   onAlignViewport?: (owner: 'source' | 'preview') => void;
   onViewportInteraction?: (owner: 'source' | 'preview') => void;
   onViewportChange?: () => void;
   onGeometryChanged?: () => void;
+  /** Return false without mutating when no outer reading-position owner exists yet. */
   runViewportTransaction?: (
     mutate: () => void,
     documentChange?: { readonly previousText: string; readonly nextText: string }
-  ) => void | Promise<void>;
+  ) => false | void | Promise<void>;
   mermaidRenderResources: MermaidDiagramRenderResources;
 };
 
@@ -87,6 +109,7 @@ type PreviewViewportPosition = {
 
 type PreviewViewportRestore = PreviewViewportPosition & {
   readonly isCurrent: () => boolean;
+  readonly readingFlow?: boolean;
 };
 
 type PendingExternalViewportRestore = {
@@ -96,6 +119,7 @@ type PendingExternalViewportRestore = {
 
 type PreviewViewportProjectionSlot = {
   restore: PreviewViewportRestore | null;
+  readonly mapSourceLine?: PreviewSourceLineMapper;
 };
 
 type PreviewSourcePositionMarkerState = {
@@ -107,7 +131,8 @@ type PreviewSourcePositionMarkerState = {
 const previewMutableStateAttributes = new Set([
   'open',
   'data-source-line',
-  'data-source-end-line'
+  'data-source-end-line',
+  'data-meo-preview-block'
 ]);
 
 const previewPresentationSelector = [
@@ -115,7 +140,6 @@ const previewPresentationSelector = [
   '.meo-export-math-display',
   '.meo-export-math-inline'
 ].join(', ');
-const previewPresentationMorphKeyAttribute = 'data-meo-preview-morph-key';
 
 function isPreviewMathElement(element: Element): boolean {
   return element.classList.contains('meo-export-math-display')
@@ -135,39 +159,52 @@ function getPreviewPresentationSignature(element: Element): string | null {
   return `math:${layout}${fenced}:${source ?? canvas?.innerHTML ?? element.innerHTML}`;
 }
 
+function previewRootSourceKey(element: Element, main: HTMLElement, sourceKeys: WeakMap<Node, string>): string | undefined {
+  for (let root: Element | null = element; root && root !== main; root = root.parentElement) {
+    const key = sourceKeys.get(root);
+    if (key) return key;
+  }
+  return undefined;
+}
+
 function preparePreviewPresentationMorphKeys(
   currentMain: HTMLElement,
-  nextMain: HTMLElement
-): () => void {
+  nextMain: HTMLElement,
+  sourceKeys: WeakMap<Node, string>
+): WeakMap<Node, string> {
   const available = new Map<string, HTMLElement[]>();
+  const unscoped = new Map<string, HTMLElement[]>();
   for (const element of Array.from(currentMain.querySelectorAll<HTMLElement>(previewPresentationSelector))) {
     const signature = getPreviewPresentationSignature(element);
     if (!signature) continue;
-    const matches = available.get(signature);
+    const scope = previewRootSourceKey(element, currentMain, sourceKeys);
+    const pool = scope ? available : unscoped, key = scope ? `${scope}:${signature}` : signature;
+    const matches = pool.get(key);
     if (matches) matches.push(element);
-    else available.set(signature, [element]);
+    else pool.set(key, [element]);
   }
 
-  const keyedCurrent: HTMLElement[] = [];
+  const keys = new WeakMap<Node, string>();
   let pairIndex = 0;
   for (const element of Array.from(nextMain.querySelectorAll<HTMLElement>(previewPresentationSelector))) {
     const signature = getPreviewPresentationSignature(element);
-    const current = signature ? available.get(signature)?.shift() : undefined;
+    const scope = previewRootSourceKey(element, nextMain, sourceKeys);
+    // A new duplicate must not steal a formula/diagram owned by an unchanged
+    // source root. Unknown/changed roots can still reuse matching presentations.
+    const current = signature ? (scope ? available.get(`${scope}:${signature}`)?.shift() : undefined)
+      ?? unscoped.get(signature)?.shift() : undefined;
     if (!current) continue;
     const key = `meo-preview-presentation-${pairIndex += 1}`;
-    current.setAttribute(previewPresentationMorphKeyAttribute, key);
-    element.setAttribute(previewPresentationMorphKeyAttribute, key);
-    keyedCurrent.push(current);
+    keys.set(current, key); keys.set(element, key);
   }
 
-  return () => {
-    for (const element of keyedCurrent) element.removeAttribute(previewPresentationMorphKeyAttribute);
-  };
+  return keys;
 }
 
 function syncSourceMappingAttributes(fromElement: Element, toElement: Element): void {
-  for (const attribute of ['data-source-line', 'data-source-end-line']) {
+  for (const attribute of ['data-source-line', 'data-source-end-line', 'data-meo-preview-block']) {
     const value = toElement.getAttribute(attribute);
+    if (fromElement.getAttribute(attribute) === value) continue;
     if (value === null) fromElement.removeAttribute(attribute);
     else fromElement.setAttribute(attribute, value);
   }
@@ -253,6 +290,12 @@ function preserveLoadedPreviewImage(fromImage: HTMLImageElement, toImage: HTMLIm
   return true;
 }
 
+function setPreviewStyle(element: HTMLElement, property: string, value: string): void {
+  if (element.style.getPropertyValue(property) === value) return;
+  if (value) element.style.setProperty(property, value);
+  else element.style.removeProperty(property);
+}
+
 const previewCodeCopyStyles = `
 .meo-export-mermaid, .meo-export-math-display { position: relative; }
 .meo-export-mermaid { padding-block: 24px; }
@@ -295,115 +338,160 @@ function morphPreviewMain(
   deferUnreadyCodeBlock: boolean,
   pendingCodeBlocks: readonly PreviewCodeBlockUpdate[] | undefined,
   isCurrent: () => boolean,
-  retainTableColumns = true
+  retainTableColumns = true,
+  sourceRevision?: { before: string | null; after: string; mapSourceLine?: PreviewSourceLineMapper }
 ): PreviewCodeBlockUpdate[] {
   const updates: PreviewCodeBlockUpdate[] = pendingCodeBlocks ? [...pendingCodeBlocks] : [];
-  let clearPresentationMorphKeys = () => {};
+  let presentationKeys = new WeakMap<Node, string>();
+  let sourceKeys = new WeakMap<Node, string>();
   if (!pendingCodeBlocks) {
     const nextMain = frameDocument.createElement('main');
     nextMain.className = 'meo-export-doc';
     nextMain.innerHTML = html;
-    addPreviewCodeCopyControls(nextMain, frameDocument.documentElement.lang as UiLanguage);
+    if (sourceRevision) sourceKeys = previewSourceMorphKeys(currentMain, nextMain, sourceRevision.before, sourceRevision.after, sourceRevision.mapSourceLine);
+    const nearbyControls = frameDocument.documentElement.dataset.meoPreviewLargeDocument === 'true';
+    if (!nearbyControls) addPreviewCodeCopyControls(nextMain, frameDocument.documentElement.lang as UiLanguage);
     const currentTables = retainTableColumns ? Array.from(currentMain.querySelectorAll<HTMLTableElement>('table')) : [];
-    Array.from(nextMain.querySelectorAll<HTMLTableElement>('table')).forEach((table, index) => {
-      const columns = currentTables[index]
+    const tableSource = (table: HTMLTableElement) => {
+      // Fitted columns belong to the same mapped root as the table DOM. Raw
+      // line numbers change when text is inserted above an untouched table.
+      return previewRootSourceKey(table, currentMain.contains(table) ? currentMain : nextMain, sourceKeys)
+        ?? table.closest<HTMLElement>('[data-source-line]')?.dataset.sourceLine;
+    };
+    const availableTables = new Set(currentTables);
+    Array.from(nextMain.querySelectorAll<HTMLTableElement>('table')).forEach(table => {
+      // The replacement window can start before/after the accepted window.
+      // Its first table is not necessarily the same source table.
+      const current = currentTables.find(candidate => availableTables.has(candidate)
+        && tableSource(candidate) === tableSource(table));
+      if (current) availableTables.delete(current);
+      const columns = current
         ?.querySelector<HTMLTableColElement>(':scope > colgroup[data-meo-preview-columns]');
-      if (columns) table.prepend(columns.cloneNode(true));
+      if (columns && current) {
+        table.prepend(columns.cloneNode(true));
+        // Column tracks and their fitted table box form one layout. Keeping
+        // only the tracks briefly restores an automatic-width table until the
+        // next visibility callback, moving narrow columns on every input.
+        for (const property of ['width', 'min-width', 'max-width', 'table-layout', '--meo-preview-table-cell-inline-padding']) {
+          const value = current.style.getPropertyValue(property);
+          if (value) table.style.setProperty(property, value, current.style.getPropertyPriority(property));
+        }
+        table.classList.toggle('meo-preview-table-compressed', current.classList.contains('meo-preview-table-compressed'));
+      }
     });
-    clearPresentationMorphKeys = preparePreviewPresentationMorphKeys(currentMain, nextMain);
+    presentationKeys = preparePreviewPresentationMorphKeys(currentMain, nextMain, sourceKeys);
     updates.push({ current: currentMain, next: nextMain });
   }
   const deferredCodeBlocks: PreviewCodeBlockUpdate[] = [];
-  try {
-    for (const { current, next } of updates) {
-      if (!currentMain.contains(current)) continue;
-      morphdom(current, next, {
-        childrenOnly: !pendingCodeBlocks,
-        getNodeKey(node) {
-          if (node.nodeType !== 1) return undefined;
-          const element = node as Element;
-          // Cached overlay references must never be repurposed as document blocks.
-          const overlay = ['meo-preview-source-position-marker']
-            .find(className => element.classList.contains(className));
-          if (overlay) return overlay;
-          return element.getAttribute(previewPresentationMorphKeyAttribute) ?? (element.id || undefined);
-        },
-        onBeforeElUpdated(fromElement, toElement) {
-          if (
-            fromElement.classList.contains('meo-preview-code-actions')
-            && toElement.classList.contains('meo-preview-code-actions')
-          ) return false;
-          if (
-            fromElement.tagName === 'IMG'
-            && toElement.tagName === 'IMG'
-            && preserveLoadedPreviewImage(
-              fromElement as HTMLImageElement,
-              toElement as HTMLImageElement
-            )
-          ) {
-            return false;
+  for (const { current, next } of updates) {
+    if (!currentMain.contains(current)) continue;
+    morphdom(current, next, {
+      childrenOnly: !pendingCodeBlocks,
+      getNodeKey(node) {
+        if (node.nodeType !== 1) return undefined;
+        const element = node as Element;
+        // Cached overlay references must never be repurposed as document blocks.
+        const overlay = ['meo-preview-source-position-marker']
+          .find(className => element.classList.contains(className));
+        if (overlay) return overlay;
+        const presentation = presentationKeys.get(node);
+        if (presentation) return presentation;
+        if (element.id) return element.id;
+        const source = sourceKeys.get(node);
+        if (source) return source;
+        // Non-source window roots keep their existing positional fallback.
+        const block = element.getAttribute('data-meo-preview-block');
+        const line = element.getAttribute('data-source-line');
+        return block !== null ? `preview-block:${block}:${element.tagName}:${line ?? ''}` : undefined;
+      },
+      onBeforeElUpdated(fromElement, toElement) {
+        if (frameDocument.documentElement.dataset.meoPreviewLargeDocument === 'true'
+          && fromElement.matches(previewCopyBlockSelector) && toElement.matches(previewCopyBlockSelector)) {
+          // Match only controls that already exist. Populating the entire
+          // detached replacement would undo viewport-scoped initialization.
+          for (const selector of [':scope > .meo-preview-code-actions', ':scope > .meo-export-code-language-label']) {
+            const control = fromElement.querySelector(selector);
+            if (control && !toElement.querySelector(selector)) toElement.append(control.cloneNode(true));
           }
-          const mermaidSource = fromElement.dataset.sourceB64;
-          if (
-            mermaidSource
-            && fromElement.classList.contains('meo-export-mermaid')
-            && toElement.classList.contains('meo-export-mermaid')
-          ) {
-            const nextSource = toElement.dataset.sourceB64;
-            if (
-              nextSource
-              && nextSource !== mermaidSource
-              && fromElement.classList.contains('is-rendered')
-              && fromElement.querySelector('svg')
-            ) {
-              // Keep the last successful diagram on screen while the replacement is
-              // rendered off-layout. The renderer commits the new SVG atomically.
-              fromElement.dataset.sourceB64 = nextSource;
-              fromElement.dataset.meoPreviewMermaidPending = 'true';
-              delete fromElement.dataset.meoPreviewMermaidAppearance;
-              syncSourceMappingAttributes(fromElement, toElement);
-              return false;
-            }
-            if (mermaidSource !== nextSource) return true;
-            syncSourceMappingAttributes(fromElement, toElement);
-            return false;
-          }
-          const fromPresentation = getPreviewPresentationSignature(fromElement);
-          if (
-            fromPresentation?.startsWith('math:')
-            && fromPresentation === getPreviewPresentationSignature(toElement)
-          ) {
-            syncSourceMappingAttributes(fromElement, toElement);
-            return false;
-          }
-          if (
-            deferUnreadyCodeBlock
-            && fromElement.classList.contains('meo-export-code-block-wrap')
-            && toElement.classList.contains('meo-export-code-block-wrap')
-            && fromElement.textContent !== toElement.textContent
-            && hasAppliedPreviewCodeHighlight(fromElement)
-            && !isPreviewCodeHighlightReady(toElement, isCurrent)
-          ) {
-            // Keep the last fully themed block until the replacement tokens exist.
-            // The Shiki refresh callback revisits only this block and commits the
-            // new source and token DOM together before the next visible frame.
-            syncSourceMappingAttributes(fromElement, toElement);
-            deferredCodeBlocks.push({ current: fromElement, next: toElement });
-            return false;
-          }
-          if (fromElement.tagName === 'DETAILS') {
-            toElement.toggleAttribute('open', (fromElement as HTMLDetailsElement).open);
-          }
-          if (areEquivalentPreviewElements(fromElement, toElement)) {
-            syncDescendantSourceMappings(fromElement, toElement);
-            return false;
-          }
-          return true;
         }
-      });
-    }
-  } finally {
-    clearPresentationMorphKeys();
+        if (
+          fromElement.classList.contains('meo-preview-code-actions')
+          && toElement.classList.contains('meo-preview-code-actions')
+        ) return false;
+        if (
+          fromElement.tagName === 'IMG'
+          && toElement.tagName === 'IMG'
+          && preserveLoadedPreviewImage(
+            fromElement as HTMLImageElement,
+            toElement as HTMLImageElement
+          )
+        ) {
+          return false;
+        }
+        const mermaidSource = fromElement.dataset.sourceB64;
+        if (
+          mermaidSource
+          && fromElement.classList.contains('meo-export-mermaid')
+          && toElement.classList.contains('meo-export-mermaid')
+        ) {
+          const nextSource = toElement.dataset.sourceB64;
+          if (
+            nextSource
+            && nextSource !== mermaidSource
+            && fromElement.classList.contains('is-rendered')
+            && fromElement.querySelector('svg')
+          ) {
+            // Keep the last successful diagram on screen while the replacement is
+            // rendered off-layout. The renderer commits the new SVG atomically.
+            fromElement.dataset.sourceB64 = nextSource;
+            fromElement.dataset.meoPreviewMermaidPending = 'true';
+            delete fromElement.dataset.meoPreviewMermaidAppearance;
+            syncSourceMappingAttributes(fromElement, toElement);
+            return false;
+          }
+          if (mermaidSource !== nextSource) return true;
+          syncSourceMappingAttributes(fromElement, toElement);
+          return false;
+        }
+        const fromPresentation = getPreviewPresentationSignature(fromElement);
+        if (
+          fromPresentation?.startsWith('math:')
+          && fromPresentation === getPreviewPresentationSignature(toElement)
+        ) {
+          syncSourceMappingAttributes(fromElement, toElement);
+          return false;
+        }
+        // A previously generated formula must update atomically. Deferral is
+        // for unseen content, not a reason to replace a readable result with
+        // raw TeX until the next intersection delivery.
+        if (fromPresentation?.startsWith('math:') && fromElement.querySelector('.katex')) {
+          renderDeferredPreviewMath(toElement as HTMLElement);
+        }
+        if (
+          deferUnreadyCodeBlock
+          && fromElement.classList.contains('meo-export-code-block-wrap')
+          && toElement.classList.contains('meo-export-code-block-wrap')
+          && (fromElement.textContent !== toElement.textContent || fromElement.dataset.meoCodeId !== toElement.dataset.meoCodeId)
+          && hasAppliedPreviewCodeHighlight(fromElement)
+          && !isPreviewCodeHighlightReady(toElement, isCurrent)
+        ) {
+          // Keep the last fully themed block until the replacement tokens exist.
+          // The Shiki refresh callback revisits only this block and commits the
+          // new source and token DOM together before the next visible frame.
+          syncSourceMappingAttributes(fromElement, toElement);
+          deferredCodeBlocks.push({ current: fromElement, next: toElement });
+          return false;
+        }
+        if (fromElement.tagName === 'DETAILS') {
+          toElement.toggleAttribute('open', (fromElement as HTMLDetailsElement).open);
+        }
+        if (areEquivalentPreviewElements(fromElement, toElement)) {
+          syncDescendantSourceMappings(fromElement, toElement);
+          return false;
+        }
+        return true;
+      }
+    });
   }
   // A pending block must not retain the rest of the detached document tree.
   for (const { next } of deferredCodeBlocks) next.remove();
@@ -411,6 +499,18 @@ function morphPreviewMain(
 }
 
 const previewScrollbarStyles = `
+html[data-meo-preview-large-document="true"]:not([data-meo-preview-windowed="true"]),
+html[data-meo-preview-large-document="true"]:not([data-meo-preview-windowed="true"]) body {
+  overflow-anchor: auto;
+}
+html[data-meo-preview-large-document="true"]:not([data-meo-preview-windowed="true"]) main.meo-export-doc > * {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 120px;
+}
+html[data-meo-preview-large-document="true"]:not([data-meo-preview-windowed="true"]) main.meo-export-doc li {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 90px;
+}
 html[data-meo-preview-source-coloring="false"] .meo-export-code-line-source > span {
   color: inherit !important;
   font-style: inherit !important;
@@ -451,6 +551,13 @@ body {
   min-width: 0;
   overflow-wrap: anywhere;
   word-break: normal;
+}
+
+@media (max-width: 700px) {
+  html[data-meo-preview-preset="default"] .meo-export-doc {
+    /* The page adds another 12px below the document. */
+    padding-bottom: 52px;
+  }
 }
 
 .meo-export-math,
@@ -682,6 +789,7 @@ export function createPreviewController({
   uiLanguage: initialUiLanguage,
   getEditorAppearance,
   isCurrentText,
+  getImageIntrinsicSize,
   getCodePalette,
   applyCodeTheme,
   onPresetPreferencesChanged,
@@ -690,8 +798,10 @@ export function createPreviewController({
   requestFonts,
   onRendered,
   onPaintReady,
+  onLoadingVisible,
   onPaletteChanged,
   onShortcut,
+  onFontSizeWheel,
   onSearchResultsChanged,
   onNavigateToTop,
   onAlignViewport,
@@ -923,6 +1033,10 @@ export function createPreviewController({
       if (fonts?.length) { fontCatalog = fonts; fontCatalogAvailable = true; }
       for (const picker of fontPickers) picker.setStatus(fonts?.length ? '' : uiStrings.previewFontUnavailable);
       rebuildFontOptions();
+      if (refresh && fonts?.length && (fontFamilyPreference || codeFontFamilyPreference)) {
+        const text = hasPendingRequest ? pendingText : latestAcceptedText;
+        if (text !== null) void requestRender(text, { force: true, preserveViewport: true, preserveFrame: true });
+      }
     }).finally(() => { fontLoad = undefined; });
     return fontLoad;
   };
@@ -934,10 +1048,50 @@ export function createPreviewController({
   status.setAttribute('aria-live', 'polite');
   status.hidden = true;
 
+  const loading = document.createElement('div');
+  loading.className = 'preview-loading';
+  loading.setAttribute('role', 'status');
+  loading.setAttribute('aria-live', 'polite');
+  loading.hidden = true;
+  const loadingSpinner = document.createElement('span');
+  loadingSpinner.className = 'preview-loading-spinner';
+  loadingSpinner.setAttribute('aria-hidden', 'true');
+  const loadingLabel = document.createElement('span');
+  loadingLabel.textContent = uiStrings.previewGenerating;
+  loading.append(loadingSpinner, loadingLabel);
+  let loadingPending = false;
+  let loadingTimer: ReturnType<typeof setTimeout> | null = null;
+  const finishLoadingPresentation = (): void => {
+    if (!loadingPending) return;
+    if (loadingTimer !== null) clearTimeout(loadingTimer);
+    loadingTimer = null;
+    loadingPending = false;
+    loading.hidden = true;
+    host.removeAttribute('aria-busy');
+    if (frame.contentDocument?.documentElement) frame.contentDocument.documentElement.inert = false;
+  };
+  const beginLoadingPresentation = (): void => {
+    if (disposed || loadingPending) return;
+    loadingPending = true;
+    // Only explicit opening/width transitions start this deadline. Render
+    // requests and coalesced edits must not create or restart loading feedback.
+    loadingTimer = setTimeout(() => {
+      loadingTimer = null;
+      if (disposed || !loadingPending || host.hidden) return;
+      loading.hidden = false;
+      host.setAttribute('aria-busy', 'true');
+      // Keep inactivity inside the frame. Toggling inert on the iframe itself
+      // can leave Chromium's native wheel scroller disabled after slow loading.
+      if (frame.contentDocument?.documentElement) frame.contentDocument.documentElement.inert = true;
+      onLoadingVisible?.();
+    }, 200);
+  };
+
   const applyUiLanguage = (language: UiLanguage): void => {
     if (language !== uiLanguage) closePreviewBlockFullscreen(frame.contentDocument);
     uiLanguage = language;
     uiStrings = getUiStrings(language);
+    loadingLabel.textContent = uiStrings.previewGenerating;
     frame.title = uiStrings.previewTitle;
     presetSelectControl.setLabel(uiStrings.previewPreset);
     presetSelectControl.setFooterAction(uiStrings.previewPresetManage, () => onManagePresets?.());
@@ -976,7 +1130,7 @@ export function createPreviewController({
     notifyViewportInteraction();
     return onNavigateToTop?.() ?? false;
   });
-  host.append(frame, status, scrollToTopController.button);
+  host.append(frame, status, scrollToTopController.button, loading);
 
   let appearancePreference: PreviewAppearance = 'auto';
   let appearance: 'light' | 'dark' = 'dark';
@@ -1124,7 +1278,9 @@ export function createPreviewController({
   let frameGeneration = 0;
   let mermaidPresentationGeneration = 0;
   let activeFrameDocument: Document | null = null;
-  let pendingPresentationScroll: { document: Document; scrollTop: number } | null = null;
+  let presentationReadingPosition: {
+    document: Document; scrollTop: number; text: string | null; restore: (() => boolean) | null;
+  } | null = null;
   let appearanceRetention: { readonly retain: () => void; readonly release: () => void } | null = null;
   // Late diagram callbacks outlive the settling window and its shared reference.
   let appearanceRetentionGeneration = 0;
@@ -1148,12 +1304,15 @@ export function createPreviewController({
     end: number;
     top: number;
     bottom: number;
+    rendered: boolean;
   };
   let sourceMapDocument: Document | null = null;
   let sourceMap: PreviewSourceMapEntry[] = [];
   let visualSourceMap: PreviewSourceMapEntry[] = [];
   let sourceMapByElement = new WeakMap<HTMLElement, PreviewSourceMapEntry>();
   let sourceMapDirty = true;
+  let localSourceGeometry: ReturnType<typeof createPreviewSourceGeometry> = null;
+  let localGeometryViewport: { top: number; height: number; width: number } | null = null;
   let sourceMapResizeObserver: ResizeObserver | null = null;
   let sourceMapMeasureFrame: number | null = null;
   let sourcePositionMarker: HTMLElement | null = null;
@@ -1165,18 +1324,21 @@ export function createPreviewController({
   };
   let latestPayload: PreviewRenderValue | null = null;
   const previewRenderTransport = createPreviewRenderTransport((message) => vscode.postMessage(message));
-  const previewMermaidRenderer = createPreviewMermaidRenderer(
-    mermaidRenderResources,
-    (error) => logWebviewRenderError('preview.mermaid', error)
-  );
+  const previewDocumentTransport = createPreviewDocumentTransport(message => vscode.postMessage(message));
+  let previewViewport: ReturnType<typeof createPreviewViewport> | null = null;
+  let previewDocumentSearch: ReturnType<typeof createPreviewDocumentSearch> | null = null;
+  let searchQuery = '', searchOptions: { wholeWord?: boolean; caseSensitive?: boolean } = {};
+  let searchAnchor: SearchMatchAnchor | null = null;
   const notifyViewportInteraction = (owner: 'source' | 'preview' = 'preview') => {
+    cancelElementReveal();
+    previewScrollRange?.interrupt();
     // Explicit navigation owns the new reading position even when its control
     // lives outside the iframe or uses Enter without a pointer gesture.
     viewportInteractionGeneration += 1;
     appearanceRetention?.release();
     retainedViewportProjection = null;
     pendingExternalViewportRestore = null;
-    pendingPresentationScroll = null;
+    presentationReadingPosition = null;
     onViewportInteraction?.(owner);
   };
   const search = createPreviewSearchController({
@@ -1184,21 +1346,90 @@ export function createPreviewController({
     isVisible: () => !host.hidden,
     onResultsChanged: () => onSearchResultsChanged?.(),
     onNavigate: notifyViewportInteraction,
+    revealElement: (element, block) => revealPreviewElement(element, block),
     focus: () => {
-      frame.focus();
+      frame.focus({ preventScroll: true });
       frame.contentWindow?.focus();
     }
   });
+  const searchTarget = () => previewDocumentSearch?.adapter ?? search.adapter;
+  const searchAdapter: typeof search.adapter = {
+    setSearchQuery(text, options = {}) {
+      if (text !== searchQuery || Boolean(options.wholeWord) !== Boolean(searchOptions.wholeWord)
+        || Boolean(options.caseSensitive) !== Boolean(searchOptions.caseSensitive)) searchAnchor = null;
+      searchQuery = text; searchOptions = options; searchTarget().setSearchQuery(text, options);
+    },
+    isSearchReady: () => searchTarget().isSearchReady(),
+    isSearchPending: () => searchTarget().isSearchPending(),
+    countMatches: () => searchTarget().countMatches(),
+    getSearchAnchor: () => searchAnchor = searchTarget().getSearchAnchor(),
+    setSearchAnchor(anchor) { searchAnchor = anchor; searchTarget().setSearchAnchor(anchor); },
+    findNext(text, options) { searchAdapter.setSearchQuery(text, options); return searchTarget().findNext(text, options); },
+    findPrevious(text, options) { searchAdapter.setSearchQuery(text, options); return searchTarget().findPrevious(text, options); },
+    focus: () => searchTarget().focus()
+  };
+  let recoveringExpiredDocument = false;
+  const requestPreviewDocument: typeof previewDocumentTransport.request = (id, operation) =>
+    previewDocumentTransport.request(id, operation).then(result => { recoveringExpiredDocument = false; return result; });
+  const handleWindowError = (error: unknown) => {
+    if (disposed) return;
+    const message = error instanceof Error ? error.message : String(error);
+    if (/document (?:expired|was released)/.test(message) && !recoveringExpiredDocument && frameRenderedText !== null
+      && isCurrentText?.(frameRenderedText) !== false) {
+      recoveringExpiredDocument = true;
+      void requestRender(frameRenderedText, { force: true, preserveViewport: true });
+      return;
+    }
+    latestAcceptedRequestGeneration = -1;
+    setStatus(uiStrings.previewFailed);
+    logWebviewRenderError('preview.window', error);
+  };
+  const connectDocumentSearch = () => {
+    if (previewDocumentSearch) searchAnchor = previewDocumentSearch.adapter.getSearchAnchor();
+    previewDocumentSearch?.dispose(); previewDocumentSearch = null;
+    if (!previewViewport) return;
+    previewDocumentSearch = createPreviewDocumentSearch(previewViewport.manifest, {
+      getDocument: () => activeFrameDocument,
+      visible: search, viewport: previewViewport, request: requestPreviewDocument,
+      isVisible: () => !host.hidden, onNavigate: notifyViewportInteraction,
+      onResultsChanged: () => onSearchResultsChanged?.(), focus: search.adapter.focus, error: handleWindowError
+    });
+    previewDocumentSearch.adapter.setSearchQuery(searchQuery, searchOptions);
+    previewDocumentSearch.adapter.setSearchAnchor(searchAnchor);
+  };
   let previewMathViewports = new Map<HTMLElement, {
     readonly controller: LatexMathViewportController;
     readonly signature: string;
   }>();
+  let previewMathObserver: IntersectionObserver | null = null;
   let previewTableLayout: PreviewTableLayoutController | null = null;
+  const tableColumnPreferences = createPreviewTableColumnPreferences();
+  let previewViewportResources: ReturnType<typeof observePreviewViewportResources> = null;
+  const activePreviewPointers = new Set<number>();
+  const activePreviewScrollbarPointers = new Set<number>();
+  let previewScrollRange: ReturnType<typeof createPreviewScrollRange> | null = null;
+  let previewGestureUntil = 0;
+  const isViewportInteracting = () => !host.hidden && (activePreviewPointers.size > 0 || performance.now() < previewGestureUntil);
+  const previewMermaidRenderer = createPreviewMermaidRenderer(
+    mermaidRenderResources,
+    (error) => logWebviewRenderError('preview.mermaid', error),
+    isViewportInteracting
+  );
   let disposeDeferredImages = () => {};
   let frameEvents: AbortController | null = null;
+  let cancelFrameWrite: (() => void) | null = null;
   let disposed = false;
   let paintFrame: number | null = null;
+  let paintGeneration = 0;
   let highlightFrame: number | null = null;
+  let highlightTimer: number | null = null;
+  let elementRevealFrame: number | null = null;
+  let elementRevealGeneration = 0;
+  const cancelElementReveal = () => {
+    elementRevealGeneration += 1;
+    if (elementRevealFrame !== null) window.cancelAnimationFrame(elementRevealFrame);
+    elementRevealFrame = null;
+  };
   let commitPendingCodeHighlight: (() => void) | null = null;
   const currentCodeHighlight = (frameDocument: Document): (() => boolean) => {
     const generation = frameGeneration;
@@ -1207,18 +1438,42 @@ export function createPreviewController({
   };
   const cancelHighlightFrame = () => {
     if (highlightFrame !== null) window.cancelAnimationFrame(highlightFrame);
+    if (highlightTimer !== null) window.clearTimeout(highlightTimer);
     highlightFrame = null;
+    highlightTimer = null;
   };
   const scheduleViewportHighlight = (frameDocument: Document) => {
-    if (highlightFrame !== null) return;
+    if (highlightFrame !== null || highlightTimer !== null) return;
     highlightFrame = window.requestAnimationFrame(() => {
       highlightFrame = null;
-      if (currentCodeHighlight(frameDocument)()) {
-        applyPreviewCodeHighlight(frameDocument, true, currentCodeHighlight(frameDocument));
+      if (!disposed && activeFrameDocument === frameDocument && !host.hidden) {
+        if (frameDocument.documentElement.dataset.meoPreviewLargeDocument === 'true' && isViewportInteracting()) {
+          // Native dragging owns the browser's range and layout. Enrich the
+          // newly visible band after the gesture, rather than reshaping it
+          // underneath the thumb or competing with queued pointer delivery.
+          highlightTimer = window.setTimeout(() => {
+            highlightTimer = null;
+            scheduleViewportHighlight(frameDocument);
+          }, 250);
+          return;
+        }
+        addPreviewCodeCopyControls(frameDocument, uiLanguage);
+        if (currentCodeHighlight(frameDocument)()) {
+          applyPreviewCodeHighlight(frameDocument, true, currentCodeHighlight(frameDocument));
+        }
+        ensureReadableCode(frameDocument, false);
+        if (frameDocument.documentElement.dataset.meoPreviewLargeDocument === 'true' && latestPayload?.hasMermaid) {
+          const generation = frameGeneration;
+          void previewMermaidRenderer.render(frameDocument, appearance,
+            () => { sourceMapDirty = true; },
+            () => !disposed && !host.hidden && generation === frameGeneration && activeFrameDocument === frameDocument,
+            mutate => withViewportTransaction(() => { mutate(); sourceMapDirty = true; }));
+        }
       }
     });
   };
   const cancelPaintReady = () => {
+    paintGeneration += 1;
     if (paintFrame !== null) window.cancelAnimationFrame(paintFrame);
     paintFrame = null;
   };
@@ -1234,6 +1489,7 @@ export function createPreviewController({
   const schedulePaintReady = () => {
     cancelPaintReady();
     if (disposed || host.hidden) return;
+    const generation = paintGeneration;
     const stabilizePendingExternalViewport = () => {
       const restore = getCurrentPendingExternalViewportRestore();
       if (!restore) return;
@@ -1241,7 +1497,9 @@ export function createPreviewController({
         restore.line,
         restore.lineOffset,
         restore.viewportOffset,
-        restore.sourceRange
+        restore.sourceRange,
+        restore.isCurrent,
+        restore.readingFlow
       );
       retainViewportProjection(restore);
     };
@@ -1253,9 +1511,15 @@ export function createPreviewController({
         paintFrame = null;
         if (!disposed && !host.hidden) {
           stabilizePendingExternalViewport();
-          search.surfaceReady();
-          onPaintReady?.();
-          if (!hasPendingRequest) pendingExternalViewportRestore = null;
+          const finish = () => {
+            if (disposed || host.hidden || generation !== paintGeneration) return;
+            (previewDocumentSearch ?? search).surfaceReady();
+            onPaintReady?.();
+            if (!hasPendingRequest) pendingExternalViewportRestore = null;
+          };
+          if (previewViewport) void previewViewport.whenReady().then(finish,
+            error => { if (!disposed && generation === paintGeneration) { handleWindowError(error); finish(); } });
+          else finish();
         }
       });
     });
@@ -1277,19 +1541,34 @@ export function createPreviewController({
     mutate: (slot: PreviewViewportProjectionSlot) => void,
     documentChange?: { readonly previousText: string; readonly nextText: string }
   ): void => {
-    const slot: PreviewViewportProjectionSlot = { restore: null };
+    const slot: PreviewViewportProjectionSlot = { restore: null,
+      ...(documentChange ? { mapSourceLine: previewSourceLineMapper(documentChange.previousText, documentChange.nextText) } : {}) };
     const previousSlot = acceptingViewportProjection;
     acceptingViewportProjection = slot;
     try {
-      if (runViewportTransaction) runViewportTransaction(() => mutate(slot), documentChange);
-      else mutate(slot);
+      const handled = runViewportTransaction?.(() => mutate(slot), documentChange);
+      if (!runViewportTransaction || handled === false) {
+        // Cold Preview and standalone controllers have no editor-owned anchor.
+        // Retain an actual painted glyph while window gaps/resources settle;
+        // estimates above the reading window cannot own its physical position.
+        const document = getFrameDocument();
+        const interaction = viewportInteractionGeneration;
+        const restore = document && !host.hidden && activePreviewScrollbarPointers.size === 0
+          ? captureVisualReadingAnchor(documentChange ? 0 : 1 / 3)
+          : null;
+        mutate(slot);
+        if (!disposed && !host.hidden && document === getFrameDocument()
+          && interaction === viewportInteractionGeneration && activePreviewScrollbarPointers.size === 0) restore?.();
+      }
       const restore = slot.restore;
       if (restore?.isCurrent()) {
         restoreTopLine(
           restore.line,
           restore.lineOffset,
           restore.viewportOffset,
-          restore.sourceRange
+          restore.sourceRange,
+          restore.isCurrent,
+          restore.readingFlow
         );
         retainViewportProjection(restore);
       }
@@ -1303,6 +1582,8 @@ export function createPreviewController({
   };
 
   const disposePreviewMathViewports = () => {
+    previewMathObserver?.disconnect();
+    previewMathObserver = null;
     for (const viewport of previewMathViewports.values()) {
       viewport.controller.destroy();
     }
@@ -1313,6 +1594,7 @@ export function createPreviewController({
     disposeDeferredImages();
     const abortController = new AbortController();
     const pendingCommits: Array<() => void> = [];
+    const pendingImages = new Map<HTMLElement, { attribute: string; source: string }>();
     let commitFrame: number | null = null;
     const flushCommits = () => {
       commitFrame = null;
@@ -1338,21 +1620,39 @@ export function createPreviewController({
       const rawSrc = source.getAttribute('data-meo-deferred-image-srcset') ?? '';
       source.removeAttribute('data-meo-deferred-image-srcset');
       source.dataset.meoPreviewImageSource = rawSrc;
+      pendingImages.set(source, { attribute: 'data-meo-deferred-image-srcset', source: rawSrc });
       void resolveEmbeddedImageSrc(rawSrc, abortController.signal).then(resolved => {
         if (abortController.signal.aborted || disposed || activeFrameDocument !== frameDocument) return;
         enqueueCommit(() => {
           if (resolved) source.srcset = resolved;
           else source.removeAttribute('srcset');
+          pendingImages.delete(source);
         });
       });
     }
     const images = Array.from(frameDocument.querySelectorAll<HTMLImageElement>(
       'img[data-meo-deferred-image-src]'
     ));
+    const headerGeometry = new WeakMap<HTMLImageElement, { width: number; height: number; aspectRatio: string; seededDimensions: boolean }>();
+    for (const image of images) {
+      // Keep authored HTML/Wiki dimensions and styles. A known natural ratio
+      // can also stabilize HTML's width/height under the preview's height:auto.
+      if (image.hasAttribute('style')) continue;
+      const size = getImageIntrinsicSize?.(image.getAttribute('data-meo-deferred-image-src') ?? '');
+      if (size) {
+        const seededDimensions = !image.hasAttribute('width') && !image.hasAttribute('height');
+        if (seededDimensions) { image.width = size.width; image.height = size.height; }
+        // Preview initially uses a transparent 1px source, whose intrinsic
+        // ratio would otherwise override width/height's automatic ratio.
+        image.style.aspectRatio = `${size.width} / ${size.height}`;
+        headerGeometry.set(image, { width: image.width, height: image.height, aspectRatio: image.style.aspectRatio, seededDimensions });
+      }
+    }
     const loadImage = async (image: HTMLImageElement) => {
       const rawSrc = image.getAttribute('data-meo-deferred-image-src') ?? '';
       image.removeAttribute('data-meo-deferred-image-src');
       image.dataset.meoPreviewImageSource = rawSrc;
+      pendingImages.set(image, { attribute: 'data-meo-deferred-image-src', source: rawSrc });
       const resolvedSrc = await resolveEmbeddedImageSrc(rawSrc, abortController.signal);
       if (
         abortController.signal.aborted ||
@@ -1360,7 +1660,7 @@ export function createPreviewController({
         activeFrameDocument !== frameDocument
       ) return;
       if (!resolvedSrc) {
-        enqueueCommit(() => image.removeAttribute('src'));
+        enqueueCommit(() => { image.removeAttribute('src'); pendingImages.delete(image); });
         return;
       }
       // Load outside the reading layout so intrinsic dimensions do not change
@@ -1396,8 +1696,16 @@ export function createPreviewController({
       for (const attribute of Array.from(image.attributes)) {
         if (attribute.name !== 'src') prepared.setAttribute(attribute.name, attribute.value);
       }
+      const header = headerGeometry.get(image);
+      if (header && prepared.naturalWidth > 0 && prepared.naturalHeight > 0
+        && image.width === header.width && image.height === header.height
+        && image.style.aspectRatio === header.aspectRatio) {
+        if (header.seededDimensions) { prepared.width = prepared.naturalWidth; prepared.height = prepared.naturalHeight; }
+        prepared.style.removeProperty('aspect-ratio');
+      }
       enqueueCommit(() => {
         image.replaceWith(prepared);
+        pendingImages.delete(image);
       });
     };
     const FrameIntersectionObserver = frame.contentWindow
@@ -1420,6 +1728,8 @@ export function createPreviewController({
     disposeDeferredImages = () => {
       observer?.disconnect();
       abortController.abort();
+      for (const [element, pending] of pendingImages) if (element.isConnected) element.setAttribute(pending.attribute, pending.source);
+      pendingImages.clear();
       pendingCommits.length = 0;
       if (commitFrame !== null) frameDocument.defaultView?.cancelAnimationFrame(commitFrame);
       commitFrame = null;
@@ -1428,6 +1738,8 @@ export function createPreviewController({
   };
 
   const attachPreviewMathViewports = (frameDocument: Document) => {
+    previewMathObserver?.disconnect();
+    previewMathObserver = null;
     const roots = Array.from(frameDocument.querySelectorAll<HTMLElement>(
       '.meo-export-math-display, .meo-export-math-inline'
     ));
@@ -1441,17 +1753,51 @@ export function createPreviewController({
       viewport.controller.destroy();
       previewMathViewports.delete(element);
     }
-    for (const element of roots) {
-      if (previewMathViewports.has(element)) continue;
+    const attach = (element: HTMLElement) => {
+      if (previewMathViewports.has(element)) {
+        previewMathViewports.get(element)!.controller.setActive(true);
+        return;
+      }
       const copyActions = element.querySelector(':scope > .meo-preview-code-actions');
       copyActions?.remove();
+      if (renderDeferredPreviewMath(element)) {
+        sourceMapDirty = true;
+        search.invalidate();
+        (previewDocumentSearch ?? search).surfaceReady();
+      }
+      const mutate = (run: () => void) => {
+        if (disposed || activeFrameDocument !== frameDocument || !element.isConnected) return;
+        if (host.hidden) run();
+        else withViewportTransaction(() => { run(); sourceMapDirty = true; });
+      };
       const controller = element.classList.contains('meo-export-math-inline')
-        ? attachLatexMathViewport(element, { layout: { kind: 'inline' } })
-        : attachLatexMathViewport(element)
+        ? attachLatexMathViewport(element, { layout: { kind: 'inline' }, mutate })
+        : attachLatexMathViewport(element, { mutate });
       if (copyActions) element.append(copyActions);
       const signature = getPreviewPresentationSignature(element);
       if (signature) previewMathViewports.set(element, { controller, signature });
       else controller.destroy();
+    };
+    const frameWindow = frameDocument.defaultView;
+    if (frameDocument.documentElement.dataset.meoPreviewLargeDocument === 'true' && frameWindow?.IntersectionObserver) {
+      // A single observer gates the expensive per-formula resize/font measurements.
+      // Keep fitted DOM when suspending so scrolling does not change page geometry.
+      for (const viewport of previewMathViewports.values()) viewport.controller.setActive(false);
+      previewMathObserver = new frameWindow.IntersectionObserver(entries => {
+        if (disposed || activeFrameDocument !== frameDocument || host.hidden) return;
+        for (const entry of entries) {
+          const element = entry.target as HTMLElement;
+          if (!element.isConnected) continue;
+          if (entry.isIntersecting) {
+            if (element.hasAttribute('data-meo-deferred-math')) withViewportTransaction(() => attach(element));
+            else attach(element);
+          }
+          else previewMathViewports.get(element)?.controller.setActive(false);
+        }
+      }, { rootMargin: '800px 0px' });
+      for (const element of roots) previewMathObserver.observe(element);
+    } else {
+      for (const element of roots) attach(element);
     }
   };
 
@@ -1477,14 +1823,17 @@ export function createPreviewController({
   const syncDocumentBackground = (frameDocument: Document): void => {
     // Default follows the document carrier; independent presets and an opposite
     // preview appearance retain their own paired colors. No render is needed.
-    frameDocument.documentElement.style.removeProperty('--meo-bg');
-    for (const property of Object.keys(documentSurfaceVariables)) frameDocument.documentElement.style.removeProperty(property);
-    if (presetPreference === 'default' && appearance === getEditorAppearance()) {
-      frameDocument.documentElement.style.setProperty('--meo-bg', getComputedStyle(document.body).backgroundColor);
-      const rootStyles = getComputedStyle(document.documentElement);
-      for (const [property, role] of Object.entries(documentSurfaceVariables)) {
-        frameDocument.documentElement.style.setProperty(property, rootStyles.getPropertyValue('--meo-document-' + role).trim());
-      }
+    const followsCarrier = presetPreference === 'default' && appearance === getEditorAppearance();
+    const rootStyles = followsCarrier ? getComputedStyle(document.documentElement) : null;
+    const background = followsCarrier ? getComputedStyle(document.body).backgroundColor : '';
+    // Copy controls have their own palette resolver below. Clearing their
+    // variables here and immediately restoring them invalidates the full tree.
+    const variables = Object.entries(documentSurfaceVariables)
+      .filter(([property]) => !property.startsWith('--meo-preview-code-copy-'))
+      .map(([property, role]) => [property, rootStyles?.getPropertyValue('--meo-document-' + role).trim() ?? ''] as const);
+    setPreviewStyle(frameDocument.documentElement, '--meo-bg', background);
+    for (const [property, value] of variables) {
+      setPreviewStyle(frameDocument.documentElement, property, value);
     }
     syncPreviewCopyPalette(frameDocument);
     const content = frameDocument.querySelector<HTMLElement>('.meo-export-doc');
@@ -1502,42 +1851,74 @@ export function createPreviewController({
         control.panel.style.setProperty('--meo-preview-background', background);
       }
       // Source position and hover overlays share the resolved document palette, even with custom CSS.
-      frameDocument.documentElement.style.setProperty('--meo-preview-foreground', foreground);
-      frameDocument.documentElement.style.setProperty('--meo-preview-background', background);
+      setPreviewStyle(frameDocument.documentElement, '--meo-preview-foreground', foreground);
+      setPreviewStyle(frameDocument.documentElement, '--meo-preview-background', background);
       host.style.colorScheme = appearance;
       onPaletteChanged?.();
     }
   };
 
-  const ensureReadableCode = (frameDocument: Document): void => {
+  let codeTypographyDocument: Document | null = null;
+  let checkedCodeTypography = new WeakMap<HTMLElement, Node | null>();
+  const typographyFallbackLines = new Set<HTMLElement>();
+  const ensureReadableCode = (frameDocument: Document, reset = true): void => {
     const frameWindow = frameDocument.defaultView;
     const content = frameDocument.querySelector<HTMLElement>('.meo-export-doc');
     if (!frameWindow || !content) return;
-    const bodySize = Number.parseFloat(frameWindow.getComputedStyle(content).fontSize);
-    let restored = false;
-    for (const code of content.querySelectorAll<HTMLElement>('pre.meo-export-code-block code')) {
-      const lines = code.querySelectorAll<HTMLElement>('.meo-export-code-line');
-      for (const line of lines.length ? lines : [code]) {
-        // Re-check the preset after theme updates instead of retaining a stale fallback.
-        if (line.dataset.meoCodeTypographyFallback) {
-          line.style.removeProperty('font-size');
-          line.style.removeProperty('line-height');
-          delete line.dataset.meoCodeTypographyFallback;
-        }
-        const styles = frameWindow.getComputedStyle(line);
-        const size = Number.parseFloat(styles.fontSize);
-        const height = Number.parseFloat(styles.lineHeight);
-        if (!Number.isFinite(size) || size <= 0 || styles.lineHeight !== 'normal' && (!Number.isFinite(height) || height <= 0)) {
-          line.style.setProperty('font-size', `${Math.max(8, (bodySize > 0 ? bodySize : 14) * 0.88)}px`, 'important');
-          line.style.setProperty('line-height', '1.6', 'important');
-          line.dataset.meoCodeTypographyFallback = 'true';
-          restored = true;
-        }
+    if (reset || codeTypographyDocument !== frameDocument) {
+      // A new preset/theme owns its typography. Remove only our known repairs,
+      // then re-check blocks as they enter the reading band.
+      for (const line of typographyFallbackLines) {
+        line.style.removeProperty('font-size');
+        line.style.removeProperty('line-height');
+        delete line.dataset.meoCodeTypographyFallback;
       }
+      typographyFallbackLines.clear();
+      checkedCodeTypography = new WeakMap();
+      codeTypographyDocument = frameDocument;
     }
-    if (restored) presetCodeFallbacks.add(presetPreference);
-    else presetCodeFallbacks.delete(presetPreference);
-    updatePresetInfo();
+    for (const line of typographyFallbackLines) if (!line.isConnected) typographyFallbackLines.delete(line);
+    const nearby = getPreviewViewportResources(frameDocument, 'code');
+    const codes = nearby ? [...new Set([...nearby.filter(code => code.matches('pre.meo-export-code-block code')),
+      ...(getPreviewViewportResources(frameDocument, 'copy') ?? []).flatMap(block => [...block.querySelectorAll<HTMLElement>('pre.meo-export-code-block code')])])]
+      : [...content.querySelectorAll<HTMLElement>('pre.meo-export-code-block code')];
+    const height = frameDocument.documentElement.clientHeight;
+    const pending = codes.flatMap(code => {
+      const lines = Array.from(code.querySelectorAll<HTMLElement>('.meo-export-code-line'));
+      const [from, to] = previewCodeReadingBand(lines, height);
+      return (lines.length ? lines.slice(from, to) : [code])
+        .filter(line => !checkedCodeTypography.has(line) || checkedCodeTypography.get(line) !== line.firstChild);
+    });
+    const publishFallbacks = () => {
+      const previous = presetCodeFallbacks.has(presetPreference);
+      if (typographyFallbackLines.size) presetCodeFallbacks.add(presetPreference);
+      else presetCodeFallbacks.delete(presetPreference);
+      if (reset || previous !== presetCodeFallbacks.has(presetPreference)) updatePresetInfo();
+    };
+    if (!pending.length) {
+      publishFallbacks();
+      return;
+    }
+    const bodySize = Number.parseFloat(frameWindow.getComputedStyle(content).fontSize);
+    const invalid: HTMLElement[] = [];
+    for (const line of pending) {
+      const styles = frameWindow.getComputedStyle(line);
+      const size = Number.parseFloat(styles.fontSize);
+      const height = Number.parseFloat(styles.lineHeight);
+      if (!Number.isFinite(size) || size <= 0 || styles.lineHeight !== 'normal' && (!Number.isFinite(height) || height <= 0)) {
+        invalid.push(line);
+      }
+      checkedCodeTypography.set(line, line.firstChild);
+    }
+    // Keep style reads separate from repairs: one invalid line must not force
+    // the next line to synchronously lay out the document again.
+    for (const line of invalid) {
+      line.style.setProperty('font-size', `${Math.max(8, (bodySize > 0 ? bodySize : 14) * 0.88)}px`, 'important');
+      line.style.setProperty('line-height', '1.6', 'important');
+      line.dataset.meoCodeTypographyFallback = 'true';
+      typographyFallbackLines.add(line);
+    }
+    publishFallbacks();
   };
 
   const syncPreviewCodeHighlight = (frameDocument: Document): void => {
@@ -1559,40 +1940,42 @@ export function createPreviewController({
     ] as const) {
       // Independent preview palettes resolve their controls inside the iframe.
       if (presetPreference !== 'default' || appearance !== getEditorAppearance()) {
-        frameDocument.documentElement.style.removeProperty(property);
+        setPreviewStyle(frameDocument.documentElement, property, '');
         continue;
       }
       probe.style[cssProperty] = `var(${variable})`;
       document.body.appendChild(probe);
-      frameDocument.documentElement.style.setProperty(property, window.getComputedStyle(probe)[cssProperty]);
+      setPreviewStyle(frameDocument.documentElement, property, window.getComputedStyle(probe)[cssProperty]);
       probe.remove();
     }
   };
 
   const capturePresentationScroll = (): void => {
+    if (host.hidden || host.inert) {
+      presentationReadingPosition = null;
+      return;
+    }
     const frameDocument = activeFrameDocument;
     const scrollElement = frameDocument?.scrollingElement;
     if (!frameDocument || !scrollElement) return;
-    if (!pendingPresentationScroll || pendingPresentationScroll.document !== frameDocument) {
-      pendingPresentationScroll = {
+    if (!presentationReadingPosition || presentationReadingPosition.document !== frameDocument
+      || presentationReadingPosition.text !== frameRenderedText
+      || Math.abs(presentationReadingPosition.scrollTop - scrollElement.scrollTop) > 1) {
+      presentationReadingPosition = {
         document: frameDocument,
-        scrollTop: scrollElement.scrollTop
+        scrollTop: scrollElement.scrollTop,
+        text: frameRenderedText,
+        // A newly wrapped line can begin before the character we were reading.
+        // Continuous preset comparisons retain that character until reading moves.
+        restore: capturePreviewReadingAnchor(frameDocument, top => restoreVisualReadingScrollTop(frameDocument, top), 1 / 3)
       };
     }
   };
 
   const setStatus = (message: string | null) => {
+    if (message) finishLoadingPresentation();
     status.hidden = !message;
     status.textContent = message ?? '';
-  };
-
-  const setPendingStatus = (background: boolean): void => {
-    // Once a usable reading surface exists it is the progress UI. Keeping it
-    // unobstructed also avoids turning every coalesced Source edit into a flash.
-    const hasReadablePresentation = latestPayload !== null || Boolean(
-      frame.contentDocument?.querySelector('main.meo-export-doc')
-    );
-    setStatus(!background && !hasReadablePresentation ? uiStrings.previewGenerating : null);
   };
 
   const renderFrame = (
@@ -1603,6 +1986,9 @@ export function createPreviewController({
     if (disposed || !latestPayload) {
       return;
     }
+    cancelElementReveal();
+    cancelFrameWrite?.();
+    cancelFrameWrite = null;
     appearanceRetention?.release();
     const payload = latestPayload;
     cancelHighlightFrame();
@@ -1610,6 +1996,10 @@ export function createPreviewController({
     const reusableDocument = activeFrameDocument === frame.contentDocument ? activeFrameDocument : null;
     const reusableMain = reusableDocument?.querySelector<HTMLElement>('main.meo-export-doc');
     const previousRenderedText = frameRenderedText;
+    searchAnchor = searchAdapter.getSearchAnchor();
+    previewDocumentSearch?.dispose(); previewDocumentSearch = null;
+    previewViewport?.dispose(); previewViewport = null;
+    previewDocumentTransport.cancel();
     frameEvents?.abort();
     frameEvents = null;
     search.invalidate();
@@ -1618,7 +2008,7 @@ export function createPreviewController({
     mermaidPresentationGeneration += 1;
     activeFrameDocument = null;
     retainedViewportProjection = null;
-    pendingPresentationScroll = null;
+    if (!reusableDocument || previousRenderedText !== renderedText) presentationReadingPosition = null;
     frameRenderedText = null;
     updateViewportAlignment();
     disposeDeferredImages();
@@ -1639,15 +2029,86 @@ export function createPreviewController({
       if (!frameDocument || !mappedRoot) {
         return;
       }
+      if (reusableDocument !== frameDocument) {
+        activePreviewPointers.clear();
+        activePreviewScrollbarPointers.clear();
+        previewGestureUntil = 0;
+        previewScrollRange?.dispose();
+        previewScrollRange = null;
+      }
       activeFrameDocument = frameDocument;
+      frameDocument.documentElement.inert = !loading.hidden;
+      setPreviewCodeSources(frameDocument, payload.document?.codeSources);
       sourceMapDocument = null;
       sourceMap = [];
+      readingSourceMapInput = null; readingSourceMap = []; readingSourceElements.clear();
       visualSourceMap = [];
       sourceMapByElement = new WeakMap();
       sourceMapDirty = true;
       frameEvents = new AbortController();
       const signal = frameEvents.signal;
       frameRenderedText = renderedText;
+      frameDocument.documentElement.dataset.meoPreviewLargeDocument = String(assessLargeDocument(renderedText).windowedPreview);
+      // A logical window already bounds mounted DOM. CSS skipping inside that
+      // window would measure 90/120px placeholders during an input handoff,
+      // then repeatedly move the reading position as the real rows reappear.
+      frameDocument.documentElement.dataset.meoPreviewWindowed = String(!!payload.document);
+      // The reading-window layout must measure the accepted preset from its
+      // first commit. Constructing it with the previous style lets the first
+      // ResizeObserver replace its height map while the old prefix gaps remain.
+      const styleElement = frameDocument.querySelector<HTMLStyleElement>('style[data-meo-preview-styles]');
+      if (styleElement && styleElement.textContent !== payload.styles[appearance]) {
+        styleElement.textContent = payload.styles[appearance];
+      }
+      previewTableLayout?.dispose();
+      frameDocument.documentElement.dataset.meoPreviewPreset = payload.preset ?? 'default';
+      frameDocument.documentElement.dataset.meoPreviewPresetRevision = payload.presetRevision ?? '';
+      if (!previewPresets.some(preset => preset.id === (payload.preset ?? 'default'))) return;
+      const preset = getPreviewPreset(payload.preset);
+      frameDocument.documentElement.dataset.meoPreviewRenderer = preset.renderer;
+      syncGithubPictures(frameDocument, appearance);
+      frameDocument.documentElement.dataset.meoPreviewBracketColoring = String(preset.id === 'default');
+      previewTableLayout = preset.renderer === 'meo' ? createPreviewTableLayoutController(frameDocument, frameDocument, tableColumnPreferences) : null;
+      if (payload.document) {
+        let constructing = true;
+        previewViewport = createPreviewViewport(mappedRoot, payload.document, {
+          request: requestPreviewDocument,
+          mutate: run => { if (constructing) run(); else withViewportTransaction(() => run()); },
+          prepare: () => previewTableLayout?.refresh(),
+          changed: () => {
+            if (constructing || disposed || activeFrameDocument !== frameDocument) return;
+            sourceMapDirty = true; localGeometryViewport = null;
+            localSourceGeometry = createPreviewSourceGeometry(frameDocument);
+            previewViewportResources?.refresh();
+            syncGithubPictures(frameDocument, appearance); preparePreviewLinks(frameDocument);
+            attachDeferredImages(frameDocument); attachPreviewMathViewports(frameDocument);
+            previewDocumentSearch?.windowChanged();
+            scheduleViewportHighlight(frameDocument);
+            refreshSourcePositionMarker(); onGeometryChanged?.();
+          },
+          error: handleWindowError,
+          reveal: (element, align) => revealPreviewElement(element, align),
+          writeClipboard: value => {
+            if (typeof ClipboardItem === 'function' && navigator.clipboard?.write) {
+              return navigator.clipboard.write([new ClipboardItem({
+                'text/plain': value.then(result => new Blob([result.text], { type: 'text/plain' })),
+                'text/html': value.then(result => new Blob([result.html], { type: 'text/html' }))
+              })]);
+            }
+            return value.then(result => navigator.clipboard.writeText(result.text));
+          }
+        });
+        constructing = false;
+        connectDocumentSearch();
+      }
+      localSourceGeometry = frameDocument.documentElement.dataset.meoPreviewLargeDocument === 'true'
+        ? createPreviewSourceGeometry(frameDocument) : null;
+      if (!localSourceGeometry) { previewScrollRange?.dispose(); previewScrollRange = null; }
+      else previewScrollRange ??= createPreviewScrollRange(frameDocument);
+      localGeometryViewport = null;
+      previewViewportResources?.dispose();
+      previewViewportResources = observePreviewViewportResources(frameDocument, () => scheduleViewportHighlight(frameDocument));
+      previewViewportResources?.setActive(!host.hidden);
       loadingFrameText = null;
       sourceMapResizeObserver?.disconnect();
       const FrameResizeObserver = frame.contentWindow
@@ -1660,7 +2121,8 @@ export function createPreviewController({
           sourceMapMeasureFrame = window.requestAnimationFrame(() => {
             sourceMapMeasureFrame = null;
             if (!disposed && activeFrameDocument === frameDocument) {
-              getSourceMap();
+              // Consumers measure on demand. A resource outside the reading
+              // band must not force a complete index read solely for resizing.
               refreshSourcePositionMarker();
               onGeometryChanged?.();
             }
@@ -1668,17 +2130,6 @@ export function createPreviewController({
         });
         sourceMapResizeObserver.observe(mappedRoot);
       }
-      const styleElement = frameDocument.querySelector<HTMLStyleElement>('style[data-meo-preview-styles]');
-      if (styleElement) styleElement.textContent = payload.styles[appearance];
-      previewTableLayout?.dispose();
-      frameDocument.documentElement.dataset.meoPreviewPreset = payload.preset ?? 'default';
-      frameDocument.documentElement.dataset.meoPreviewPresetRevision = payload.presetRevision ?? '';
-      if (!previewPresets.some(preset => preset.id === (payload.preset ?? 'default'))) return;
-      const preset = getPreviewPreset(payload.preset);
-      frameDocument.documentElement.dataset.meoPreviewRenderer = preset.renderer;
-      syncGithubPictures(frameDocument, appearance);
-      frameDocument.documentElement.dataset.meoPreviewBracketColoring = String(preset.id === 'default');
-      previewTableLayout = preset.renderer === 'meo' ? createPreviewTableLayoutController(frameDocument) : null;
       const presentationGeneration = mermaidPresentationGeneration + 1;
       mermaidPresentationGeneration = presentationGeneration;
       const isCurrent = () => (
@@ -1694,19 +2145,51 @@ export function createPreviewController({
       syncPreviewCodeHighlight(frameDocument);
       ensureReadableCode(frameDocument);
       frameDocument.addEventListener('scroll', () => {
-        if (!disposed && activeFrameDocument === frameDocument && isSourceColoringEnabled()) scheduleViewportHighlight(frameDocument);
+        // Native smooth motion continues after its last wheel packet. Keep
+        // window compensation off scrollTop until that motion has settled.
+        if (performance.now() < previewGestureUntil) previewGestureUntil = performance.now() + 250;
+        if (!disposed && activeFrameDocument === frameDocument) scheduleViewportHighlight(frameDocument);
         if (!disposed && activeFrameDocument === frameDocument) {
           onViewportChange?.();
         }
       }, { passive: true, signal });
+      frameDocument.addEventListener('toggle', () => scheduleViewportHighlight(frameDocument), { capture: true, signal });
       const notifyTrustedViewportInteraction = (event: Event) => {
         if (!event.isTrusted) return;
+        if (event.type === 'wheel') {
+          const wheel = event as WheelEvent;
+          if (wheel.ctrlKey || (!wheel.deltaX && !wheel.deltaY)) return;
+        }
         if (event.type === 'keydown') {
           const key = (event as KeyboardEvent).key;
           if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(key)) return;
         }
+        if (event.type === 'pointerdown' && (event as PointerEvent).button === 0) {
+          activePreviewPointers.add((event as PointerEvent).pointerId);
+          const pointer = event as PointerEvent;
+          if (pointer.clientX >= frameDocument.documentElement.clientWidth
+            && pointer.clientX < (frameDocument.defaultView?.innerWidth ?? 0)) activePreviewScrollbarPointers.add(pointer.pointerId);
+          previewScrollRange?.start(event as PointerEvent);
+        }
+        previewGestureUntil = performance.now() + 250;
         notifyViewportInteraction();
       };
+      const finishPointer = (event: Event) => {
+        activePreviewScrollbarPointers.delete((event as PointerEvent).pointerId);
+        if (event.type === 'pointercancel') previewScrollRange?.cancel((event as PointerEvent).pointerId);
+        else previewScrollRange?.release((event as PointerEvent).pointerId,
+          event.currentTarget === frameDocument.defaultView ? (event as PointerEvent).clientY : undefined);
+        if (activePreviewPointers.delete((event as PointerEvent).pointerId)) previewGestureUntil = performance.now() + 250;
+      };
+      for (const target of [frameDocument.defaultView, window]) {
+        target?.addEventListener('pointerup', finishPointer, { capture: true, signal });
+        target?.addEventListener('pointercancel', finishPointer, { capture: true, signal });
+      }
+      frameDocument.defaultView?.addEventListener('blur', () => {
+        previewScrollRange?.cancel();
+        activePreviewPointers.clear(); previewGestureUntil = 0;
+        activePreviewScrollbarPointers.clear();
+      }, { signal });
       // Ownership follows gestures that can actually move the reading surface.
       // Selection/focus events may be browser-generated by a DOM replacement and
       // must never turn a presentation update into a reverse linked scroll.
@@ -1725,8 +2208,12 @@ export function createPreviewController({
           buttons: event.buttons
         }));
       }, { capture: true, signal });
-      bindPreviewLinks(frameDocument, vscode, notifyViewportInteraction, signal);
-      bindPreviewWheelFallback(frameDocument, signal);
+      bindPreviewLinks(frameDocument, vscode, notifyViewportInteraction, signal, element => revealPreviewElement(element, 'start'), anchor => {
+        const current = previewViewport, intent = viewportInteractionGeneration;
+        if (current) void current.ensure({ anchor, align: 'start', isCurrent: () => !disposed && !host.hidden
+          && previewViewport === current && intent === viewportInteractionGeneration }).catch(handleWindowError);
+      });
+      bindPreviewFontSizeWheel(frameDocument, signal, onFontSizeWheel);
       bindPreviewShortcuts(frame, onShortcut, signal);
       const keepPosition = () => {
         if (
@@ -1739,7 +2226,9 @@ export function createPreviewController({
             viewportRestore.line,
             viewportRestore.lineOffset,
             viewportRestore.viewportOffset,
-            viewportRestore.sourceRange
+            viewportRestore.sourceRange,
+            viewportRestore.isCurrent,
+            viewportRestore.readingFlow
           );
           retainViewportProjection(viewportRestore);
         }
@@ -1784,14 +2273,19 @@ export function createPreviewController({
       frame.onload = null;
       const commit = (viewportSlot: PreviewViewportProjectionSlot | null) => {
         reusableDocument.documentElement.lang = uiLanguage;
+        reusableDocument.documentElement.dataset.meoPreviewWindowed = String(!!payload.document);
+        const mapSourceLine = viewportSlot?.mapSourceLine ?? previewSourceLineMapper(previousRenderedText, renderedText);
+        tableColumnPreferences.revise(previousRenderedText, renderedText, mapSourceLine);
+        setPreviewCodeSources(reusableDocument, payload.document?.codeSources);
         const deferredCodeBlocks = morphPreviewMain(
           reusableDocument,
           reusableMain,
-          payload.html,
+          payload.document ? previewWindowProjection(reusableMain, payload.document) : payload.html,
           isSourceColoringEnabled(),
           pendingCodeBlocks,
           () => !disposed && isSourceColoringEnabled() && loadGeneration === frameGeneration,
-          (reusableDocument.documentElement.dataset.meoPreviewPreset ?? 'default') === (payload.preset ?? 'default')
+          (reusableDocument.documentElement.dataset.meoPreviewPreset ?? 'default') === (payload.preset ?? 'default'),
+          { before: previousRenderedText, after: renderedText, mapSourceLine }
         );
         if (deferredCodeBlocks.length > 0) {
           commitPendingCodeHighlight = () => {
@@ -1804,6 +2298,8 @@ export function createPreviewController({
         if (!preserveViewport && reusableDocument.scrollingElement) {
           reusableDocument.scrollingElement.scrollTop = 0;
         }
+        if (payload.document) reusableMain.dataset.meoPreviewDocument = payload.document.id;
+        else delete reusableMain.dataset.meoPreviewDocument;
         initializeFrame(viewportSlot);
       };
       if (preserveViewport) {
@@ -1828,15 +2324,58 @@ export function createPreviewController({
     }
     closePreviewBlockFullscreen(frame.contentDocument);
     disposePreviewMathViewports();
+    previewScrollRange?.dispose();
+    previewScrollRange = null;
+    activePreviewPointers.clear();
+    activePreviewScrollbarPointers.clear();
+    previewGestureUntil = 0;
     previewTableLayout?.dispose();
     previewTableLayout = null;
     loadingFrameText = renderedText;
+    const large = assessLargeDocument(renderedText).windowedPreview;
+    const header = `<!DOCTYPE html><html lang="${uiLanguage}" data-meo-preview-large-document="${large}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">${katexStylesTag}<style data-meo-preview-styles>${styles}</style><style>${previewScrollbarStyles}${previewCodeCopyStyles}${previewLatexMathViewportStyles}${previewSourcePositionMarkerStyles}.meo-export-doc a[data-meo-preview-href]{cursor:pointer}${previewSearchStyles}</style></head><body><div class="meo-export-page"><main class="meo-export-doc markdown-body">`;
+    const footer = '</main></div></body></html>';
+    frame.onload = null;
+    if (large && payload.html.length > 65_536) {
+      cancelFrameWrite = writePreviewFrame(frame, header, payload.html, footer,
+        () => !disposed && loadGeneration === frameGeneration, () => initializeFrame());
+      if (cancelFrameWrite) return;
+    }
     frame.onload = () => initializeFrame();
-    frame.srcdoc = `<!DOCTYPE html><html lang="${uiLanguage}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">${katexStylesTag}<style data-meo-preview-styles>${styles}</style><style>${previewScrollbarStyles}${previewCodeCopyStyles}${previewLatexMathViewportStyles}${previewSourcePositionMarkerStyles}.meo-export-doc a[data-meo-preview-href]{cursor:pointer}${previewSearchStyles}</style></head><body><div class="meo-export-page"><main class="meo-export-doc markdown-body">${payload.html}</main></div></body></html>`;
+    frame.srcdoc = header + payload.html + footer;
+  };
+
+  const restoreVisualReadingScrollTop = (document: Document, top: number): void => {
+    retainedViewportProjection = null;
+    if (previewViewport) {
+      if (previewViewport.restoreReadingScrollTop(top, isViewportInteracting())) { sourceMapDirty = true; localGeometryViewport = null; }
+    } else if (restoreFullPreviewReadingScrollTop(document, top)) sourceMapDirty = true;
+  };
+
+  const captureVisualReadingAnchor = (viewportRatio = 0): (() => boolean) | null => {
+    const document = getFrameDocument();
+    if (!document) return null;
+    const fresh = capturePreviewReadingAnchor(document, top => restoreVisualReadingScrollTop(document, top),
+      viewportRatio, acceptingViewportProjection?.mapSourceLine);
+    const position = presentationReadingPosition;
+    const retained = viewportRatio > 0 && !acceptingViewportProjection?.mapSourceLine
+      && position?.document === document && Math.abs(position.scrollTop - (document.scrollingElement?.scrollTop ?? 0)) <= 1
+      ? position : null;
+    const interaction = viewportInteractionGeneration;
+    return () => {
+      if (document !== getFrameDocument() || interaction !== viewportInteractionGeneration) return false;
+      if (retained?.restore?.() === true) {
+        retained.scrollTop = document.scrollingElement?.scrollTop ?? retained.scrollTop;
+        return true;
+      }
+      if (retained && presentationReadingPosition === retained) presentationReadingPosition = null;
+      return fresh?.() === true;
+    };
   };
 
   const applyAppearanceToFrame = (preserveReadingPosition = false) => {
     if (disposed) return;
+    cancelElementReveal();
     appearanceRetention?.release();
     const frameDocument = activeFrameDocument;
     const styleElement = frameDocument?.querySelector<HTMLStyleElement>('style[data-meo-preview-styles]');
@@ -1845,23 +2384,25 @@ export function createPreviewController({
     }
     const payload = latestPayload;
     const scrollElement = frameDocument.scrollingElement;
-    const preservedScrollTop = pendingPresentationScroll?.document === frameDocument
-      ? pendingPresentationScroll.scrollTop
+    const preservedScrollTop = presentationReadingPosition?.document === frameDocument
+      ? presentationReadingPosition.scrollTop
       : scrollElement?.scrollTop ?? 0;
-    const readingPosition = preserveReadingPosition ? getTopVisiblePosition() : null;
-    const wasAtDocumentTop = preserveReadingPosition && (scrollElement?.scrollTop ?? preservedScrollTop) <= 0.5;
     const viewportHeight = frame.clientHeight;
+    const readingY = viewportHeight / 3;
+    const readingPosition = preserveReadingPosition ? getTopVisiblePosition(readingY) : null;
+    const wasAtDocumentTop = preserveReadingPosition && (scrollElement?.scrollTop ?? preservedScrollTop) <= 0.5;
+    // This box only distinguishes external scrolling from a layout change.
+    // The shared text witness owns the actual presentation restoration.
     const visualAnchor = preserveReadingPosition && !wasAtDocumentTop
       ? Array.from(frameDocument.querySelectorAll<HTMLElement>('[data-source-line]')).find((element) => {
         const rect = element.getBoundingClientRect();
-        return rect.bottom > 40 && rect.top < viewportHeight;
+        return rect.bottom > readingY && rect.top < viewportHeight;
       }) ?? null
       : null;
     const visualRect = visualAnchor?.getBoundingClientRect();
-    const visualProgress = visualRect && visualRect.height >= viewportHeight
-      ? Math.max(0, Math.min(1, (40 - visualRect.top) / visualRect.height)) : null;
-    const visualY = visualRect && visualProgress !== null
-      ? visualRect.top + visualRect.height * visualProgress : visualRect?.top;
+    const restoreVisualAnchor = preserveReadingPosition && !wasAtDocumentTop
+      ? captureVisualReadingAnchor(1 / 3)
+      : null;
     const interactionGeneration = viewportInteractionGeneration;
     const presentationGeneration = mermaidPresentationGeneration + 1;
     const renderedText = frameRenderedText;
@@ -1883,14 +2424,14 @@ export function createPreviewController({
       if (isCurrent() && !retentionCancelled && retentionGeneration === appearanceRetentionGeneration
         && interactionGeneration === viewportInteractionGeneration && scrollElement) {
         const scrollDelta = scrollElement.scrollTop - retainedScrollTop;
-        const visualDelta = visualAnchor?.isConnected && visualY !== undefined
-          ? visualAnchor.getBoundingClientRect().top - (visualRect?.top ?? visualY) : null;
+        const visualDelta = visualAnchor?.isConnected && visualRect
+          ? visualAnchor.getBoundingClientRect().top - visualRect.top : null;
         if (!fromPresentation && hasRetainedPosition && Math.abs(scrollDelta) > 24 && (
           wasAtDocumentTop || (visualDelta !== null && Math.abs(visualDelta + scrollDelta) < 8)
         )) {
           retention.release();
           retainedViewportProjection = null;
-          pendingPresentationScroll = null;
+          presentationReadingPosition = null;
           return;
         }
         const recordRetainedPosition = () => {
@@ -1903,11 +2444,7 @@ export function createPreviewController({
           recordRetainedPosition();
           return;
         }
-        if (visualAnchor?.isConnected && visualY !== undefined) {
-          const rect = visualAnchor.getBoundingClientRect();
-          const currentY = visualProgress === null ? rect.top : rect.top + rect.height * visualProgress;
-          scrollElement.scrollTop += currentY - visualY;
-          retainedViewportProjection = null;
+        if (restoreVisualAnchor?.() === true) {
           recordRetainedPosition();
           return;
         }
@@ -1954,6 +2491,15 @@ export function createPreviewController({
     syncPreviewCodeHighlight(frameDocument);
     ensureReadableCode(frameDocument);
     keepPosition();
+    // Refreshed local fonts can finish after the finite appearance frames.
+    // Keep the same reading owner until they settle; new interaction still cancels it.
+    let fontsLoading = frameDocument.fonts?.status === 'loading';
+    let appearanceFramesSettled = false;
+    if (fontsLoading) void frameDocument.fonts.ready.then(() => {
+      fontsLoading = false;
+      keepPosition();
+      if (appearanceFramesSettled) retention.release();
+    });
     if (preserveReadingPosition && !retentionCancelled) {
       let remainingFrames = 20;
       const settlePosition = () => {
@@ -1964,8 +2510,8 @@ export function createPreviewController({
         keepPosition();
         if (--remainingFrames > 0) requestAnimationFrame(settlePosition);
         else {
-          layoutObserver?.disconnect();
-          if (appearanceRetention === retention) appearanceRetention = null;
+          appearanceFramesSettled = true;
+          if (!fontsLoading) retention.release();
         }
       };
       requestAnimationFrame(settlePosition);
@@ -1993,9 +2539,6 @@ export function createPreviewController({
           else withViewportTransaction(() => commit());
         }
       );
-    }
-    if (!hasPendingRequest && pendingPresentationScroll?.document === frameDocument) {
-      pendingPresentationScroll = null;
     }
   };
 
@@ -2040,7 +2583,7 @@ export function createPreviewController({
 
   const performRequestRender = (
     text: string,
-    { background = false, force = false, preserveViewport = false, preserveFrame = false }: {
+    { force = false, preserveViewport = false, preserveFrame = false }: {
       background?: boolean;
       force?: boolean;
       preserveViewport?: boolean;
@@ -2053,7 +2596,8 @@ export function createPreviewController({
     // authorize reuse, both while srcdoc loads and after it becomes readable.
     const canReuseAcceptedPayload = !force && latestPayload !== null
       && latestAcceptedRequestGeneration === requestGeneration
-      && text === latestAcceptedText;
+      && text === latestAcceptedText
+      && !(latestPayload.document && document.body.classList.contains('vscode-using-screen-reader'));
     if (canReuseAcceptedPayload && text === loadingFrameText) return Promise.resolve();
     if (canReuseAcceptedPayload
       && text === frameRenderedText
@@ -2064,7 +2608,7 @@ export function createPreviewController({
       return Promise.resolve();
     }
     if (!force && hasPendingRequest && text === pendingText) {
-      setPendingStatus(background);
+      setStatus(null);
       return Promise.resolve();
     }
 
@@ -2080,15 +2624,18 @@ export function createPreviewController({
     hasPendingRequest = true;
     pendingText = text;
     updateViewportAlignment();
-    setPendingStatus(background);
+    setStatus(null);
     return previewRenderTransport.render({
       text,
       uiLanguage,
       environment: getStyleEnvironment(),
       preset: presetPreference,
       ...(getPreviewPreset(presetPreference).custom ? { presetRevision: getPreviewPreset(presetPreference).custom!.revision } : {}),
-      contentWidth: contentWidthPreference
-    }).then((result) => {
+      contentWidth: contentWidthPreference,
+      ...(!document.body.classList.contains('vscode-using-screen-reader') && assessLargeDocument(text).windowedPreview
+        ? { window: { anchorLine: getCurrentPendingExternalViewportRestore()?.line
+          ?? getTopVisiblePosition()?.topLine ?? sourcePositionMarkerState.line } } : {})
+    }).then(async (result) => {
       if (generation !== requestGeneration) return;
       hasPendingRequest = false;
       // A render may finish after typing or an external update has already
@@ -2104,10 +2651,33 @@ export function createPreviewController({
         schedulePaintReady();
         return;
       }
+      let value = result.value;
+      const root = activeFrameDocument?.querySelector<HTMLElement>('main.meo-export-doc');
+      if (value.document && root && (!preserveFrame || frameRenderedText !== requestText)) {
+        // Keep the current reading DOM and its owners intact until all chunks
+        // for the replacement band are ready. A thumb/wheel gesture may move
+        // that band while the worker responds; prepare its latest destination.
+        const manifest = value.document;
+        const destination = () => {
+          const external = getCurrentPendingExternalViewportRestore();
+          return { line: external?.line ?? getTopVisiblePosition()?.topLine ?? manifest.anchorLine,
+            range: external ? external.sourceRange : previewViewport?.readAnchor()?.sourceRange };
+        };
+        while (true) {
+          const target = destination();
+          const prepared = await preparePreviewWindow(root, manifest, target.line, requestPreviewDocument, target.range);
+          if (disposed || generation !== requestGeneration || isCurrentText?.(requestText) === false) return;
+          const current = destination();
+          if (target.line !== current.line || target.range?.startLine !== current.range?.startLine
+            || target.range?.endLine !== current.range?.endLine || target.range?.progress !== current.range?.progress) continue;
+          value = { ...value, document: prepared };
+          break;
+        }
+      }
       latestAcceptedRequestGeneration = generation;
       presetRenderErrors.delete(presetPreference);
       updatePresetInfo();
-      latestPayload = result.value;
+      latestPayload = value;
       latestAcceptedText = requestText;
       setStatus(null);
       // An appearance-only refresh must not strand source still waiting on tokens.
@@ -2115,7 +2685,12 @@ export function createPreviewController({
         preserveFrame && activeFrameDocument && frameRenderedText === requestText
         && !commitPendingCodeHighlight
       ) {
+        if (previewViewport && value.document) {
+          if (!previewViewport.rebind(value.document)) { renderFrame(requestText, preserveViewport); return; }
+          connectDocumentSearch();
+        }
         applyAppearanceToFrame(preserveViewport);
+        previewViewport?.refresh({ invalidateGeometry: true });
       } else {
         renderFrame(requestText, preserveViewport);
       }
@@ -2148,6 +2723,16 @@ export function createPreviewController({
   const acceptRenderResponse = (message: PreviewRenderResponse) => (
     disposed ? false : previewRenderTransport.accept(message)
   );
+  let usingScreenReader = document.body.classList.contains('vscode-using-screen-reader');
+  const accessibilityObserver = new MutationObserver(() => {
+    const enabled = document.body.classList.contains('vscode-using-screen-reader');
+    if (disposed || enabled === usingScreenReader) return;
+    usingScreenReader = enabled;
+    if (host.hidden) { latestAcceptedRequestGeneration = -1; return; }
+    const text = hasPendingRequest ? pendingText : latestAcceptedText;
+    if (text !== null) void requestRender(text, { force: true, preserveViewport: true });
+  });
+  accessibilityObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
   const updateSourceColoringControl = (): void => {
     updateBooleanPresetControls();
@@ -2230,9 +2815,13 @@ export function createPreviewController({
   updateSourceColoringControl();
 
   const getFrameDocument = () => frame.contentDocument;
-  const getSourceMap = () => {
+  const getSourceMap = (measure = true) => {
     const frameDocument = getFrameDocument();
     if (!frameDocument) return [];
+    if (localSourceGeometry && activeFrameDocument === frameDocument) return localSourceGeometry.entries;
+    // Source ranges survive resource-only reflow. Callers resolving a known
+    // range can measure just that range; visual searches still refresh the index.
+    if (!measure && sourceMapDocument === frameDocument) return sourceMap;
     if (sourceMapDocument !== frameDocument || sourceMapDirty) {
       sourceMapDocument = frameDocument;
       sourceMapDirty = false;
@@ -2246,7 +2835,8 @@ export function createPreviewController({
             element,
             ...range,
             top: rect.top + scrollTop,
-            bottom: rect.bottom + scrollTop
+            bottom: rect.bottom + scrollTop,
+            rendered: element.getClientRects().length > 0
           };
         })
         .filter((entry): entry is PreviewSourceMapEntry => entry !== null)
@@ -2254,7 +2844,8 @@ export function createPreviewController({
         // footnotes and similar semantic blocks intentionally render elsewhere.
         .sort((left, right) => left.start - right.start || right.end - left.end || left.top - right.top);
       visualSourceMap = [...sourceMap]
-        .sort((left, right) => left.top - right.top || left.bottom - right.bottom || left.start - right.start);
+        .filter(entry => entry.rendered)
+        .sort(comparePreviewVisualSourceEntries);
       sourceMapByElement = new WeakMap();
       for (const entry of sourceMap) sourceMapByElement.set(entry.element, entry);
     }
@@ -2348,16 +2939,62 @@ export function createPreviewController({
   updatePresetControls();
   updateFontPickerLabels();
   const getVisualSourceMap = (): PreviewSourceMapEntry[] => {
+    if (localSourceGeometry && activeFrameDocument === getFrameDocument()) {
+      const top = getFrameDocument()?.scrollingElement?.scrollTop ?? 0;
+      const height = frame.contentWindow?.innerHeight ?? host.clientHeight;
+      const width = frame.contentWindow?.innerWidth ?? host.clientWidth;
+      if (sourceMapDirty || !localGeometryViewport || localGeometryViewport.top !== top
+        || localGeometryViewport.height !== height || localGeometryViewport.width !== width) {
+        visualSourceMap = localSourceGeometry.viewport(top, height);
+        localGeometryViewport = { top, height, width };
+        sourceMapDirty = false;
+      }
+      return visualSourceMap;
+    }
     getSourceMap();
     return visualSourceMap;
   };
+  let readingSourceMapInput: PreviewSourceMapEntry[] | null = null;
+  let readingSourceMap: PreviewSourceMapEntry[] = [];
+  let readingSourceElements = new Set<HTMLElement>();
+  const getReadingSourceMap = () => {
+    const entries = getSourceMap();
+    if (entries !== readingSourceMapInput) {
+      readingSourceMapInput = entries;
+      const footnotes = new Set(entries.filter(entry =>
+        entry.element.closest('section.footnotes, [data-meo-preview-footnotes]')));
+      let bodyLastLine = 0;
+      for (const entry of entries) if (!footnotes.has(entry)) bodyLastLine = Math.max(bodyLastLine, entry.end);
+      readingSourceMap = entries.filter(entry => !footnotes.has(entry) || entry.start >= bodyLastLine);
+      readingSourceElements = new Set(readingSourceMap.map(entry => entry.element));
+    }
+    return readingSourceMap;
+  };
   const findVisualRangeProjection = (
     sourceRange: NonNullable<PreviewViewportPosition['sourceRange']>,
-    viewportAnchor: number
+    viewportAnchor: number,
+    readingFlow = false
   ): PreviewSourceMapEntry | undefined => {
-    const ranges = getVisualSourceMap().filter(entry => (
+    let ranges = (readingFlow ? getReadingSourceMap() : getSourceMap(false)).filter(entry => (
       entry.start === sourceRange.startLine && entry.end === sourceRange.endLine
+      && !entry.element.hasAttribute('data-meo-preview-gap')
     ));
+    if (ranges.some(entry => !entry.element.isConnected)) {
+      const entries = getVisualSourceMap();
+      if (readingFlow) getReadingSourceMap();
+      ranges = entries.filter(entry => (!readingFlow || readingSourceElements.has(entry.element))
+        && entry.start === sourceRange.startLine && entry.end === sourceRange.endLine
+        && !entry.element.hasAttribute('data-meo-preview-gap'));
+    } else {
+      const scrollTop = getFrameDocument()?.scrollingElement?.scrollTop ?? 0;
+      ranges = ranges.map(entry => {
+        if (localSourceGeometry) return localSourceGeometry.measure(entry);
+        const rect = entry.element.getBoundingClientRect();
+        return { ...entry, top: rect.top + scrollTop, bottom: rect.bottom + scrollTop,
+          rendered: entry.element.getClientRects().length > 0 };
+      }).filter(entry => entry.rendered)
+        .sort((left, right) => left.top - right.top || left.bottom - right.bottom || left.start - right.start);
+    }
     if (ranges.length === 0) return undefined;
     // Mirror getTopVisiblePosition: the visual entry whose top is the last one
     // at or above the reading band owns the anchor. Source order and nearest-top
@@ -2372,7 +3009,6 @@ export function createPreviewController({
     }
     return ranges[Math.max(0, high)];
   };
-  const getSourceElements = (): HTMLElement[] => getSourceMap().map(({ element }) => element);
   const getSourceRange = (element: HTMLElement): { start: number; end: number } | null => {
     const start = Number.parseInt(element.dataset.sourceLine ?? '', 10);
     if (!Number.isFinite(start)) {
@@ -2381,12 +3017,12 @@ export function createPreviewController({
     const parsedEnd = Number.parseInt(element.dataset.sourceEndLine ?? '', 10);
     return { start, end: Number.isFinite(parsedEnd) ? Math.max(start, parsedEnd) : start };
   };
-  const findSourceProjection = (line: number): {
+  const findSourceProjection = (line: number, readingFlow = false): {
     exact?: PreviewSourceMapEntry;
     before?: PreviewSourceMapEntry;
     after?: PreviewSourceMapEntry;
   } | null => {
-    const entries = getSourceMap();
+    const entries = readingFlow ? getReadingSourceMap() : getSourceMap();
     if (entries.length === 0) return null;
     let low = 0;
     let high = entries.length - 1;
@@ -2396,8 +3032,9 @@ export function createPreviewController({
       if (line < entry.start) high = middle - 1;
       else low = middle + 1;
     }
-    const before = high >= 0 ? entries[high] : undefined;
-    const after = low < entries.length ? entries[low] : undefined;
+    const read = (entry: PreviewSourceMapEntry | undefined) => entry && localSourceGeometry ? localSourceGeometry.project(entry) : entry;
+    const before = read(high >= 0 ? entries[high] : undefined);
+    const after = read(low < entries.length ? entries[low] : undefined);
     if (before && line <= before.end) return { exact: before };
     return { before, after };
   };
@@ -2511,22 +3148,34 @@ export function createPreviewController({
     });
   };
   const refreshSourcePositionMarker = (revealIfOutside = false): boolean => {
+    // Editing continues while the Preview iframe is hidden. Keep the latest
+    // source intent without touching that frame's document or forcing layout.
+    if (disposed || host.hidden || !sourcePositionMarkerState.visible) {
+      if (sourcePositionMarker) sourcePositionMarker.hidden = true;
+      return false;
+    }
     const frameDocument = getFrameDocument();
     const scrollElement = frameDocument?.scrollingElement;
     if (!frameDocument || !scrollElement) return false;
     const marker = getSourcePositionMarker(frameDocument);
+    // The marker's coordinates belong to the accepted reading revision. A new
+    // Source line number can identify unrelated old content after Enter/Paste.
+    // Keep its last accepted line until the corresponding Preview is ready.
+    const currentRevision = frameRenderedText !== null && isCurrentText?.(frameRenderedText) !== false;
+    const line = currentRevision ? sourcePositionMarkerState.line : Number(marker.dataset.meoSourcePositionLine);
+    if (!Number.isSafeInteger(line) || line < 1) { marker.hidden = true; return false; }
     const projection = sourcePositionMarkerState.visible
-      ? projectSourcePositionMarker(sourcePositionMarkerState.line)
+      ? projectSourcePositionMarker(line)
       : null;
     marker.hidden = !projection;
     marker.classList.toggle('is-active', sourcePositionMarkerState.active);
-    marker.dataset.meoSourcePositionLine = String(sourcePositionMarkerState.line);
+    marker.dataset.meoSourcePositionLine = String(line);
     if (!projection) return false;
     marker.dataset.meoSourcePositionKind = projection.kind;
 
     const viewportHeight = scrollElement.clientHeight || frame.contentWindow?.innerHeight || 0;
     let revealed = false;
-    if (revealIfOutside && viewportHeight > 0) {
+    if (currentRevision && revealIfOutside && viewportHeight > 0) {
       const viewportTop = scrollElement.scrollTop;
       const viewportBottom = viewportTop + viewportHeight;
       const above = projection.bottom <= viewportTop;
@@ -2551,35 +3200,70 @@ export function createPreviewController({
     marker.style.height = `${projection.bottom - projection.top}px`;
     return revealed;
   };
+  let pendingWindowPosition: { line: number; generation: number; interaction: number;
+    lineOffset: number; viewportOffset: number; sourceRange?: { startLine: number; endLine: number; progress: number };
+    ownerIsCurrent?: () => boolean; readingFlow: boolean } | null = null;
   const restoreTopLine = (
     line: number,
     lineOffset = 0,
     viewportOffset = 0,
-    sourceRange?: { startLine: number; endLine: number; progress: number }
+    sourceRange?: { startLine: number; endLine: number; progress: number },
+    ownerIsCurrent?: () => boolean,
+    readingFlow = false
   ): void => {
+    if (ownerIsCurrent?.() === false) return;
     retainedViewportProjection = null;
-    const source = findSourceProjection(line);
     const scrollElement = getFrameDocument()?.scrollingElement;
     if (!scrollElement) {
       return;
     }
     if (sourceRange) {
-      const range = findVisualRangeProjection(
-        sourceRange,
-        scrollElement.scrollTop + Math.max(0, viewportOffset)
-      );
+      const range = findVisualRangeProjection(sourceRange, scrollElement.scrollTop + Math.max(0, viewportOffset), readingFlow);
       if (range) {
-        const progress = Math.max(0, Math.min(1, sourceRange.progress));
-        scrollElement.scrollTop = range.top
-          + (range.bottom - range.top) * progress
+        const top = range.top + (range.bottom - range.top) * Math.max(0, Math.min(1, sourceRange.progress))
           - Math.max(0, viewportOffset);
+        if (previewViewport) {
+          if (previewViewport.restoreReadingScrollTop(top)) { sourceMapDirty = true; localGeometryViewport = null; }
+        } else if (restoreFullPreviewReadingScrollTop(getFrameDocument()!, top)) sourceMapDirty = true;
         return;
       }
     }
+    const currentWindow = previewViewport;
+    if (currentWindow && !currentWindow.containsLine(line, readingFlow)) {
+      if (host.hidden) return;
+      // Keep the current reading window painted until the destination exists.
+      // Projecting into an unloaded gap first exposes an empty frame to the user.
+      const generation = frameGeneration, interaction = viewportInteractionGeneration;
+      if (pendingWindowPosition?.line !== line || pendingWindowPosition.readingFlow !== readingFlow || pendingWindowPosition.generation !== generation
+        || pendingWindowPosition.interaction !== interaction || pendingWindowPosition.ownerIsCurrent?.() === false) {
+        const ticket = { line, generation, interaction, lineOffset, viewportOffset, sourceRange, ownerIsCurrent, readingFlow };
+        pendingWindowPosition = ticket;
+        const isCurrent = () => !disposed && !host.hidden && previewViewport === currentWindow && frameGeneration === generation
+          && viewportInteractionGeneration === interaction && pendingWindowPosition === ticket && ticket.ownerIsCurrent?.() !== false;
+        void currentWindow.ensure({ line, scroll: false, readingFlow, isCurrent }).then(element => {
+          if (!isCurrent()) { if (pendingWindowPosition === ticket) pendingWindowPosition = null; return; }
+          pendingWindowPosition = null;
+          if (element) restoreTopLine(ticket.line, ticket.lineOffset, ticket.viewportOffset, ticket.sourceRange, ticket.ownerIsCurrent, ticket.readingFlow);
+        }, error => {
+          const current = isCurrent();
+          if (pendingWindowPosition === ticket) pendingWindowPosition = null;
+          if (current) handleWindowError(error);
+        });
+      } else {
+        Object.assign(pendingWindowPosition, { lineOffset, viewportOffset, sourceRange, ownerIsCurrent });
+      }
+      return;
+    }
+    const source = findSourceProjection(line, readingFlow);
     if (!source) return;
     if (source.exact) {
       const lineSpan = Math.max(1, source.exact.end - source.exact.start + 1);
-      const ratio = Math.max(0, Math.min(1, (line - source.exact.start) / lineSpan));
+      // Linked Source scrolling supplies fractional progress through its line.
+      // Scale that fraction into the rendered block instead of carrying Source
+      // pixels into a potentially much shorter Preview block.
+      const progress = sourceRange?.startLine === line && sourceRange.endLine === line
+        ? sourceRange.progress : 0;
+      const ratio = Math.max(0, Math.min(1, (line - source.exact.start + progress) / lineSpan));
       scrollElement.scrollTop = source.exact.top
         + (source.exact.bottom - source.exact.top) * ratio
         + Math.max(0, lineOffset)
@@ -2588,7 +3272,11 @@ export function createPreviewController({
     }
     if (source.before && source.after) {
       const lineGap = Math.max(1, source.after.start - source.before.end);
-      const ratio = Math.max(0, Math.min(1, (line - source.before.end) / lineGap));
+      const gapLines = lineGap - 1;
+      const continuous = gapLines > 0 && sourceRange?.startLine === line && sourceRange.endLine === line;
+      const ratio = Math.max(0, Math.min(1, continuous
+        ? (line - source.before.end - 1 + sourceRange.progress) / gapLines
+        : (line - source.before.end) / lineGap));
       scrollElement.scrollTop = source.before.bottom
         + (source.after.top - source.before.bottom) * ratio
         - Math.max(0, viewportOffset);
@@ -2611,7 +3299,19 @@ export function createPreviewController({
       interactionGeneration: viewportInteractionGeneration
     };
   };
-  const getTopVisiblePosition = (viewportOffset = 0): {
+  const isLinkedSourceLine = (line: number): boolean => {
+    if (previewViewport) return previewViewport.isReadingLine(line);
+    const source = findSourceProjection(line);
+    getReadingSourceMap();
+    return !source?.exact || readingSourceElements.has(source.exact.element);
+  };
+  const sourceFootnoteAtLine = (line: number): HTMLElement | null => {
+    const source = findSourceProjection(line);
+    const item = (source?.exact ?? source?.before)?.element.closest<HTMLElement>('.footnote-item') ?? null;
+    const range = item && getSourceRange(item);
+    return range && line >= range.start && line <= range.end ? item : null;
+  };
+  const getTopVisiblePosition = (viewportOffset = 0, linked = false): {
     topLine: number;
     topLineOffset: number;
     editorLineOffset: number;
@@ -2622,10 +3322,15 @@ export function createPreviewController({
     const frameDocument = getFrameDocument();
     const scrollElement = frameDocument?.scrollingElement;
     const boundedViewportOffset = Math.max(0, viewportOffset);
+    const windowAnchor = previewViewport?.readAnchor(boundedViewportOffset, linked);
+    if (windowAnchor && (!windowAnchor.rendered || windowAnchor.outsideReadingFlow)) return {
+      topLine: windowAnchor.line, topLineOffset: 0, editorLineOffset: 0, viewportOffset: boundedViewportOffset,
+      sourceRange: windowAnchor.sourceRange };
     const retained = retainedViewportProjection;
     if (
       retained && frameDocument && scrollElement &&
       retained.document === frameDocument &&
+      (!linked || isLinkedSourceLine(retained.position.line)) &&
       retained.interactionGeneration === viewportInteractionGeneration &&
       Math.abs(scrollElement.scrollTop - retained.scrollTop) <= 0.5 &&
       Math.abs((retained.position.viewportOffset ?? 0) - boundedViewportOffset) <= 0.5
@@ -2639,12 +3344,25 @@ export function createPreviewController({
       };
     }
     if (retained) retainedViewportProjection = null;
-    const entries = getVisualSourceMap();
+    const visualEntries = getVisualSourceMap();
+    if (linked) getReadingSourceMap();
+    const entries = linked ? visualEntries.filter(entry => readingSourceElements.has(entry.element)) : visualEntries;
     if (entries.length === 0) {
       return null;
     }
     const viewportTop = scrollElement?.scrollTop ?? 0;
     const viewportAnchor = viewportTop + boundedViewportOffset;
+    const first = entries[0];
+    if (boundedViewportOffset === 0 && viewportAnchor < first.top) {
+      // The leading page margin is part of the current reading position. A
+      // passive layout update must not align the first heading to the frame top.
+      return {
+        topLine: first.start,
+        topLineOffset: 0,
+        editorLineOffset: 0,
+        viewportOffset: first.top - viewportTop
+      };
+    }
     let low = 0;
     let high = entries.length - 1;
     while (low <= high) {
@@ -2657,6 +3375,13 @@ export function createPreviewController({
     const next = entries[Math.max(0, high) + 1];
     if (candidate.bottom < viewportAnchor && next) {
       if (next.top > viewportAnchor) {
+        const gapLines = next.start - candidate.end - 1;
+        if (linked && gapLines > 0) {
+          const progress = Math.max(0, Math.min(1, (viewportAnchor - candidate.bottom) / (next.top - candidate.bottom)));
+          return { topLine: candidate.end + 1 + Math.min(gapLines - 1, Math.floor(progress * gapLines)),
+            topLineOffset: 0, editorLineOffset: 0, viewportOffset: boundedViewportOffset,
+            sourceRange: { startLine: candidate.end + 1, endLine: next.start - 1, progress } };
+        }
         // A same-surface capture in whitespace must retain the visible gap.
         // Mode transitions sample a nonzero reading band and keep interpolation.
         if (boundedViewportOffset === 0) {
@@ -2695,14 +3420,22 @@ export function createPreviewController({
   };
   const restoreTopVisiblePosition = (
     position: PreviewViewportPosition,
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
+    readingFlow = false
   ): void => {
-    const restore = { ...position, isCurrent };
+    if (!isCurrent()) return;
+    const restore = { ...position, isCurrent, readingFlow };
     if (acceptingViewportProjection) {
       acceptingViewportProjection.restore = restore;
       return;
     }
-    const hasUsableFrame = frameRenderedText !== null && getSourceMap().length > 0;
+    // An external scroll intent supersedes the old native scrollbar boundary
+    // as well as appearance's reading witness. Resource transactions use the
+    // slot above and retain the current owner's boundary.
+    previewScrollRange?.interrupt();
+    appearanceRetention?.release();
+    presentationReadingPosition = null;
+    const hasUsableFrame = frameRenderedText !== null && getSourceMap(false).length > 0;
     pendingExternalViewportRestore = hasPendingRequest || !hasUsableFrame
       ? { restore, requestGeneration }
       : null;
@@ -2712,12 +3445,17 @@ export function createPreviewController({
         restore.line,
         restore.lineOffset,
         restore.viewportOffset,
-        restore.sourceRange
+        restore.sourceRange,
+        restore.isCurrent,
+        restore.readingFlow
       );
       retainViewportProjection(restore);
     }
   };
   const getHeadings = (): OutlineHeading[] => {
+    if (previewViewport) return previewViewport.manifest.headings.map(heading => ({
+      text: heading.text.trim() || uiStrings.untitled, level: heading.level, line: heading.line, from: heading.line
+    }));
     const headingElements = Array.from(
       getFrameDocument()?.querySelectorAll<HTMLElement>('h1[data-source-line], h2[data-source-line], h3[data-source-line], h4[data-source-line], h5[data-source-line], h6[data-source-line]') ?? []
     );
@@ -2732,36 +3470,71 @@ export function createPreviewController({
     });
   };
 
+  const revealPreviewElement = (element: HTMLElement, block: ScrollLogicalPosition): void => {
+    cancelElementReveal();
+    if (!localSourceGeometry) { revealPreviewDocumentElement(element, block); return; }
+    const generation = elementRevealGeneration, document = activeFrameDocument;
+    let remaining = 12, stable = 0, previousTop = NaN, previousBottom = NaN;
+    const reveal = () => {
+      elementRevealFrame = null;
+      if (disposed || host.hidden || generation !== elementRevealGeneration
+        || document !== activeFrameDocument || !element.isConnected) return;
+      revealPreviewDocumentElement(element, block);
+      const bounds = element.getBoundingClientRect();
+      stable = Math.abs(bounds.top - previousTop) < .5 && Math.abs(bounds.bottom - previousBottom) < .5 ? stable + 1 : 0;
+      previousTop = bounds.top; previousBottom = bounds.bottom;
+      if (--remaining > 0 && stable < 3) elementRevealFrame = window.requestAnimationFrame(reveal);
+    };
+    reveal();
+  };
+
+  // Relocated footnotes keep their source positions for navigation, but cannot
+  // describe which body chapters are visible in the reading viewport.
+  const getOutlineSourceMap = () => getVisualSourceMap().filter(entry =>
+    !entry.element.closest('section.footnotes, [data-meo-preview-footnotes]'));
   const getVisibleDocumentRange = () => {
     const viewportHeight = frame.contentWindow?.innerHeight ?? host.clientHeight;
-    const elements = getSourceElements();
-    const visibleLines = elements
-      .filter((element) => {
-        if (element.getClientRects().length === 0) return false;
-        const rect = element.getBoundingClientRect();
-        return rect.height > 0 && rect.bottom > 0 && rect.top < viewportHeight;
-      })
-      .map((element) => Number.parseInt(element.dataset.sourceLine ?? '1', 10))
-      .filter(Number.isFinite);
-    const fromLine = visibleLines.length > 0 ? Math.min(...visibleLines) : 1;
-    // A hidden/unpainted surface has no visible range, never the entire document.
-    const toLine = visibleLines.length > 0 ? Math.max(...visibleLines) : fromLine;
+    const viewportTop = getFrameDocument()?.scrollingElement?.scrollTop ?? 0;
+    let first = Infinity;
+    let last = -Infinity;
+    // Geometry is already indexed for reading-position restoration. Scroll only
+    // changes the viewport bounds, not each block's document coordinates.
+    if (!host.hidden && host.getClientRects().length > 0) {
+      for (const entry of getOutlineSourceMap()) {
+        if (entry.top >= viewportTop + viewportHeight) break;
+        if (entry.bottom <= viewportTop || entry.bottom <= entry.top) continue;
+        first = Math.min(first, entry.start);
+        last = Math.max(last, entry.start);
+      }
+    }
+    // A footnotes-only or hidden surface has no visible body chapter. Do not
+    // fall back to the first heading or the source position of a footnote.
+    if (!Number.isFinite(first)) return null;
+    const fromLine = first;
+    const toLine = last;
     return { from: fromLine, to: toLine, fromLine, toLine };
   };
 
   const outlineAdapter = {
     getHeadings,
+    isOutlinePending: () => !previewViewport && frameRenderedText === null && status.hidden,
     getViewportAnchorOffset: (ratio = 0.2) => {
-      const anchorY = (frame.contentWindow?.innerHeight ?? host.clientHeight) * ratio;
-      let activeLine = 1;
-      for (const heading of getSourceElements()) {
-        if (heading.getClientRects().length === 0) continue;
-        if (heading.getBoundingClientRect().top > anchorY) {
-          break;
-        }
-        activeLine = Number.parseInt(heading.dataset.sourceLine ?? '1', 10);
+      if (host.hidden || host.getClientRects().length === 0) return 1;
+      const anchorY = (getFrameDocument()?.scrollingElement?.scrollTop ?? 0)
+        + (frame.contentWindow?.innerHeight ?? host.clientHeight) * ratio;
+      const entries = getOutlineSourceMap();
+      let low = 0;
+      let high = entries.length - 1;
+      while (low <= high) {
+        const middle = (low + high) >>> 1;
+        if (entries[middle].top <= anchorY) low = middle + 1;
+        else high = middle - 1;
       }
-      return activeLine;
+      const entry = entries[high];
+      const windowAnchor = previewViewport?.readAnchor((frame.contentWindow?.innerHeight ?? host.clientHeight) * ratio);
+      if (windowAnchor && !windowAnchor.rendered && entry?.element.hasAttribute('data-meo-preview-gap')
+        && entry.top <= anchorY && entry.bottom > anchorY) return windowAnchor.line;
+      return entry?.start ?? 1;
     },
     getVisibleDocumentRange,
     getScrollElement: () => getFrameDocument() ?? frame,
@@ -2777,15 +3550,24 @@ export function createPreviewController({
       }, () => true);
     },
     scrollToLine: (line: number) => {
+      if (previewViewport) {
+        notifyViewportInteraction();
+        const current = previewViewport, intent = viewportInteractionGeneration;
+        void current.ensure({ line, align: 'start', isCurrent: () => !disposed && !host.hidden
+          && previewViewport === current && viewportInteractionGeneration === intent }).catch(handleWindowError);
+        return;
+      }
       const target = getFrameDocument()?.querySelector<HTMLElement>(`[data-source-line="${line}"]`);
       if (!target) return;
       notifyViewportInteraction();
-      target.scrollIntoView({ block: 'start' });
+      revealPreviewElement(target, 'start');
     }
   };
 
   return {
     host,
+    beginLoadingPresentation,
+    finishLoadingPresentation,
     presetControl,
     widthControl,
     presetInfoControl,
@@ -2811,6 +3593,7 @@ export function createPreviewController({
     requestRender,
     preload: (text: string) => requestRender(text, { background: true }),
     acceptRenderResponse,
+    acceptDocumentResponse: (message: PreviewDocumentResponse) => disposed ? false : previewDocumentTransport.accept(message),
     setAppearance: (nextAppearance: PreviewAppearance, options?: { readonly post?: boolean }) => {
       if (!options?.post && presetPreference !== 'default') {
         defaultAppearancePreference = nextAppearance;
@@ -2879,34 +3662,90 @@ export function createPreviewController({
     setVisible: (visible: boolean) => {
       host.hidden = !visible;
       host.inert = !visible;
+      previewViewportResources?.setActive(visible);
+      previewViewport?.refresh({ active: visible });
       updateViewportAlignment();
       if (!visible) {
+        finishLoadingPresentation();
+        // A hidden window cannot commit a destination. Retrying its restore
+        // from an already cached block would otherwise spin in microtasks.
+        pendingWindowPosition = null;
+        previewScrollRange?.cancel();
+        cancelHighlightFrame();
+        cancelElementReveal();
+        activePreviewPointers.clear();
+        activePreviewScrollbarPointers.clear();
+        previewGestureUntil = 0;
+        previewMathObserver?.disconnect();
+        previewMathObserver = null;
+        for (const viewport of previewMathViewports.values()) viewport.controller.setActive(false);
         closePreviewBlockFullscreen(frame.contentDocument);
         appearanceRetentionGeneration += 1;
         appearanceRetention?.release();
+        presentationReadingPosition = null;
         cancelPaintReady();
-        search.surfaceHidden();
+        (previewDocumentSearch ?? search).surfaceHidden();
       }
-      else if (activeFrameDocument && !hasPendingRequest) schedulePaintReady();
+      else if (activeFrameDocument && !hasPendingRequest) {
+        attachPreviewMathViewports(activeFrameDocument);
+        scheduleViewportHighlight(activeFrameDocument);
+        schedulePaintReady();
+      }
     },
+    isViewportInteracting,
+    isScrollbarDragging: () => !host.hidden && activePreviewScrollbarPointers.size > 0,
     focus: () => {
-      frame.focus();
+      frame.focus({ preventScroll: true });
       frame.contentWindow?.focus();
       frame.contentDocument?.body.focus({ preventScroll: true });
     },
     getTopVisiblePosition,
+    getLinkedPosition: (viewportOffset = 0) => getTopVisiblePosition(viewportOffset, true),
     getReadingPosition: (viewportRatio: number) => getTopVisiblePosition(
       Math.max(0, frame.contentWindow?.innerHeight ?? host.clientHeight)
         * Math.max(0, Math.min(1, viewportRatio))
     ),
-    restoreTopLine,
+    captureVisualReadingAnchor,
+    restoreTopLine: (...args: Parameters<typeof restoreTopLine>) => {
+      if (args[4]?.() === false) return;
+      if (!acceptingViewportProjection) { appearanceRetention?.release(); presentationReadingPosition = null; }
+      restoreTopLine(...args);
+    },
     restoreTopVisiblePosition,
+    restoreLinkedPosition: (position: PreviewViewportPosition, isCurrent: () => boolean) =>
+      restoreTopVisiblePosition(position, isCurrent, true),
+    isCurrentDocument: () => frameRenderedText !== null && isCurrentText?.(frameRenderedText) !== false,
+    revealSourcePosition: (line: number, isCurrent: () => boolean) => {
+      if (isCurrent()) previewScrollRange?.interrupt();
+      const current = previewViewport, generation = frameGeneration;
+      const valid = () => !disposed && !host.hidden && isCurrent() && generation === frameGeneration
+        && current === previewViewport && sourcePositionMarkerState.line === line
+        && frameRenderedText !== null && isCurrentText?.(frameRenderedText) !== false;
+      const reveal = () => { if (valid()) refreshSourcePositionMarker(true); };
+      if (current && !current.containsLine(line)) {
+        // Keep the old window painted; only the newest click may reveal the
+        // destination after its source-backed block has actually mounted.
+        return current.ensure({ line, scroll: false, isCurrent: valid }).then(reveal, error => {
+          if (valid()) handleWindowError(error);
+        });
+      } else reveal();
+    },
+    isSourceLineRendered: (line: number) => !previewViewport || previewViewport.containsLine(line),
+    isLinkedSourceLine,
+    isSameSourceFootnote: (fromLine: number, line: number) => {
+      if (previewViewport) return previewViewport.isSameFootnote(fromLine, line);
+      const item = sourceFootnoteAtLine(fromLine);
+      return item !== null && item === sourceFootnoteAtLine(line);
+    },
     captureLinkedGeometry: () => {
+      // Unmounted block heights are estimates. They cannot define a global
+      // pixel-to-pixel map; the controller must use versioned source anchors.
+      if (previewViewport) return null;
       const frameDocument = getFrameDocument();
       const scrollElement = frameDocument?.scrollingElement;
       if (!frameDocument || !scrollElement) return null;
       return {
-        regions: getSourceMap().map(entry => ({
+        regions: localSourceGeometry ? localSourceGeometry.linkedRegions() : getSourceMap().map(entry => ({
           startLine: entry.start,
           endLine: entry.end,
           top: entry.top,
@@ -2919,32 +3758,48 @@ export function createPreviewController({
     writeScrollTop: (scrollTop: number) => {
       const scrollElement = getFrameDocument()?.scrollingElement;
       if (!scrollElement) return;
+      if (!acceptingViewportProjection) previewScrollRange?.interrupt();
       const next = Math.max(0, Math.min(
         Number.isFinite(scrollTop) ? scrollTop : 0,
         scrollElement.scrollHeight - scrollElement.clientHeight
       ));
-      if (Math.abs(scrollElement.scrollTop - next) > 0.1) scrollElement.scrollTop = next;
+      if (Math.abs(scrollElement.scrollTop - next) > 0.1) {
+        if (!acceptingViewportProjection) { appearanceRetention?.release(); presentationReadingPosition = null; }
+        scrollElement.scrollTop = next;
+      }
     },
     refreshLayout: () => {
       previewTableLayout?.refresh();
-      search.refreshLayout();
+      previewViewport?.refresh();
+      (previewDocumentSearch ?? search).refreshLayout();
       sourceMapDirty = true;
       refreshSourcePositionMarker();
     },
-    getSelectedText: () => frame.contentWindow?.getSelection()?.toString() ?? '',
-    getSearchAdapter: () => search.adapter,
+    getSelectedText: () => previewViewport?.selectedText() ?? frame.contentWindow?.getSelection()?.toString() ?? '',
+    getSearchAdapter: () => searchAdapter,
     getOutlineAdapter: () => outlineAdapter,
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      finishLoadingPresentation();
+      accessibilityObserver.disconnect();
+      previewDocumentSearch?.dispose(); previewDocumentSearch = null;
+      previewViewport?.dispose(); previewViewport = null;
+      previewDocumentTransport.cancel(false);
+      cancelFrameWrite?.();
+      cancelFrameWrite = null;
+      cancelElementReveal();
       closePreviewBlockFullscreen(frame.contentDocument);
       appearanceRetention?.release();
+      presentationReadingPosition = null;
       cancelPaintReady();
       cancelHighlightFrame();
       requestGeneration += 1;
       frameGeneration += 1;
       mermaidPresentationGeneration += 1;
       previewMermaidRenderer.dispose();
+      previewViewportResources?.dispose();
+      previewViewportResources = null;
       unsubscribePreviewCodeHighlight();
       releasePreviewCodeHighlighting();
       activeFrameDocument = null;
@@ -2953,9 +3808,20 @@ export function createPreviewController({
       commitPendingCodeHighlight = null;
       sourceMapDocument = null;
       sourceMap = [];
+      readingSourceMapInput = null; readingSourceMap = []; readingSourceElements.clear();
       visualSourceMap = [];
       sourceMapByElement = new WeakMap();
       sourceMapDirty = true;
+      localSourceGeometry = null;
+      previewScrollRange?.dispose();
+      previewScrollRange = null;
+      activePreviewPointers.clear();
+      activePreviewScrollbarPointers.clear();
+      previewGestureUntil = 0;
+      codeTypographyDocument = null;
+      checkedCodeTypography = new WeakMap();
+      typographyFallbackLines.clear();
+      localGeometryViewport = null;
       sourceMapResizeObserver?.disconnect();
       sourceMapResizeObserver = null;
       if (sourceMapMeasureFrame !== null) window.cancelAnimationFrame(sourceMapMeasureFrame);
@@ -3007,12 +3873,7 @@ function syncGithubPictures(frameDocument: Document, appearance: 'light' | 'dark
   }
 }
 
-function bindPreviewLinks(
-  frameDocument: Document,
-  vscode: { postMessage: (message: WebviewMessage) => void },
-  onNavigate: () => void,
-  signal: AbortSignal
-): void {
+function preparePreviewLinks(frameDocument: Document): void {
   for (const link of frameDocument.querySelectorAll<HTMLAnchorElement>('a[href]')) {
     const href = link.getAttribute('href')?.trim() ?? '';
     if (!href) {
@@ -3025,6 +3886,17 @@ function bindPreviewLinks(
       link.tabIndex = 0;
     }
   }
+}
+
+function bindPreviewLinks(
+  frameDocument: Document,
+  vscode: { postMessage: (message: WebviewMessage) => void },
+  onNavigate: () => void,
+  signal: AbortSignal,
+  revealElement: (element: HTMLElement) => void,
+  resolveFragment?: (anchor: string) => void
+): void {
+  preparePreviewLinks(frameDocument);
 
   const activateLink = (event: Event) => {
     const target = typeof (event.target as Element | null)?.closest === 'function'
@@ -3054,8 +3926,8 @@ function bindPreviewLinks(
         : null);
       if (destination) {
         onNavigate();
-        destination.scrollIntoView({ block: 'start' });
-      }
+        revealElement(destination);
+      } else if (resolveFragment) { onNavigate(); resolveFragment(fragmentId); }
       return;
     }
     vscode.postMessage({ type: 'openLink', href, source: 'preview' });
@@ -3117,22 +3989,12 @@ function isPreviewHostShortcut(event: KeyboardEvent): boolean {
   return event.ctrlKey || event.metaKey || event.altKey || /^F(?:[1-9]|1\d|2[0-4])$/.test(event.key);
 }
 
-function bindPreviewWheelFallback(frameDocument: Document, signal: AbortSignal): void {
+function bindPreviewFontSizeWheel(frameDocument: Document, signal: AbortSignal, onFontSizeWheel?: (event: WheelEvent) => boolean): void {
+  if (!onFontSizeWheel) return;
   frameDocument.addEventListener('wheel', (event) => {
-    if (event.ctrlKey) {
-      return;
-    }
-    const scrollElement = frameDocument.scrollingElement;
-    if (!scrollElement) {
-      return;
-    }
-    const deltaScale = event.deltaMode === WheelEvent.DOM_DELTA_LINE
-      ? 16
-      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-        ? frameDocument.defaultView?.innerHeight ?? 1
-        : 1;
-    event.preventDefault();
-    scrollElement.scrollTop += event.deltaY * deltaScale;
+    // Only the font-size shortcut owns wheel input. Ordinary mouse/trackpad
+    // gestures retain native animation, momentum and nested overflow routing.
+    if (!event.defaultPrevented) onFontSizeWheel(event);
   }, { passive: false, signal });
 }
 

@@ -3,7 +3,6 @@ import { normalizeLinkDestination, isLocalFileLinkDestination } from '../foundat
 import { splitMarkdownTableRow } from '../foundation/markdownTableRow';
 import * as path from 'node:path';
 import MarkdownIt from 'markdown-it';
-import hljs from 'highlight.js';
 import sanitizeHtml from 'sanitize-html';
 import { Parser, parseDocument } from 'htmlparser2';
 import type { ChildNode } from 'domhandler';
@@ -13,7 +12,7 @@ import { prepareMarkdownWithFootnotes } from './footnotes';
 import type { SourceMappedMarkdown } from './sourceMappedMarkdown';
 import { installMathTransform } from './mathTransform';
 import { collectMarkdownCodeLines } from './markdownCodeLines';
-import { renderLatexMathToHtml } from './math';
+import { renderLatexMathPresentation } from './math';
 import { isMathFenceLanguage, mathFenceBodyRange, mathFenceContent } from '../shared/mathFence';
 import { installCriticMarkupTransform } from './criticMarkupTransform';
 import { installHighlightTransform } from '../shared/markdownHighlight';
@@ -25,37 +24,38 @@ import {
   matchInlineHtmlCode,
   isSupportedHtmlSource,
   sanitizeHtmlStyle,
-  htmlInlineStyleRules,
+  htmlSanitizedStyleRules,
   supportedHtmlTags
 } from '../shared/htmlPolicy';
 import { splitHtmlBlockFragments } from '../foundation/htmlSyntax';
 import type { UiLanguage } from '../foundation/uiLanguage';
 import { getReadingUiStrings } from './readingUiLanguage';
 import { normalizeFenceLanguage } from './fenceLanguage';
+import { markdownPresentationBlocks, type MarkdownPresentationBlock } from './markdownPresentationBlocks';
+import { prepareDeferredMarkdownInline } from './deferredMarkdownInline';
+import { splitMarkdownTableBands, renderTableBandTokens, isMarkdownTableBand } from './markdownTableBands';
+import { splitMarkdownCodeBands, renderCodeBandToken, isMarkdownCodeBand, type CodeBand } from './markdownCodeBands';
+import { splitMarkdownContainerBands, renderContainerBandTokens, isMarkdownContainerBand } from './markdownContainerBands';
+import type { PreviewCodeSource } from '../foundation/previewDocument';
+import type { PreviewDocumentHeading } from '../foundation/previewDocument';
 import { getPreviewPreset, type PreviewPresetId, type PreviewPresetDefinition } from '../foundation/previewPresets';
 import { load as loadYaml } from 'js-yaml';
 import { installWikiReferenceTransform } from './wikiReferences';
 import type { ResolvedWikiResources } from '../foundation/wikiReference';
 import { addGithubDetailsSummary, createGithubHtmlSanitizer, githubHtmlAttributes, githubHtmlTags, installGithubInlineRules, isGithubImageSource, isGithubLink, linkifyGithubFilteredHtml, replaceGithubEmoji, stripGithubSelectMarkup } from './githubReadme';
 
-const POWER_QUERY_KEYWORDS =
-  'let in each if then else try otherwise error and or not as is type meta section shared';
-const POWER_QUERY_HASH_KEYWORDS =
-  '#date #time #datetime #datetimezone #duration #table #binary #sections #shared';
 const OPENING_KBD_TAG_RE = /^<kbd\b[^>]*>$/i;
 const CLOSING_KBD_TAG_RE = /^<\/kbd\s*>$/i;
 const DEFERRED_IMAGE_ATTRIBUTE = 'data-meo-deferred-image-src';
 const DEFERRED_IMAGE_PLACEHOLDER = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
 
-// Only context-free fallback token HTML is retained. Source positions, wrappers,
-// appearance, and document sanitization are recomputed on every render.
-const FENCE_HIGHLIGHT_CACHE_ENTRIES = 256;
-const FENCE_HIGHLIGHT_CACHE_BYTES = 8 * 1024 * 1024;
-const FENCE_HIGHLIGHT_ENTRY_BYTES = 256 * 1024;
-const fenceHighlightCache = new Map<string, string>();
-let fenceHighlightCacheBytes = 0;
-
-registerExportLanguages();
+// The Host is emitted as CommonJS. Its build retains only this synchronous,
+// data-only registry; grammar loading remains in the existing Shiki worker.
+const { languageNames, languageAliasNames } = require('@shikijs/langs') as {
+  languageNames: readonly string[];
+  languageAliasNames: readonly string[];
+};
+const viewportCodeLanguages = new Set([...languageNames, ...languageAliasNames]);
 
 export type RenderMarkdownTarget = 'html' | 'pdf' | 'docx';
 
@@ -73,6 +73,10 @@ export type RenderMarkdownOptions = {
   deferImages?: boolean;
   /** Preview leaves workspace-root links for Host URI resolution. */
   deferLocalLinks?: boolean;
+  /** Large Preview generates display formulas in its existing viewport observer. */
+  deferDisplayMath?: boolean;
+  /** Prepared Preview contexts defer inline roots and expose individual endnotes. */
+  windowedPresentation?: boolean;
   /** Permit local file destinations alongside the preset's safe URL schemes. */
   allowLocalLinks?: boolean;
   showComments?: boolean;
@@ -93,9 +97,24 @@ type ExportHeading = Readonly<{
   level: number;
   id: string;
   text: string;
+  line: number;
+}>;
+
+export type MarkdownPresentation = Readonly<{
+  blocks: readonly MarkdownPresentationBlock[];
+  hasMermaid: boolean;
+  headings: readonly PreviewDocumentHeading[];
+  codeSources: readonly PreviewCodeSource[];
+  renderBlock(index: number): RenderMarkdownResult;
+  renderAll(): RenderMarkdownResult;
 }>;
 
 export function renderMarkdownToHtml(options: RenderMarkdownOptions): RenderMarkdownResult {
+  return prepareMarkdownPresentation(options).renderAll();
+}
+
+/** Parse global Markdown context once. HTML generation is a separate, demand-driven step. */
+export function prepareMarkdownPresentation(options: RenderMarkdownOptions): MarkdownPresentation {
   const github = (options.presetDefinition ?? getPreviewPreset(options.preset)).renderer === 'github-readme';
   const uiStrings = getReadingUiStrings(options.uiLanguage ?? 'en');
   let hasMermaid = false;
@@ -158,7 +177,7 @@ export function renderMarkdownToHtml(options: RenderMarkdownOptions): RenderMark
     installInlineScriptTransform(md);
     installPunctuationInlineTransform(md);
   }
-  installSourcePositionAndHeadingAnchorTransform(md, (startIndex, endIndex) => ({
+  const documentAnchors = installSourcePositionAndHeadingAnchorTransform(md, (startIndex, endIndex) => ({
     start: bodySourceLines?.[startIndex] ?? 0,
     end: bodySourceLines?.[Math.max(startIndex, endIndex - 1)] ?? 0
   }), (heading) => headings.push(heading), github);
@@ -185,6 +204,7 @@ export function renderMarkdownToHtml(options: RenderMarkdownOptions): RenderMark
   if (shouldEnableMathTransform) {
     installMathTransform(md, {
       githubStyle: github,
+      deferDisplay: options.deferDisplayMath,
       onRenderedMath: () => {
         hasMath = true;
       }
@@ -192,13 +212,15 @@ export function renderMarkdownToHtml(options: RenderMarkdownOptions): RenderMark
   }
 
   const defaultImageRule = md.renderer.rules.image ?? ((tokens, idx, opts, _env, self) => self.renderToken(tokens, idx, opts));
+  const imageSources = new WeakMap<object, string>();
   md.renderer.rules.image = (tokens, idx, opts, env, self) => {
-    const token = tokens[idx];
-    const src = token.attrGet('src') ?? '';
+    const imageNode = tokens[idx];
+    const src = imageSources.get(imageNode) ?? imageNode.attrGet('src') ?? '';
+    imageSources.set(imageNode, src);
     const rewritten = deferImageSrc(src);
-    token.attrSet('src', rewritten.src);
-    if (rewritten.deferredSrc) token.attrSet(DEFERRED_IMAGE_ATTRIBUTE, rewritten.deferredSrc);
-    token.attrSet('loading', 'eager');
+    imageNode.attrSet('src', rewritten.src);
+    if (rewritten.deferredSrc) imageNode.attrSet(DEFERRED_IMAGE_ATTRIBUTE, rewritten.deferredSrc);
+    imageNode.attrSet('loading', 'eager');
     return defaultImageRule(tokens, idx, opts, env, self);
   };
 
@@ -211,18 +233,19 @@ export function renderMarkdownToHtml(options: RenderMarkdownOptions): RenderMark
       ? ` data-source-line="${escapeHtmlAttr(sourceLine)}"${sourceEndLine ? ` data-source-end-line="${escapeHtmlAttr(sourceEndLine)}"` : ''}`
       : '';
     const source = String(codeBlock.content ?? '');
+    const band = codeBlock.meta?.meoCodeBand as CodeBand | undefined;
     const richLanguage = github ? codeBlock.info.trim().split(/\s+/)[0] : language;
     const renderRichContent = !github || !env?.meoGithubFootnote;
 
     if (renderRichContent && (github ? richLanguage === 'math' : isMathFenceLanguage(language))) {
       const mathContent = mathFenceContent(source);
-      const renderedMath = renderLatexMathToHtml(mathContent, 'display');
-      if (renderedMath) {
+      const presentation = renderLatexMathPresentation(mathContent, 'display', options.deferDisplayMath);
+      if (presentation) {
         hasMath = true;
         const copySource = source.replace(/\n$/, '');
         const body = mathFenceBodyRange(copySource);
         const sourceB64 = Buffer.from(copySource.slice(body.from, body.to), 'utf8').toString('base64');
-        return `<div class="meo-export-math meo-export-math-display meo-export-math-fenced-display" data-source-b64="${sourceB64}"${sourceAttrs}>${renderedMath}</div>`;
+        return `<div class="meo-export-math meo-export-math-display meo-export-math-fenced-display" data-source-b64="${sourceB64}"${presentation.attributes}${sourceAttrs}>${presentation.html}</div>`;
       }
     }
 
@@ -238,15 +261,20 @@ export function renderMarkdownToHtml(options: RenderMarkdownOptions): RenderMark
       ].join('');
     }
 
-    const highlighted = options.highlightCode?.(source, language) ?? highlightFence(source, language);
+    // Windowed Preview owns viewport Shiki projection. Building a second,
+    // whole-fence fallback token tree first defeats that bounded presentation.
+    // Standalone HTML/PDF/Word continue to render their complete token HTML.
+    const highlighted = band || options.windowedPresentation && source.length >= 64_000 && viewportCodeLanguages.has(language) && !options.highlightCode
+      ? escapeHtml(source)
+      : options.highlightCode?.(source, language) ?? highlightFence(source, language);
     const className = language ? ` class="hljs language-${escapeHtmlAttr(language)}"` : ' class="hljs"';
-    const languageLabel = language
+    const languageLabel = language && (!band || band.first)
       ? `<div class="meo-export-code-language-label">${escapeHtml(language)}</div>`
       : '';
     return [
-      `<div class="meo-export-code-block-wrap"${sourceAttrs}>`,
+      `<div class="meo-export-code-block-wrap"${sourceAttrs}${band ? ` data-meo-code-id="${band.id}" data-meo-code-offset="${band.offset}" data-meo-code-digits="${band.digits}" data-meo-code-part="${band.first ? 'start' : band.last ? 'end' : 'middle'}"` : ''}>`,
       languageLabel,
-      `<pre class="meo-export-code-block"><code${className}>${renderHighlightedCodeLines(highlighted, source, options.target)}</code></pre>`,
+      `<pre class="meo-export-code-block"><code${className}>${renderHighlightedCodeLines(highlighted, source, options.target, band)}</code></pre>`,
       '</div>'
     ].join('');
   };
@@ -254,10 +282,18 @@ export function renderMarkdownToHtml(options: RenderMarkdownOptions): RenderMark
   md.renderer.rules.code_block = renderCodeBlock;
   const preparedMarkdown = prepareMarkdownWithFootnotes(extractedFrontmatter.body, {
     githubStyle: github,
-    ...(github ? { onReferenceTags: (tags: readonly string[]) => tags.forEach(tag => generatedFootnoteTags.add(tag)) } : {}),
+    deferDefinitionPreparation: options.windowedPresentation === true,
+    onFenceInfo: info => { hasMermaid ||= (github ? info.trim().split(/\s+/)[0] : normalizeFenceLanguage(info)) === 'mermaid'; },
+    onReferenceTags: (tags: readonly string[]) => tags.forEach(tag => generatedFootnoteTags.add(tag)),
     target: options.target,
     outputFilePath: options.outputFilePath,
     renderMarkdown: (markdownText) => md.render(markdownText, github ? { meoGithubFootnote: true } : undefined),
+    prepareMarkdown: markdownText => {
+      const context = { meoFootnote: true, ...(github ? { meoGithubFootnote: true } : {}) };
+      const nodes = md.parse(markdownText, context);
+      if (!github) hasMermaid ||= nodes.some(node => node.type === 'fence' && normalizeFenceLanguage(node.info) === 'mermaid');
+      return () => md.renderer.render(nodes, md.options, context);
+    },
     normalizeMarkdown: github ? text => text : normalizeMarkdownForExport,
     backToReference: uiStrings.backToReference,
     backToNumberedReference: uiStrings.backToNumberedReference,
@@ -267,10 +303,24 @@ export function renderMarkdownToHtml(options: RenderMarkdownOptions): RenderMark
   // continuation indent and accidentally detach subsequent blocks.
   const normalizedBody = github
     ? { markdown: preparedMarkdown.body.markdown, sourceLines: preparedMarkdown.body.markdown.split(/\r?\n/).map((_, index) => index + 1) }
-    : normalizeMarkdownForExportWithSourceMap(preparedMarkdown.body.markdown);
+    : normalizeMarkdownForExportWithSourceMap(preparedMarkdown.body.markdown, preparedMarkdown.bodyCodeLines);
   bodySourceLines = normalizedBody.sourceLines.map(line => preparedMarkdown.body.sourceLines[line - 1] ?? line);
   headings.length = 0;
-  const bodyHtml = md.render(normalizedBody.markdown);
+  const environment = {};
+  const deferredInline = options.windowedPresentation
+    ? prepareDeferredMarkdownInline(md, normalizedBody.markdown, environment, documentAnchors, generatedFootnoteTags) : undefined;
+  const bodyTokens = deferredInline?.tokens ?? md.parse(normalizedBody.markdown, environment);
+  hasMermaid ||= bodyTokens.some(node => node.type === 'fence'
+    && (github ? node.info.trim().split(/\s+/)[0] : normalizeFenceLanguage(node.info)) === 'mermaid');
+  const roots = markdownPresentationBlocks(bodyTokens, bodySourceLines,
+    deferredInline ? index => deferredInline.prepareRange(index, index + 1) : undefined);
+  const banded = options.windowedPresentation && !github && !options.presetDefinition?.custom;
+  const codeBands = banded ? splitMarkdownCodeBands(bodyTokens, roots, bodySourceLines, syntaxToken => {
+    const language = normalizeFenceLanguage(syntaxToken.info);
+    return !language || viewportCodeLanguages.has(language) && language !== 'mermaid' && !isMathFenceLanguage(language) ? language : null;
+  }) : { blocks: roots, sources: [] };
+  const tokenBlocks = banded ? splitMarkdownContainerBands(bodyTokens,
+    splitMarkdownTableBands(bodyTokens, codeBands.blocks, bodySourceLines), bodySourceLines) : roots;
   const documentHref = options.target === 'html' && options.outputFilePath
     ? `./${encodeURIComponent(path.basename(options.outputFilePath))}`
     : '';
@@ -282,14 +332,10 @@ export function renderMarkdownToHtml(options: RenderMarkdownOptions): RenderMark
         documentHref
       )
     : '';
-  const rawHtml = [
-    tableOfContentsHtml,
-    github && extractedFrontmatter.frontmatterHtml && !extractedFrontmatter.frontmatterHtml.includes('meo-export-frontmatter-source')
+  const frontmatterHtml = github && extractedFrontmatter.frontmatterHtml && !extractedFrontmatter.frontmatterHtml.includes('meo-export-frontmatter-source')
       ? renderGithubFrontmatter(originalSourceLines, extractedFrontmatter.body.sourceLines[0] ?? originalSourceLines.length + 1)
-      : extractedFrontmatter.frontmatterHtml,
-    bodyHtml,
-    preparedMarkdown.footnotesHtml
-  ].join('');
+      : extractedFrontmatter.frontmatterHtml;
+  const sanitize = (rawHtml: string): RenderMarkdownResult => {
   const html = sanitizeHtml(github ? replaceGithubEmoji(linkifyGithubFilteredHtml(addGithubDetailsSummary(stripGithubSelectMarkup(rawHtml))), deferImageSrc) : rawHtml, {
     allowedTags: [
       ...sanitizeHtml.defaults.allowedTags,
@@ -335,7 +381,7 @@ export function renderMarkdownToHtml(options: RenderMarkdownOptions): RenderMark
       img: ['src', 'alt', 'title', 'width', 'height', 'loading', DEFERRED_IMAGE_ATTRIBUTE, ...(github ? githubHtmlAttributes.img : [])],
       ol: ['start', 'reversed', ...(github ? githubHtmlAttributes.ol : [])],
       li: ['value'],
-      '*': ['class', 'style', 'id', 'title', 'hidden', 'lang', 'dir', 'data-source-b64', 'data-source-line', 'data-source-end-line', 'aria-hidden', ...(github ? githubHtmlAttributes['*'] : [])],
+      '*': ['class', 'style', 'id', 'title', 'hidden', 'lang', 'dir', 'data-source-b64', 'data-meo-deferred-math', 'data-meo-container-part', 'data-meo-container-origin', 'data-meo-code-id', 'data-meo-code-digits', 'data-meo-code-offset', 'data-meo-code-part', 'data-meo-preview-table-widths', 'data-meo-preview-table-part', 'data-meo-preview-table-origin', 'data-source-line', 'data-source-end-line', 'aria-hidden', ...(github ? githubHtmlAttributes['*'] : [])],
       span: ['class', 'style', 'title', 'role', 'tabindex', 'aria-label', 'aria-hidden', 'data-line-number'],
       th: ['colspan', 'rowspan', 'scope', 'style'],
       td: ['colspan', 'rowspan', 'style'],
@@ -381,8 +427,7 @@ export function renderMarkdownToHtml(options: RenderMarkdownOptions): RenderMark
     allowedStyles: {
       img: { width: [/^\d+px$/], height: [/^\d+px$/] },
       '*': {
-        ...htmlInlineStyleRules,
-        'text-align': [/^left$/i, /^right$/i, /^center$/i, /^justify$/i],
+        ...htmlSanitizedStyleRules,
         '--meo-table-indent': [/^\d+(?:\.\d+)?ch$/i]
       },
       span: {
@@ -451,9 +496,56 @@ export function renderMarkdownToHtml(options: RenderMarkdownOptions): RenderMark
   });
 
   return { html, hasMermaid, hasMath };
+  };
+  const prefix = tableOfContentsHtml + frontmatterHtml;
+  const prefixBlocks: MarkdownPresentationBlock[] = prefix ? [{ index: 0, sourceLine: 1,
+    sourceEndLine: Math.max(1, (extractedFrontmatter.body.sourceLines[0] ?? 1) - 1),
+    kind: 'frontmatter', sourceCharacters: prefix.length }] : [];
+  const blocks: MarkdownPresentationBlock[] = [...prefixBlocks, ...tokenBlocks.map(block => ({
+    index: block.index + prefixBlocks.length, sourceLine: block.sourceLine, sourceEndLine: block.sourceEndLine,
+    kind: block.kind, sourceCharacters: block.sourceCharacters
+  }))];
+  const footnotes = preparedMarkdown.footnotes;
+  const splitFootnotes = options.windowedPresentation === true && footnotes.length > 1;
+  if (splitFootnotes) for (const footnote of footnotes) {
+    blocks.push({ index: blocks.length, sourceLine: footnote.sourceLine, sourceEndLine: footnote.sourceEndLine,
+      kind: 'footnotes', sourceCharacters: footnote.sourceCharacters,
+      sourceRanges: [{ start: footnote.sourceLine, end: footnote.sourceEndLine }] });
+  }
+  else if (footnotes.length) {
+    const sourceRanges = footnotes.map(note => ({ start: note.sourceLine, end: note.sourceEndLine }));
+    blocks.push({ index: blocks.length, sourceLine: originalSourceLines.length, sourceEndLine: originalSourceLines.length,
+      kind: 'footnotes', sourceCharacters: footnotes.reduce((sum, note) => sum + note.sourceCharacters, 0), sourceRanges });
+  }
+  return {
+    blocks,
+    hasMermaid,
+    headings: headings.map(heading => ({ ...heading })),
+    codeSources: codeBands.sources,
+    renderBlock(index) {
+      if (!Number.isInteger(index) || index < 0 || index >= blocks.length) throw new RangeError('Unknown Markdown presentation block');
+      if (prefixBlocks.length && index === 0) return sanitize(prefix);
+      const block = tokenBlocks[index - prefixBlocks.length];
+      if (block) deferredInline?.prepareRange(block.from, block.to);
+      if (block && isMarkdownTableBand(block) && block.table.first) deferredInline?.prepareRange(block.table.open, block.table.headEnd);
+      const footerIndex = index - prefixBlocks.length - tokenBlocks.length;
+      if (!block && splitFootnotes) {
+        const note = footnotes[footerIndex]!;
+        return sanitize(`<section class="footnotes${footerIndex ? ' meo-preview-footnotes-continuation' : ''}" data-source-line="${note.sourceLine}" data-source-end-line="${note.sourceEndLine}">`
+          + `<ol class="footnotes-list" start="${footerIndex + 1}">${note.render()}</ol></section>`);
+      }
+      return sanitize(block
+        ? md.renderer.render(isMarkdownContainerBand(block) ? renderContainerBandTokens(bodyTokens, block) : isMarkdownCodeBand(block) ? renderCodeBandToken(bodyTokens, block) : isMarkdownTableBand(block) ? renderTableBandTokens(bodyTokens, block) : bodyTokens.slice(block.from, block.to), md.options, environment)
+        : preparedMarkdown.footnotesHtml);
+    },
+    renderAll: () => {
+      deferredInline?.prepareAll();
+      return sanitize(prefix + md.renderer.render(bodyTokens, md.options, environment) + preparedMarkdown.footnotesHtml);
+    }
+  };
 }
 
-function renderHighlightedCodeLines(highlighted: string, source: string, target: RenderMarkdownOptions['target']): string {
+function renderHighlightedCodeLines(highlighted: string, source: string, target: RenderMarkdownOptions['target'], band?: CodeBand): string {
   const rows: string[] = [];
   const openSpans: string[] = [];
   let rowHtml = '';
@@ -499,10 +591,10 @@ function renderHighlightedCodeLines(highlighted: string, source: string, target:
   const sourceLines = source.split('\n');
   return rows.map((row, index) => [
     '<span class="meo-export-code-line">',
-    `<span class="meo-export-code-line-number" aria-hidden="true" data-line-number="${index + 1}"></span>`,
-    `<span class="meo-export-code-line-source">${row}${target !== 'docx' && source.length > 0 && sourceLines[index] === '' ? '<br>' : ''}</span>`,
+    `<span class="meo-export-code-line-number" aria-hidden="true" data-line-number="${(band?.offset ?? 0) + index + 1}"></span>`,
+    `<span class="meo-export-code-line-source"${band ? ` data-source-line="${band.lines[index]}"` : ''}>${row}${target !== 'docx' && source.length > 0 && sourceLines[index] === '' ? '<br>' : ''}</span>`,
     '</span>'
-  ].join('')).join('') + (source.endsWith('\n') ? '\n' : '');
+  ].join('')).join(band ? '\n' : '') + (source.endsWith('\n') ? '\n' : '');
 }
 
 function installSafeHtmlTransform(
@@ -682,8 +774,8 @@ function installSourcePositionAndHeadingAnchorTransform(
   resolveSourceRange: (startIndex: number, endIndex: number) => { start: number; end: number },
   onHeading?: (heading: ExportHeading) => void,
   github = false
-): void {
-  md.core.ruler.after('inline', 'meo-heading-anchors', (state: any) => {
+): (state: Parameters<MarkdownIt['core']['process']>[0]) => void {
+  const assignAnchors = (state: any) => {
     if (state.env?.meoTableCell) return;
     const slugCounts = new Map<string, number>();
     const tokens = state.tokens as any[];
@@ -699,7 +791,7 @@ function installSourcePositionAndHeadingAnchorTransform(
 
     for (let index = 0; index < tokens.length; index += 1) {
       const headingOpen = tokens[index];
-      const sourceRange = Array.isArray(headingOpen.map)
+      const sourceRange = !state.env?.meoFootnote && Array.isArray(headingOpen.map)
         ? resolveSourceRange(Number(headingOpen.map[0]), Number(headingOpen.map[1]))
         : null;
       const sourceLine = sourceRange?.start ?? 0;
@@ -711,7 +803,7 @@ function installSourcePositionAndHeadingAnchorTransform(
           new Parser({ ontext: part => { text += part; } }).end(match[2]);
           const id = githubId(text);
           ids.push(id);
-          onHeading?.({ level: Number(match[1]), id, text });
+          if (!state.env?.meoFootnote) onHeading?.({ level: Number(match[1]), id, text, line: sourceLine });
         }
         if (ids.length) headingOpen.meta = { ...headingOpen.meta, meoGithubHeadingIds: ids };
       }
@@ -739,14 +831,17 @@ function installSourcePositionAndHeadingAnchorTransform(
         id = occurrence === 1 ? baseSlug : `${baseSlug}-${occurrence}`;
       }
       headingOpen.attrSet('id', id);
-      onHeading?.({
+      if (!state.env?.meoFootnote) onHeading?.({
         level: Number.parseInt(String(headingOpen.tag).slice(1), 10),
         id,
-        text: extractHeadingText(inlineContent)
+        text: extractHeadingText(inlineContent),
+        line: sourceLine
       });
 
     }
-  });
+  };
+  md.core.ruler.after('inline', 'meo-heading-anchors', assignAnchors);
+  return assignAnchors;
 }
 
 function installTableContainerTransform(md: MarkdownIt, resolveIndent: (sourceLine: number) => number): void {
@@ -758,7 +853,9 @@ function installTableContainerTransform(md: MarkdownIt, resolveIndent: (sourceLi
     const wrapperAttributes = indent > 0
       ? ` class="meo-table-scroll meo-export-indented-table" style="--meo-table-indent:${indent}ch"`
       : ' class="meo-table-scroll"';
-    return `<div${wrapperAttributes}>${defaultTableOpen(tokens, idx, options, env, self)}`;
+    const bandSource = tokens[idx]?.attrGet('data-meo-preview-table-part')
+      ? ` data-source-line="${sourceLine}" data-source-end-line="${tokens[idx]!.attrGet('data-source-end-line')}"` : '';
+    return `<div${wrapperAttributes}${bandSource}>${defaultTableOpen(tokens, idx, options, env, self)}`;
   };
   md.renderer.rules.table_close = (tokens, idx, options, env, self) => (
     `${defaultTableClose(tokens, idx, options, env, self)}</div>`
@@ -815,6 +912,10 @@ function installTableCellListTransform(md: MarkdownIt): void {
 }
 
 function renderBreakSeparatedCellList(content: string, md: MarkdownIt): string | null {
+  // A single ordinary cell cannot contain a block list. Keep the parser-owned
+  // splitter for actual breaks and leading list/quote candidates, including
+  // literal break text inside code or links.
+  if (!/[\r\n]|<br\b/i.test(content) && !/^[ \t]*(?:>|[-+*]\s|\d+[.)]\s)/.test(content)) return null;
   const lines = splitCellLogicalLines(content, md);
   if (!lines.some((line) => /^[ \t]*(?:>|[-+*]\s|\d+[.)]\s)/.test(line))) return null;
   // Use the document parser so quotes, nested lists, task states and inline
@@ -864,7 +965,7 @@ function renderExportTableOfContents(
   documentHref: string
 ): string {
   type TocNode = ExportHeading & { children: TocNode[] };
-  const root: TocNode = { level: 0, id: '', text: '', children: [] };
+  const root: TocNode = { level: 0, id: '', text: '', line: 0, children: [] };
   const stack: TocNode[] = [root];
 
   for (const heading of headings) {
@@ -901,8 +1002,8 @@ function normalizeMarkdownForExport(markdownText: string): string {
   return normalizeMarkdownForExportWithSourceMap(markdownText).markdown;
 }
 
-function normalizeMarkdownForExportWithSourceMap(markdownText: string): SourceMappedMarkdown {
-  const codeLines = collectMarkdownCodeLines(markdownText);
+function normalizeMarkdownForExportWithSourceMap(markdownText: string, knownCodeLines?: ReadonlySet<number>): SourceMappedMarkdown {
+  const codeLines = knownCodeLines ?? collectMarkdownCodeLines(markdownText);
   const normalized = normalizeLooseTableDelimiters(markdownText, codeLines);
   const expandedLists = expandBreakSeparatedBodyLists(normalized, codeLines);
   return ensureBlankLinesAroundTableBlocks(expandedLists.markdown, expandedLists.sourceLines, codeLines);
@@ -1362,86 +1463,12 @@ function renderGithubFrontmatter(lines: string[], bodyStartLine: number): string
   }
 }
 
-function registerExportLanguages(): void {
-  if (hljs.getLanguage('powerquery')) {
-    return;
-  }
-
-  hljs.registerLanguage('powerquery', () => ({
-    name: 'PowerQuery',
-    keywords: {
-      keyword: POWER_QUERY_KEYWORDS,
-      literal: 'true false null',
-      built_in: POWER_QUERY_HASH_KEYWORDS
-    },
-    contains: [
-      hljs.C_LINE_COMMENT_MODE,
-      hljs.COMMENT(/\/\*/, /\*\//),
-      {
-        className: 'property',
-        begin: /\[[^\]\r\n]+\]/
-      },
-      {
-        className: 'variable',
-        begin: /@[a-z_][a-z0-9_]*/i
-      },
-      {
-        className: 'string',
-        variants: [
-          {
-            begin: /#?"/,
-            end: /(?<!")"(?!")/,
-            contains: [{ begin: /""/ }]
-          }
-        ]
-      },
-      {
-        className: 'number',
-        begin: /\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b/i
-      }
-    ]
-  }));
-}
-
 function highlightFence(code: string, language: string): string {
-  if (language && hljs.getLanguage(language)) {
-    // JSON owns an unambiguous key without retaining a slice of a larger document.
-    const key = code.length * 2 <= FENCE_HIGHLIGHT_ENTRY_BYTES
-      ? JSON.stringify([language, code])
-      : null;
-    const cached = key === null ? undefined : fenceHighlightCache.get(key);
-    if (cached !== undefined && key !== null) {
-      fenceHighlightCache.delete(key);
-      fenceHighlightCache.set(key, cached);
-      return cached;
-    }
-    try {
-      const result = hljs.highlight(code, { language, ignoreIllegals: true });
-      // A transient failure must be retried, including highlight.js safe-mode errors.
-      if (key !== null && !result.errorRaised && !result.illegal) cacheFenceHighlight(key, result.value);
-      return result.value;
-    } catch {
-      // Fallback to escaped plain text.
-    }
-  }
-  return escapeHtml(code);
-}
-
-function cacheFenceHighlight(key: string, html: string): void {
-  const bytes = (key.length + html.length) * 2;
-  if (bytes > FENCE_HIGHLIGHT_ENTRY_BYTES) return;
-  // Bound UTF-16 text payload as well as entry count; a few large fences must not
-  // pin arbitrarily large documents for the lifetime of the extension Host.
-  while (fenceHighlightCache.size >= FENCE_HIGHLIGHT_CACHE_ENTRIES
-    || fenceHighlightCacheBytes + bytes > FENCE_HIGHLIGHT_CACHE_BYTES) {
-    const oldest = fenceHighlightCache.keys().next().value!;
-    fenceHighlightCacheBytes -= (oldest.length + fenceHighlightCache.get(oldest)!.length) * 2;
-    fenceHighlightCache.delete(oldest);
-  }
-  // Plain token HTML can still be a slice of MarkdownIt's complete source.
-  // Detach it before retention so the payload limit also releases parent documents.
-  fenceHighlightCache.set(key, JSON.parse(JSON.stringify(html)) as string);
-  fenceHighlightCacheBytes += bytes;
+  if (!language) return escapeHtml(code);
+  // The installed runtime keeps the complete fallback catalogue in a lazy
+  // bundle. Text and supplied/viewport highlighting do not need its grammars.
+  const fallback = require('./fallbackCodeHighlighter') as typeof import('./fallbackCodeHighlighter');
+  return fallback.highlightFence(code, language) ?? escapeHtml(code);
 }
 
 function escapeHtml(value: string): string {

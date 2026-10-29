@@ -50,14 +50,14 @@ try {
   };
   const color = (needle: string, offset = 1) => page.evaluate(({ needle, offset }) => {
     const editor = (window as any).editor, position = editor.getText().indexOf(needle) + offset;
-    const dom = editor.view.domAtPos(position), element = dom.node.nodeType === Node.TEXT_NODE ? dom.node.parentElement : dom.node;
+    const dom = editor.view.domAtPos(position, -1), element = dom.node.nodeType === Node.TEXT_NODE ? dom.node.parentElement : dom.node;
     return getComputedStyle(element).color;
   }, { needle, offset });
   const expectColor = async (needle: string, expected: string, offset = 1) => {
     try {
       await page.waitForFunction(({ needle, expected, offset }) => {
         const editor = (window as any).editor, position = editor.getText().indexOf(needle) + offset;
-        const dom = editor.view.domAtPos(position), element = dom.node.nodeType === Node.TEXT_NODE ? dom.node.parentElement : dom.node;
+        const dom = editor.view.domAtPos(position, -1), element = dom.node.nodeType === Node.TEXT_NODE ? dom.node.parentElement : dom.node;
         return getComputedStyle(element).color === expected;
       }, { timeout: 6000 }, { needle, expected, offset });
     } catch {

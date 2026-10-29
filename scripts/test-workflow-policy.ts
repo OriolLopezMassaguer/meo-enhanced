@@ -1,6 +1,7 @@
 export type TestWorkflowTier =
   | 'ui-light'
   | 'quick'
+  | 'regression'
   | 'targeted'
   | 'release'
   | 'endurance'
@@ -25,6 +26,7 @@ export type TestWorkflowStage = {
   title: string;
   commands: TestWorkflowCommand[];
   maxConcurrency?: number;
+  requiresPassed?: boolean;
 };
 
 export type TestWorkflowRequest = {
@@ -100,6 +102,8 @@ function targetedCommands(
       ];
     case 'table':
       return [
+        script('scripts/test-table-provenance-history.ts'),
+        script('scripts/test-live-command-presentation.ts'),
         script('scripts/test-editing-features-production.ts'),
         script('scripts/test-mixed-html-paste-production.ts'),
         script('scripts/test-slash-commands-production.ts'),
@@ -108,6 +112,7 @@ function targetedCommands(
         script('scripts/test-table-cell-editing.ts'),
         script('scripts/test-table-column-width-policy.ts'),
         script('scripts/test-table-column-width-lifecycle.ts'),
+        script('scripts/test-table-column-resize-viewport.ts'),
         script('scripts/test-table-diff-refresh.ts'),
         script('scripts/test-table-body-interaction-sticky-production.ts'),
         script('scripts/test-table-input-visual-stability.ts'),
@@ -153,6 +158,7 @@ function targetedCommands(
         script('scripts/test-preview-preset-preferences-browser.ts'),
         script('scripts/test-preview-presets-browser.ts'),
         script('scripts/test-preview-preset-position.ts'),
+        { args: ['scripts/test-preview-preset-position.ts', '--large'] },
         script('scripts/test-preview-outline-viewport-browser.ts'),
         script('scripts/test-github-preset-export-browser.ts'),
         script('scripts/test-export-links.ts'),
@@ -160,9 +166,11 @@ function targetedCommands(
         script('scripts/test-preview-comment-toggle-browser.ts'),
         script('scripts/test-inline-code-layout-production.ts'),
         script('scripts/test-settings-window-production.ts'),
+        script('scripts/test-editor-font-wheel.ts'),
         script('scripts/test-preview-preset-management-browser.ts'),
         script('scripts/test-toolbar-menus-browser.ts'),
         script('scripts/test-tooltips-production.ts'),
+        script('scripts/test-linked-image-tooltips-production.ts'),
         script('scripts/test-tooltip-pointer-position.ts'),
         script('scripts/test-tooltip-hover-sequence.ts'),
         script('scripts/test-tooltip-display-latency.ts'),
@@ -185,9 +193,11 @@ function targetedCommands(
       ];
     case 'viewport':
       return [
+        packageScript('test:toolbar-viewport'),
         script('scripts/test-source-syntax-stability.ts'),
         script('scripts/test-preview-navigation-continuity.ts'),
         script('scripts/test-preview-preset-position.ts'),
+        { args: ['scripts/test-preview-preset-position.ts', '--large'] },
         script('scripts/test-native-scroll-progress-production.ts'),
         script('scripts/test-rendered-block-scroll-layout.ts'),
         script('scripts/test-long-document-scroll.ts'),
@@ -201,6 +211,7 @@ function targetedCommands(
         script('scripts/test-line-number-rendered-block-stability.ts'),
         script('scripts/test-line-number-layout-contract.ts'),
         script('scripts/test-display-math-gutter-paint.ts'),
+        packageScript('test:input-presentation'),
         script('scripts/test-source-empty-line-caret.ts'),
         { args: ['scripts/test-source-diff-long-caret.ts', '--sampled', '--hidpi'] },
         script('scripts/test-fenced-block-enter-stability.ts'),
@@ -215,6 +226,7 @@ function targetedCommands(
       ];
     case 'changes':
       return [
+        script('scripts/test-git-diff-background.ts'),
         script('scripts/test-changes-review.ts'),
         script('scripts/test-changes-review-consistency.ts'),
         script('scripts/test-git-diff-line-highlights-setting.ts'),
@@ -249,10 +261,10 @@ export function parseTestWorkflowRequest(argv: string[]): TestWorkflowRequest {
   const tier = positional[0] as TestWorkflowTier | undefined;
   if (
     !tier
-    || !['ui-light', 'quick', 'targeted', 'release', 'endurance', 'large-document'].includes(tier)
+    || !['ui-light', 'quick', 'regression', 'targeted', 'release', 'endurance', 'large-document'].includes(tier)
   ) {
     throw new Error(
-      'Expected one tier: ui-light, quick, targeted, release, endurance, or large-document'
+      'Expected one tier: ui-light, quick, regression, targeted, release, endurance, or large-document'
     );
   }
 
@@ -293,10 +305,36 @@ export function createTestWorkflowPlan(request: TestWorkflowRequest): TestWorkfl
     case 'quick':
       return {
         tier: 'quick',
-        title: 'Quick regression gate',
-        expectedDuration: 'host-dependent; last measured baseline about 18 minutes',
+        title: 'Core development checks',
+        expectedDuration: 'bounded core checks; affected-feature checks are additionally required',
         longRunning: false,
-        stages: [serialStage('Quick regression contracts', [
+        stages: [serialStage('Core development contracts', [
+          packageScript('typecheck'),
+          script('scripts/test-document-session.ts'),
+          script('scripts/test-document-auto-save-concurrency.ts'),
+          script('scripts/test-document-save-flush-protocol.ts'),
+          script('scripts/test-panel-session-ready-init.ts'),
+          script('scripts/test-panel-session-window-focus.ts'),
+          script('scripts/test-editor-history-runtime.ts'),
+          script('scripts/test-editing-preferences.ts'),
+          script('scripts/test-live-input-derived-work.ts'),
+          script('scripts/test-viewport-controller.ts'),
+          script('scripts/test-large-document-policy.ts'),
+          script('scripts/test-test-workflow.ts'),
+          script('scripts/test-test-inventory.ts'),
+          { args: ['scripts/test-toolbar-viewport-stability.ts', '--shell-only'] },
+          script('scripts/test-source-syntax-first-paint.ts'),
+          script('scripts/test-mode-roundtrip-reveal.ts'),
+          script('scripts/test-virtual-block-scroll-stability.ts')
+        ])]
+      };
+    case 'regression':
+      return {
+        tier: 'regression',
+        title: 'Broad development regression',
+        expectedDuration: 'historical full matrix 24-31 minutes; host dependent',
+        longRunning: true,
+        stages: [serialStage('Broad regression contracts', [
           packageScript('typecheck'),
           script('scripts/test-source-theme-customizations.ts'),
           script('scripts/test-shiki-empty-line-recovery.ts'),
@@ -314,8 +352,11 @@ export function createTestWorkflowPlan(request: TestWorkflowRequest): TestWorkfl
           script('scripts/test-editing-preferences.ts'),
           script('scripts/test-math-completion.ts'),
           script('scripts/test-math-completion-production.ts'),
+          script('scripts/test-html-completion-production.ts'),
           script('scripts/test-editor-services.ts'),
           script('scripts/test-link-candidates.ts'),
+          script('scripts/test-document-links.ts'),
+          script('scripts/test-local-links-production.ts'),
           script('scripts/test-input-assistance-production.ts'),
           script('scripts/test-html-comment-input-production.ts'),
           script('scripts/test-inline-code-layout-production.ts'),
@@ -324,6 +365,7 @@ export function createTestWorkflowPlan(request: TestWorkflowRequest): TestWorkfl
           script('scripts/test-mixed-html-paste-production.ts'),
           script('scripts/test-slash-commands-production.ts'),
           script('scripts/test-settings-window-production.ts'),
+          script('scripts/test-editor-font-wheel.ts'),
           script('scripts/test-ui-colors.ts'),
           script('scripts/test-ui-colors-production.ts'),
           script('scripts/test-outline-colors-production.ts'),
@@ -342,6 +384,8 @@ export function createTestWorkflowPlan(request: TestWorkflowRequest): TestWorkfl
           script('scripts/test-table-cell-editing.ts'),
           script('scripts/test-rendered-block-mode-shell.ts'),
           script('scripts/test-live-input-derived-work.ts'),
+          script('scripts/test-git-diff-background.ts'),
+          packageScript('test:large-document-budget'),
           script('scripts/test-viewport-controller.ts'),
           script('scripts/test-native-scroll-progress-production.ts'),
           script('scripts/test-toolbar-input-viewport.ts'),
@@ -350,6 +394,7 @@ export function createTestWorkflowPlan(request: TestWorkflowRequest): TestWorkfl
           script('scripts/test-line-number-rendered-block-stability.ts'),
           script('scripts/test-line-number-layout-contract.ts'),
           script('scripts/test-display-math-gutter-paint.ts'),
+          packageScript('test:input-presentation'),
           { args: ['scripts/test-source-diff-long-caret.ts', '--sampled', '--hidpi'] },
           script('scripts/test-fenced-block-enter-stability.ts'),
           script('scripts/test-html-enter-gutter-stability.ts'),
@@ -364,7 +409,7 @@ export function createTestWorkflowPlan(request: TestWorkflowRequest): TestWorkfl
         tier: 'targeted',
         area,
         title: `Targeted ${area} regression`,
-        expectedDuration: area === 'uat' ? 'about 2-5 minutes' : area === 'rendered' ? 'about 4-7 minutes' : 'about 1-3 minutes',
+        expectedDuration: 'complete area pack; inspect the plan and recent timings before running',
         longRunning: false,
         stages: [serialStage(
           `Targeted ${area} contracts`,
@@ -376,7 +421,9 @@ export function createTestWorkflowPlan(request: TestWorkflowRequest): TestWorkfl
       return {
         tier: 'release',
         title: 'Full release gate',
-        expectedDuration: 'last measured baseline about 60 minutes, excluding native acceptance and endurance',
+        expectedDuration: request.documentPath
+          ? 'full release gate plus complete font sweep and endurance; see per-stage timing report'
+          : 'historical baseline 55-105 minutes, excluding native acceptance and document supplements',
         longRunning: true,
         stages: [
           serialStage('Production build', [packageScript('build')]),
@@ -396,10 +443,13 @@ export function createTestWorkflowPlan(request: TestWorkflowRequest): TestWorkfl
               packageScript('test:reading-position'),
               packageScript('test:changes-review'),
               packageScript('test:unit'),
+              script('scripts/test-large-document-opening-migration.ts'),
               script('scripts/test-panel-session-ready-init.ts')
             ]
           },
           serialStage('High-risk browser regression preflight', [
+            packageScript('test:input-presentation'),
+            packageScript('test:large-document-budget'),
             script('scripts/test-editor-startup-load.ts'),
             script('scripts/test-mode-roundtrip-reveal.ts'),
             script('scripts/test-preview-navigation-continuity.ts'),
@@ -407,7 +457,12 @@ export function createTestWorkflowPlan(request: TestWorkflowRequest): TestWorkfl
             packageScript('test:browser-high-risk')
           ]),
           serialStage('Production browser matrix', [packageScript('test:browser')]),
-          serialStage('VSIX content validation', [packageScript('package:check')])
+          serialStage('VSIX content validation', [packageScript('package:check')]),
+          ...(request.documentPath ? [
+            { ...serialStage('Full-document font sweep', [{ args: ['scripts/test-font-size-full-document.ts',
+              `--document=${request.documentPath}`, '--confirm-long-run'] }]), requiresPassed: true },
+            ...createTestWorkflowPlan({ ...request, tier: 'endurance' }).stages.map(stage => ({ ...stage, requiresPassed: true }))
+          ] : [])
         ]
       };
     case 'endurance': {

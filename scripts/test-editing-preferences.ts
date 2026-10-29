@@ -14,7 +14,11 @@ import type { EditingPreferences } from '../src/foundation/editingPreferences';
 import type { UpdateEditingPreferencesRequest } from '../src/protocol/editingPreferences';
 
 assert.deepEqual(Object.keys(generalSearchKeywords).sort(), ['lineNumbers', 'foldCode', 'width', 'strongColor', 'boldHeadings', 'criticMarkup', 'stickyHeader', 'restorePosition', 'largeDocument', 'language'].sort());
-assert.deepEqual(appearanceCatalog.map(item => item.id).sort(), ['mode', 'fontSize', 'lineHeight', 'surface', 'documentBackground', 'text', 'accent', 'textEmphasis', 'success', 'warning', 'danger'].sort());
+assert.deepEqual(appearanceCatalog.map(item => item.id).sort(), ['mode', 'fontSize', 'mouseWheelZoom', 'lineHeight', 'surface', 'documentBackground', 'text', 'accent', 'textEmphasis', 'link', 'success', 'warning', 'danger'].sort());
+const wheelSetting = appearanceCatalog.find(item => item.id === 'mouseWheelZoom')!;
+for (const title of ['Ctrl + 滚轮调整字号', 'Cmd + 滚轮调整字号', 'Ctrl + wheel font size', 'Cmd + wheel font size']) {
+  assert.ok(settingsSearchMatches(title, ...wheelSetting.title, ...wheelSetting.description, ...wheelSetting.keywords), `Search includes the displayed platform title: ${title}`);
+}
 assert.deepEqual(Object.keys(typingSearchKeywords).sort(), Object.keys(defaultInputAssistance).sort(), 'every input setting has search aliases');
 assert.deepEqual(Object.keys(shortcutSearchKeywords).sort(), [...editorCommandIds].sort(), 'every shortcut has search aliases');
 for (const [zh, en] of [...Object.values(generalSearchKeywords), ...appearanceCatalog.map(item => item.keywords), ...Object.values(typingSearchKeywords), imageLocationSearchKeywords, ...Object.values(shortcutSearchKeywords)]) {
@@ -36,6 +40,14 @@ const { math: _math, ...beforeMath } = defaultInputAssistance;
 assert.equal(normalizeEditingPreferences({ input: beforeMath }).input.math, true, 'older preferences enable math completion');
 assert.equal(normalizeEditingPreferences({ input: { math: false } }).input.math, false);
 assert.equal(normalizeEditingPreferences({ input: { math: 'off' } }).input.math, true);
+assert.equal(normalizeEditingPreferences({ input: { math: false } }).input.html, true, 'older preferences retain HTML completion');
+assert.equal(normalizeEditingPreferences({ input: { html: false } }).input.html, false);
+assert.equal(normalizeEditingPreferences({ input: { html: 'off' } }).input.html, true);
+for (const value of [true, false]) {
+  const change = { type: 'input' as const, key: 'html' as const, value };
+  assert.ok(decodeWebviewToHostMessage({ type: 'updateEditingPreferences', requestId: 'html', change }));
+  assert.equal(changeEditingPreferences(defaults, change, 'other').input.html, value);
+}
 for (const value of [true, false]) {
   const change = { type: 'input' as const, key: 'math' as const, value };
   assert.ok(decodeWebviewToHostMessage({ type: 'updateEditingPreferences', requestId: 'math', change }));

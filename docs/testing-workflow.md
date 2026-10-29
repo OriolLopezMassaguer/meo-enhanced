@@ -3,8 +3,188 @@
 This repository separates fast feedback from release confidence. The normal
 repair loop stays narrow; broad and endurance runs are intentional events.
 
+For daily development, start with [the repair loop](#daily-repair-loop) and
+[document-scale coverage](#document-scale-coverage). For release execution, start with
+[release acceptance sequence](#release-acceptance-sequence), then consult
+[long-running gates](#long-running-gates). New tests follow
+[adding or changing tests](#adding-or-changing-tests).
+After release authorization, pass the chosen disposable document to
+`bun run test:release -- <document> --confirm-long-run` when the acceptance scope
+requires the full font sweep and endurance. This keeps their complete coverage
+in one report and shares identical preflight results. Final installed-VSIX
+and native desktop acceptance remain required separately for their applicable scope.
+Choose their environment using [native acceptance environment](#native-acceptance-environment)
+before preparing a host profile or VM.
+
+After pushing a candidate for release, read the completed `CI checks` run for that
+exact commit. Both Ubuntu and Windows jobs, including their final package checks,
+must pass before creating the GitHub Release or uploading to Marketplace. A
+successful push, local Windows acceptance or a passing build does not cover an
+unresolved failure or a skipped package check on the other platform.
+
+## Release acceptance sequence
+
+Acceptance has one executor and a recorded candidate. Keep a small ledger of
+required behaviors, commands, artifact/environment identities, results and unresolved
+failures. The ledger coordinates work; it does not replace the runner's report.
+Follow these steps when starting acceptance, resuming a failed attempt, or handing
+the candidate to another agent:
+
+1. **Scope and evidence.** Compare with the last published version, map affected
+   behaviors and scale paths to checks, and inspect prior failures before starting.
+   Check each reusable result against product/build contents, test and shared
+   fixtures, arguments/document scale, dependencies, relevant environment and
+   complete logs. A failed report retains valid passing items when those inputs
+   still match; preserve its failed status and replace only resolved failures
+   with new applicable evidence. Commit changes or a reboot alone do not decide reuse.
+   Separate setup, diagnosis, focused regression, full-gate and packaging time in
+   the estimate. An estimate for a clean run is not a deadline for fixing defects.
+2. **Prove the required environment early.** Before expensive checks, run the
+   smallest probe for each required driver capability: target identification,
+   input delivery, actual viewport changes, observation and cleanup. For installed
+   checks use a prospective VSIX and isolated normal VS Code installation. Record
+   the selected [native environment](#native-acceptance-environment) and its actual
+   capabilities. Successful enumeration, attachment or a command return is not
+   proof that a click, key, drag or OS interaction reached the intended surface.
+   If a required capability fails, record its boundary, investigate a supported
+   alternative with a specific hypothesis, and continue independent work. Repeating
+   the same failed setup or an unrelated full gate cannot clear that boundary.
+3. **Collect unknown failures once.** When coverage is broad or earlier execution
+   stopped before independent checks, use the existing authorized release runner's
+   failure census to expose those checks together. Preserve its frozen candidate
+   and every result. A valid complete passing invocation can serve as final
+   evidence; do not repeat it solely because it began as a census. Failed base
+   stages continue to block font/endurance supplements in that combined runner
+   as documented below. This is an execution guard, not a dependency claim for
+   every independent check: an authorized independent requirement may proceed
+   once its real prerequisites are confirmed. Preserve the failed report and
+   the runner guard; do not use another entry to disguise that run as passed.
+4. **Concentrate repairs.** Classify failures as product behavior, fixture/driver,
+   or environment issues using observable evidence. Group common causes, reproduce
+   them with a bounded scenario, and verify repairs with affected neighbors before
+   expanding. Test input must reach the intended ready surface; deliberate cold,
+   pending-work and first-visible-frame scenarios retain their original timing.
+   A blanket delay or wait added everywhere can hide a product regression. Preserve
+   thresholds, negative controls, real gestures and intermediate-frame assertions.
+   A later green run alone does not explain an earlier failure. Give each
+   investigation one hypothesis, a smallest discriminating action, an estimate
+   and an end condition. After two attempts yield no discriminating information,
+   stop that route, retain any blocker and continue independent required checks.
+5. **Check coverage readiness.** Every known failure has an evidenced disposition,
+   necessary fixes and affected regressions are complete, and remaining required
+   native checks have a proven execution path. Unresolved input/data-integrity
+   anomalies remain open. Record changed files, closed failures, residual gaps and
+   the commands for remaining gaps before freezing a clean candidate. No required
+   gap may be waived to meet a runtime target. Tool generalization is separate
+   from release readiness once the required behavior has sufficient evidence.
+6. **Complete coverage and close evidence.** Run uncovered or invalidated checks
+   with their original scope and thresholds. Use the guarded complete release
+   entry when evidence cannot be shown applicable or integration risk requires it,
+   including the document for full font/endurance coverage. Otherwise summarize
+   individually verified evidence in the existing acceptance report and coverage
+   ledger, with independent review of completeness. Keep that conclusion distinct
+   from a successful complete runner invocation; preserve all original reports
+   and resume guards. Avoid prepending quick or broad regression. Complete installed/native
+   evidence against the same final package and verify archive/installed identities.
+   After a new failure, keep the failed report and return to concentrated diagnosis;
+   record the cause, repair, neighboring coverage and remaining unknowns before
+   choosing the next invocation within the task's existing scope. A whole-gate
+   rerun needs an explicit coverage or invalidation reason. Conservative resume
+   still rejects changed inputs and recorded failures.
+
+### Continue until acceptance is complete
+
+The executor owns progress through all required coverage, necessary repairs,
+affected validation and final evidence. Finishing a stage, encountering an
+ordinary failure, exhausting one input route or ending a chat turn does not
+complete acceptance. Diagnose and repair, choose a supported discriminating
+alternative or continue independent required work within existing authorization.
+If a real capability or human dependency blocks progress, state the exact error
+and smallest executable request promptly, retain the unfinished scope and resume
+point, and continue unaffected work. A handoff document alone does not close it.
+The two-attempt limit stops an uninformative route, not the overall objective;
+do not replace useful progress with repeated checks just to appear active.
+A coordinator may review in parallel and correct deviations. Its availability,
+reply or stage approval adds no dependency to the executor's authorized work or
+complete self-check and delivery. Keep the behavioral evidence requirements
+independent of a particular input tool; a supported equivalent method may satisfy
+them, while a missing OS boundary remains open until actually verified.
+
+Native acceptance defaults to repeatable scripts and official CLI/application
+interfaces. Computer use is an optional diagnostic or narrowly justified system
+boundary tool, not a universal prerequisite. A supported script can replace an
+interactive step only when it supplies the same behavioral evidence. Browser
+composition, application commands and actual OS input establish different scopes;
+keep that distinction in the result. An unavailable necessary OS boundary remains
+a release gap until equivalent evidence exists. VM selection and authorization
+remain governed by the native-environment policy.
+
+Cancelling computer use pauses the cancelled operation. Do not resume it through
+another interface or driver without renewed authorization. Continue other
+independent work already authorized by the task; cancellation is not a request
+to stop the entire acceptance or to restart/unlock the user's desktop.
+
+Save As destination input requires the active, visible frame and an exposed,
+interactive editor. A removed preload toolbar and existing text are insufficient:
+the delayed loading shell can be visible while its editor remains inert.
+`test-save-as-view-state-browser.ts` holds that existing presentation boundary and
+checks immediate first input and exact protocol Host text after readiness. Keep
+the unready/ready contrast and native Host/disk assertions; do not mask lost first
+characters with a fixed quiet wait or retransmission. A controlled fixture defect
+does not retrospectively identify an unrecorded native failure's unique cause.
+
+Keep native driver actions and observations separate: name the owning window/frame,
+record actual event target and complete press/release delivery, observe geometry
+and document effects, and restore temporary state even on failure. Check the
+observer itself with a known event before trusting absence/count assertions.
+For a Windows left-Alt requirement, require trusted `AltLeft` events with location
+`1`; a tool's `Alt_L` label can still deliver generic Alt with an empty code and
+location `0`. Probe that boundary before the scenario. An input-tool access error
+does not by itself establish that the user's desktop is locked or disconnected.
+For layout scenarios, specify the required actual viewport and behavior rather
+than depending on a driver's arbitrary outer-window size. Changing zoom or a
+window command is not evidence until measured layout satisfies the same scenario.
+
+When a driver or focused method is retained for reuse, give it a documented script entry,
+bounded timeouts, explicit unsupported/failure results and cleanup; register its
+tests under the existing ownership policy. A private diagnostic passing once is
+not a reusable runner or permission to expand the acceptance matrix. Reuse a
+verified environment and install again only when candidate or relevant state
+changed. Preserve a fixed VSIX for excluded test/document-only changes only after
+checking package inputs, all archived contents and installed runtime identity,
+and recording the candidate rebinding. Reusing applicable passing items never
+changes a failed gate's status. Use the existing report and a short coverage table;
+do not build a cache, cross-run scheduler or evidence platform for acceptance.
+
+At handoff, report passed, failed, blocked and not-run scopes separately, including
+the reason for every remaining required gap, candidate, artifact hash and cleanup.
+Keep the latest checkpoint consistent with the actual run state. Compare total
+acceptance time and its components before claiming an improvement; a faster core
+gate or successful local repair does not establish a faster complete acceptance.
+
+`scripts/test-editor-font-wheel.ts` covers the default-enabled independent wheel
+setting, Auto-to-Custom adjustment from the displayed size, persistence/reopening,
+coalesced saves, ordinary scrolling, Live/Source/Preview input, fine trackpad
+deltas, Ctrl/Cmd modifiers, font bounds, and bilingual light/dark settings at
+normal and narrow widths. It runs in regression, targeted appearance and browser gates;
+visual evidence is saved under `.local/font-wheel-acceptance/`. The existing
+font-size viewport contract covers reading-anchor continuity during layout changes.
+
+Retained Preview settings are covered by `test-preview-webview-adapter.ts`
+(cache invalidation, delayed preload/render retirement, coalescing and unchanged
+switch reuse) and the font-wheel browser contract (Custom to Auto while hidden).
+`test-preview-preset-position.ts`, including its existing `--large` invocation,
+also changes font size and line spacing while hidden before restoring standalone
+and split Preview from Source/Live. It checks the first interactive typography,
+no hidden render requests, unchanged contents, the production windowed request
+and bounded reading DOM. These extend the existing owning suites; they do not
+require a full-document font sweep for an ordinary repair.
+Visual evidence is saved under `.local/preview-hidden-settings/`.
+`test-preview-rendering.ts` also locks default Preview/export line spacing to
+the selected value in both appearances, including values below 1.7.
+
 Preview preset memory is covered by `scripts/test-preview-preset-preferences.ts`
-and `scripts/test-preview-preset-preferences-browser.ts` in quick, appearance and
+and `scripts/test-preview-preset-preferences-browser.ts` in regression, appearance and
 release gates. They verify built-in/custom initial Auto behavior, independent
 theme/font/Boolean choices, switching away and back, reopening a fresh document
 without Webview state, stale-cache precedence, legacy migration, concurrent Host
@@ -19,12 +199,179 @@ shared label queries without preference writes, lazy default/fixed typography, a
 IME confirmation, separate body/code families, inline/block typography and split Preview.
 Short viewports also verify restored selections remain visible after popup sizing, with
 toolbar geometry and outer scroll positions unchanged through comparison, filtering and closing.
+Unopened font popups must have no comparison rows during startup or catalog arrival;
+the open popup retains all existing selection, search and keyboard contracts.
 The toolbar menu contract verifies click ownership and nested Escape ordering in
 Chinese/English, light/dark and narrow layouts. System enumeration is local-only;
 Windows is smoke checked against the installed font collection. Mac/Linux adapters
 need native platform verification before release; unavailable queries use fallback fonts.
 
+`scripts/test-preview-font-refresh-browser.ts` covers a font appearing after the
+renderer starts, picker refresh and selection, real glyph usage (rather than only
+computed CSS), independent body/code fonts, the non-first face of a TTC, and
+refreshing an unchanged selection in full and split Preview. Ordinary and
+production-windowed documents retain their reading DOM and painted text position
+through delayed font loading.
+Its controlled catalog simulates a stale native font collection without installing
+fonts on the machine. On Windows, the font catalog contract also checks real
+font-file discovery and missing-family rejection; a real install in native
+VS Code remains a release smoke.
+
 The user-facing inventory is in [testing-feature-coverage.md](testing-feature-coverage.md).
+`scripts/test-mode-wrapped-line-position.ts`, included in `test:input-presentation`,
+checks immediate trusted clicks and the first digit on a cold Live surface five
+times, plus actual reading text inside a giant wrapped paragraph through Source,
+Live and Preview. `scripts/test-editor-mode-preparation-production.ts` also gates
+cold Live preparation and checks that a newer mode intent reveals its own surface.
+Performance strategy comparisons are opt-in through
+`scripts/benchmark-document-strategies.ts --confirm-long-run`; see
+[the policy evidence](large-document-policy-evidence.md) for fixture dimensions,
+cold/warm definitions, input/heap measurements and native-test limitations.
+`--cpu-profile` saves a separate Chromium profile for each case; those instrumented
+runs diagnose call stacks and must not be compared as ordinary timing samples.
+`scripts/test-rendered-block-discovery.ts` additionally checks 400 actual tables
+mixed with 1,200 literal code examples. It verifies exact table start lines and
+bounds tree-root seeks independently of noisy wall-clock measurements.
+
+`scripts/test-large-table-row-window.ts` drives the production Live editor with
+1,600 variable-height table rows. It bounds actual mounted cells, checks every
+painted native input frame and delayed commit, complete offscreen rich/Markdown
+copy, undo/redo row positions, source-cell navigation and mode round trips.
+It also covers logical gutter lines, column dragging, narrow/wide viewports,
+fractional fonts, source prefix edits, the measured-height path above 12,000px,
+and enabling/disabling screen-reader rendering in an open document. Automatic
+eligibility is checked at 200x2, 256x4 and 512x2. Run it directly after table,
+block-height, native-focus or viewport changes.
+`scripts/test-table-worker-history.ts` uses the full production bootstrap and
+actual Markdown Worker after a Preview round trip. Every sampled Ctrl+Z/Ctrl+Y
+frame must retain the original native cell, source caret positions must be exact,
+and the first digit immediately after Undo must reach that cell. This specifically
+catches a whole-document readiness wait that the standalone editor harness cannot.
+The row-window test also checks stable thumb progress while row heights are
+discovered, exact end/reading-row retention on release/cancel/blur, unchanged
+automatic and manually resized columns, and native text-copy ownership with zero
+unrelated preview allocations. Actual Win32 scrollbar tests remain the native
+geometry/interaction check; synthetic pointer intent is not reported as OS input.
+The previously focused cell must be able to blur without ending the scrollbar
+gesture. This catches capturing window blur listeners that incorrectly observe
+descendant focus changes; actual window blur still completes the gesture.
+The input focus production regression also replays a Webview blur/refocus between
+the same table pointer press and release, as observed during native activation.
+Same-cell and cross-cell text clicks accept their exact caret. Grid, resize and
+blank toolbar clicks retain the prior document/native caret and backward range.
+They also cover delayed focus after release, Tab, the first character and Undo;
+active-window frames must not lose an outline after it first appears or replace
+unchanged cell DOM.
+Native scrollbar checks first calibrate both directions in an ordinary scrolling
+container. Grips must exclude native arrow buttons; the lower vertical grip uses
+`clientTop + clientHeight`, excluding any horizontal scrollbar. A track click or
+arrow press must not be reported as a thumb drag or as a table-window failure.
+`scripts/test-large-table-gutter-budget.ts` independently exercises the complete
+1,600-row accessibility DOM, so row virtualization cannot conceal unbounded
+gutter work. `benchmark-document-strategies.ts` provides benchmark-only
+`table-eager`/`table-windowed` controls without adding a user-facing performance
+switch. Initial GC heap measurements are outside `startup.initMs`; the later
+confirmed-interactive navigation timestamp includes GC and is not pure startup.
+
+`scripts/test-preview-table-bands.ts` checks source-backed 32-row reading bands
+for giant top-level Markdown tables. It compares every rich row and complete
+export with the original renderer, bounds inline parsing as well as HTML,
+and verifies complete search/source navigation/copy. Logical table copy joins
+internal bands back into one table. HTML containers, nested tables, GitHub and
+custom renderers retain the complete semantics. Column preferences retain a
+source-table identity across edits and prefix line changes; schema changes reset it.
+`scripts/test-preview-table-bands-production.ts` uses the actual production
+bootstrap and Worker. Run it both normally and with `--sync`: it checks bounded
+DOM, real wheel and Find navigation, top/end intent, native keyboard navigation,
+column consistency after visiting new bands, resize/DPR, screen-reader fallback
+and every delivered unchanged compositor paint during Source input. Wait for the
+split handoff's inert/visibility state before treating its reading surface as
+accepted. Internal table bands do not imply a fresh Preview document for every
+512-row file: the standalone table admission is separately measured at 1024 rows.
+`scripts/test-preview-table-source-identity.ts` inserts preceding Source paragraphs
+while split Preview independently reads an unchanged ordinary table containing
+HTML, math and footnotes. Both full-DOM and windowed paths must retain original
+row/formula DOM, column widths and every observed compositor paint. Source marker
+coordinates must belong to the accepted Preview revision, and mapped source-line
+changes must retain the exact fractional glyph witness.
+
+`scripts/test-preview-giant-code-highlight.ts` bounds actual token DOM writes for
+an 18,000-line fence across scrolling, wrapping and theme changes. It verifies
+full selectable text, multi-line grammar and bracket depth from preceding,
+offscreen rows. `scripts/test-preview-palette-stability.ts` rejects unchanged
+palette refreshes that remove/reapply reading-root styles, and checks real color
+changes still propagate. Both belong to the browser release gate. The fence reuse
+contract also retains full export highlighting and fallback-only languages.
+
+`scripts/test-markdown-structure.ts` also caps real ParseContext offscreen
+registrations for a 2,000-host corpus through twelve first/middle/last viewport
+demands. `scripts/test-large-table-gutter-budget.ts` measures real row-geometry
+reads in a 1,600-row editor, checks complete visible line-number alignment and
+DOM retention, and preserves distant overview endpoints, search, resize and
+line-number remounts. It is a targeted browser check; the normal table, search
+and diff ruler tests retain their existing gates.
+
+
+Webview viewport setup waits for an editable mode to be applied before sending
+fixture navigation or sampling its controls. The mode button projects a request;
+Source preparation can still be pending. Check the visible, interactive editor's
+mode and the completed saved-mode projection, then keep the existing frame samples
+and behavioral assertions. Do not wait directly for the expected diff-row or gutter
+counts. Intentional transition-frame and pending Preview checks retain their own
+observation windows.
+
+The startup shell can disappear to expose loading feedback while the mounted
+editor remains inert. Before ordinary fixture input, require the visible,
+non-inert editor surface for the applied mode; shell removal or mounted text
+alone is insufficient. Keep cold/pending-work scenarios and their original
+input, undo, resource-budget and reading-position assertions.
+
+Document-update fixtures use strictly increasing Host revision numbers for changed
+content and verify the complete text was applied before starting another scenario.
+A captured `docChanged` message or a fixed frame delay does not establish that
+precondition; reusing a revision for different text can leave the old document on
+screen. Keep the later theme, trusted-wheel and painted geometry assertions.
+
+Responsive table setup waits on the visible Preview iframe's own animation-frame
+clock after outer Webview frames. Its ResizeObserver projects wrapper widths on
+that document; outer frames can still expose the preceding width. Keep the full
+theme/mode/continuous-resize matrix and the original geometry limits. A finite
+pause of the iframe clock must expose the old setup race and the owner-clock
+barrier must complete after release, without polling for the expected widths.
+
+The Preview reading-surface contract waits for the production opening cover and
+loading/inert state to finish before font or layout scenarios. Mounted text alone
+does not prove that native input or a selection can reach the reading document.
+It also checks blank space inside an unchanged code block as a physical reading
+witness, including fractional upstream movement. A resized or detached block must
+reject that witness and leave reflow to the existing semantic/text anchor paths;
+the full DPR/zoom matrix retains exact scroll, selection, focus and copy assertions.
+
+`test-live-widget-positions.ts` also replays CodeMirror's fallback attempt to
+reuse one table's DOM for another source range with the same shape. The original
+table must retain its content and source identity; proven position mapping still
+retains native DOM across preceding input. The full-document font sweep preserves
+collected anomalies and the active step if a later measurement is interrupted.
+It records the initial witness and all fourteen rendering opportunities per size
+change; the dirty synchronous post-click DOM is outside that painted window.
+
+Clipped rendered-content history verifies the exact changed native source target,
+collapsed selection, real editor focus and full caret visibility after undo.
+Retain the clipped-preview precondition and exact history snapshots. A derived
+Mermaid graph below that source need not also fit in the viewport: revealing it
+again would violate the single history-positioning intent.
+
+Pasted-image naming is covered by `test:image-storage` and the production settings
+and link-destination contracts. They verify the document-name default, all naming
+presets, continuing numbers across image formats, concurrent exclusive creation,
+Chinese folders/document names, escaped Markdown targets and final-file-name alt
+text. Settings coverage includes persisted selection, bilingual search and narrow
+light/dark layouts; `MEO_SETTINGS_SCREENSHOTS` captures the naming controls.
+The clipboard-image root contract also runs the production directory resolver with
+isolated POSIX and Windows path adapters on every OS. Relative-only settings reject
+either platform's roots and drive-relative paths; advanced rules retain explicit
+absolute destinations. Native filesystem creation and symbolic-link checks still
+run with the real host path adapter.
 
 `scripts/test-link-candidates-production.ts` initializes the standalone fixture's
 host font variables and measures native textarea text through Chromium's debugging
@@ -44,6 +391,24 @@ HTML/PDF/DOCX output, adjacent and nested fragments, CommonMark boundaries, imag
 dimensions, and Live source-above-result editing. Its browser checks preserve
 native text selection, disclosure/link actions, undo and mode continuity,
 tag/attribute completion, closing tags, literal paste and IME input. They
+use the shared input candidate menu. `scripts/test-html-completion-production.ts`
+covers its Live/Source tag, attribute and value insertion, single-step undo/redo,
+unfinished block tags across Markdown parse transitions (`<p` → `<pr`), quiet
+unfinished markup and retained warnings for completed unsupported tags,
+paired quotes to the right of an unfinished tag's attribute value,
+manual activation, disabled and reconfigured settings, Escape caret retention,
+IME ownership, shared placement and bilingual light/dark/narrow screenshots under
+`.local/html-completion-acceptance/`; it belongs to regression and browser/release gates.
+`bun scripts/test-html-content.ts --styles-only` isolates the shared style-policy
+and production rendering checks. Its imported style-policy suite covers valid and
+invalid values, duplicate/shorthand order, logical sides and incomplete declarations.
+Its production Webview checks cover Live, standalone Preview and Source side Preview,
+light/dark ordinary documents and documents above 1 MiB, computed formatting,
+empty border/background visibility, nested padded table containers, actual
+loaded image fitting/position/radii and width-only aspect ratios, source
+preservation and unchanged HTML node identity after prose input. GitHub's separate
+filter remains unchanged. Screenshots are saved under `.local/html-style-audit/`.
+The HTML content checks
 verify pasted HTML opens source without reformatting or moving the native caret,
 including trailing blank lines, hidden fragments, sibling blocks and history.
 Source/Live transitions continue to respect the caret; inline HTML and code keep
@@ -81,14 +446,59 @@ transparent/zero-size text, closed details and visible child overrides. Inspect
 the final Word document in Word as well: its HTML converter retains editable
 text but approximates browser typography, repeated spaces, ruby and custom list
 numbering. Deliberately unclosed tags can still affect following HTML content.
+`scripts/test-block-editing-transitions.ts` adds a shared production-editor contract
+for formulas, HTML, short/folded code and both Mermaid layouts: four directional
+boundaries, pointer release, Escape/Enter, reverse Tab, document selection, visible
+reading focus and document-end completion without text mutation. It distinguishes temporary hidden-target reveals from explicit long-code
+expansion and samples every frame of a tall Mermaid roundtrip, rather than checking
+only coordinates after a fixed settlement delay. It belongs to `test:rendered-source`.
+
+`scripts/test-block-passive-updates.ts` covers compact long-code summary focus,
+unchanged reading focus through passive refresh and position mapping, retained
+neighboring render roots and source tokens during typing, and painted Mermaid
+layout icon/caption alignment in both themes, languages, fonts and directions.
+It also belongs to `test:rendered-source` and saves visual evidence under
+`.local/block-passive-acceptance/`.
+
+`scripts/test-mermaid-viewport-persistence.ts` and `scripts/test-image-layout.ts`
+also verify proportional button/wheel zoom beyond the former 4x limit, inverse
+steps, retained minimum, reset and unchanged camera/layout behavior. The Mermaid
+contract saves a production-rendered zoom screenshot under `.local/visual-zoom-acceptance/`.
+
 The Mermaid/formula inner-source matrix and findings are in
 [testing-rendered-block-source.md](testing-rendered-block-source.md). Run
 `bun run test:rendered-source` for its dedicated input, boundary and appearance
 checks; it also belongs to the targeted rendered and browser gates.
+
+`scripts/test-mermaid-partial-line-input-viewport.ts` also samples each native
+source input frame in stacked and side-by-side Mermaid layouts, across plain,
+quote, list, nested quote/list, footnote and tab prefixes in both appearances.
+Enter, continuous typing and undo/redo must retain the code font, source inset,
+split wrap width, focus and scroll position, without adding inner line numbers
+or modifying real container prefixes. Visual samples are saved under
+`.local/mermaid-input-acceptance/`.
 Review its operation outcomes against the README, commands, settings and changes
 since the last release before selecting acceptance evidence. Gate membership is
 necessary, but a visible control or emitted message alone is not a successful
 operation. Report browser, Host-contract and final installed-VSIX evidence separately.
+
+`scripts/test-mermaid-editing.ts` checks that a zoomed tall diagram in side-by-side
+editing fills the document viewport to its bottom, including after window resizing,
+and stops at its block boundary. It covers English/dark and Chinese/light with fixed
+editor chrome above the document. Use `--preview-viewport-only` for the focused
+regression; the default invocation retains it in the rendered and release suites.
+
+For installed Mermaid checks, confirm the source editing state before choosing a
+layout. A wide editor alone does not imply side-by-side mode: SVG readiness and
+source geometry also affect the initial layout. In a tall stacked block, the
+preview heading may be virtualized below the viewport; an absent heading does
+not prove that editing failed. Navigate to the relevant source position to mount
+its controls, explicitly select side-by-side when that is the case under test,
+then re-establish the intended reading position before checking geometry.
+When responsive layout can remount controls, obtain readiness and the observed
+width/layout/disabled state in the same DOM observation. Do not accept one node's
+state and read a replacement in a later operation. Retain the original viewport,
+block-boundary, resize, zoom and unchanged-source assertions.
 
 `scripts/test-tab-switch-reading-position.ts` checks retained Webviews with both
 offscreen parking and `visibility:hidden` inside the viewport. Geometric intersection
@@ -104,9 +514,29 @@ both directions, instantaneous scrolling and the browser's multi-frame native
 scroll animation, with independent visible-content witnesses. The headless wheel
 default does not animate, so this test switches only its platform scroll behavior
 to native `smooth` scrolling while retaining the trusted wheel event. It belongs
-to the quick, targeted viewport and release gates. Late-layout compensation remains
+to the regression, targeted viewport and release gates. Late-layout compensation remains
 covered by the viewport and virtual-block contracts. Full-document scroll traversal
 must reach both boundaries; a capped or stalled loop cannot report full traversal.
+Native-animation fixtures declare `MEO_TEST_NATIVE_SMOOTH_SCROLLING=1` before
+launching their isolated browser and emulate `prefers-reduced-motion: no-preference`.
+The owned browser explicitly enables native smooth scrolling: an OS reduced-motion
+preference can otherwise collapse the platform animation even after CSS media
+emulation. Keep all intermediate-frame, witness and settling assertions. This
+process-local requirement changes no system settings or other fixtures; dedicated
+reduced-motion UI cases retain their own media policy.
+`scripts/test-preview-native-scroll-production.ts` applies the same test-only
+native-animation seam to ordinary/windowed Preview, long code and lists, with
+Live/Source controls. It records actual wheel receipt, intermediate reading
+witnesses, reversal, fine pixel packets, idle stability, bounded container DOM
+and split ownership on/off after deliberately slow loading. Forward/reverse
+3600px gestures must complete across cold windows, retaining each mounted text
+witness and bounded DOM. Window measurement compensation uses the existing prefix
+gap rather than writing `scrollTop`, which would abandon native animation. The
+split cases also retain Source's position marker ahead of the reading flow and
+cover 125% DPI. The list repeats the crossing before smaller gestures warm its
+height map; all cases preserve document content and the editor selection.
+Physical mouse-wheel and trackpad inertia/feel still require device testing;
+CDP packets and native `smooth` calls do not establish that evidence.
 The tall-Mermaid viewport contract checks each trusted pixel-wheel event's target,
 delta and scroll response, then waits for stable anchor/gap/scroll geometry before
 applying its unchanged displacement limit. Failure reports retain event and frame
@@ -119,7 +549,9 @@ or disposing tables, while retaining focused-cell caret measurement.
 Its controlled height-map receipt isolates delayed CodeMirror anchoring from
 actual DOM movement. It also verifies that background Mermaid warming waits for
 native scrolling to settle, resumes afterward, and respects cancellation; visible
-render calls remain immediate. Full-document scroll tests load the same runtime.
+render calls remain immediate. Full-document scroll and font sweeps use delayed
+SVG adapters to control layout timing; actual Mermaid rendering is covered by
+the editing contracts and full-document UAT.
 The viewport-controller unit matrix interleaves background document presentation,
 native wheel adoption and virtual-gap contraction in both directions. Document
 presentation yields its fixed-target projection to the active native reading owner;
@@ -132,6 +564,12 @@ anchoring, browser boundary clamps, below-line growth/contraction and input whos
 native scroll has not yet been adopted, without replaying event deltas.
 Also combine range growth/contraction with continuing native motion in the same
 gesture: range changes alone must not reject actual scroll progress.
+`scripts/test-live-caret-continuity.ts` also covers input whose virtual height
+correction changes the scroll offset while the physical caret stays in place,
+with and without a separate `beforeinput` event. Compare successive measurements
+so accumulated normal typing scroll is not mistaken for a new correction.
+Retain normal wrapping context, later layout retention and cancellation by new
+navigation; supplement this contract with the original production document UAT.
 IME fixtures must hit painted text or use native caret movement, then verify the
 source boundary after Live marker reconciliation paints. A `display:none` source
 delimiter has a zero rectangle and must never become an editor click at `(0, 0)`.
@@ -146,6 +584,85 @@ Preview viewport width when targeting that scrollbar. Grab the thumb rather than
 the platform arrow buttons, and remeasure after virtualized content settles.
 Programmatic scroll assignments may prepare a case but cannot prove dragging.
 
+`test-live-decoration-history.ts` counts baseline comparisons and full rendered-block
+discovery during accepted large Source/Live input. Both stay behind the primary text
+frame, including its first two animation frames; settled summaries must still describe
+the actual change. The real DOM keydown path must not request the full HTML block
+list to decide whether the current selection needs source editing. A real collapsed-code
+pointer click must not invalidate unrelated canonical Markdown presentation. Existing
+exact undo/redo, pending-input mode changes and widget-position checks remain required.
+`test-live-scan-budget.ts` also checks the actual CodeMirror height-comparison mode
+(`minPointSize=0`): shared offscreen widgets must not pull ordinary marks into that
+comparison. Preserve point semantics and the combined height summary when mapping
+partitioned ranges, including edits with no widget offset changes.
+An anonymous full-length parser placeholder must not expand a Live presentation
+band to the whole document. Cold Live must wait for matching Worker presentation
+facts before creating rich widgets. Syntax readiness alone is insufficient: publish
+the final Live decoration value before uncovering the initial editable surface.
+The delayed-Worker regression in `test-background-markdown-structure.ts` checks
+this without a foreground full parse; `test-mode-wrapped-line-position.ts` checks
+the first visible heading geometry and immediate trusted click/first-digit input.
+Do not add a post-reveal settling delay to make that first input pass.
+Paint tests explicitly activate their own page and require visible document state.
+Frame waits have a deadline and report whether the page still executes JavaScript,
+its visibility and mode, so a stopped compositor and a blocked renderer are not
+both reduced to an opaque three-minute protocol timeout.
+The nested Markdown fixture must use the actual View decoration providers, since
+single-layer synthetic ranges do not catch height-summary propagation through
+joined layers. Shifting one control must retain unchanged line-point chunks.
+Caret clicks must not toggle the descendant drag-cursor override; real drags must
+still enable it and clean it up on release.
+Local input also fixes one proven Markdown syntax snapshot for nested readers;
+successive projected footnote reads must not repeatedly extend embedded parsers.
+Cover nested, middle and trailing Enter through settlement, compare later widget
+offsets and source lines against a complete build, and undo exact text. A newline
+that introduces a global reference definition must invalidate its outside users.
+Large Live pointer input must delay cold code highlighting until caret frames
+have yielded, resume afterward, and cancel the pending retry on destruction.
+Also cover an internally complete parse whose published tree is still partial;
+the first input must not retire its complete presentation. Footnote continuation
+line metadata must match an independent new-state parse, including numbering and
+reference targets. Explicit line jumps must show their real target without a
+full Live rebuild, while pure geometry effects retain accepted presentation and
+unrelated resource effects still invalidate it.
+First caret selection can also publish an already completed internal parse.
+Cover that coalesced publication with frontmatter and distant footnotes, compare
+the selected canonical presentation with a complete build, and verify that its
+local readers do not advance embedded parsers. Incomplete or unproven syntax
+must retain the authoritative fallback.
+Also check completed syntax publication on the next microtask without source or
+canonical-presentation changes or another full Live build. This path must use
+the public zero-budget parse publication API and cancel on View destruction;
+unfinished syntax must not become a new Source prewarm path.
+
+`test-preview-viewport-work-budget.ts` exposes the browser's native scrollbar.
+It checks range retention while a nearby block changes height, release outside
+the iframe, exact restoration of authored styles, a release-time upward anchor
+adjustment after the thumb reached the bottom, bottom retention through late
+range growth and retirement of that intention by a new wheel gesture, deferred reading controls,
+zero-size code typography, copied source after a preserved-frame update, and
+bounded geometry inside a 150-note footnote section. Its parser contract compares
+the browser's canonical HTML across UTF-16, entity, code, table and MathML chunk
+boundaries, including superseded writes and repeated cancellation.
+The bottom-retirement case uses a laid-out tail outside lazy prose overscan,
+requires a trusted wheel receipt and actual movement away from the bottom, then
+checks real 700px range growth and the unchanged 3px position bound over fourteen
+frames. A native end clamp caused by shrinking skipped prose is not evidence
+that an old bottom intention survived the wheel.
+
+For changes to large Preview loading or positioning, the bounded variants
+`test-preview-loading-reuse.ts --large`,
+`test-source-preview-late-layout.ts --large`,
+`test-mode-roundtrip-reveal.ts --large` and
+`test-preview-navigation-continuity.ts --large` exercise the actual size policy
+and sliced parser. Their ordinary variants retain the existing gate membership.
+Run native VS Code measurements separately from other browser tests. Start the
+measurement after profiler activation and stop it before profiler teardown;
+those diagnostic operations can themselves pause animation frames. Retain actual
+trusted pointer receipt and visible scroll progress separately from CDP command
+delivery. A missing pointer event is an invalid drag sample, not evidence of a
+successful or slow product gesture.
+
 `scripts/test-long-document-scroll.ts` exercises the production Webview in Live,
 Source, Preview and split views, using shared visible-content witnesses in both
 scroll directions. The targeted viewport gate uses a bounded rich-document fixture
@@ -158,16 +675,17 @@ the long-run authorization policy below.
 | Tier | Use it when | Expected time | Command |
 | --- | --- | --- | --- |
 | Light UI | Copy, existing icon replacements, or local visual style changes meet the boundary below | Build plus a scoped smoke pass | `bun run test:ui-light` |
-| Quick | A behavior or other implementation change is ready for a general regression check | Last measured baseline about 18 minutes; host dependent | `bun run test:quick` |
-| Targeted | A change affects one high-risk area, or a quick check identifies that area | About 1–5 minutes | `bun run test:targeted -- <area>` |
-| Release | A release candidate or separately authorized cross-cutting risk needs the complete gate | Last measured baseline about 60 minutes, excluding native acceptance and endurance | `bun run test:release -- --confirm-long-run` |
+| Quick | A coherent behavior change needs core feedback, alongside affected-feature checks | Bounded core; use the latest report for measured time | `bun run test:quick` |
+| Regression | Specific accumulated or shared-mechanism risk warrants the former broad quick matrix | Recent complete runs 24–31 minutes | `bun run test:regression -- --confirm-long-run` |
+| Targeted | A complete affected-area pack is warranted; individual contracts may be selected for narrower changes | Area dependent; inspect the plan and recent timings | `bun run test:targeted -- <area>` |
+| Release | A release candidate or separately authorized cross-cutting risk needs the complete gate | Historical baseline 55–105 minutes before execution optimizations; document supplements and native acceptance are additional | `bun run test:release -- --confirm-long-run` |
 | Large document | A shorter production-like document stress pass is specifically needed | About 1–3 minutes | `bun run test:large-document -- <document> --confirm-long-run` |
 | Endurance | Full-document edit, undo/redo, cursor, and viewport stress is specifically needed | About 20–35 minutes per run | `bun run test:endurance -- <document> --confirm-long-run` |
 
 ## Validation for commits and merges
 
 Select validation by behavioral scope and risk. An ordinary feature/fix commit
-or merge into `main` uses the normal quick/targeted checks and applicable type,
+or merge into `main` uses core quick checks plus affected-feature contracts and applicable type,
 build, privacy and staged architecture/Protocol checks. Reuse evidence that
 still covers the same candidate; a fast-forward merge does not require another
 run. Conflict resolution or integration changes require checking the affected
@@ -186,7 +704,7 @@ Use this path only for copy, replacing an existing icon, or local visual styling
 The diff must preserve interaction behavior, Protocol, persistence, configuration
 structure, and other high-risk logic. Changes to event handling, focus, keyboard
 routing, input, state, theme derivation, or multiple interactions use the normal
-quick and relevant targeted gates. When the boundary is unclear, use that path.
+quick and relevant targeted checks. When the boundary is unclear, use that path.
 
 Completion requires:
 
@@ -215,22 +733,91 @@ The agent owns the decision to recommend a long run; the user does not need to
 remember the tiers or commands. Recommend the appropriate run proactively when
 the work reaches one of these boundaries:
 
+- **Broad regression:** shared mechanisms or accumulated interactions exceed focused
+  checks; explain the missing coverage before requesting the preserved full matrix.
 - **Release:** a release candidate needs acceptance, or specific broad
   cross-cutting risks exceed the coverage of normal quick/targeted checks.
 - **Large document:** a shorter production benchmark, sampled strict UAT, and
   live-scroll integrity pass are enough to assess document-scale risk.
 - **Endurance:** undo/redo, cursor, viewport, tables, or rendered-block editing
   has changed substantially, regressed repeatedly, or is ready for final UAT.
-- **Clean-environment/VM validation:** a final VSIX or installer needs an
-  installation and startup check outside the development checkout.
+- **Clean-environment/VM validation:** a concrete environment risk cannot be
+  resolved by isolated host acceptance; apply [native acceptance environment](#native-acceptance-environment).
 
 Every recommendation must state the test type, why it is warranted, its scope,
-and its expected duration. Release, endurance, full browser matrices, repeated
+and its expected duration. Broad regression, release, endurance, full browser matrices, repeated
 stress runs, full-document sweeps, and VM validation wait for explicit user authorization
 in the current task. A generic request to fix, build, test, commit, or merge
 is not authorization. The confirmation flag records an intentional invocation;
 it is not a substitute for asking. `--dry-run` is always safe and prints the
 exact commands without running them.
+
+## Native acceptance environment
+
+Before using browser-protocol pointer input in an installed Workbench, run
+`bun scripts/test-native-input-delivery.ts`. This bounded driver contract verifies
+actual press/move/release receipts, rejects an acknowledged but undelivered press,
+rejects pending/covered frames and removes its observer on failure. It runs separately
+from quick and does not establish Windows OS input coverage.
+
+For a disposable document already opened in an isolated, normally installed VS Code
+instance with its debugging port enabled, attach the same check with:
+
+```powershell
+bun scripts/test-native-input-delivery.ts --browser-url=http://127.0.0.1:9337 --heading="unique disposable heading" --selector=".target-selector" --dx=24 --output=.local/native-input-delivery.json
+```
+
+Omit `--dx` for a click. Scope the owning instance, document heading and target before
+invocation; a drag changes the target's layout. The probe selects one active content
+frame and visible outer Webview, maps coordinates through their owners, and requires
+trusted pointer receipts before advancing. Missing delivery is reported as
+`native-input-unavailable`, distinct from a later product assertion. It never retries
+the gesture and attempts release even when the press receipt times out. A CDP event
+receipt is browser-protocol evidence; it is not evidence of a physical Windows key
+or OS pointer, and this attachment check does not prove installed-package integrity.
+
+For installed pointer checks, establish a visible owned Workbench and activate its
+page before input. A hidden launch can acknowledge a press while delivering only
+move/release to the document. Confirm actual trusted down/up receipts and the
+resulting editor state; changing to a visible active instance is a driver contrast,
+not proof of physical Windows input.
+
+For every release, assess the changes since the last published version and choose
+the environment before starting setup. The agent owns this choice; the user does
+not need to request a VM assessment. Preserve final installed-VSIX and applicable
+native behavior checks regardless of the chosen environment.
+
+- **Default: scripted isolated host acceptance.** Install the final VSIX using the official
+  `code` CLI with dedicated user-data and extensions directories, and use disposable
+  documents outside the development checkout. Check startup and reopening after a
+  normal VS Code restart, plus affected native behavior such as IME, window focus,
+  save and Save As. Use the installed package, not `--extensionDevelopmentPath`.
+  Apply the capability preflight and evidence boundaries in
+  [release acceptance sequence](#release-acceptance-sequence); establishing an
+  isolated profile does not require computer use or a VM by itself.
+- **Escalate for environment risk.** Changed package contents/layout, runtime
+  dependencies, installation paths, OS/VS Code requirements, or suspected reliance
+  on development-machine files/settings/tools warrant a clean environment when
+  host evidence cannot rule out the risk. A separate profile isolates VS Code
+  state; it does not prove independence from installed OS dependencies. Select a
+  VM or appropriate native platform that can actually reproduce the risk.
+- **Authorization and preparation.** Before starting or operating a VM, obtain
+  explicit authorization in the current task, stating the unresolved risk,
+  checks, and estimated setup and execution times. Release acceptance authorization
+  and approval of this policy do not authorize VM use. Once authorized, prefer an
+  approved disposable baseline snapshot with VS Code and test fixtures ready.
+  Verify relevant OS/VS Code/runtime versions, preserve needed prior evidence,
+  install the candidate and match its SHA-256. Update or rebuild the baseline only
+  when its state or versions no longer meet the required scope.
+- **Scope and completion.** Run installation/startup and the native cases needed
+  for that environment risk. Reuse valid host evidence for other checks rather
+  than automatically repeating the full gate in the VM. A restored snapshot is
+  setup, not passing evidence for the new candidate. Keep timing-sensitive native
+  checks separate from competing stress work. Record the environment choice and
+  reason, versions/baseline, artifact hash, results, remaining gaps, and setup time
+  separately from test time. If necessary environment validation is unavailable
+  or unapproved, complete independent work and report acceptance as incomplete;
+  elapsed-time targets never waive required coverage.
 
 ## Daily repair loop
 
@@ -244,6 +831,130 @@ into document-changing transactions so unrelated UI effects cannot consume them.
 When positioning a popup after typing, use a native wheel gesture and verify the
 actual anchor position before testing its edge layout. Assigning `scrollTop`
 alone does not signal a new user scroll and can compete with input retention.
+For native cell/control activation, use measured client coordinates and a complete
+press/release pair; direct `focus()` or a zero-coordinate synthetic press does not
+establish the accepted table target. Test default scrolling with trusted wheel
+input and native motion settlement, retaining the original distance and continuity
+assertions. Synthetic wheel events have no browser default scroll action.
+First-visible-content sampling excludes frames behind an opaque loading cover;
+continue sampling through cover removal and final presentation readiness, and
+retain the same geometry bounds for every frame that actually exposes content.
+
+`scripts/test-block-editing-handoffs.ts` records compositor PNGs for every pointer
+release, with a visible target and a geometry-neutral pixel marker for each of
+the original 16 sampled epochs. Side-layout keyboard exits similarly require all
+18 epochs. A rAF geometry read can precede CodeMirror's write in that same frame;
+keep those readings as diagnostics and use the corresponding painted target for
+the unchanged 2px bound. Missing epochs or an invisible target fail the check.
+Start capture before the deliberate native input, so the pending-work handoff
+remains immediate; retain held-pointer DOM, source, focus and final-position checks.
+
+The same contract covers clicking a native table cell below editable Mermaid
+(both layouts), formulas, HTML and temporarily expanded code. It retains the
+cell's pre-activation geometry through row sizing and the old block's collapse,
+checks every painted release frame, the accepted cell focus/source selection,
+unchanged text and retirement by a newer wheel gesture. Ordinary and large
+fixtures assert the production size policy and actual derived-work budget.
+Use `--handoff-case=native/ordinary/mermaid-stacked` for the minimal regression.
+
+`scripts/test-live-pointer-layout.ts` clicks unwrapped/heading footnote lines
+after a wrapped source reference, and enters/leaves short and wide formulas.
+Ordinary and optimized documents retain the held/released pointer target in
+actual compositor frames and keep formula/document gutters aligned. The checks
+assert the production size assessment and actual derived-work budget.
+`scripts/test-block-late-layout-handoffs.ts` uses the built Webview, Markdown
+Worker and real Mermaid runtime in both editing layouts. It holds a changed
+diagram's completion until after source collapse and finite input settlement,
+then verifies painted target continuity, unchanged source, accepted caret and
+retirement by a newer wheel. Its large fixture verifies Worker context requests
+and bounded mounted DOM. Its `--neighbor-only` slice also places an unchanged
+formula below Mermaid, checks every painted keyboard-entry frame against the
+accepted editing geometry, and permits only pixel rounding on pointer exit.
+Reading measurements include toolbar padding; editing placeholders must use
+content height and must not overwrite those measurements with SVG estimates.
+Both contracts belong to `test:rendered-source`.
+
+For an appearance-only operation's `EditorState` identity check, first await the
+current document's derived-work readiness, parser idle and expected large-document
+policy. Replacing a fixture document can schedule its own policy reconfiguration;
+keep the original state, DOM, viewport and color assertions around the isolated
+CSS operation. Pending-input and cold-start cases retain their unfinished work.
+Manually driven Host fixtures must also answer a replacement render requested
+after settings invalidate a hidden preload. Do not wait for an obsolete payload
+to paint before answering the current request; retain the reading-position and
+node-reuse assertions around the accepted presentation.
+
+For split-preview continuity, require the colored code target to intersect the
+iframe viewport before editing; cached offscreen tokens do not establish that
+navigation has completed. Compare a follower with its pre-gesture position so
+an old nonzero offset cannot acknowledge a new wheel. Transition waits use the
+same loading-cover, inert and visibility conditions as their frame sampler,
+which continues from before the action through the first visible presentation.
+
+`test-source-side-preview.ts` also jumps directly to the cold document tail, then
+samples trusted reverse and forward wheels through variable wrapped Source lines
+in ordinary and windowed Preview. It checks monotonic follower frames, unchanged
+text/selection, bounded mounted windows and exact heading alignment after a new
+navigation. `test-viewport-controller.ts` separately changes estimated Source
+prefix and line heights while retaining the same fractional reading point; both
+scroll owners must use current local geometry without remeasuring the full map.
+The `--footnotes-only` slice of `test-source-side-preview.ts` pairs ordinary and
+actually windowed documents. Native forward/reverse wheels across relocated
+definitions must never visit the footer; exact Source clicks and subsequent edits
+retain their note, and a new Source wheel resumes body reading without changing
+the caret. It also checks Preview-driven footer reading, repeated-reference links
+and backlinks, independent scrolling with sync off, and a cold footnote response
+released after a newer Source gesture. `MEO_TEST_SCREENSHOTS` optionally captures
+the editing and resumed-reading surfaces. The slice remains part of the full
+owning suite; `test-preview-rendering.ts` separately retains exact definition and
+continuation lookups while distinguishing naturally authored tail definitions.
+The same slice exercises native forward/reverse keyboard exits without a Source
+scroll, Shift selection across the boundary, retained same-note/separator reading,
+and programmatic selection/select-all negative controls. Undo/redo keeps the note
+comparison until a new navigation or wheel. Its windowed case holds a cold body
+request while later keys cross a separator; only the latest target may reveal.
+Controller contracts separately cover direct note-to-note navigation, stale
+revision coalescing, asynchronous completion, and cancellation by newer gestures
+or disabling sync. The pending reveal remains owned until its actual completion.
+The browser contract prints frame-interval diagnostics for this bounded scenario;
+these are not native VS Code latency guarantees.
+
+The same suite's `--collapsed-only` slice starts fresh ordinary and windowed
+Source/Preview sessions around closed disclosures followed by relocated notes.
+It samples painted paragraph positions through trusted reverse/forward wheels,
+including nested raw HTML disclosures without their own source-line attributes.
+Nonzero suppressed-body rectangles must never become reading coordinates;
+complete source text and selection remain unchanged. The viewport work-budget
+contract separately checks open/close cycles, outer/inner ownership and remounts
+against the canonical renderer, alongside its existing bounded geometry reads.
+
+For native block-action clicks, wait for `whenVisiblePresentationReady` after the
+last fixture navigation and before acquiring the final control handle. A visible
+box and `scrollend` may precede that navigation's source presentation; stale
+coordinates can turn a button click into a source selection. Preserve actual
+pointer events and the existing identity/replacement guards.
+
+Document navigation may itself open a rendered block's source. Wait for that
+presentation before operating Edit/Finish or layout controls, and locate Mermaid
+toolbars by their source position rather than a label that changes on completion.
+After leaving Preview, wait for the editor host to become visible and non-inert
+before a separate focus/selection scenario; the active mode label precedes the
+end of the covered presentation transition.
+Inspect diagrams through `.meo-mermaid-svg-wrapper > svg`; toolbar icons are also
+SVG elements. Completion returns keyboard focus to the block's reading target.
+The Mermaid and image presentation production contracts replay replacement DOM
+creation before old DOM destruction in ordinary and optimized documents. Preserve
+their delayed-completion assertions: each mount owns its observers, presentation
+handles and nested image cleanup, and retiring old DOM must leave the replacement
+visible while rejecting late writes to the retired nodes. This includes image
+groups and block/inline HTML images. For a native Host smoke check, open a document
+with initially offscreen diagrams and scroll them into view before entering source;
+standalone browser scrolling can miss CodeMirror's replacement order.
+Retiring an old image mount must also preserve the new mount's fullscreen viewer;
+destroying the current mount closes that viewer. The image layout contract retains
+trusted double-click opening across the first click's source reveal and remount.
+Assert a tooltip's retained identity only while its owning control survives;
+replaced or moved controls must close their previous hint before a fresh hover.
 
 `scripts/test-document-save-as-view-state.ts` checks one-shot view handoff before
 native replacement resolves and when the default editor needs a later MEO open.
@@ -285,6 +996,38 @@ history failures. It checks latest-draft retry, quiet incomplete results,
 no automatic repeat writes/replays, actionable copy recovery for toolbar/keyboard,
 and captures bilingual light/dark screenshots of the production notice UI.
 
+The daily core runs `scripts/test-toolbar-viewport-stability.ts --shell-only`
+(about 3 seconds locally). It reads the production preload templates and checks
+the inline and full styles independently: offscreen focus, native reveal and
+forced ancestor scrolling must leave the menu in place. Oversized controls must
+also preserve the fixed 40px menu band and the document's separate lower band.
+This keeps the fixed
+window shell protected before the application is ready too.
+`bun run test:toolbar-viewport` additionally samples every frame through Preview
+footnote references/returns, delayed overflow, resizing, native editor wheels,
+keyboard navigation, search, focus return, menus/settings and Live/Source/full
+and side Preview transitions. Document fragment links and outline navigation
+must also keep both the menu and its enclosing host iframe in place; the
+simulated Workbench includes space above the Webview and outer overflow pressure.
+Ordinary dark/English and windowed light/Chinese
+narrow fixtures assert the production policy, actual window requests, the editor
+work-budget path and unchanged text. The bounded pair belongs to the browser
+and targeted viewport gates (about 19 seconds locally); it does not perform a
+full-document traversal.
+
+For changes to Preview element reveal or its embedding boundary, also run
+`./scripts/test-vscode-toolbar-viewport.ps1 -CodePath <Code.exe>` and the same
+command with `-Large`. These bounded native checks use disposable profiles and
+documents. They activate production footnote/fragment links through the DOM at
+default and increased workbench zoom, verify actual destinations and unchanged
+text, and sample both the app's menu band and the workbench-owned Webview
+container every frame. The outer container must retain zero scroll and zero
+iframe displacement; checking only the app's local geometry misses this failure.
+The browser pair additionally compares document-only reveal against native
+start/center/end/nearest alignment, scroll margins/padding and nested horizontal
+and vertical scroll ranges. Its trusted pointer interactions complement the
+native test's programmatic navigation; neither is a full release run.
+
 `scripts/test-list-toolbar-browser.ts` checks all three toolbar list actions in Live
 and Source with monospaced/proportional fonts: empty and nonempty caret placement,
 indented markers, immediate task layout without overshoot, conversion, cancellation,
@@ -302,7 +1045,7 @@ default source in Chinese/English hints, reset labels and search. Returning to
 Auto must follow the active host again. Continuous swatch input
 must coalesce derivation into one frame, retain the latest value and avoid feedback
 writes to the native input. Apply and discard are also checked before that frame.
-Both are quick and targeted appearance checks; ordinary UI edits must preserve
+Both are regression and targeted appearance checks; ordinary UI edits must preserve
 Source content. Document background edits change only its carrier, retaining
 native Source ink and keeping the toolbar surface independent.
 `scripts/test-editor-background-theme.ts` additionally checks Live/Source/Default
@@ -313,6 +1056,12 @@ and independent Preview presets retaining their paired backgrounds.
 the production editor. An unchanged Live/Source roundtrip and reapplying the same
 palette must paint syntax immediately; edits prepare only the latest revision.
 It also checks preparation behind a hidden Preview cover and cancellation.
+Its small/large document comparison protects ATX heading text, heading markers,
+link labels and destinations against a theme with conflicting Setext rules.
+The large fixture must retain the viewport renderer without whole-document
+TextMate tokens. `scripts/test-source-theme-customizations.ts` additionally
+checks scope specificity, independent punctuation rules and Source overrides
+feeding the automatic reading colors. Both remain in regression and appearance gates.
 The Shiki lifecycle contracts verify bounded shared caches, unchanged palette
 reuse, real palette invalidation, stale-work cancellation and final disposal.
 The background-demotion unit check explicitly advances reading-pause timers and
@@ -327,7 +1076,7 @@ These checks are small, deterministic regressions rather than long benchmarks.
 Preview token caches in light and dark themes. Raw HTML followed by a blank line
 must recover Markdown headings, emphasis and inline code, regardless of language
 loading order or a token batch boundary. It also checks CRLF offsets, quote/list
-exits and open multiline strings/comments. It belongs to quick and appearance
+exits and open multiline strings/comments. It belongs to regression and appearance
 gates; Source DOM recovery and installed Node export have separate checks.
 
 `scripts/test-input-focus-return-production.ts` checks production Find, Replace
@@ -335,16 +1084,52 @@ and Settings search in Live, Source and Preview. It uses separate browser
 documents to exercise window focus ownership, backward/forward/collapsed ranges,
 horizontal input scrolling, immediate typing and returning to the document on
 close. New clicks, explicit Find and value changes must supersede old recovery.
-It belongs to the quick and targeted search gates. The smaller
+Its table activation matrix covers ordinary and large documents, same/cross-table
+text clicks, text and multi-cell drags, pointer cancellation/lost capture, repeated blur and
+pending cell input. It replays a late native input/contenteditable focus and Host
+hint during a trusted held pointer, sampling the old outline, visible selection,
+cell identity and viewport before release as well as the final exact caret.
+For cancellation and lost capture, the first gesture's paint guard ends at its
+matching termination event. Blur/refocus during a held press retains that guard
+until actual pointer release. Record the gap after termination and before an
+explicit retry as a separate phase: the still-accepted old cell may paint there.
+Require the matching end event, at least eight protected samples during the held
+gesture and eight after the retry's trusted pointerdown; retain source, cell
+identity and viewport checks in all phases.
+Keyboard return to the original cell, native same-cell clicks, the first key and
+Undo retain their separate ownership. `--only=table-activation` narrows this loop.
+`--only=table-boundaries` isolates native same-cell and body-to-cell return,
+outer/row borders and column resize. It covers ordinary and one MiB documents,
+late focus both during a held press and two frames after release, outline and
+geometry continuity, retained cells, first-key Undo and subsequent Tab/Shift+Tab.
+`--only=inactive-scroll` starts from a real prose click, scrolls to a distant
+table while unfocused, and clicks its text in ordinary and one MiB documents.
+It separates actual Host window loss from internal frame blur/refocus during
+and after release. Accepted outlines must remain continuous through internal
+handoffs, disappear for genuine Host loss, and retain the exact native caret,
+cell DOM and reading viewport. `hostWindowFocusChanged` never grants DOM focus.
+Completed multi-cell ranges also reject a late contenteditable focus after release.
+It belongs to the regression and targeted search gates. The smaller
 `scripts/test-editor-focus-window-return.ts` also checks both blur event orders,
-input invalidation, modal ownership and disposal. Browser evidence does not
+input invalidation, modal ownership and disposal. Unregistered chrome subtrees
+must preserve either the document or a registered input across a complete
+activation press, without adding location-specific handlers. Browser evidence does not
 replace native Windows Alt+Tab or Workbench menu validation.
+
+On Windows, registered chrome inputs consume their native Ctrl+A selection in
+the existing focus owner. VS Code otherwise forwards the key and may echo a
+second native selectAll after new text has arrived. The window-return contract
+holds that Host reply until two characters are typed, then verifies complete
+input/textarea values and no forwarded duplicate. Keep readonly/unregistered
+inputs, composition and other shortcuts outside that ownership. Native validation
+also records field identity, value/range and selection timing when diagnosing a
+prefix overwrite; a final-value retry alone cannot distinguish this race.
 
 `scripts/test-preview-navigation-continuity.ts` exercises the production Webview
 with real Preview rendering. Outline jumps, keyboard fragment links and return
 to top must retain the new location when returning to either Live or Source,
 without a body click. It also checks unchanged roundtrips and samples multiple
-frames after the return. It belongs to the quick and targeted viewport gates.
+frames after the return. It belongs to the regression and targeted viewport gates.
 
 `scripts/test-tab-switch-reading-position.ts` connects the real Host navigation
 adapter to the production Webview in a separate browser document. It hides the
@@ -359,21 +1144,36 @@ deduplication of an initial selection alone cannot prove that path.
 `scripts/test-panel-session-tab-navigation.ts` separately drives actual Panel
 Session activation, visibility and selection subscriptions. Both contracts and
 the navigation lifecycle check belong to `test:reading-position`, which is
-required by quick, targeted viewport and release gates. These browser and Host
+required by regression, targeted viewport and release gates. These browser and Host
 contracts do not replace installed-VSIX Workbench validation.
 
 `scripts/test-preview-preset-position.ts` samples the same content-relative reading
-point on every frame while switching built-in and custom presets with different
-fonts, widths and spacing. It covers light/dark, full Preview, linked and independent
-Source side Preview, rapid switching, late responses after trusted scrolling and
-the document start. It belongs to quick, targeted appearance/viewport and the
-preview-preset acceptance pack; pixel scroll offsets alone cannot pass this check.
+character on every frame throughout repeated built-in and custom preset comparisons
+with different fonts, widths and spacing. It covers formulas, tables, lists and code
+above the reading point, light/dark, full Preview, linked and independent Source side
+Preview, token span flattening/merging in inline code, rapid switching, late responses
+after trusted scrolling and the document start. The viewport controller regression
+also checks that a preserved Preview glyph does not replay its layout correction as
+a Source scroll, and that the next real gesture uses the accepted pair. The
+existing cold-linked Preview regression keeps Source's destination authoritative
+during window/resource commits, including distant jumps and reverse scrolling. The
+`--large` variant uses a roughly 1MiB mixed document, real window requests
+and distant navigation, and bounds mounted DOM through every preset. The ordinary
+variant belongs to regression; both variants belong to targeted appearance/viewport and
+the preview-preset acceptance pack. Pixel scroll offsets alone cannot pass this check.
+
+The Source side Preview contract also pairs ordinary and windowed documents with
+a compressed multiline HTML block. Trusted 7px Source wheels in both directions
+sample every animation frame through gesture settlement, rejecting follower
+rebound while preserving Source text, selection and horizontal position. It
+asserts both the production windowing assessment and actual window requests;
+coarse wheels alone can skip the faulty line boundaries.
 
 `scripts/test-preview-shortcuts-production.ts` checks trusted keyboard input in
 full and side Preview, including live binding changes, Save's emitted revision,
 Find/Replace and mode switching from text and margins. Native selection, copy,
 undo, scrolling, composition and iframe input controls must keep their scope.
-It belongs to the quick and targeted history gates.
+It belongs to the regression and targeted history gates.
 
 `scripts/test-wiki-paths.ts` uses POSIX and Windows URI fixtures on every host to
 distinguish vault-root `/...`, document-relative paths, explicit `file:` URIs and
@@ -410,8 +1210,19 @@ multiline tags, unquoted attributes and entities, with code/comments and unsafe
 schemes excluded. Browser message delivery and Host command routing are distinct
 evidence; final installed-VSIX behavior still requires native acceptance.
 
+`scripts/test-local-links-production.ts` covers angle-wrapped local paths with
+Chinese and spaces in Live prose and tables, real Ctrl clicks, file-resource
+invalidation and out-of-order responses through the full Webview bootstrap in
+Chinese/light and English/dark. It runs in regression and browser/release gates.
+`scripts/test-document-links.ts` also runs in regression and retains Host coverage for
+creation/deletion, extension fallback, external file URIs, missing directory
+ancestors, watcher disposal, asynchronous native registration races and Markdown
+filenames that must not fall back to websites.
+`test-protocol-stale-responses.ts` covers immediate invalidation of
+obsolete missing hints; these focused checks take seconds rather than a long run.
+
 `scripts/test-export-links.ts` and `scripts/test-export-links-browser.ts` run in
-quick, targeted appearance and release gates. They cover all built-in presets and
+regression, targeted appearance and release gates. They cover all built-in presets and
 a custom preset with the GitHub base, both path separators, encoded filenames,
 local URI fragments, web/mail links, authored/raw HTML anchors, contents and
 footnotes. Trusted HTML clicks must stay in the exported file despite its resource
@@ -433,27 +1244,103 @@ This focused pack typically takes less than a minute.
 Mermaid source typing at unfinished fences, including quote/list exits, nested
 quotes, ordered lists, deleting a closer, authoring an unfinished diagram, and exact document undo/redo. It also
 captures light/dark screenshots. `test:rendered-source` includes this contract.
-The quick Shiki recovery contract checks longer same-type closing fences and
+The regression Shiki recovery contract checks longer same-type closing fences and
 rejects short or mismatched closers, including unfinished embedded syntax.
 
 1. Reproduce the reported behavior with the smallest relevant contract.
-2. While implementing, rerun only that contract.
-3. For a coherent change within the Light UI boundary, complete that path.
-   For behavior or other implementation changes, run `bun run test:quick` once.
-4. Add the matching targeted pack when the change touches a high-risk area.
-5. Assess the long-run triggers above. If one applies, recommend the matching
-   run and wait for authorization; otherwise stop.
+2. While implementing, rerun that contract; resolve known failures before broadening.
+3. For a coherent Light UI change, complete that path. For other behavior changes,
+   run `bun run test:quick` once, plus contracts covering the actual affected behavior.
+   Core success alone is not a feature completion certificate.
+4. Select individual existing contracts for a local change. Use the complete
+   `test:targeted` area pack when its whole scope is affected or the impact is unclear.
+   Input, save, history, shared layout, Protocol and scheduling changes expand the
+   related coverage; do not select only the cheapest happy path. Use
+   [document-scale coverage](#document-scale-coverage) for affected editor behavior.
+5. Build when checking generated assets or the actual host; keep the tested build
+   fixed. Do not rebuild/reload F5 or run competing browser/stress jobs during
+   timing and visual checks. Fix an environment failure and verify the affected
+   checks; do not repeatedly retry unexplained failures until green.
+6. Run `test:regression -- --confirm-long-run` or release only when its scope is
+   warranted and authorized. The old broad quick matrix remains intact under
+   regression and all its release coverage remains required.
 
-When an authorized release gate immediately follows the repair, do not prepend
-another complete quick gate. The release gate covers those contracts. Finish
-the focused regression and review first, then fix the candidate and run release
-once. A real failure returns the task to diagnosis; report that phase separately
-instead of repeatedly promising that acceptance is almost finished.
+The new quick entry uses fresh-source browser fixtures and core state contracts;
+product builds, affected-feature tests and native acceptance remain distinct
+requirements. The Source smoke covers ordinary and optimized rendering, while
+mode and virtual-block checks protect representative interaction boundaries.
+They cannot certify every feature or every long-document path.
 
-This avoids repeatedly paying for browser startup and unrelated matrices while
-still checking type safety, workflow policy, history, tables, rendered blocks,
-input-derived work, viewport behavior, and one production browser scenario in
-the quick gate.
+For an unchanged candidate, retain relevant evidence with its command, parameters,
+environment, input/build identity, result and logs. After a change, identify what
+invalidated that evidence and retest the affected behavior. Report failures and
+incomplete runs honestly; task IDs or passing counts alone cannot establish reuse.
+Do not stitch a failed report into a passing gate with an ad-hoc tail script.
+Focused repair results can close the affected release scope after documented
+failure resolution and the applicability checks above; they do not convert the
+original failed report into a passed gate. A new full quick run is inexpensive
+enough to prefer over building an incremental cache.
+
+When an authorized release gate immediately follows repair, finish focused
+regressions, freeze the candidate and run release; do not prepend quick or the
+broad regression matrix. A real failure returns the task to diagnosis. Release
+resume retains its strict input, artifact and log validation.
+
+Before committing, inspect the installed hook. If it runs staged architecture and
+Protocol checks, let that hook validate the final index before the commit is
+created; do not routinely run the same staged check immediately beforehand.
+If the hook is missing or omits those checks, run them explicitly. Keep the hook
+and required staged privacy scan enabled; never substitute working-tree evidence
+for the staged snapshot. A staging/content change invalidates earlier index checks.
+
+## Document-scale coverage
+
+`scripts/test-changes-review-consistency.ts` covers silent pending summaries,
+retaining zero/nonzero results, equal-count baseline changes, manual snapshot replacement,
+failure and disabling comparison. Actual typing in Source and Live pairs ordinary
+documents with the production large-document budget and real delayed diff Worker.
+Every sampled input frame retains accepted counts and stable toolbar geometry,
+without visible or accessible process hints. Slow comparisons do not trigger delayed menu renders.
+Set `MEO_TEST_SCREENSHOTS` to a local output directory to capture English/light and
+Chinese/dark pending menus during that focused run.
+
+History navigation must also survive a completed CodeMirror height-map measurement
+after its finite reveal frames have settled. `test-viewport-controller.ts` covers
+that ordering and verifies that input, user scrolling, a newer navigation and
+disposal immediately retire the old destination. Keep the full-document endurance
+history sequence and its original focus, visibility and frame bounds when fixing
+this path; increasing a global settling delay does not establish late-layout ownership.
+
+For changes to input, rendering, geometry, scrolling, focus, history, mode changes
+or asynchronous resources, record the affected behavior and its relevant scale
+paths before implementation. Extend the owning regression rather than adding an
+unrelated large-file stress run at the end:
+
+- Pair the same operation in an ordinary document and a document that activates
+  the affected optimization. Assert the production policy assessment and, where
+  observable, the actual renderer/request/work path. A fixture named `large` or a
+  byte count alone does not prove the path ran. Existing Source first-paint and
+  HTML-style checks demonstrate both policy and runtime witnesses.
+- When changing an admission policy, cover both sides of its threshold and growth
+  into the optimized path. Include short complex documents or a giant single block
+  when those trigger a distinct branch; length is not the only dimension.
+- For affected scheduling/lifecycle code, exercise cold startup before results are
+  ready, delayed Worker/resource completion, and offscreen removal/remount or a
+  deep-document target. Select the relevant branches, not a Cartesian product of
+  every theme, language, size and mode. Preserve meaningful negative controls.
+- Assert the same intended text, operation result, selection, undo/redo and saved
+  contents on both paths. For presentation changes also observe intermediate
+  frames, unchanged node identity, reading anchors and bounded work, as applicable.
+  Intentional startup preference/loading differences are explicit policy, not
+  permission for optimized paths to lose editing semantics.
+
+Completion identifies the behavior, owning commands, tested scale/path and
+lifecycle witnesses, results and any remaining gap. Quick passing is insufficient
+when a relevant long-document path is untested. Ordinary bounded scale contracts
+belong to focused development testing; full traversals, repeated stress and
+endurance keep their existing long-run authorization. Register new tests through
+[adding or changing tests](#adding-or-changing-tests) and preserve full release
+ownership of mandatory regressions.
 
 For semantic UI colors, `test:theme-inheritance` covers shared surfaces, neutral
 text and icons, switch states, cached palette reuse and invalidation when the
@@ -467,7 +1354,7 @@ that ordinary, quoted, and fenced-code Source lines use the native
 `editor.lineHighlightBackground` without a rectangular shadow, border, or outline.
 It covers Light/Dark 2026, custom translucent colors, and transparent backgrounds.
 
-`scripts/test-line-number-rendered-block-stability.ts` runs in the quick, targeted
+`scripts/test-line-number-rendered-block-stability.ts` runs in the regression, targeted
 viewport, and high-risk browser gates. With real Mermaid, KaTeX and fonts, it
 samples every animation frame while typing and deleting above rendered blocks.
 Unchanged preview heights and all downstream line numbers must stay stable;
@@ -486,7 +1373,7 @@ The [line-number layout contract](line-number-layout.md) defines numbering,
 geometry, caret and lifecycle invariants. `test-line-number-layout-contract.ts`
 checks first-frame split projection, caret-relative numbering in Mermaid/HTML,
 setting changes, typing, resizing and font changes. It and the input-frame test
-run in quick and targeted viewport gates. The daily long-caret test uses
+run in regression and targeted viewport gates. The daily long-caret test uses
 `--sampled --hidpi`: six distributed targets in a 2,112-line document, including
 original-content display, rather than a full-document sweep. Empty-line caret
 screenshots are included in the targeted viewport and source-diff gates.
@@ -499,6 +1386,18 @@ preview and HTML export, including PDF/Word formula fitting, with both themes
 and narrow/wide panes. Live zoom,
 reset and fullscreen are checked through their controls. This contract runs in
 the targeted rendered and full browser gates.
+It also checks automatic wrapping of continuous and nested fractions: adjacent
+rows must retain visible clearance and fit their container in Live, Preview,
+Source's side preview, HTML export and print preparation. Inline math, equation
+numbers and fraction/matrix internals retain their native spacing. The matrix
+covers Default, GitHub and a GitHub-based custom preset in Chinese/English,
+light/dark and narrow/wide panes. Live is checked once per language/theme/width
+because reading presets do not affect its layout. The Preview and side-preview
+checks confirm the requested preset actually rendered. `--capture` saves narrow
+Live/Preview screenshots under `.local/test-artifacts/math-reflow/`, named by
+preset, surface, theme and language.
+Use `--preview-only` for the focused preset display/visibility loop while
+retaining the full surface matrix in the registered regression run.
 
 `scripts/test-live-input-path-production.ts` observes inserted text's computed
 styles in the first four input frames, including IME preedit and commit. It covers
@@ -533,6 +1432,19 @@ still commits. These controller checks complement the production hidden-image
 and Source Split checks; the adjacent editor is only an isolation observation.
 
 ## Tooltip display timing
+
+`scripts/test-linked-image-tooltips-production.ts` covers image links using direct
+and reference destinations, formatted table labels and HTML in ordinary and
+bounded-work Live editors. It checks hover destinations, modifier changes,
+single navigation, reference edits/undo and unchanged source.
+`scripts/test-link-cursor-production.ts` retains the outer destination when
+activating a linked image's label in Source. `scripts/test-preview-links.ts` also
+checks authored image and nested-label titles against the real Host renderer in
+every built-in preset, retaining the destination and both author descriptions.
+HTML image-link wrappers are checked for inherited native titles in both editor
+work budgets. The production tooltip checks also cover initial, newly mounted
+and updated titles, single-hint ownership and preserved iframe accessible names;
+color-input guidance is exercised by `scripts/test-ui-colors-production.ts`.
 
 `scripts/test-tooltip-display-latency.ts` observes actual Chromium compositor frames
 while a synchronous renderer task spans the 200ms hover deadline. It checks both
@@ -580,7 +1492,7 @@ Source and Live editor in both themes: inline and display delimiters, all four m
 fence aliases, quoted/list containers, unfinished formulas, escaped/currency/code
 boundaries, comments, lazy language loads, multiline token batches, independent
 Source customizations and typing/undo/redo. It saves real-theme screenshots under
-`.local/test-artifacts/math-syntax/`. This contract belongs to the quick, targeted
+`.local/test-artifacts/math-syntax/`. This contract belongs to the regression, targeted
 appearance and release browser gates. Source first-paint coverage also includes
 inline math so preparation and mode roundtrips retain its syntax colors.
 Currency checks compare every numeric run with the prose foreground, including
@@ -600,7 +1512,7 @@ Live/Source editor. It covers incomplete delimiters and all four math fence
 aliases, nested tab stops, existing arguments and environment closers, literal
 and comment exclusions, IME composition, undo/redo, mode changes, read-only
 state, disabled preferences, bilingual light/dark menus and a narrow viewport.
-The deterministic contract and browser contract run in the quick gate and
+The deterministic contract and browser contract run in the regression gate and
 release suites; the browser contract also belongs to the targeted history pack.
 Settings persistence and the shared menu placement are covered by the existing
 editing-preferences and settings-window contracts.
@@ -614,7 +1526,7 @@ manifest, under `.local/test-artifacts/math-completion/catalog/`.
 
 ## HTML comment input
 
-`scripts/test-html-comment-input-production.ts` runs in the quick, targeted history
+`scripts/test-html-comment-input-production.ts` runs in the regression, targeted history
 and browser release gates. It uses the production editor to check comment commands,
 slash completion, selection/caret continuity, configurable pairing, template exit,
 undo/redo and native table cells. It also checks shell, C# and Power Query comment
@@ -625,7 +1537,7 @@ operating-system IME candidate handling still needs native verification.
 
 ## Window return focus and caret
 
-`scripts/test-toolbar-input-viewport.ts` runs in the quick and release gates.
+`scripts/test-toolbar-input-viewport.ts` runs in the regression and release gates.
 It checks input immediately after activation without waiting for focus, a trusted
 click delivered in a later frame, late Host notifications, Alt release, composition,
 passive controls, and nested table/rendered-block editors. Unknown activation may
@@ -637,7 +1549,11 @@ must leave the outside menu focused, and an actual return into the content frame
 must retain the insertion position and first input. Activity-only WindowState
 changes are covered by `scripts/test-panel-session-window-focus.ts`; they must
 not be treated as window activation. A shell-only return is not a content-focus
-signal. Native menu dismissal still requires separate Windows verification.
+signal. Native menu behavior still requires separate Windows verification.
+Closing a Workbench menu with Escape can leave focus outside a Webview; this
+known host behavior is not a failed editor return. Keep menu dismissal separate
+from an actual return into the content frame, whose insertion position and first
+input remain required. Do not add automatic refocusing that steals menu focus.
 
 The Live and Source painting cases capture the browser's actual caret pixels,
 using a distinct caret color and a visible-caret positive control. Disable blink on
@@ -690,9 +1606,21 @@ inputs contain no reading controls or tooltips, and generates PDF/Word smoke
 artifacts. Run this focused check for Preview copy changes; it also belongs to
 the full browser suite.
 
+`scripts/test-indented-code-blocks-production.ts` checks Live/Source indentation
+entry, Shift+Tab and Backspace exit, exact space/tab and container continuation,
+empty-Enter exit, Shift+Enter blank code rows, literal multiline paste with
+retained prefixes, internal empty-line exit and undo/redo. Explicitly indented
+trailing blanks remain part of the editable code surface even though Markdown
+excludes them from its syntax node. Ordinary and 9,000-line documents sample
+the first painted input frame for caret, scroll and line-number stability.
+Native caret checks inspect screenshot pixels inside structural prefixes, at
+payload boundaries and beside the first-row toolbar, including real clicks.
+The existing light/dark palette, wrapped layout, document gutter, selection and
+copy checks remain part of the same contract and the targeted rendered gate.
+
 ## Editor startup and loading
 
-The quick and release gates run `scripts/test-panel-session-ready-init.ts` and
+The regression and release gates run `scripts/test-panel-session-ready-init.ts` and
 `scripts/test-editor-startup-load.ts`. The first checks that concurrent Webview
 `ready` messages share one `init`, a later `ready` can retry a lost delivery,
 and Markdown uses LF even when the file uses CRLF. The second opens the
@@ -709,7 +1637,7 @@ preview is covered by
 `scripts/test-mode-roundtrip-reveal.ts` checks Live → Source → Preview → Live
 with a viewport table whose row layout is deliberately delayed. The first
 visible Live frame must already contain content and the table's final height;
-this check runs in the quick, targeted table/viewport, and release gates.
+this check runs in the core quick, regression, targeted table/viewport, and release gates.
 `scripts/test-preview-transition.ts` tolerates a temporarily absent iframe body
 while polling readiness. It establishes interactive Live readiness before the next
 case; rapid Preview/Live cancellation still must restore interactivity within 150ms.
@@ -738,7 +1666,7 @@ new navigation, input, disposal and read/write measurement boundaries.
 `scripts/test-preview-loading-reuse.ts` holds the initial Preview iframe load after
 its Host response. It verifies that activation reuses that presentation while
 changed text, forced refresh, failed-response retry, and disposal retain their
-behavior. It runs in the full browser suite; the quick startup test also requires
+behavior. It runs in the full browser suite; the regression startup test also requires
 one Host render when opening directly in Preview, with the configured language
 and font size already applied to the initial request. Force-failure retry is
 checked both before and after the retained iframe becomes ready.
@@ -789,7 +1717,7 @@ must not conceal a new mode-switch delay.
 asynchronous batch boundary. After successive edits, newly visible unchanged
 Source text must retain its last completed colors and font styles. Edited text
 must discard obsolete formatting, and the latest tokens must replace the retained
-projection when ready. The bounded check belongs to the quick, appearance and
+projection when ready. The bounded check belongs to the regression, appearance and
 viewport packs and the release browser gate.
 
 `scripts/test-shiki-highlighter-lifecycle.ts` also checks completed token reuse
@@ -1047,7 +1975,7 @@ selected fenced Mermaid source is rendered. Reports record its hash, viewport,
 cold render duration, long tasks, and whether Split reuses the cached SVG.
 Initial editor work and individual diagram computation should be distinguished:
 yielding can separate tasks without reducing total render time. Neither probe is
-part of the quick gate or a substitute for authorized repeated/endurance checks.
+part of the quick or regression gate or a substitute for authorized repeated/endurance checks.
 
 For a narrow ordinary-document input, scroll, resource, and Live/Source baseline:
 
@@ -1064,7 +1992,7 @@ incorrect scheduling; do not turn noisy millisecond samples into CI assertions.
 
 ## Auto-save verification
 
-Auto-save concurrency is part of `bun run test:quick`. The focused save checks are:
+Auto-save concurrency is part of `bun run test:quick` and the broad regression. The focused save checks are:
 
 ```shell
 bun scripts/test-document-auto-save-concurrency.ts
@@ -1132,20 +2060,47 @@ The production build runs first, so tests that consume generated assets cannot
 accidentally use an old checkout's output. Build failure blocks dependent tests.
 Independent static and domain suites retain bounded concurrency. High-risk
 browser contracts run before the complete serial production browser matrix;
-package validation runs last. Workflow contracts
+package validation finishes the base gate. Workflow contracts
 verify both that every sub-suite from `bun run test` appears exactly once in
 the release plan and that every non-UAT targeted contract is transitively
 included in the full suite, so scheduling changes cannot silently remove
-coverage.
+coverage. Each runnable test also has a resource classification in
+`scripts/test-inventory.json`: `process` permits bounded concurrency for isolated
+process-only work; `exclusive` runs without any other command in this workflow.
+Browser, real frame/pixel/timing, desktop focus, clipboard and native input checks
+use `exclusive`. Unknown commands default to exclusive execution. A queued
+exclusive test cannot be starved by later process checks. Other terminal sessions
+are outside this lease: do not launch competing browser, native or stress jobs.
 
 The workflow expands test aliases into individual script executions, preserving
-their arguments, environment and within-group order. It does not add browser
+their arguments, environment and within-group order. Within one release invocation,
+identical script/argument/environment combinations share their first execution;
+every logical occurrence still has a result and an evidence reference. A failed
+first execution remains failed for all its occurrences, without retry. Distinct
+arguments or environments execute separately. Independently invoked packs remain
+self-contained; the documented alias overlaps do not require redundant execution.
+It does not add browser
 workers, remove cases, change thresholds or retry tests. During release, a test
 failure does not short-circuit the remaining independent scripts or stages:
 collect their results in the same run, then report a failing gate. Infrastructure
 errors that prevent safe execution stop the run. Short repair and endurance
 workflows retain stage failure boundaries. Direct `bun run test` retains its
 existing shell behavior; use the guarded workflow for release evidence.
+
+When the acceptance scope includes full-document supplements, use one entry:
+
+```shell
+bun run test:release -- path/to/disposable-document.md --confirm-long-run
+```
+
+The plan first completes every base release check, including package validation,
+then runs the unchanged complete font sweep and all endurance contracts. The final
+input/artifact check still covers the whole combined run. Document bytes
+join the before/after input fingerprint even when the fixture is ignored or outside
+the repository. A failed base census blocks supplements; a failed supplement blocks
+its downstream stages. The overlapping endurance preflight references the same
+candidate's earlier results. Omitting the document intentionally selects only the
+base gate, so it must not be reported as full-document or native acceptance.
 
 Each invocation owns a fresh `.local/test-runs/<run-id>/` directory. `report.json`
 records per-script commands, status, elapsed time and separate stdout/stderr logs;
@@ -1155,6 +2110,15 @@ console lists the ten slowest executed commands. Reused results are labelled
 separately and point back to the original evidence. Never infer completion from
 the latest console line: require the final report's passed status and complete
 coverage. Keep the report and all referenced logs together.
+
+Total time starts before inventory and fingerprints. Reports include preparation,
+final verification and individual fingerprint section times, physical file/byte
+counts and shared dependency nodes. Resource wait is included in command wall time.
+Input hashing reads actual bytes and retains file boundaries, directory membership
+and link targets; physical nodes are shared only within a single snapshot. The
+final snapshot reads them again. Never replace installed-content checks with only
+lockfile or modification-time checks. Architecture fixture checks call the same
+rules with fresh per-fixture state, retaining CLI and staged-index coverage.
 
 ### Adding or changing tests
 
@@ -1176,18 +2140,33 @@ workflow registration, without waiting for the user to request it:
    a reviewable testing decision, not a way to waive a failing regression. The
    initial supplementary entries record existing practice; they do not claim
    those checks have passed or that their behavior is covered by another test.
+   Register every runnable script exactly once under `resources.process` or
+   `resources.exclusive`, including separately run checks. Helpers inherit their
+   runnable owner's placement. Choose exclusive whenever isolation is uncertain;
+   a script name or a fast local run is not evidence that parallel execution is safe.
+   The inventory rejects missing/stale/duplicate resource declarations and known
+   browser/desktop dependencies in process-only tests, including shared helpers.
+   This static guard is conservative and does not replace reviewing dynamic
+   subprocesses, shared output paths and external state.
 4. Run `bun run test:inventory`, then the smallest relevant behavioral tests.
    The inventory check discovers nonignored untracked files too. It verifies
    reachable tests, helpers, separate-test registrations and every `test:` alias.
    Same runtime, arguments and environment count as the same invocation. Exact
    intentional repeat counts need a reason; stale registrations also fail. The
-   six existing repeat allowances preserve the current release baseline.
+   existing repeat allowances describe overlapping suite ownership; a guarded
+   release records each occurrence while executing the identical invocation once.
 5. In the change summary, identify the added/changed tests, their suite or
    separate classification, the behavior protected, why costly execution is
    necessary, and measured time when available. Use the next natural run's timing
    report when no representative timing exists; do not start a long acceptance
    run merely to fill this field. Timing informs optimization and never skips a
    required test automatically.
+
+New tests join the smallest owning suite. Quick membership needs a distinct core
+benefit and a measured cost; keep full matrices in their owning area/release suites,
+and do not repeat them in an endurance preflight by habit. Keep actual input/frame observation and negative
+controls when optimizing a costly test. Separate environments or fewer samples
+require an explicit coverage argument; runtime targets never waive checks.
 
 CI runs inventory validation and its small contract tests before typechecking
 and building. Every guarded workflow checks registration before launching work,
@@ -1224,11 +2203,16 @@ The original report is never overwritten. Build and package checks execute
 again; a different built artifact invalidates reuse and reruns the test cases.
 Incomplete scripts restart from their beginning, never from the middle of a
 stateful scenario. Inputs and built outputs are checked again before success.
-This does not import historical ad-hoc logs or resume the separate font sweep.
+This does not import historical ad-hoc logs. A standalone font sweep is not
+resumable; in the combined plan only an entirely completed font script can be
+reused, never a partial mode/position sequence. Changing the selected document
+invalidates the combined plan's evidence.
 
-This first implementation deliberately does not infer which tests are unaffected
-by a code or test change. Fixing a known failure requires a fresh gate, but the
-preceding release census should already have exposed its independent siblings.
+The resume implementation does not infer which tests are unaffected by a code or
+test change. Its rejection leaves the separate evidence-review path in
+[release acceptance sequence](#release-acceptance-sequence) available; that path
+must verify every reused result and all remaining coverage without altering the
+runner or historical reports. A repair alone does not require a whole-gate rerun.
 Do not restore an earlier checkpoint to conceal a later failure. Do not use
 resume as an automatic flaky-test retry or as evidence from a different OS.
 
@@ -1273,6 +2257,13 @@ Use the recommendation and authorization policy above before either long run.
 
 ## Release candidate evidence
 
+Package bundled output with `bun run vscode:package --out <artifact.vsix>`.
+The package script uses `--no-dependencies`, matching the VSIX content gate and
+the exclusion of `node_modules/`: runtime dependencies are bundled into `dist/`
+and `webview/dist/`. This also avoids npm dependency-tree enumeration against a
+Bun-installed development tree. Keep the prepublish build and archive/runtime
+checks; the flag does not establish that the bundles are self-contained.
+
 Before a release, compare the last published tag with the candidate commit.
 Map every user-visible change to a relevant contract or native acceptance result,
 and write release notes from that inventory. Do not describe an unconfirmed report
@@ -1300,10 +2291,23 @@ any remaining displacement over 12 px is a failure. Track table rows by their
 captured source identity, excluding duplicated sticky-header rows, since a
 previous DOM node can be reused for a different table.
 
-After focused fixes and review have converged, run the complete release gate before endurance. Keep browser performance and
+Preview font sampling waits for the visible, non-inert reading surface and normal
+visible diagram presentation. It follows an immutable painted character in the
+one-third reading band; a block top or whole-table height fraction can name
+different content after reflow. Replaced text must rebind to the same unchanged
+source block. Graphics without a text caret use a relative reading point in
+physical pixels. Real paragraph whitespace uses its two painted source boundaries;
+estimated viewport gaps cannot provide this witness. The document start and an
+empty estimated tail retain their boundary. Missing witnesses fail. Keep all sampled positions, five increases and
+decreases, fourteen painted frames and the same 12 px threshold. A painted
+character at the old document end must take priority when font growth creates
+available scroll space; the no-text tail still follows its boundary.
+
+After focused fixes and review have converged, establish applicable complete base
+coverage before endurance using the release acceptance sequence. Keep browser performance and
 native endurance runs serial to avoid resource contention. Diagnose failures with
 the smallest reproducer and use the per-script census to inspect the full result,
-then run the required formal gate on the corrected candidate. For unchanged
+then complete the affected formal checks on the corrected candidate. For unchanged
 interrupted runs, use conservative resume above. Do not retry failures until one passes
 or lower endurance limits to obtain release evidence. A short runner preflight
 is useful during setup, but must be reported separately from the full run.
@@ -1314,6 +2318,14 @@ formula shells are reported rather than edited through the outer editor. For
 rendered blocks taller than the viewport, visible history checks the edited source
 line. A document-end scroll clamp is counted separately only when the target line's
 removed height accounts for the entire scroll-limit change without oscillation.
+
+The full-document editing UAT loads the packaged Mermaid runtime and verifies
+its render entry before creating the editor. Missing renderer dependencies are
+fixture failures; an error fallback must not stand in for normal rich-document
+rendering. Keep all original input, history and painted-frame assertions.
+Mermaid endurance edits use a single browser text insertion, retaining the literal
+source container prefix and one history group. Verify input delivery and exact
+undo/redo separately from clipboard-specific and OS-input contracts.
 
 The full-document endurance runner exercises editor history and viewport
 stability; it does **not** exercise VS Code's auto-save scheduler or real disk
@@ -1361,7 +2373,7 @@ release acceptance session.
 
 ## Settings, typing assistance and shortcuts
 
-The quick and release gates include `test-editing-preferences.ts`,
+The regression and release gates include `test-editing-preferences.ts`,
 `test-editor-services.ts`, `test-link-candidates.ts`, `test-input-assistance-production.ts`,
 `test-editing-features-production.ts`, `test-link-candidates-production.ts`, `test-slash-commands-production.ts` and
 `test-settings-window-production.ts`.
@@ -1369,14 +2381,25 @@ The table/history packs exercise the new editing paths; the appearance pack
 includes the actual settings and toolbar menus. Browser tests use the production
 editor and full Webview bootstrap. They assert resulting documents, undo results,
 actual remapped gestures, persisted projections, focus and DOM disposal.
+Image-location mode checks wait for a visible, stable radio after viewport or
+path-feedback layout changes, then require trusted press, release and click on
+the same current input plus its immediate checked state. The existing desktop
+and narrow detail-layout checks retain their original bounds; a short alternating
+layout sequence exercises delivery while configuration feedback is pending.
 Link candidate checks cover owning-workspace and remote root paths, directory chaining,
 segment/fragment/title preservation, vault-scoped fuzzy/multiword ranking before the
 limit, background aliases/titles and invalidation, shortest unambiguous Wiki targets,
 native table alias escaping, slash ownership even when suggestions are disabled, and
 selected clipped text without pointer hover. Path menus use one line and do not repeat
-the path; default-size width is 260px, larger fonts stop at 300px, selection and
+the path; default-size width is 248px, larger fonts stop at 300px, selection and
 directory chaining retain width, and narrow viewports constrain the menu. Wiki
-document results retain the wider two-line layout. Browser checks include Source/Live,
+document results retain the wider two-line layout at 320px for the default size.
+Candidate widths are fixed by family and UI language, with font scaling and viewport
+constraints. Each menu family uses a uniform row structure: HTML omits type labels,
+all headings show anchors, and all slash commands retain descriptions. Math catalog checks
+assert that complete templates fit beside the rendered example. Focused visual smoke
+covers every family in Chinese/English, light/dark, large fonts and narrow windows.
+Browser checks include Source/Live,
 Chinese/light and English/dark, all candidate families, narrow menus, focus,
 Escape followed by metadata refresh and owner disposal. Quoted-directory IME checks
 retain literal directory prefixes and raw preedit spans while filtering separators
@@ -1384,6 +2407,16 @@ only in the current segment. Pointer-return checks resume an existing directory 
 Source/Live and native table editing after dismissal and external focus.
 Existing tooltip checks retain
 the ordinary hover delay and continuous-hover handoff contracts.
+Window-return checks in `scripts/test-input-focus-return-production.ts` cover
+offscreen native table cells and Live/Source document carets above and below the
+reading viewport. They sample every animation frame through window activation,
+late native element focus and duplicate Host recovery, preserving collapsed and
+backward selections. New wheel gestures, document clicks and the first typed
+character supersede the activation guard; typing still reveals the caret.
+These browser checks model native activation ordering; an actual desktop click
+outside and back into VS Code remains a separate native acceptance boundary.
+The contract belongs to the regression, search and release suites.
+
 Settings-return checks cover the close button, backdrop and Escape in Live/Source,
 scrolled documents, native table cells, and Mermaid/math Source/Split editors.
 They require preserved caret/selection direction and the first typed character
@@ -1393,10 +2426,71 @@ automatic font sizing disables the whole stepper. Toolbar checks cover localized
 HTML-comment labels and consistent indicator insets.
 Animation checks explicitly emulate both motion preferences so desktop accessibility
 settings cannot disable the ordinary-motion branch of the fixture.
+Table delete-confirmation checks wait for actual rendered width progress before
+asserting expansion. A fixed JavaScript delay does not establish that Chromium's
+animation timeline advanced; keep the bounded progress wait and the behavioral
+assertion, together with timeout cancellation, paging, deletion and history checks.
 Popup scroll-following checks use a real wheel gesture and verify its actual scroll
 distance before comparing menu coordinates; direct scroll assignment is not user input.
+`test-live-command-presentation.ts` exercises the shipped Webview and Markdown Worker
+for all table commands and prose/table color popups in small and large documents.
+It observes held pointers and compositor frames, retains unrelated DOM and formatting,
+and checks cell focus returns and long-table deletion's visible document caret.
+The long-table setup uses an assigned starting viewport; the toolbar actions are
+native pointer input, and delayed settlement is observed through 80 frames.
+Its `--local-units` slice adds heading-preservation and viewport checks for task
+toggles, lists, quotes and heading commands, rapid toggles with undo/redo, and
+continuous row/column operations. Each table column structure must retain its
+accepted widths from the first observed frame, with source/DOM row parity.
+`--action=checkbox` narrows that slice to task interaction. History may deliberately
+reveal a changed source marker; direct task toggles must keep their control mounted.
+`test-complex-input-presentation.ts --only=tokens` uses the actual Markdown Worker
+to type consecutive characters in Markdown/TypeScript fences in small and large
+documents. Each key must inherit the preceding accepted token's color and weight,
+including keys whose old/new language states both contain a pending parse.
+`test-complex-input-presentation.ts --only=mermaid` edits a heading above an
+unchanged chart in ordinary and one MiB documents with the shipped Worker and
+Mermaid runtime. It checks every delivered compositor frame, retained SVG/shell
+identity, no render activity, rebased fence/line metadata and the edit action
+after insertions, deletions and line-number changes.
+These slices complement the unchanged-content and work-budget contracts; they do
+not replace the full owning suites or prove native VS Code performance.
+`test-list-layout-interaction.ts` also drags text forward/backward across nested,
+ordered and task lists in ordinary and large documents. Markers must remain
+visible at stable positions, while precise marker edits still reveal source.
+`test-fenced-block-enter-stability.ts` checks literal newline indentation against
+native Markdown examples across Source/Live and both sizes, including HTML,
+Mermaid, math, quoted containers and undo; inner language brackets must not add
+an indentation level or a second newline.
+`test-complex-input-presentation.ts --only=literal-enter` repeats quoted-code
+Enter against the real Worker in both modes and sizes, then replaces the document
+to verify that a prior literal continuation cannot leak into unrelated prose.
+It also leaves the closing fence and exits empty quotes, ensuring that the
+continuation is retained only when the next caret still belongs to literal code.
+The local-unit slice also formats rich prose after an earlier table, exercising
+the deferred fallback. `test-live-scan-budget.ts` compares actual CodeMirror height
+points before/after its filtering with 20,000 marks: unchanged blocks must remain
+visible to height comparison, and only a widget covering edited source may retire.
+The `--cell-preview` slice retains an unrelated cell control while another cell
+types and commits. `--color-only` isolates the existing color-popup pointer/focus
+matrix. Source movement rebases retained action coordinates; changed cell content,
+diagnostics and footnote numbering refresh dependent previews. The cell slice also
+edits an earlier header and applies a color afterward, checking that retained
+controls still address the current source and leave unrelated text intact.
+`test-live-decoration-history.ts` holds a nested newline's outer parse to a
+prefix and slows that bounded scenario through CDP. Quiet-time refresh must wait
+for its existing local proof: both full Live rebuilds and distant block discovery
+remain zero, and the final geometry/footnotes match an independent complete parse.
+`test-table-provenance-history.ts` checks inverse effect coordinates against
+the restored document with the real input extenders, including combined pending
+cell edits, row insertion/deletion and repeated undo/redo.
 Sticky-header occlusion fixtures wait for an edited tall row to shrink before using
 its bounds to position the row behind the header.
+Column-width fixtures settle the current presentation before a trusted wheel
+gesture, then verify the main header is above the viewport and Sticky is visible.
+Use the same setup after font/mode restoration and in rich tables; preserve native
+cell focus where the scenario requires it. Sticky column resizing must retain the
+reading position after pointer release, without revealing the document caret.
 The selection-toolbar switch is checked through real Source/Live drag selections,
 native cell selections, immediate updates, failed writes, stale snapshots and
 reopened documents, while formatting shortcuts remain usable.

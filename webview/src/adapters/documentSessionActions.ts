@@ -6,8 +6,10 @@ import type {
 } from '../../../src/application/documentSession';
 import type {
   ApplyChangesMessage,
-  DraftChangedMessage
+  DraftRecoveryMessage
 } from '../../../src/protocol/documentSync';
+import { createDocumentTextReplacement } from '../../../src/foundation/documentText';
+import { equalDocumentText, readDocumentText, type DocumentText } from '../../../src/foundation/documentSnapshot';
 
 export type DocumentSessionNotice =
   | 'external-conflict'
@@ -24,10 +26,11 @@ export type DocumentSessionActionAdapter = {
     readonly DocumentPresentationCompletion[]
   >;
   retryPresentation(): Promise<boolean>;
+  resendDraftRecovery(): void;
 };
 
 export type DocumentSessionActionAdapterDependencies = {
-  readonly postMessage: (message: ApplyChangesMessage | DraftChangedMessage) => void;
+  readonly postMessage: (message: ApplyChangesMessage | DraftRecoveryMessage) => void;
   readonly presentText: (
     text: string,
     source: DocumentPresentationSource
@@ -47,6 +50,34 @@ export function createDocumentSessionActionAdapter(
   dependencies: DocumentSessionActionAdapterDependencies
 ): DocumentSessionActionAdapter {
   let failedPresentation: Extract<DocumentSessionAction, { readonly type: 'presentText' }> | null = null;
+  // Compression checkpoints only. Draft truth and receipt allocation remain in
+  // the coordinator; null recovery clears retain the last text checkpoint.
+  let recoveryCheckpoint: { text: DocumentText; receiptVersion: number } | null = null;
+  let latestRecovery: Extract<DocumentSessionAction, { readonly type: 'rememberDraft' }> | null = null;
+  const postRecovery = (action: NonNullable<typeof latestRecovery>, forceSnapshot = false): void => {
+    let message: DraftRecoveryMessage | undefined;
+    if (!forceSnapshot && action.text !== null && action.text.length >= 262_144 && recoveryCheckpoint) {
+      const changes = action.edit && equalDocumentText(recoveryCheckpoint.text, action.edit.before)
+        ? action.edit.changes
+        : equalDocumentText(recoveryCheckpoint.text, action.text) ? []
+        : [createDocumentTextReplacement(readDocumentText(recoveryCheckpoint.text), readDocumentText(action.text))];
+      if (changes.reduce((size, change) => size + change.insert.length + 96, 128) < action.text.length) {
+        message = {
+          type: 'draftPatched',
+          ...(changes.length <= 1 ? { change: changes[0] ?? { from: 0, to: 0, insert: '' } } : { changes }),
+          baseReceiptVersion: recoveryCheckpoint.receiptVersion,
+          receiptVersion: action.receiptVersion
+        };
+      }
+    }
+    message ??= {
+      type: 'draftChanged', text: action.text === null ? null : readDocumentText(action.text),
+      receiptVersion: action.receiptVersion
+    };
+    dependencies.postMessage(message);
+    if (action.text !== null) recoveryCheckpoint = { text: action.text, receiptVersion: action.receiptVersion };
+    latestRecovery = action;
+  };
   const present = async (
     action: Extract<DocumentSessionAction, { readonly type: 'presentText' }>
   ): Promise<boolean> => {
@@ -56,6 +87,9 @@ export function createDocumentSessionActionAdapter(
     return succeeded;
   };
   return {
+    resendDraftRecovery() {
+      if (latestRecovery) postRecovery(latestRecovery, true);
+    },
     async retryPresentation() {
       return failedPresentation ? present(failedPresentation) : false;
     },
@@ -70,11 +104,7 @@ export function createDocumentSessionActionAdapter(
 
         if (action.type === 'rememberDraft') {
           failedPresentation = null;
-          dependencies.postMessage({
-            type: 'draftChanged',
-            text: action.text,
-            receiptVersion: action.receiptVersion
-          });
+          postRecovery(action);
           continue;
         }
         if (action.type === 'applyTextChange') {

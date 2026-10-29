@@ -145,6 +145,7 @@ export type UiStrings = Readonly<{
   outlineExpand: string;
   outlineCollapse: string;
   outlineNoHeadings: string;
+  outlineLoading: string;
   untitled: string;
   backToTop: string;
   editorToolbar: string;
@@ -152,6 +153,8 @@ export type UiStrings = Readonly<{
   markdownMode: string;
   live: string;
   source: string;
+  liveLoading: string;
+  sourceLoading: string;
   split: string;
   preview: string;
   sidePreview: string;
@@ -195,6 +198,7 @@ export type UiStrings = Readonly<{
   showMoreCode: (count: number) => string;
   showMoreLines: (count: number) => string;
   showLessCode: string;
+  blockReadingArea: string;
   showLess: string;
   mermaidBlockControls: (line: number) => string;
   mermaidEditor: (line: number) => string;
@@ -214,6 +218,15 @@ export type UiStrings = Readonly<{
   fullscreen: string;
   exitFullscreen: string;
   mermaidError: (message: string) => string;
+  editMermaidSource: string;
+  hideMermaidSource: string;
+  mermaidSideBySide: string;
+  mermaidStacked: string;
+  mermaidSideBySideAction: string;
+  mermaidStackedAction: string;
+  mermaidCurrentPreview: string;
+  mermaidResizePreview: string;
+  mermaidNarrowLayout: string;
   openWithSystemApp: string;
   fullscreenImage: string;
   refreshImage: string;
@@ -438,7 +451,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     previewCodeTypographyFallback: 'Invalid code font size or line height; readable defaults applied.',
     previewFontPlaceholder: 'Use default font',
     previewFontUnavailable: 'System font list unavailable; keeping current choices',
-    previewGenerating: 'Generating preview…',
+    previewGenerating: 'Loading preview…',
     previewFailed: 'Preview generation failed', previewTools: 'Preview tools', exportDocument: 'Export as…',
     exportHtml: 'Export as HTML', exportPdf: 'Export as PDF', exportDocx: 'Export as Word', exportAsHtml: 'Export as HTML',
     exportAsPdf: 'Export as PDF', exportAsDocx: 'Export as Word document', exportHtmlWithContents: 'Export as HTML with Contents',
@@ -447,9 +460,9 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     editorAppearance: 'UI theme', editorFontSize: 'Font size',
     custom: 'Custom', decreaseFontSize: 'Decrease font size', increaseFontSize: 'Increase font size',
     interfaceLanguage: 'Language', showLineNumbers: 'Show line numbers',
-    foldLongCodeBlocks: 'Fold long code blocks', largeDocumentStartup: 'Open large documents faster',
-    largeDocumentStartupDescription: 'Open large documents in Source mode for a faster start. Applies the next time a document opens.',
-    largeDocumentStartupHint: 'Large files open in Source next time.',
+    foldLongCodeBlocks: 'Fold long code blocks', largeDocumentStartup: 'Large document opening: prefer Source',
+    largeDocumentStartupDescription: 'When enabled, open large documents in Source mode. When disabled, remember your last mode. You can always switch modes; automatic performance optimizations remain active.',
+    largeDocumentStartupHint: 'Only changes how large documents open. When off, use your last mode; automatic performance optimizations remain active.',
     stickyTableHeader: 'Keep table headers visible',
     findAndReplacePanel: 'Find and replace', find: 'Find', replace: 'Replace',
     clearFind: 'Clear Find', clearReplace: 'Clear Replace', wholeWord: 'Whole word',
@@ -466,10 +479,10 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     outlineSwitchRight: 'Switch to right side', outlineClose: 'Close outline',
     outlineResize: 'Drag to resize outline',
     outlineEmptyHeading: '(Empty heading)',
-    outlineExpand: 'Expand', outlineCollapse: 'Collapse', outlineNoHeadings: 'No headings', untitled: 'Untitled',
+    outlineExpand: 'Expand', outlineCollapse: 'Collapse', outlineNoHeadings: 'No headings', outlineLoading: 'Preparing outline…', untitled: 'Untitled',
     backToTop: 'Back to top',
     editorToolbar: 'Editor toolbar', formatting: 'Formatting', markdownMode: 'Markdown mode',
-    live: 'Live', source: 'Source', split: 'Split', preview: 'Preview',
+    live: 'Live', source: 'Source', liveLoading: 'Loading Live view…', sourceLoading: 'Loading Source view…', split: 'Split', preview: 'Preview',
     sidePreview: 'Side preview', sidePreviewMore: 'Preview options', exitSidePreview: 'Exit side preview',
     showSidePreview: 'Show side preview', hideSidePreview: 'Hide side preview',
     disableSynchronizedScrolling: 'Disable scroll sync',
@@ -488,6 +501,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     copyCode: 'Copy source', copyImage: 'Copy as image', copyingImage: 'Copying image…', copiedImage: 'Image copied', copyImageFailed: 'Could not copy image. Try again.', copied: 'copied', copy: 'copy', selectAllCode: 'Select all code', all: 'all',
     codeLines: (count: number) => `${count} lines`,
     showMoreCode: (count: number) => `Show ${count} more lines of code`,
+    blockReadingArea: 'Block reading area. Enter to edit, arrow keys to leave.',
     showMoreLines: (count: number) => `Show ${count} more lines`, showLessCode: 'Show less code', showLess: 'Show less',
     mermaidBlockControls: (line: number) => `Mermaid block controls at line ${line}`,
     mermaidEditor: (line: number) => `Mermaid editor at line ${line}`,
@@ -501,6 +515,11 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     morePreviewControls: 'More preview controls',
     fullscreen: 'View fullscreen', exitFullscreen: 'Exit fullscreen',
     mermaidError: (message: string) => `Mermaid error: ${message}`,
+    editMermaidSource: 'Edit', hideMermaidSource: 'Finish editing',
+    mermaidSideBySide: 'Switch to side-by-side layout', mermaidStacked: 'Switch to stacked layout',
+    mermaidSideBySideAction: 'Switch to columns', mermaidStackedAction: 'Switch to rows',
+    mermaidCurrentPreview: 'Current diagram', mermaidResizePreview: 'Resize source and preview',
+    mermaidNarrowLayout: 'Stacked layout is used in a narrow editor',
     openWithSystemApp: 'Open with system app', fullscreenImage: 'Fullscreen image', refreshImage: 'Refresh image',
     colorLabel: (value: string) => `Color ${value}`,
     adjustColor: (value: string) => `Adjust color ${value}`,
@@ -679,7 +698,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     previewCodeTypographyFallback: '代码字号或行高无效，已恢复可读的默认值。',
     previewFontPlaceholder: '使用默认字体',
     previewFontUnavailable: '无法读取系统字体列表，保留当前候选',
-    previewGenerating: '正在生成预览…',
+    previewGenerating: '正在加载预览…',
     previewFailed: '预览生成失败', previewTools: '预览工具', exportDocument: '导出为…', exportHtml: '导出为 HTML',
     exportPdf: '导出为 PDF', exportDocx: '导出为 Word', exportAsHtml: '导出为 HTML', exportAsPdf: '导出为 PDF',
     exportAsDocx: '导出为 Word 文档', exportHtmlWithContents: '导出为 HTML（含目录）', exportPdfWithContents: '导出为 PDF（含目录）',
@@ -689,9 +708,9 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     editorAppearance: '界面主题', editorFontSize: '字号大小', custom: '自定义',
     decreaseFontSize: '减小字号', increaseFontSize: '增大字号',
     interfaceLanguage: '界面语言', showLineNumbers: '显示行号',
-    foldLongCodeBlocks: '折叠长代码块', largeDocumentStartup: '快速打开大文档',
-    largeDocumentStartupDescription: '打开大文档时优先进入源码模式，以提升启动响应速度。对之后打开的文档生效。',
-    largeDocumentStartupHint: '大文档以源码模式打开，下次打开生效',
+    foldLongCodeBlocks: '折叠长代码块', largeDocumentStartup: '大文档打开方式：优先源码',
+    largeDocumentStartupDescription: '开启后，大文档优先以源码模式打开；关闭后，沿用上次选择的模式。仍可随时切换模式，各模式的自动性能优化照常启用。',
+    largeDocumentStartupHint: '只影响大文档的打开方式。关闭后沿用上次选择，自动性能优化照常启用。',
     stickyTableHeader: '表格浮动表头',
     findAndReplacePanel: '查找和替换', find: '查找',
     replace: '替换', clearFind: '清除查找内容', clearReplace: '清除替换内容',
@@ -708,10 +727,10 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     outlineSwitchRight: '切换到右侧', outlineClose: '关闭目录',
     outlineResize: '拖动调整目录宽度',
     outlineEmptyHeading: '(空标题)',
-    outlineExpand: '展开', outlineCollapse: '折叠', outlineNoHeadings: '暂无标题', untitled: '未命名',
+    outlineExpand: '展开', outlineCollapse: '折叠', outlineNoHeadings: '暂无标题', outlineLoading: '正在生成目录…', untitled: '未命名',
     backToTop: '回到顶部',
     editorToolbar: '编辑器工具栏', formatting: '格式', markdownMode: 'Markdown 模式',
-    live: '实时', source: '源码', split: '分栏', preview: '预览',
+    live: '实时', source: '源码', liveLoading: '正在加载实时视图…', sourceLoading: '正在加载源码视图…', split: '分栏', preview: '预览',
     sidePreview: '侧边预览', sidePreviewMore: '预览选项', exitSidePreview: '退出侧边预览',
     showSidePreview: '显示侧边预览', hideSidePreview: '关闭侧边预览',
     disableSynchronizedScrolling: '关闭同步滚动',
@@ -730,6 +749,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     copyCode: '复制源码', copyImage: '复制为图片', copyingImage: '正在复制图片…', copiedImage: '已复制图片', copyImageFailed: '无法复制图片，请重试。', copied: '已复制', copy: '复制', selectAllCode: '全选代码', all: '全选',
     codeLines: (count: number) => `${count} 行`,
     showMoreCode: (count: number) => `显示其余 ${count} 行代码`,
+    blockReadingArea: '块阅读区域，按 Enter 编辑，方向键离开',
     showMoreLines: (count: number) => `显示其余 ${count} 行`, showLessCode: '收起代码', showLess: '收起',
     mermaidBlockControls: (line: number) => `第 ${line} 行 Mermaid 块控件`,
     mermaidEditor: (line: number) => `第 ${line} 行 Mermaid 编辑器`,
@@ -742,7 +762,27 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     loading: '正在加载…', zoomIn: '放大', zoomOut: '缩小', resetZoom: '重置缩放',
     morePreviewControls: '更多预览操作',
     fullscreen: '全屏查看', exitFullscreen: '退出全屏',
-    mermaidError: (message: string) => `Mermaid 错误：${message}`,
+    editMermaidSource: '编辑', hideMermaidSource: '完成编辑',
+    mermaidSideBySide: '切换为左右布局', mermaidStacked: '切换为上下布局',
+    mermaidSideBySideAction: '切换为左右', mermaidStackedAction: '切换为上下',
+    mermaidCurrentPreview: '当前图表', mermaidResizePreview: '调整源码与预览宽度',
+    mermaidNarrowLayout: '编辑区较窄，使用上下布局',
+    mermaidError: (message: string) => {
+      const translated = message
+        .replace(/^Parse error on line (\d+):/m, '第 $1 行存在语法错误：')
+        .replace(/^Lexical error on line (\d+)\.\s*Unrecognized text\./m, '第 $1 行包含无法识别的文本。')
+        .replace(/^Expecting (.+), got (.+)$/m, '期望 $1，实际为 $2')
+        .replace(/^No diagram type detected matching given configuration for text:/m, '无法识别图表类型，请检查开头的图表声明：')
+        .replace(/^Syntax error in text\.?/m, '图表源码存在语法错误。');
+      if (translated !== message) return `Mermaid 错误：${translated}`;
+      const runtimeMessages: Record<string, string> = {
+        'Mermaid runtime URL unavailable': '图表运行资源地址不可用。',
+        'Loaded Mermaid runtime unavailable': '图表运行资源加载后不可用。',
+        'Mermaid runtime failed to load': '图表运行资源加载失败。',
+        'Unsupported Mermaid editor config': '不支持当前图表配置。'
+      };
+      return `Mermaid 错误：${runtimeMessages[message] ?? `暂时无法渲染图表。\n原始错误：${message}`}`;
+    },
     openWithSystemApp: '使用系统应用打开', fullscreenImage: '全屏查看图片', refreshImage: '刷新图片',
     colorLabel: (value: string) => `颜色 ${value}`,
     adjustColor: (value: string) => `调整颜色 ${value}`,

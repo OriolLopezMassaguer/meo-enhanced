@@ -25,6 +25,8 @@ import { decodeHostToWebviewMessage, decodeWebviewToHostMessage } from '../src/p
 import { createDocumentSessionCoordinatorFromInit } from '../webview/src/adapters/documentSessionTransport';
 import { MAX_PREVIEW_FONT_FAMILY_LENGTH, normalizePreviewFontFamily } from '../src/shared/preview';
 
+assert.deepEqual(decodeHostToWebviewMessage({ type: 'localLinkResourcesChanged' }), { type: 'localLinkResourcesChanged' });
+
 const codeTheme = { name: 'VS Dark', type: 'dark' as const, colors: {}, tokenColors: [] };
 const completeInit = {
   type: 'init' as const,
@@ -120,6 +122,12 @@ assert.equal(decodeInitMessage({ ...completeInit, criticMarkupAuthor: 'x'.repeat
 assert.equal(decodeInitMessage({ ...completeInit, previewShowComments: undefined })?.previewShowComments, false);
 assert.equal(decodeInitMessage({ ...completeInit, previewShowComments: 'yes' }), null);
 assert.equal(decodeInitMessage({ ...completeInit, editorFontSizeMode: 'invalid' }), null);
+assert.equal(decodeInitMessage({ ...completeInit, editorMouseWheelZoom: 'yes' }), null);
+assert.equal(decodeInitMessage({ ...completeInit, editorMouseWheelZoom: false })?.editorMouseWheelZoom, false);
+assert.deepEqual(decodeEditorCommand({ type: 'setEditorMouseWheelZoom', enabled: false }), { type: 'setEditorMouseWheelZoom', enabled: false });
+assert.equal(decodeEditorCommand({ type: 'setEditorMouseWheelZoom', enabled: 1 }), null);
+assert.deepEqual(decodeHostConfigurationEvent({ type: 'editorMouseWheelZoomChanged', enabled: false }), { type: 'editorMouseWheelZoomChanged', enabled: false });
+assert.equal(decodeHostConfigurationEvent({ type: 'editorMouseWheelZoomChanged', enabled: 'false' }), null);
 assert.equal(decodeInitMessage({ ...completeInit, editorFontSize: 9 }), null);
 assert.equal(decodeInitMessage({ ...completeInit, editorFontSize: 14.5 }), null);
 assert.equal(decodeInitMessage({ ...completeInit, gitDiffDetailsVisible: 'yes' }), null);
@@ -129,7 +137,7 @@ assert.deepEqual(
 );
 assert.equal(
   decodeInitMessage({ ...completeInit, largeDocumentOptimizationEnabled: undefined })?.largeDocumentOptimizationEnabled,
-  true
+  false
 );
 assert.equal(decodeInitMessage({ ...completeInit, largeDocumentOptimizationEnabled: 'yes' }), null);
 assert.equal(
@@ -448,12 +456,17 @@ assert.equal(localTransport.accept({
   type: 'resolvedLocalLinks', requestId: 'local-link-1', result: { ok: true, value: { results: [] } }
 }), false);
 assert.deepEqual(decodeSaveImageFromClipboardRequest({
-  type: 'saveImageFromClipboard', requestId: 'save-1', imageData: 'data:image/png;base64,AA==', fileName: 'a.png'
-}), { type: 'saveImageFromClipboard', requestId: 'save-1', imageData: 'data:image/png;base64,AA==', fileName: 'a.png' });
+  type: 'saveImageFromClipboard', requestId: 'save-1', imageData: 'data:image/png;base64,AA==', extension: 'png'
+}), { type: 'saveImageFromClipboard', requestId: 'save-1', imageData: 'data:image/png;base64,AA==', extension: 'png' });
+for (const extension of ['../png', 'png/evil', 'png:stream', '', null]) {
+  assert.equal(decodeSaveImageFromClipboardRequest({type: 'saveImageFromClipboard', requestId: 'save-1', imageData: 'data:image/png;base64,AA==', extension}), null);
+}
+assert.equal(decodeSavedImagePathResponse({type: 'savedImagePath', requestId: 'save-1', result: {ok: true, value: {path: 'assets/a.png'}}}), null,
+  'success must include the final Host file name');
 assert.deepEqual(decodeSavedImagePathResponse({
-  type: 'savedImagePath', requestId: 'save-1', result: { ok: true, value: { path: 'assets/a.png' } }
+  type: 'savedImagePath', requestId: 'save-1', result: { ok: true, value: { path: 'assets/a.png', fileName: 'a.png' } }
 }), {
-  type: 'savedImagePath', requestId: 'save-1', result: { ok: true, value: { path: 'assets/a.png' } }
+  type: 'savedImagePath', requestId: 'save-1', result: { ok: true, value: { path: 'assets/a.png', fileName: 'a.png' } }
 });
 assert.deepEqual(decodeSavedImagePathResponse({
   type: 'savedImagePath', requestId: 'save-1',
@@ -483,19 +496,19 @@ const saveTransport = createClipboardImageSaveTransport((message) => { postedSav
   }
 });
 const savedImage = saveTransport.save({
-  imageData: 'data:image/png;base64,AA==', fileName: 'b.png'
+  imageData: 'data:image/png;base64,AA==', extension: 'png'
 });
 assert.deepEqual(postedSaveRequest, {
-  type: 'saveImageFromClipboard', requestId: 'img-save-0', imageData: 'data:image/png;base64,AA==', fileName: 'b.png'
+  type: 'saveImageFromClipboard', requestId: 'img-save-0', imageData: 'data:image/png;base64,AA==', extension: 'png'
 });
 assert.equal(saveTransport.accept({
-  type: 'savedImagePath', requestId: 'img-save-0', result: { ok: true, value: { path: 'assets/b.png' } }
+  type: 'savedImagePath', requestId: 'img-save-0', result: { ok: true, value: { path: 'assets/b.png', fileName: 'b.png' } }
 }), true);
-assert.deepEqual(await savedImage, { ok: true, value: { path: 'assets/b.png' } });
+assert.deepEqual(await savedImage, { ok: true, value: { path: 'assets/b.png', fileName: 'b.png' } });
 assert.equal(canceledSaveTimeouts, 1);
 
 const timedOutImage = saveTransport.save({
-  imageData: 'data:image/png;base64,AA==', fileName: 'c.png'
+  imageData: 'data:image/png;base64,AA==', extension: 'png'
 });
 const triggerSaveTimeout = scheduledSaveTimeout as (() => void) | null;
 assert.notEqual(triggerSaveTimeout, null);
@@ -505,7 +518,7 @@ assert.deepEqual(await timedOutImage, {
   error: { code: 'timeout', message: 'Timed out while saving pasted image' }
 });
 assert.equal(saveTransport.accept({
-  type: 'savedImagePath', requestId: 'img-save-1', result: { ok: true, value: { path: 'assets/c.png' } }
+  type: 'savedImagePath', requestId: 'img-save-1', result: { ok: true, value: { path: 'assets/c.png', fileName: 'c.png' } }
 }), false);
 
 assert.deepEqual(decodePreviewRenderRequest({
@@ -796,6 +809,8 @@ assert.equal(decodeEditorCommand({ type: 'exportDocument', format: 'pdf' }), nul
 assert.equal(decodeEditorCommand({ type: 'exportDocument', format: 'pdf', includeTableOfContents: 'yes' }), null);
 for (const event of [
   { type: 'focusEditor' },
+  { type: 'hostWindowFocusChanged', focused: true },
+  { type: 'hostWindowFocusChanged', focused: false },
   { type: 'externalFileStatusChanged', status: 'modified-while-dirty' },
   { type: 'revealSelection', anchor: 0, head: 4, preserveViewport: true },
   { type: 'revealDocumentFragment', href: '#intro' },
@@ -811,6 +826,7 @@ for (const event of [
   assert.notEqual(decodeHostEditorEvent(event), null, `Host editor event was rejected: ${event.type}`);
 }
 assert.equal(decodeHostEditorEvent({ type: 'revealSelection', anchor: -1, head: 0 }), null);
+assert.equal(decodeHostEditorEvent({ type: 'hostWindowFocusChanged', focused: 'true' }), null);
 assert.equal(decodeHostEditorEvent({ type: 'externalFileStatusChanged', status: 'modified' }), null);
 assert.equal(decodeHostEditorEvent({ type: 'lineNumbersChanged', enabled: true }), null);
 assert.equal(decodeHostEditorEvent({ type: 'longCodeBlockFoldingChanged', enabled: true }), null);

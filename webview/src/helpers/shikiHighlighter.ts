@@ -1,13 +1,12 @@
 import type { HighlighterCore } from 'shiki/core';
 import { bundledLanguages, bundledLanguagesInfo } from 'shiki/langs';
+import { createBackgroundShiki } from './backgroundShiki';
+import { toShikiTheme } from './shikiTheme';
+import { createShikiTokenCache } from './shikiTokenCache';
+import type { RawVscodeTheme, ShikiToken, ShikiTokenLines, ShikiSurface } from './shikiTypes';
+export type { RawVscodeTheme, ShikiToken, ShikiTokenLines, ShikiSurface } from './shikiTypes';
 import { mathSyntaxGrammar, withMarkdownSyntax } from '../adapters/markdownSyntaxGrammar';
-
-export type RawVscodeTheme = {
-  name: string;
-  type: 'light' | 'dark';
-  colors: Record<string, string>;
-  tokenColors: unknown[];
-};
+import { withMermaidBodySyntax } from '../adapters/mermaidSyntaxGrammar';
 
 const THEME_NAME = 'meo-code-theme';
 const CACHE_LIMIT = 300;
@@ -39,23 +38,10 @@ export function resolveShikiLang(info: string | null | undefined): string | null
   return LANGUAGE_IDS.get(requested) ?? null;
 }
 
-export type ShikiToken = {
-  readonly offset: number;
-  readonly content: string;
-  readonly color?: string;
-  readonly fontStyle?: number;
-  readonly isStringComment?: boolean;
-  readonly scopeNames?: readonly string[];
-};
-
-type ShikiTokenLines = readonly (readonly ShikiToken[])[];
-
 export type ShikiThemeMeta = {
   bracketColors: string[];
   unexpectedBracket: string;
 };
-
-export type ShikiSurface = 'editor' | 'preview' | 'source';
 
 const DEFAULT_BRACKET_COLORS_DARK = ['#FFD700', '#DA70D6', '#179FFF'];
 const DEFAULT_BRACKET_COLORS_LIGHT = ['#0431FA', '#319331', '#7B3814'];
@@ -91,6 +77,7 @@ type PendingHighlight = {
   priority: 'foreground' | 'background';
   readonly deferBackground: () => boolean;
   resumeForeground?: () => void;
+  previewPrefix?: ShikiTokenLines;
 };
 
 const alwaysNeeded = () => true;
@@ -101,15 +88,16 @@ type ShikiRuntimeState = {
   themeMeta: ShikiThemeMeta;
   themeVersion: number;
   highlighterRecord: HighlighterRecord | null;
-  tokenCache: Map<string, ShikiTokenLines>;
+  tokenCache: ReturnType<typeof createShikiTokenCache>;
   pending: Map<string, PendingHighlight>;
   refreshListeners: Set<() => void>;
   activeHighlightConsumers: number;
   workGeneration: number;
   refreshTimer: ReturnType<typeof setTimeout> | null;
+  background?: ReturnType<typeof createBackgroundShiki>;
 };
 
-function createRuntimeState(): ShikiRuntimeState {
+function createRuntimeState(cacheLimit = CACHE_LIMIT): ShikiRuntimeState {
   return {
     rawTheme: null,
     tokenThemeKey: null,
@@ -119,7 +107,7 @@ function createRuntimeState(): ShikiRuntimeState {
     },
     themeVersion: 0,
     highlighterRecord: null,
-    tokenCache: new Map(),
+    tokenCache: createShikiTokenCache(cacheLimit),
     pending: new Map(),
     refreshListeners: new Set(),
     activeHighlightConsumers: 0,
@@ -133,7 +121,7 @@ function createRuntimeState(): ShikiRuntimeState {
 const runtimeStates: Record<ShikiSurface, ShikiRuntimeState> = {
   editor: createRuntimeState(),
   preview: createRuntimeState(),
-  source: createRuntimeState()
+  source: createRuntimeState(2)
 };
 
 // Only ready token calculations share execution order. Initialization, grammar
@@ -154,6 +142,8 @@ export function getShikiThemeVersion(surface: ShikiSurface = 'editor'): number {
 }
 
 function discardHighlighter(state: ShikiRuntimeState): void {
+  state.background?.dispose();
+  state.background = undefined;
   const discarded = state.highlighterRecord;
   state.highlighterRecord = null;
   if (discarded) {
@@ -219,10 +209,15 @@ function cacheKey(state: ShikiRuntimeState, lang: string, code: string): string 
 export function getShikiTokens(
   lang: string,
   code: string,
-  surface: ShikiSurface = 'editor'
+  surface: ShikiSurface = 'editor',
+  throughLine?: number
 ): ShikiTokenLines | null {
   const state = getRuntimeState(surface);
-  return state.tokenCache.get(cacheKey(state, lang, code)) ?? null;
+  const key = cacheKey(state, lang, code);
+  const complete = state.tokenCache.get(key);
+  if (complete) return complete;
+  const prefix = surface === 'preview' && throughLine !== undefined ? state.pending.get(key)?.previewPrefix : undefined;
+  return prefix && prefix.length >= throughLine! ? prefix : null;
 }
 
 /**
@@ -263,19 +258,6 @@ export function requestShikiTokens(
   };
   state.pending.set(key, request);
   void tokenizeAndCache(state, key, lang, code, request);
-}
-
-function toShikiTheme(theme: RawVscodeTheme) {
-  return {
-    name: THEME_NAME,
-    type: theme.type,
-    // Shiki inserts a default rule into settings while normalizing a theme.
-    // Sharing that array would let Live's defaults overwrite Source user colors.
-    colors: { ...theme.colors },
-    settings: structuredClone(theme.tokenColors ?? []) as any[],
-    fg: theme.colors?.['editor.foreground'],
-    bg: theme.colors?.['editor.background']
-  };
 }
 
 async function createHighlighter(theme: RawVscodeTheme): Promise<HighlighterCore> {
@@ -344,7 +326,9 @@ async function ensureLang(
   }
   const grammar = (await loader()).default;
   record.grammarVersion += 1;
-  await highlighter.loadLanguage(lang === 'markdown' ? withMarkdownSyntax(grammar as any) : grammar as any);
+  const adapted = lang === 'markdown' ? withMarkdownSyntax(grammar as any)
+    : lang === 'mermaid' ? withMermaidBodySyntax(grammar as any) : grammar;
+  await highlighter.loadLanguage(adapted as any);
   record.loadedLangs.add(lang);
   return true;
 }
@@ -508,6 +492,42 @@ async function tokenizeAndCache(
   try {
     if (request.priority === 'background' && request.deferBackground()) await waitForRunnable();
     if (!isCurrent()) { finish(); return; }
+    const workerUri = typeof document === 'undefined' ? undefined : document.body.dataset.meoShikiWorkerSrc;
+    if (workerUri && state.rawTheme) {
+      state.background ??= createBackgroundShiki(workerUri, state.rawTheme, async (language, content, loaded) => {
+        const required = new Set([language]);
+        if (state === runtimeStates.source && language === 'markdown') {
+          required.add('yaml'); required.add('html'); required.add('html-derivative');
+          for (const fence of content.matchAll(/^[ \t]*(?:>[ \t]*)*(?:`{3,}|~{3,})[ \t]*([^\s`~]+)/gm)) {
+            const embedded = resolveShikiLang(fence[1]);
+            if (embedded) required.add(embedded);
+          }
+        }
+        const grammars: unknown[] = [];
+        for (const requiredLanguage of required) if (!loaded.has(requiredLanguage)) {
+          if (requiredLanguage === mathSyntaxGrammar.name) grammars.push(mathSyntaxGrammar);
+          else {
+            const loader = LANG_LOADERS[requiredLanguage];
+            if (!loader) continue;
+            const grammar = (await loader()).default;
+            const adapted = requiredLanguage === 'markdown' ? withMarkdownSyntax(grammar as any)
+              : requiredLanguage === 'mermaid' ? withMermaidBodySyntax(grammar as any) : grammar;
+            grammars.push(...(Array.isArray(adapted) ? adapted : [adapted]));
+          }
+          loaded.add(requiredLanguage);
+        }
+        return grammars;
+      });
+      const tokens = await state.background.request(lang, code, isCurrent, prefix => {
+        if (state === runtimeStates.preview && isCurrent()) { request.previewPrefix = prefix; scheduleTokenRefresh(state); }
+      });
+      if (tokens && isCurrent()) {
+        state.tokenCache.set(key, tokens);
+        scheduleTokenRefresh(state);
+      }
+      finish();
+      return;
+    }
     const record = getHighlighter(state, lang);
     if (!record) {
       finish();
@@ -567,10 +587,6 @@ async function tokenizeAndCache(
     if (!mapped || !isCurrent()) {
       finish();
       return;
-    }
-    if (state.tokenCache.size >= (state === runtimeStates.source ? 2 : CACHE_LIMIT)) {
-      const oldest = state.tokenCache.keys().next().value;
-      if (oldest !== undefined) state.tokenCache.delete(oldest);
     }
     state.tokenCache.set(key, mapped);
     finish();

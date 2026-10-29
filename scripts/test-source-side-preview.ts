@@ -1,6 +1,912 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
 import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
 import exportRuntime from '../src/export/runtime';
+import { createPreviewDocument } from '../src/export/previewDocument';
+import { assessLargeDocument } from '../src/foundation/largeDocument';
+
+async function assertContinuousSourceScroll(page: import('puppeteer-core').Page): Promise<void> {
+  const before = await page.$eval('.cm-content', element => {
+    const view = (element as any).cmTile.root.view;
+    return { text: view.state.doc.toString(), selection: view.state.selection.toJSON(), left: view.scrollDOM.scrollLeft };
+  });
+  const bounds = await page.$eval('.cm-scroller', element => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.move(bounds.x, bounds.y);
+  for (const direction of [1, -1]) {
+    await page.evaluate(() => {
+      const scope = window as any;
+      scope.__continuousSourceScroll = { active: true, samples: [] };
+      const probe = scope.__continuousSourceScroll;
+      const sample = () => {
+        if (!probe.active) return;
+        probe.samples.push({ source: document.querySelector<HTMLElement>('.cm-scroller')!.scrollTop,
+          preview: document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!.scrollTop });
+        requestAnimationFrame(sample);
+      };
+      sample();
+    });
+    // Small trusted deltas expose the line-boundary sawtooth that coarse wheels skip.
+    for (let index = 0; index < 30; index++) {
+      await page.mouse.wheel({ deltaY: direction * 7 });
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    await new Promise(resolve => setTimeout(resolve, 350));
+    const samples = await page.evaluate(() => {
+      const probe = (window as any).__continuousSourceScroll;
+      probe.active = false;
+      return probe.samples as Array<{ source: number; preview: number }>;
+    });
+    assert.ok((samples.at(-1)!.source - samples[0]!.source) * direction > 100, 'The native Source wheel must actually move');
+    assert.ok((samples.at(-1)!.preview - samples[0]!.preview) * direction > 2, 'Preview must follow the compressed HTML block');
+    assert.ok(samples.every((sample, index) => index === 0
+      || (sample.preview - samples[index - 1]!.preview) * direction >= -1),
+    `Preview must not rebound during continuous Source scrolling (${direction}): ${JSON.stringify(samples)}`);
+  }
+  const after = await page.$eval('.cm-content', element => {
+    const view = (element as any).cmTile.root.view;
+    return { text: view.state.doc.toString(), selection: view.state.selection.toJSON(), left: view.scrollDOM.scrollLeft };
+  });
+  assert.deepEqual(after, before, 'Linked scrolling preserves Source contents, selection and horizontal position');
+}
+
+async function assertColdSourceScroll(page: import('puppeteer-core').Page, windowed: boolean): Promise<void> {
+  // Jump directly over unmeasured wrapped lines and unloaded Preview windows.
+  await page.locator('.cm-content').click();
+  await page.keyboard.down('Control');
+  await page.keyboard.press('End');
+  await page.keyboard.up('Control');
+  await page.waitForFunction(() => {
+    const scroller = document.querySelector<HTMLElement>('.cm-scroller')!;
+    const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+    return scroller.scrollTop > 1000 && doc.scrollingElement!.scrollTop > 1000
+      && [...doc.querySelectorAll('main.meo-export-doc > *')].some(element => {
+        if (element.hasAttribute('data-meo-preview-gap')) return false;
+        const rect = element.getBoundingClientRect();
+        return rect.bottom > 0 && rect.top < doc.defaultView!.innerHeight;
+      });
+  });
+  const before = await page.$eval('.cm-content', element => {
+    const view = (element as any).cmTile.root.view;
+    return { text: view.state.doc.toString(), selection: view.state.selection.toJSON() };
+  });
+  const bounds = await page.$eval('.cm-scroller', element => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.move(bounds.x, bounds.y);
+  for (const direction of [-1, 1]) {
+    await page.evaluate(windowed => {
+      const scope = window as any;
+      const probe = scope.__coldSourceScroll = { active: true, samples: [] };
+      const sample = () => {
+        if (!probe.active) return;
+        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+        const visible = windowed ? [...doc.querySelectorAll('main.meo-export-doc p')].map(element => {
+          const paragraph = /Paragraph (\d+) with/.exec(element.textContent ?? '');
+          const rect = element.getBoundingClientRect();
+          return paragraph && rect.bottom > 0 && rect.top < doc.defaultView!.innerHeight
+            ? { paragraph: Number(paragraph[1]), top: rect.top } : null;
+        }).find(Boolean) : null;
+        probe.samples.push({ source: document.querySelector<HTMLElement>('.cm-scroller')!.scrollTop,
+          preview: doc.scrollingElement!.scrollTop, time: performance.now(),
+          mounted: doc.querySelectorAll('[data-meo-preview-block]').length, visible });
+        requestAnimationFrame(sample);
+      };
+      sample();
+    }, windowed);
+    for (let index = 0; index < 12; index++) {
+      await page.mouse.wheel({ deltaY: direction * 180 });
+      await new Promise(resolve => setTimeout(resolve, 45));
+    }
+    await new Promise(resolve => setTimeout(resolve, 350));
+    const samples = await page.evaluate(() => {
+      const probe = (window as any).__coldSourceScroll;
+      probe.active = false;
+      return probe.samples as Array<{ source: number; preview: number; time: number; mounted: number;
+        visible: { paragraph: number; top: number } | null }>;
+    });
+    assert.ok((samples.at(-1)!.source - samples[0]!.source) * direction > 1000,
+      'The cold Source wheel must actually traverse unmeasured text');
+    assert.ok((samples.at(-1)!.preview - samples[0]!.preview) * direction > 500,
+      'Preview must follow the cold Source gesture');
+    if (windowed) {
+      // Replacing estimated gaps can move the document's pixel origin while
+      // keeping the visible paragraph fixed. Gate actual reading movement with
+      // the same one-pixel tolerance, including every intermediate frame.
+      assert.ok(samples.every(sample => sample.visible), 'Cold windows must keep visible reading content');
+      assert.ok(samples.every((sample, index) => {
+        if (index === 0) return true;
+        const before = samples[index - 1]!.visible!, after = sample.visible!;
+        return after.paragraph === before.paragraph
+          ? (before.top - after.top) * direction >= -1
+          : (after.paragraph - before.paragraph) * direction > 0;
+      }), `Cold windowed reading must not rebound (${direction}): ${JSON.stringify(samples)}`);
+    } else {
+      assert.ok(samples.every((sample, index) => index === 0
+        || (sample.preview - samples[index - 1]!.preview) * direction >= -1),
+      `Cold Source scrolling must not rebound (${windowed}/${direction}): ${JSON.stringify(samples)}`);
+    }
+    if (windowed) assert.ok(samples.every(sample => sample.mounted > 0 && sample.mounted < 150),
+      'Cold scrolling must keep bounded Preview windows');
+    const gaps = samples.slice(1).map((sample, index) => sample.time - samples[index]!.time).sort((a, b) => a - b);
+    console.log(`Cold split scroll (${windowed ? 'windowed' : 'ordinary'}, ${direction}): ${samples.length} frames, p95 ${gaps[Math.floor(gaps.length * 0.95)]!.toFixed(1)}ms`);
+  }
+  const after = await page.$eval('.cm-content', element => {
+    const view = (element as any).cmTile.root.view;
+    return { text: view.state.doc.toString(), selection: view.state.selection.toJSON() };
+  });
+  assert.deepEqual(after, before, 'Cold linked scrolling preserves the complete Source text and selection');
+  // Complete a Preview-owned jump back to the start before navigating Source
+  // into a cold window. Native thumb delivery is covered in installed VS Code.
+  const previewPoint = await page.$eval('.preview-frame', element => {
+    const rect = element.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.move(previewPoint.x, previewPoint.y);
+  await page.mouse.wheel({ deltaY: -30 });
+  await page.evaluate(() => { document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!.scrollTop = 0; });
+  await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!.scrollTop <= 2);
+  await new Promise(resolve => setTimeout(resolve, 400));
+  // The same heading must align after a new explicit Source navigation.
+  const headingLine = before.text.slice(0, before.text.indexOf('## Cold alignment target')).split('\n').length;
+  await page.evaluate(() => {
+    const scope = window as any, input = document.querySelector('.line-jump-input');
+    const platform = Object.getOwnPropertyDescriptor(navigator, 'platform');
+    Object.defineProperty(navigator, 'platform', { value: 'Win32', configurable: true });
+    const probe = scope.__lineJumpShortcut = { forwarded: 0, timer: 0 };
+    const forward = (event: KeyboardEvent) => {
+      if (event.target !== input || !event.ctrlKey || event.key.toLowerCase() !== 'a') return;
+      probe.forwarded++;
+      // Model VS Code's delayed native command after Enter returns to Source.
+      probe.timer = window.setTimeout(() => document.execCommand('selectAll'), 80);
+    };
+    window.addEventListener('keydown', forward);
+    probe.cleanup = () => {
+      window.clearTimeout(probe.timer); window.removeEventListener('keydown', forward);
+      if (platform) Object.defineProperty(navigator, 'platform', platform); else delete (navigator as any).platform;
+    };
+  });
+  await page.locator('.line-jump-input').fill('1');
+  await page.keyboard.down('Control'); await page.keyboard.press('a'); await page.keyboard.up('Control');
+  await page.keyboard.type(String(headingLine));
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(line => [...document.querySelectorAll('.cm-lineNumbers .cm-gutterElement')]
+    .some(element => Number(element.textContent) === line), {}, headingLine);
+  // This separate alignment probe starts after the line-jump transaction has
+  // settled. The cold wheel sequence above deliberately keeps its first frames.
+  await page.evaluate(async line => {
+    let previous = '', stable = 0;
+    for (let frame = 0; frame < 30; frame++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const view = (document.querySelector('.cm-content') as any).cmTile.root.view;
+      const top = view.lineBlockAt(view.state.doc.line(line).from).top;
+      const current = `${view.scrollDOM.scrollTop}:${top}`;
+      stable = current === previous ? stable + 1 : 0;
+      if (stable >= 3) return;
+      previous = current;
+    }
+    throw new Error('The explicit Source navigation did not settle');
+  }, headingLine);
+  const delta = await page.evaluate(line => {
+    const scroller = document.querySelector<HTMLElement>('.cm-scroller')!;
+    const view = (document.querySelector('.cm-content') as any).cmTile.root.view;
+    return view.lineBlockAt(view.state.doc.line(line).from).top - scroller.scrollTop;
+  }, headingLine);
+  await page.mouse.move(bounds.x, bounds.y);
+  await page.mouse.wheel({ deltaY: delta });
+  await page.waitForFunction(line => {
+    const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+    const heading = doc.querySelector<HTMLElement>(`h2[data-source-line="${line}"]`);
+    return heading && Math.abs(heading.getBoundingClientRect().top) <= 2;
+  }, { timeout: 2000 }, headingLine).catch(async error => {
+    console.error('Cold heading alignment', await page.evaluate(line => {
+      const view = (document.querySelector('.cm-content') as any).cmTile.root.view;
+      const heading = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!
+        .querySelector<HTMLElement>(`h2[data-source-line="${line}"]`);
+      return { source: view.scrollDOM.scrollTop, target: view.lineBlockAt(view.state.doc.line(line).from).top,
+        preview: heading?.getBoundingClientRect().top, line };
+    }, headingLine));
+    throw error;
+  });
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const settledHeading = await page.evaluate(line => {
+    const heading = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!
+      .querySelector<HTMLElement>(`h2[data-source-line="${line}"]`);
+    return heading?.getBoundingClientRect().top ?? null;
+  }, headingLine);
+  assert.ok(settledHeading !== null && Math.abs(settledHeading) <= 2,
+    `A cold window commit must retain the aligned Source destination: ${settledHeading}`);
+  const nativeSelection = await page.evaluate(line => {
+    const view = (document.querySelector('.cm-content') as any).cmTile.root.view;
+    const probe = (window as any).__lineJumpShortcut; probe.cleanup();
+    return { forwarded: probe.forwarded, from: view.state.selection.main.from, to: view.state.selection.main.to,
+      expected: view.state.doc.line(line).from, text: view.state.doc.toString() };
+  }, headingLine);
+  assert.equal(nativeSelection.forwarded, 0, 'Line-jump Ctrl+A must stay inside its native input');
+  assert.equal(nativeSelection.from, nativeSelection.expected);
+  assert.equal(nativeSelection.to, nativeSelection.expected, 'A late native command must not select the Source document');
+  assert.equal(nativeSelection.text, before.text);
+}
+
+async function assertScrollContinuityAndAlignment(page: import('puppeteer-core').Page, bundle: string, windowed: boolean): Promise<void> {
+  const text = '<div>\n' + Array.from({ length: 40 }, () => '<span>word</span>').join('\n') + '\n</div>\n\n'
+    + Array.from({ length: windowed ? 5000 : 300 }, (_, index) =>
+      `${index === 150 ? '## Cold alignment target\n\n' : ''}Paragraph ${index} with **formatting** ${'and variable wrapped source context '.repeat(index % 7 + 1)}.\n\n`).join('');
+  assert.equal(assessLargeDocument(text).windowedPreview, windowed);
+  const documents = new Map<string, ReturnType<typeof createPreviewDocument>>();
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  try {
+    await page.setViewport({ width: 1200, height: 760 });
+    await page.bringToFront();
+    await page.exposeFunction('__windowedAlignmentHost', async (message: any) => {
+      if (message.type === 'requestPreviewRender') {
+        assert.equal(Boolean(message.window), windowed, 'the real Webview must use the assessed Preview path');
+        if (!message.window) return { type: 'previewRenderResult', requestId: message.requestId, result: { ok: true,
+          value: exportRuntime.renderPreviewDocument({ markdownText: message.text, sourceDocumentPath: '/fixture/alignment.md', uiLanguage: 'en' }) } };
+        const parsed = createPreviewDocument(message.requestId, {
+          markdownText: message.text, sourceDocumentPath: '/fixture/alignment.md', uiLanguage: 'en'
+        });
+        documents.set(message.requestId, parsed);
+        return { type: 'previewRenderResult', requestId: message.requestId, result: { ok: true, value: parsed.open(message.window.anchorLine) } };
+      }
+      if (message.type === 'requestPreviewDocument') {
+        return { type: 'previewDocumentResult', requestId: message.requestId, documentId: message.documentId,
+          result: { ok: true, value: await documents.get(message.documentId)!.run(message.operation) } };
+      }
+      return null;
+    });
+    await page.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}</style><div id="app"></div>');
+    await page.addStyleTag({ path: 'webview/src/styles.css' });
+    await page.addScriptTag({ content: `window.__alignmentMessages=[];window.__alignmentState={sourcePreviewScrollSyncEnabled:false};window.acquireVsCodeApi=()=>({getState(){return window.__alignmentState},setState(state){window.__alignmentState=state},postMessage(message){
+      window.__alignmentMessages.push({type:message.type,window:message.window});
+      const gate=window.__alignmentPause&&message.type==='requestPreviewDocument'&&message.operation.kind==='blocks'&&message.operation.indices.some(index=>index>1000);
+      const ready=gate?new Promise(resolve=>{window.__alignmentStarted=true;window.__alignmentRelease=resolve}):Promise.resolve();
+      ready.then(()=>window.__windowedAlignmentHost(message)).then(response=>{if(response)window.dispatchEvent(new MessageEvent('message',{data:response}))});
+    }});` });
+    await page.addScriptTag({ content: bundle });
+    await page.evaluate(text => window.dispatchEvent(new MessageEvent('message', { data: {
+      type: 'init', documentId: 'file:///windowed-alignment.md', text, version: 1, savedRevision: { version: 1, text },
+      diagnostics: [], mode: 'source', uiLanguage: 'en', sourceLineNumbers: 'on', previewAppearance: 'dark',
+      previewFontFamily: '', previewSourceColoring: false, editorAppearance: 'dark', editorFontSizeMode: 'auto', editorFontSize: 14,
+      gitChangesGutter: false, gitDiffLineHighlights: false, gitDiffDetailsVisible: false, diffBaselineMode: 'current-edit',
+      fixedBaselinePinned: false, fixedBaselineActive: false, contentMaxWidthEnabled: false, largeDocumentOptimizationEnabled: true,
+      findOptions: { wholeWord: false, caseSensitive: false }, outlinePosition: 'right', outlineVisible: false, outlineWidth: 260,
+      restoreReadingPositionOnOpen: false, vscodeTheme: null
+    } })), text);
+    await page.waitForSelector('.editor-host > .cm-editor');
+    await page.waitForFunction(() => !document.querySelector('.meo-preload-toolbar')
+      && !document.querySelector<HTMLButtonElement>('.source-preview-button')?.disabled
+      && !document.querySelector('.mode-group [aria-busy="true"]') && !document.querySelector('.editor-host')?.hasAttribute('inert'));
+    await page.click('.source-preview-button');
+    await page.waitForFunction(windowed => {
+      const document = globalThis.document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
+      return document?.querySelector('main.meo-export-doc') && (!windowed || document.querySelector('[data-meo-preview-block]'));
+    }, {}, windowed);
+    await page.waitForFunction(() => {
+      const surface = document.querySelector('.editor-surface');
+      const host = document.querySelector<HTMLElement>('.preview-host');
+      const editor = document.querySelector<HTMLElement>('.editor-host');
+      return surface?.hasAttribute('data-source-preview') && !surface.hasAttribute('data-source-preview-preparing')
+        && host?.hidden === false && getComputedStyle(host).visibility !== 'hidden' && editor?.inert === false;
+    }, { timeout: 2000 });
+    if (await page.$eval('.source-preview-scroll-sync-button', button => button.getAttribute('aria-pressed') !== 'true')) {
+      await page.locator('.source-preview-scroll-sync-button').click();
+    }
+    await page.waitForFunction(() => document.querySelector('.source-preview-scroll-sync-button')?.getAttribute('aria-pressed') === 'true');
+    await assertContinuousSourceScroll(page);
+    await assertColdSourceScroll(page, windowed);
+    if (!windowed) {
+      assert.deepEqual(errors, [], 'Ordinary linked scrolling must not throw browser errors');
+      return;
+    }
+    if (await page.$eval('.source-preview-scroll-sync-button', button => button.getAttribute('aria-pressed') === 'true')) {
+      await page.locator('.source-preview-scroll-sync-button').click();
+    }
+    await page.waitForFunction(() => document.querySelector('.source-preview-scroll-sync-button')?.getAttribute('aria-pressed') === 'false');
+    await page.evaluate(() => {
+      document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!.scrollTop = 0;
+    });
+    await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')!
+      .contentDocument!.querySelector('[data-meo-preview-block="0"]'));
+    await page.evaluate(() => {
+      const scope = window as any, scroller = document.querySelector<HTMLElement>('.editor-host .cm-scroller')!;
+      scroller.scrollTop = (scroller.scrollHeight - scroller.clientHeight) * 0.5;
+      scope.__alignmentPause = true; scope.__alignmentFrames = [];
+      scope.__alignmentSampling = true;
+      const sample = () => {
+        if (!scope.__alignmentSampling) return;
+        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+        scope.__alignmentFrames.push([...doc.querySelectorAll('[data-meo-preview-block]')].some(element => {
+          const rect = element.getBoundingClientRect(); return rect.bottom > 0 && rect.top < doc.defaultView!.innerHeight;
+        }));
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    });
+    await page.locator('[data-meo-align-viewport="preview"]').click();
+    await page.waitForFunction(() => (window as any).__alignmentStarted);
+    const waitingTop = await page.evaluate(async () => {
+      for (let frame = 0; frame < 4; frame++) await new Promise(resolve => requestAnimationFrame(resolve));
+      return document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!.scrollTop;
+    });
+    assert.equal(waitingTop, 0, 'the real alignment arrow must not use estimated geometry to jump into an unloaded gap');
+    await page.evaluate(() => { const scope = window as any; scope.__alignmentPause = false; scope.__alignmentRelease(); });
+    await page.waitForFunction(() => {
+      const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+      return doc.scrollingElement!.scrollTop > 1000 && [...doc.querySelectorAll('[data-meo-preview-block]')].some(element => {
+        const rect = element.getBoundingClientRect(); return rect.bottom > 0 && rect.top < doc.defaultView!.innerHeight;
+      });
+    });
+    assert.ok(await page.evaluate(() => { const scope = window as any; scope.__alignmentSampling = false; return scope.__alignmentFrames.every(Boolean); }),
+      'the real split-preview alignment must keep content painted in every sampled frame');
+    const sourceSelection = await page.evaluate(() => {
+      const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+      doc.body.tabIndex = -1; doc.body.focus({ preventScroll: true });
+      return (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view.state.selection.toJSON();
+    });
+    await page.locator('[data-meo-align-viewport="source"]').click();
+    const alignedFocus = await page.evaluate(async () => {
+      for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame);
+      return { previewFocused: document.activeElement === document.querySelector('.preview-frame'),
+        selection: (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view.state.selection.toJSON() };
+    });
+    assert.deepEqual(alignedFocus, { previewFocused: true, selection: sourceSelection },
+      'windowed Preview alignment retains its focus and the Source selection');
+    await page.evaluate(() => {
+      const scope = window as any, scroller = document.querySelector<HTMLElement>('.editor-host .cm-scroller')!;
+      scroller.scrollTop = (scroller.scrollHeight - scroller.clientHeight) * 0.8;
+      scope.__alignmentPause = true; scope.__alignmentStarted = false;
+    });
+    await page.locator('[data-meo-align-viewport="preview"]').click();
+    await page.waitForFunction(() => (window as any).__alignmentStarted);
+    await page.click('.mode-group [data-mode="live"]');
+    await page.waitForFunction(() => document.querySelector('.editor-host > .cm-editor')?.classList.contains('meo-mode-live')
+      && !document.querySelector('.editor-host')?.hasAttribute('inert'));
+    await page.evaluate(async () => {
+      const scope = window as any; scope.__alignmentPause = false; scope.__alignmentRelease();
+      for (let frame = 0; frame < 4; frame++) await new Promise(resolve => requestAnimationFrame(resolve));
+    });
+    assert.ok(await page.$eval('.preview-host', element => (element as HTMLElement).hidden), 'the late alignment must leave Live active');
+    assert.equal(await page.$eval('.editor-host > .cm-editor .cm-content', element => (element as any).cmTile.root.view.state.doc.toString()), text);
+    assert.deepEqual(errors, [], 'the complete button/transition path must not throw browser errors');
+  } catch (error) {
+    console.error('Windowed alignment failed', JSON.stringify({ errors, documents: documents.size, state: await page.evaluate(() => ({
+      messages: (window as any).__alignmentMessages, hidden: document.querySelector<HTMLElement>('.preview-host')?.hidden,
+      pressed: document.querySelector('.source-preview-button')?.getAttribute('aria-pressed'),
+      notice: document.querySelector('.meo-editor-notice')?.textContent,
+      sync: document.querySelector('.source-preview-scroll-sync-button')?.getAttribute('aria-pressed'),
+      alignment: document.querySelector('[data-meo-align-viewport="preview"]')?.outerHTML
+    })) }));
+    throw error;
+  } finally {
+    for (const parsed of documents.values()) parsed.dispose();
+    await page.close();
+  }
+}
+
+function collapsedScrollText(windowed: boolean, nested = false): string {
+  return '# Collapsed reading\n\nReference[^note].\n\n'
+    + Array.from({ length: 12 }, (_, index) => `Before ${index}: ordinary reading context.\n\n`).join('')
+    + (nested ? '<details open>\n<summary>Outer disclosure</summary>\n' : '')
+    + '<details>\n<summary>Supplement</summary>\n\nHidden paragraph.\n\n- First hidden item.\n- Second hidden item.\n\n'
+    + '```text\nhidden code\n```\n\n</details>\n' + (nested ? '</details>\n' : '')
+    + '\n[^note]: Relocated note.\n\nAfter disclosure.\n\n'
+    + '## Following chapter\n\n'
+    + Array.from({ length: windowed ? 1500 : 30 }, (_, index) => `After ${index}: `
+      + 'Ordinary wrapped reading context for the linked preview. '.repeat(4) + '\n\n').join('');
+}
+
+async function assertCollapsedSourceScroll(page: import('puppeteer-core').Page, windowed: boolean, text: string): Promise<void> {
+  assert.equal(assessLargeDocument(text).windowedPreview, windowed);
+  await page.waitForFunction(() => document.querySelector('.cm-content')?.textContent?.includes('Collapsed reading')
+    && document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('h1')?.textContent === 'Collapsed reading'
+    && document.querySelector<HTMLElement>('.preview-loading')?.hidden);
+  assert.equal(await page.$eval('.preview-frame', element => Boolean((element as HTMLIFrameElement).contentDocument!
+    .querySelector('[data-meo-preview-block]'))), windowed, 'The disclosure scenario uses the actual ordinary/windowed path');
+  if (await page.$eval('.source-preview-scroll-sync-button', button => button.getAttribute('aria-pressed')) !== 'true')
+    await page.click('.source-preview-scroll-sync-button');
+  const targetLine = text.split('\n').findIndex(line => line.startsWith('After 3:')) + 1;
+  const bounds = await page.$eval('.editor-host .cm-scroller', element => {
+    const r = element.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await page.mouse.move(bounds.x, bounds.y);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const delta = await page.evaluate(line => {
+      const view = (document.querySelector('.cm-content') as any).cmTile.root.view;
+      return view.lineBlockAt(view.state.doc.line(line).from).top - view.scrollDOM.scrollTop;
+    }, targetLine);
+    if (attempt === 0) await page.$eval('.cm-scroller', (element, delta) => { element.scrollTop += delta; }, delta);
+    else if (Math.abs(delta) > 2) await page.mouse.wheel({ deltaY: delta });
+    await page.evaluate(async () => { for (let n = 0; n < 12; n++) await new Promise(requestAnimationFrame); });
+  }
+  await page.mouse.wheel({ deltaY: 1 });
+  await page.evaluate(async () => { for (let n = 0; n < 12; n++) await new Promise(requestAnimationFrame); });
+  // Highlighting or an earlier geometry read can lay out a closed disclosure's
+  // suppressed body. Chromium's nonzero rectangles still are not painted boxes.
+  await page.evaluate(() => {
+    const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+    for (const element of doc.querySelectorAll('details:not([open]) [data-source-line]')) element.getBoundingClientRect();
+  });
+  const before = await page.$eval('.cm-content', element => {
+    const view = (element as any).cmTile.root.view;
+    return { text: view.state.doc.toString(), selection: view.state.selection.toJSON() };
+  });
+  for (const direction of [-1, 1]) {
+    await page.evaluate(direction => {
+      const probe = (window as any).__disclosureScroll = { active: true, samples: [], previous: new Map() };
+      const sample = () => {
+        if (!probe.active) return;
+        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+        const witnesses = [...doc.querySelectorAll<HTMLElement>('main p[data-source-line],main h2[data-source-line]')]
+          .filter(element => !element.closest('.footnotes,details:not([open])')).map(element => {
+            const r = element.getBoundingClientRect();
+            return { key: `${element.dataset.sourceLine}:${element.textContent}`, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+          }).filter(row => row.height > 0 && row.top > 0 && row.bottom < doc.defaultView!.innerHeight);
+        const reversals = witnesses.flatMap(row => {
+          const previous = probe.previous.get(row.key);
+          return previous && previous.width === row.width && previous.height === row.height
+            && (row.top - previous.top) * direction > 2 ? [{ before: previous.top, after: row.top }] : [];
+        });
+        probe.previous = new Map(witnesses.map(row => [row.key, row]));
+        probe.samples.push({ source: document.querySelector('.cm-scroller')!.scrollTop, witnesses: witnesses.length, reversals });
+        requestAnimationFrame(sample);
+      }; sample();
+    }, direction);
+    for (let n = 0; n < 70; n++) {
+      await page.mouse.wheel({ deltaY: direction * 16 });
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    await page.evaluate(async () => { for (let n = 0; n < 20; n++) await new Promise(requestAnimationFrame); });
+    const samples = await page.evaluate(() => {
+      const probe = (window as any).__disclosureScroll; probe.active = false;
+      return probe.samples as Array<{ source: number; witnesses: number; reversals: unknown[] }>;
+    });
+    assert.ok((samples.at(-1)!.source - samples[0]!.source) * direction > 500, 'Source must actually cross the disclosure');
+    assert.ok(samples.filter(sample => sample.witnesses > 0).length > 30, 'Continuity checks must observe painted body text');
+    assert.deepEqual(samples.filter(sample => sample.reversals.length), [],
+      `Visible Preview text must not reverse across a collapsed region (${windowed}, ${direction})`);
+  }
+  assert.deepEqual(await page.$eval('.cm-content', element => {
+    const view = (element as any).cmTile.root.view;
+    return { text: view.state.doc.toString(), selection: view.state.selection.toJSON() };
+  }), before, 'Reading preserves the complete document and selection');
+}
+
+async function assertFootnoteLinkedScroll(page: import('puppeteer-core').Page, bundle: string, windowed: boolean,
+  disclosure?: 'single' | 'nested'): Promise<void> {
+  const collapsed = disclosure !== undefined;
+  const label = `${windowed ? 'windowed' : 'ordinary'} ${disclosure ?? 'footnotes'}`;
+  const text = collapsed ? collapsedScrollText(windowed, disclosure === 'nested') : '# Footnote sync\n\nEarly reference[^note] and another[^other].\n\n'
+    + Array.from({ length: windowed ? 5_000 : 300 }, (_, index) => index === 80
+      ? '## Before definition\n\nRepeated reference[^note].\n\n[^note]: Editable relocated note.\n'
+        + Array.from({ length: 12 }, (_, line) => `    Continued definition ${line}.\n`).join('')
+        + '\n## After definition\n\nBody after the definition.\n\n'
+      : index === 120 ? '[^other]: Other relocated note.\n'
+        + Array.from({ length: 30 }, (_, line) => `    Other continuation ${line}.\n`).join('') + '\n'
+        : `Paragraph ${index} with enough ordinary source context to exercise linked reading.\n\n`).join('');
+  assert.equal(assessLargeDocument(text).windowedPreview, windowed, label);
+  const definitionLine = text.split('\n').findIndex(line => line.startsWith('[^note]:')) + 1;
+  const documents = new Map<string, ReturnType<typeof createPreviewDocument>>();
+  const footnoteBlocks = new Map<string, Set<number>>();
+  const errors: string[] = [];
+  let windowRequests = 0;
+  let holdFootnoteBlocks = false;
+  let reportColdRequest: () => void = () => {};
+  let releaseColdRequest: () => void = () => {};
+  const coldRequest = new Promise<void>(resolve => { reportColdRequest = resolve; });
+  const coldResponse = new Promise<void>(resolve => { releaseColdRequest = resolve; });
+  let holdHeadBlocks = false;
+  let reportHeadRequest: () => void = () => {};
+  let releaseHeadRequest: () => void = () => {};
+  const headRequest = new Promise<void>(resolve => { reportHeadRequest = resolve; });
+  const headResponse = new Promise<void>(resolve => { releaseHeadRequest = resolve; });
+  const capture = async (state: string) => {
+    if (!process.env.MEO_TEST_SCREENSHOTS) return;
+    await mkdir(process.env.MEO_TEST_SCREENSHOTS, { recursive: true });
+    await page.screenshot({ path: path.join(process.env.MEO_TEST_SCREENSHOTS, `footnote-${windowed ? 'windowed' : 'ordinary'}-${state}.png`) });
+  };
+  page.on('pageerror', error => errors.push(String(error)));
+  try {
+    await page.setViewport({ width: 1200, height: 760 });
+    await page.exposeFunction('__footnoteHost', async (message: any) => {
+      if (message.type === 'requestPreviewRender') {
+        assert.equal(Boolean(message.window), windowed, `${label}: actual rendering path`);
+        const options = { markdownText: message.text, sourceDocumentPath: '/fixture/footnote-sync.md', uiLanguage: 'en' as const };
+        let value;
+        if (message.window) {
+          windowRequests++;
+          const parsed = createPreviewDocument(message.requestId, options);
+          documents.set(message.requestId, parsed); value = parsed.open(message.window.anchorLine);
+          footnoteBlocks.set(message.requestId, new Set(value.document.blocks.filter(block => block.kind === 'footnotes').map(block => block.index)));
+        } else value = exportRuntime.renderPreviewDocument(options);
+        return { type: 'previewRenderResult', requestId: message.requestId, result: { ok: true, value } };
+      }
+      if (message.type === 'requestPreviewDocument') {
+        if (holdHeadBlocks && message.operation.kind === 'blocks' && message.operation.indices.includes(0)) {
+          reportHeadRequest(); await headResponse;
+        }
+        if (holdFootnoteBlocks && message.operation.kind === 'blocks'
+          && message.operation.indices.some((index: number) => footnoteBlocks.get(message.documentId)?.has(index))) {
+          reportColdRequest(); await coldResponse;
+        }
+        return { type: 'previewDocumentResult', requestId: message.requestId, documentId: message.documentId,
+          result: { ok: true, value: await documents.get(message.documentId)!.run(message.operation) } };
+      }
+      return null;
+    });
+    await page.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}</style><div id="app"></div>');
+    await page.addStyleTag({ path: 'webview/src/styles.css' });
+    await page.addScriptTag({ content: `window.__footnoteState={sourcePreviewScrollSyncEnabled:false};window.acquireVsCodeApi=()=>({getState(){return window.__footnoteState},setState(state){window.__footnoteState=state},postMessage(message){window.__footnoteHost(message).then(response=>{if(response)window.dispatchEvent(new MessageEvent('message',{data:response}))});}});` });
+    await page.addScriptTag({ content: bundle });
+    await page.evaluate(({ text, collapsed }) => window.dispatchEvent(new MessageEvent('message', { data: {
+      type: 'init', documentId: 'file:///footnote-sync.md', text, version: 1, savedRevision: { version: 1, text },
+      diagnostics: [], mode: 'source', uiLanguage: 'en', sourceLineNumbers: 'on', previewAppearance: 'dark',
+      previewFontFamily: '', previewSourceColoring: collapsed, editorAppearance: 'dark', editorFontSizeMode: 'auto', editorFontSize: 14,
+      gitChangesGutter: false, gitDiffLineHighlights: false, gitDiffDetailsVisible: false, diffBaselineMode: 'current-edit',
+      fixedBaselinePinned: false, fixedBaselineActive: false, contentMaxWidthEnabled: false, largeDocumentOptimizationEnabled: true,
+      findOptions: { wholeWord: false, caseSensitive: false }, outlinePosition: 'right', outlineVisible: false, outlineWidth: 260,
+      restoreReadingPositionOnOpen: false, vscodeTheme: null
+    } })), { text, collapsed });
+    await page.waitForFunction(() => !document.querySelector('.meo-preload-toolbar')
+      && document.querySelector<HTMLButtonElement>('.source-preview-button')?.disabled === false);
+    await page.click('.source-preview-button');
+    await page.waitForFunction(() => document.querySelector('.editor-surface')?.hasAttribute('data-source-preview')
+      && document.querySelector<HTMLElement>('.preview-loading')?.hidden
+      && getComputedStyle(document.querySelector<HTMLElement>('.preview-host')!).visibility !== 'hidden'
+      && !!document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('main'));
+    assert.equal(windowRequests > 0, windowed, `${label}: window request witness`);
+    if (collapsed) {
+      await assertCollapsedSourceScroll(page, windowed, text);
+      assert.deepEqual(errors, [], label);
+      return;
+    }
+    if (await page.$eval('.source-preview-scroll-sync-button', button => button.getAttribute('aria-pressed')) === 'true') {
+      await page.click('.source-preview-scroll-sync-button');
+    }
+    await page.waitForFunction(() => document.querySelector('.source-preview-scroll-sync-button')?.getAttribute('aria-pressed') === 'false');
+    await page.evaluate(async () => { for (let frame = 0; frame < 14; frame++) await new Promise(requestAnimationFrame); });
+    const setup = await page.evaluate(line => {
+      const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+      view.scrollDOM.scrollTop = view.lineBlockAt(view.state.doc.line(line - 5).from).top;
+      return { selection: view.state.selection.toJSON() };
+    }, definitionLine);
+    const bounds = await page.$eval('.editor-host .cm-scroller', element => {
+      const rect = element.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    });
+    await page.mouse.move(bounds.x, bounds.y);
+    await page.mouse.wheel({ deltaY: 1 });
+    await page.evaluate(async () => { for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame); });
+    const correction = await page.evaluate(line => {
+      const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+      return view.lineBlockAt(view.state.doc.line(line - 5).from).top - view.scrollDOM.scrollTop;
+    }, definitionLine);
+    if (Math.abs(correction) > 1) await page.mouse.wheel({ deltaY: correction });
+    await page.waitForFunction(line => {
+      const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+      const topLine = view.state.doc.lineAt(view.lineBlockAtHeight(view.scrollDOM.scrollTop).from).number;
+      return topLine >= line - 8 && topLine < line;
+    }, { timeout: 2000 }, definitionLine).catch(async error => {
+      const position = await page.evaluate(() => {
+        const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+        return { top: view.scrollDOM.scrollTop, line: view.state.doc.lineAt(view.lineBlockAtHeight(view.scrollDOM.scrollTop).from).number,
+          sync: document.querySelector('.source-preview-scroll-sync-button')?.getAttribute('aria-pressed') };
+      });
+      throw new Error(`${label}: setup before definition ${definitionLine}: ${JSON.stringify(position)}`, { cause: error });
+    });
+    await page.locator('[data-meo-align-viewport="preview"]').click();
+    await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!.scrollTop > 100);
+    await page.locator('.source-preview-scroll-sync-button').click();
+    await page.waitForFunction(() => document.querySelector('.source-preview-scroll-sync-button')?.getAttribute('aria-pressed') === 'true');
+    await page.mouse.move(bounds.x, bounds.y);
+    const startMotion = () => page.evaluate(() => {
+      const scope = window as any;
+      scope.__footnoteMotion = { active: true, frames: [] };
+      const sample = () => {
+        const probe = scope.__footnoteMotion;
+        if (!probe.active) return;
+        const source = document.querySelector<HTMLElement>('.editor-host .cm-scroller')!;
+        const preview = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!;
+        probe.frames.push({ source: source.scrollTop, preview: preview.scrollTop,
+          maximum: Math.max(1, preview.scrollHeight - preview.clientHeight) });
+        requestAnimationFrame(sample);
+      };
+      sample();
+    });
+    const stopMotion = () => page.evaluate(() => {
+      const probe = (window as any).__footnoteMotion; probe.active = false;
+      return probe.frames as Array<{ source: number; preview: number; maximum: number }>;
+    });
+    await startMotion();
+    for (let index = 0; index < 45; index++) {
+      await page.mouse.wheel({ deltaY: 9 });
+      await new Promise(resolve => setTimeout(resolve, 16));
+    }
+    await new Promise(resolve => setTimeout(resolve, 350));
+    const frames = await stopMotion();
+    assert.ok(frames.at(-1)!.source - frames[0]!.source > 250,
+      `${label}: native Source wheel must move across the definition: ${JSON.stringify({first:frames[0],last:frames.at(-1),count:frames.length})}`);
+    assert.ok(frames.every(frame => frame.preview / frame.maximum < .7),
+      `${label}: scrolling past a mid-document definition must not visit the footer: ${JSON.stringify(frames.filter(frame => frame.preview / frame.maximum >= .7).slice(0,6))}`);
+    assert.ok(frames.at(-1)!.preview - frames[0]!.preview > 20, `${label}: body reading advances through the definition`);
+    assert.deepEqual(await page.$eval('.editor-host .cm-content', element => (element as any).cmTile.root.view.state.selection.toJSON()),
+      setup.selection, `${label}: wheel synchronization preserves the caret`);
+    await startMotion();
+    for (let index = 0; index < 45; index++) {
+      await page.mouse.wheel({ deltaY: -9 });
+      await new Promise(resolve => setTimeout(resolve, 16));
+    }
+    await new Promise(resolve => setTimeout(resolve, 350));
+    const reverse = await stopMotion();
+    assert.ok(reverse[0]!.source - reverse.at(-1)!.source > 250, `${label}: reverse wheel crosses the definition`);
+    assert.ok(reverse.every(frame => frame.preview / frame.maximum < .7), `${label}: reverse reading never visits the footer`);
+    assert.ok(reverse[0]!.preview - reverse.at(-1)!.preview > 20, `${label}: reverse body reading follows Source`);
+    const clickSource = async (line: number) => {
+      await page.mouse.move(bounds.x, bounds.y);
+      const delta = await page.evaluate(line => {
+        const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+        return view.lineBlockAt(view.state.doc.line(line).from).top - view.scrollDOM.scrollTop - view.scrollDOM.clientHeight / 3;
+      }, line);
+      if (Math.abs(delta) > 1) await page.mouse.wheel({ deltaY: delta });
+      await page.waitForFunction(line => {
+        const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+        const coords = view.coordsAtPos(view.state.doc.line(line).from + 10), bounds = view.scrollDOM.getBoundingClientRect();
+        return coords && coords.top > bounds.top + 5 && coords.bottom < bounds.bottom - 5;
+      }, {}, line);
+      const point = await page.evaluate(line => {
+        const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+        const rect = view.coordsAtPos(view.state.doc.line(line).from + 10)!;
+        return { x: rect.left + 1, y: (rect.top + rect.bottom) / 2 };
+      }, line);
+      await page.mouse.click(point.x, point.y);
+    };
+    const noteVisible = () => page.waitForFunction(() => {
+      const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+      return [...doc.querySelectorAll('.footnote-item')].some(element => {
+        const rect = element.getBoundingClientRect();
+        return element.textContent?.includes('Editable relocated note') && rect.bottom > 0 && rect.top < doc.defaultView!.innerHeight;
+      });
+    }, { timeout: 4000 }).catch(async error => {
+      throw new Error(`note visibility ${JSON.stringify(await page.evaluate(() => {
+        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+        const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+        return { source: view.scrollDOM.scrollTop, caret: view.state.doc.lineAt(view.state.selection.main.head).number,
+          focus: document.activeElement?.className, preview: doc.scrollingElement!.scrollTop,
+          note: doc.querySelector('.footnote-item')?.getBoundingClientRect().toJSON() };
+      }))}`, { cause: error });
+    });
+    const scrollPreviewFooter = async () => {
+      const bounds = await page.$eval('.preview-frame', element => {
+        const rect = element.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      });
+      const before = await page.evaluate(() => {
+        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+        const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+        return { top: doc.scrollingElement!.scrollTop, selection: view.state.selection.toJSON() };
+      });
+      await page.mouse.move(bounds.x, bounds.y);
+      await page.mouse.wheel({ deltaY: 250 });
+      await page.waitForFunction(before => {
+        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+        return doc.scrollingElement!.scrollTop > before + 100;
+      }, { timeout: 3000 }, before.top);
+      await page.waitForFunction(() => {
+        const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+        return view.state.doc.lineAt(view.lineBlockAtHeight(view.scrollDOM.scrollTop).from).number > view.state.doc.lines - 80;
+      }, { timeout: 3000 });
+      assert.deepEqual(await page.$eval('.editor-host .cm-content', element => (element as any).cmTile.root.view.state.selection.toJSON()),
+        before.selection, `${label}: Preview scrolling follows the tail without moving the Source caret to its definition`);
+    };
+    const assertSourceLineVisible = async (line: number, reason: string) => {
+      await page.waitForFunction(line => {
+        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+        const rect = doc.querySelector(`[data-source-line="${line}"]`)?.getBoundingClientRect();
+        return rect && rect.bottom > 0 && rect.top < doc.defaultView!.innerHeight;
+      }, { timeout: 3000 }, line).catch(error => { throw new Error(`${label}: ${reason}`, { cause: error }); });
+    };
+    if (windowed) {
+      holdFootnoteBlocks = true;
+      await clickSource(definitionLine);
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([coldRequest, new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error(`${label}: cold footnote request was not exercised`)), 3000);
+        })]);
+      } finally { clearTimeout(timeout); }
+      await startMotion();
+      await page.mouse.move(bounds.x, bounds.y);
+      for (let index = 0; index < 12; index++) await page.mouse.wheel({ deltaY: 25 });
+      holdFootnoteBlocks = false; releaseColdRequest();
+      await page.evaluate(async () => { for (let frame = 0; frame < 30; frame++) await new Promise(requestAnimationFrame); });
+      const late = await stopMotion();
+      assert.ok(late.at(-1)!.source - late[0]!.source > 100, `${label}: the newer native Source wheel actually moves`);
+      assert.ok(late.every(frame => frame.preview / frame.maximum < .7),
+        `${label}: a late footnote response must yield to the newer Source scroll`);
+    }
+    await clickSource(definitionLine);
+    await noteVisible();
+    await scrollPreviewFooter();
+    await clickSource(definitionLine + 12);
+    await noteVisible();
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowLeft');
+    await noteVisible();
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowDown');
+    await noteVisible();
+    const keyboardBefore = await page.$eval('.editor-host .cm-content', element => {
+      const view = (element as any).cmTile.root.view;
+      return { top: view.scrollDOM.scrollTop, text: view.state.doc.toString() };
+    });
+    await page.keyboard.press('ArrowDown');
+    const keyboardTarget = await page.$eval('.editor-host .cm-content', element => {
+      const view = (element as any).cmTile.root.view;
+      return { line: view.state.doc.lineAt(view.state.selection.main.head).number,
+        text: view.state.doc.lineAt(view.state.selection.main.head).text, top: view.scrollDOM.scrollTop };
+    });
+    assert.equal(keyboardTarget.text, '## After definition', `${label}: native keyboard leaves the definition`);
+    assert.ok(Math.abs(keyboardTarget.top - keyboardBefore.top) < 3, `${label}: leaving the definition does not rely on Source scrolling`);
+    await assertSourceLineVisible(keyboardTarget.line, 'keyboard navigation left the definition but Preview remained at the footer');
+    assert.equal(await page.$eval('.editor-host .cm-content', element => (element as any).cmTile.root.view.state.doc.toString()),
+      keyboardBefore.text, `${label}: keyboard navigation never edits the document`);
+    await capture('keyboard-body');
+    await clickSource(definitionLine);
+    await noteVisible();
+    const programmaticTarget = definitionLine + 16;
+    await page.evaluate(line => {
+      const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+      view.dispatch({ selection: { anchor: view.state.doc.line(line).from } });
+    }, programmaticTarget);
+    await noteVisible();
+    const programmatic = await page.$eval('.editor-host .cm-content', element => {
+      const view = (element as any).cmTile.root.view;
+      return view.state.doc.lineAt(view.state.selection.main.head).number;
+    });
+    assert.equal(programmatic, programmaticTarget, `${label}: the programmatic negative control actually moves selection`);
+    await page.keyboard.down('Control');
+    await page.keyboard.press('a');
+    await page.keyboard.up('Control');
+    await noteVisible();
+    await clickSource(definitionLine);
+    await noteVisible();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowUp');
+    await noteVisible();
+    await page.keyboard.press('ArrowUp');
+    const reverseTarget = await page.$eval('.editor-host .cm-content', element => {
+      const view = (element as any).cmTile.root.view;
+      return view.state.doc.lineAt(view.state.selection.main.head).number;
+    });
+    assert.equal(reverseTarget, definitionLine - 2, `${label}: native Up leaves through the preceding separator`);
+    await assertSourceLineVisible(reverseTarget, 'upward keyboard exit must reveal preceding body');
+    await clickSource(definitionLine + 12);
+    await page.keyboard.press('End');
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.up('Shift');
+    const extended = await page.$eval('.editor-host .cm-content', element => {
+      const view = (element as any).cmTile.root.view, selection = view.state.selection.main;
+      return { empty: selection.empty, anchorLine: view.state.doc.lineAt(selection.anchor).number,
+        headLine: view.state.doc.lineAt(selection.head).number };
+    });
+    assert.equal(extended.empty, false, `${label}: Shift navigation retains a real range`);
+    assert.equal(extended.anchorLine, definitionLine + 12);
+    assert.equal(extended.headLine, keyboardTarget.line);
+    await assertSourceLineVisible(extended.headLine, 'Shift navigation reveals the accepted selection head');
+    await clickSource(definitionLine);
+    await noteVisible();
+    await capture('editing');
+    const noteSelection = await page.$eval('.editor-host .cm-content', element => {
+      const view = (element as any).cmTile.root.view;
+      return { selection: view.state.selection.toJSON(), line: view.state.doc.lineAt(view.state.selection.main.head).number,
+        top: view.scrollDOM.scrollTop };
+    });
+    assert.equal(noteSelection.line, definitionLine, `${label}: a trusted click keeps its exact Source caret`);
+    await page.keyboard.press('End');
+    await page.keyboard.type(' edited');
+    await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!
+      .querySelector('.footnotes')?.textContent?.includes('Editable relocated note. edited'));
+    await noteVisible();
+    await page.keyboard.down('Control');
+    await page.keyboard.press('z');
+    await page.keyboard.up('Control');
+    await page.waitForFunction(() => !document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!
+      .querySelector('.footnotes')?.textContent?.includes('Editable relocated note. edited'));
+    await noteVisible();
+    await page.keyboard.down('Control');
+    await page.keyboard.press('y');
+    await page.keyboard.up('Control');
+    await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!
+      .querySelector('.footnotes')?.textContent?.includes('Editable relocated note. edited'));
+    await noteVisible();
+    await page.keyboard.press('ArrowLeft');
+    const edited = await page.$eval('.editor-host .cm-content', element => {
+      const view = (element as any).cmTile.root.view;
+      return { text: view.state.doc.toString(), selection: view.state.selection.toJSON() };
+    });
+    assert.equal(edited.text, text.replace('Editable relocated note.', 'Editable relocated note. edited'), `${label}: exact footnote edit`);
+    await page.mouse.move(bounds.x, bounds.y);
+    for (let index = 0; index < 12; index++) await page.mouse.wheel({ deltaY: 25 });
+    await page.waitForFunction(() => {
+      const scroll = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!;
+      return scroll.scrollTop / Math.max(1, scroll.scrollHeight - scroll.clientHeight) < .7;
+    });
+    await page.evaluate(async () => { for (let frame = 0; frame < 20; frame++) await new Promise(requestAnimationFrame); });
+    await capture('reading');
+    assert.deepEqual(await page.$eval('.editor-host .cm-content', element => (element as any).cmTile.root.view.state.selection.toJSON()),
+      edited.selection, `${label}: returning to body follows the viewport instead of the old definition caret`);
+    const referenceLine = text.split('\n').findIndex(line => line === 'Repeated reference[^note].') + 1;
+    await clickSource(referenceLine);
+    const previewFrame = (await (await page.$('.preview-frame'))!.contentFrame())!;
+    const reference = '#fnref-1-2';
+    await previewFrame.waitForSelector(reference, { visible: true });
+    const referenceId = await previewFrame.$eval(reference, element => element.id);
+    await page.waitForFunction(id => {
+      const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+      const rect = doc.getElementById(id)?.getBoundingClientRect();
+      return rect && rect.top > 0 && rect.bottom < doc.defaultView!.innerHeight;
+    }, { timeout: 2000 }, referenceId).catch(async error => {
+      throw new Error(`${label}: reference reveal ${JSON.stringify(await previewFrame.$eval(reference, element => ({
+        html: element.parentElement?.parentElement?.outerHTML, rect: element.getBoundingClientRect().toJSON(),
+        top: document.scrollingElement!.scrollTop, height: innerHeight
+      })))}`, { cause: error });
+    });
+    await (await previewFrame.$(reference))!.click();
+    await noteVisible();
+    await scrollPreviewFooter();
+    await (await previewFrame.waitForSelector(`.footnote-backref[data-meo-preview-href="#${referenceId}"]`))!.click();
+    await page.waitForFunction(id => {
+      const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+      const target = doc.getElementById(id)?.getBoundingClientRect();
+      return target && target.bottom > 0 && target.top < doc.defaultView!.innerHeight;
+    }, {}, referenceId);
+    if (windowed) {
+      await clickSource(definitionLine);
+      await noteVisible();
+      holdHeadBlocks = true;
+      await page.keyboard.down('Control');
+      await page.keyboard.press('Home');
+      await page.keyboard.up('Control');
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([headRequest, new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error(`${label}: cold keyboard body request was not exercised`)), 3000);
+        })]);
+      } finally { clearTimeout(timeout); }
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      holdHeadBlocks = false; releaseHeadRequest();
+      const headLine = await page.$eval('.editor-host .cm-content', element => {
+        const view = (element as any).cmTile.root.view;
+        return view.state.doc.lineAt(view.state.selection.main.head).number;
+      });
+      assert.equal(headLine, 3, `${label}: later native keys supersede the cold heading target through a blank line`);
+      await assertSourceLineVisible(headLine, 'only the latest cold keyboard body target may be revealed');
+    }
+    await page.click('.source-preview-scroll-sync-button');
+    const independentTop = await previewFrame.evaluate(() => document.scrollingElement!.scrollTop);
+    await page.mouse.move(bounds.x, bounds.y);
+    const independentSourceTop = await page.$eval('.editor-host .cm-scroller', element => element.scrollTop);
+    await page.mouse.wheel({ deltaY: 150 });
+    await page.evaluate(async () => { for (let frame = 0; frame < 20; frame++) await new Promise(requestAnimationFrame); });
+    assert.ok(Math.abs(await previewFrame.evaluate(() => document.scrollingElement!.scrollTop) - independentTop) < 3,
+      `${label}: sync off keeps Preview independent`);
+    assert.ok(await page.$eval('.editor-host .cm-scroller', element => element.scrollTop) > independentSourceTop + 100,
+      `${label}: the independent Source wheel actually moves`);
+    assert.deepEqual(errors, [], label);
+  } catch (error) {
+    throw new Error(`${label}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  } finally {
+    releaseColdRequest();
+    releaseHeadRequest();
+    for (const parsed of documents.values()) parsed.dispose();
+    await page.close();
+  }
+}
 
 const build = await Bun.build({
   entrypoints: ['scripts/test-preview-reading-surface-production-entry.ts'],
@@ -12,7 +918,16 @@ if (!build.success) throw new Error(build.logs.map(String).join('\n'));
 const browser = await launchTestBrowser();
 let primaryError: unknown;
 try {
+  if (!process.argv.includes('--footnotes-only') && !process.argv.includes('--collapsed-only')) {
   const page = await browser.newPage();
+  const waitForFunction = page.waitForFunction.bind(page);
+  page.waitForFunction = (async (predicate: any, options: any, ...args: any[]) => {
+    try { return await waitForFunction(predicate, options, ...args); }
+    catch (error) {
+      throw new Error(`Source side Preview wait failed: ${String(predicate)}`, { cause: error });
+    }
+  }) as typeof page.waitForFunction;
+  if (!process.argv.includes('--windowed-only')) {
   await page.setViewport({ width: 1200, height: 760 });
   let previewRenderCount = 0;
   let nextPreviewRenderDelayMs = 0;
@@ -182,6 +1097,7 @@ try {
     const preview = document.querySelector<HTMLIFrameElement>('.preview-frame');
     return document.querySelector('.editor-surface')?.hasAttribute('data-source-preview')
       && preview?.contentDocument?.body.textContent?.includes('Section 140')
+      && document.querySelector<HTMLElement>('.preview-loading')?.hidden
       && getComputedStyle(document.querySelector<HTMLElement>('.preview-host')!).visibility !== 'hidden';
   });
   const layout = await page.evaluate(() => {
@@ -333,8 +1249,11 @@ try {
       const surface = document.querySelector<HTMLElement>('.editor-surface');
       const preview = document.querySelector<HTMLElement>('.preview-host');
       const editor = document.querySelector<HTMLElement>('.editor-host');
+      const frame = preview?.querySelector<HTMLIFrameElement>('.preview-frame');
       if (app?.dataset.mode !== expectedMode || !surface || !preview || !editor
-        || preview.hidden || getComputedStyle(preview).visibility === 'hidden') return false;
+        || preview.hidden || preview.inert || getComputedStyle(preview).visibility === 'hidden'
+        || preview.querySelector<HTMLElement>('.preview-loading')?.hidden === false
+        || frame?.contentDocument?.documentElement.inert !== false) return false;
       return expectedMode === 'source'
         ? surface.hasAttribute('data-source-preview') && !surface.hasAttribute('data-source-preview-preparing')
           && !editor.hidden && !editor.inert
@@ -349,6 +1268,7 @@ try {
       visible: boolean;
       offset: number | null;
       scrollTop: number;
+      editorScrollTop?: number;
       width: number;
       split: boolean;
       editorVisible: boolean;
@@ -391,9 +1311,11 @@ try {
         started,
         mode: document.querySelector<HTMLElement>('#app')?.dataset.mode ?? '',
         covered: document.querySelector<HTMLElement>('.editor-host')?.hasAttribute('data-preview-cover') ?? false,
-        visible: !host.hidden && getComputedStyle(host).visibility !== 'hidden',
+        visible: !host.hidden && getComputedStyle(host).visibility !== 'hidden'
+          && host.querySelector<HTMLElement>('.preview-loading')?.hidden !== false,
         offset: projection?.offset ?? null,
         scrollTop: frameDocument.scrollingElement?.scrollTop ?? 0,
+        editorScrollTop: editorScroller?.scrollTop,
         width: frame.getBoundingClientRect().width,
         split: document.querySelector('.editor-surface')?.hasAttribute('data-source-preview') ?? false,
         editorVisible: getComputedStyle(editorHost).display !== 'none'
@@ -553,6 +1475,8 @@ try {
     line: number;
     previewOffset: number | null;
     previewRange: [number, number] | null;
+    previewHeight: number | null;
+    viewportHeight: number;
     sourceOffset: number | null;
   }>;
   for (const target of structuredTargets) {
@@ -588,6 +1512,7 @@ try {
       const readingBand = frameDocument.documentElement.clientHeight / 3;
       const candidates = Array.from(frameDocument.querySelectorAll<HTMLElement>('[data-source-line]'))
         .filter(element => {
+          if (element.hasAttribute('data-meo-preview-gap')) return false;
           const start = Number(element.dataset.sourceLine);
           const end = Number(element.dataset.sourceEndLine ?? start);
           return start <= line && end >= line;
@@ -606,6 +1531,8 @@ try {
         line,
         previewOffset: candidates[0]?.offset ?? null,
         previewRange: candidates[0]?.range ?? null,
+        previewHeight: candidates[0]?.height ?? null,
+        viewportHeight: frameDocument.documentElement.clientHeight,
         sourceOffset: (() => {
           const scroller = document.querySelector<HTMLElement>('.cm-scroller')!;
           const sourceLine = Array.from(document.querySelectorAll<HTMLElement>('.cm-line'))
@@ -616,8 +1543,13 @@ try {
       };
     }, target));
   }
+  // The cached map aligns scroll origins. Font size and list density can place
+  // a source-band item elsewhere inside Preview; a fixed 120px center tolerance
+  // rejects valid layouts. Require the actual rendered range to stay visible.
   assert.ok(
-    structuredAlignment.every(sample => sample.previewOffset !== null && Math.abs(sample.previewOffset) <= 120),
+    structuredAlignment.every(sample => sample.previewOffset !== null && sample.previewHeight !== null
+      && sample.previewOffset + sample.viewportHeight / 3 < sample.viewportHeight
+      && sample.previewOffset + sample.viewportHeight / 3 + sample.previewHeight > 0),
     `The same structured source range must remain in the Preview reading band: ${JSON.stringify(structuredAlignment)}`
   );
   const highlightedSourceLine = text.slice(0, text.indexOf('const previewHighlight')).split('\n').length;
@@ -632,7 +1564,11 @@ try {
     const code = Array.from(frameDocument?.querySelectorAll<HTMLElement>('code.hljs') ?? [])
       .find(candidate => candidate.textContent?.includes('previewHighlight'));
     const sources = Array.from(code?.querySelectorAll<HTMLElement>('.meo-export-code-line-source') ?? []);
-    return sources.length > 0 && sources.every(source => source.dataset.meoShiki && source.querySelector('span[style*="color"]'));
+    // Cached offscreen colors can precede the linked navigation's completion.
+    // Establish a painted reading target before testing update-color continuity.
+    const bounds = code?.getBoundingClientRect();
+    return bounds && bounds.bottom > 0 && bounds.top < frameDocument!.documentElement.clientHeight
+      && sources.length > 0 && sources.every(source => source.dataset.meoShiki && source.querySelector('span[style*="color"]'));
   }, { timeout: 10000 });
   await page.evaluate(() => {
     const samples: Array<{ text: string; highlighted: boolean }> = [];
@@ -756,13 +1692,19 @@ try {
   }, { timeout: 3000 });
   assert.equal(previewRenderCount, countBeforeTyping + 1, 'A typing burst should coalesce to one render');
 
-  await page.evaluate(() => {
-    const scroller = document.querySelector<HTMLElement>('.cm-scroller')!;
-    scroller.scrollTop = 1800;
+  // Input's native caret reveal does not drive Preview. Resume linkage with
+  // an actual reading gesture, rather than a synthetic post-edit scroll write.
+  const linkedScrollPoint = await page.$eval('.cm-scroller', element => {
+    const rect = element.getBoundingClientRect();
+    const previewTop = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!.scrollTop;
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, previewTop };
   });
-  await page.waitForFunction(() => (
-    (document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.scrollingElement?.scrollTop ?? 0) > 200
-  ));
+  await page.mouse.move(linkedScrollPoint.x, linkedScrollPoint.y);
+  await page.mouse.wheel({ deltaY: 1800 });
+  await page.waitForFunction(previousTop => {
+    const top = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.scrollingElement?.scrollTop ?? 0;
+    return top > 200 && Math.abs(top - previousTop) > 1;
+  }, {}, linkedScrollPoint.previewTop);
 
   const refreshScrollTop = await page.$eval('.cm-scroller', element => element.scrollTop);
   await page.evaluate(() => {
@@ -1268,19 +2210,17 @@ try {
   await page.click('button[data-mode="live"]');
   await page.waitForFunction(() => document.querySelector<HTMLElement>('#app')?.dataset.mode === 'live');
   await new Promise(resolve => setTimeout(resolve, 160));
-  const complexTableLiveProjection = await page.evaluate(({ startLine, targetLine }) => {
+  const complexTableLiveProjection = await page.evaluate(targetLine => {
     const scroller = document.querySelector<HTMLElement>('.cm-scroller')!;
-    const blocks = Array.from(document.querySelectorAll<HTMLElement>(
-      '[data-meo-rendered-block-start-line][data-meo-rendered-block-end-line]'
-    ));
-    const block = blocks.find(candidate => Number(candidate.dataset.meoRenderedBlockStartLine) === startLine);
-    if (!block) return Number.NaN;
-    const rect = block.getBoundingClientRect();
+    // Rich rows have their own source geometry. A whole-table height ratio
+    // includes header/row spacing and can misreport a correctly retained row.
+    const row = scroller.querySelector<HTMLElement>(
+      `.meo-md-html-table:not(.meo-md-html-table-sticky-table) tr[data-source-line-number="${targetLine}"]`
+    );
+    if (!row) return Number.NaN;
     const viewport = scroller.getBoundingClientRect();
-    const endLine = Number(block.dataset.meoRenderedBlockEndLine);
-    const progress = (targetLine - startLine) / Math.max(1, endLine - startLine);
-    return rect.top - viewport.top + rect.height * progress;
-  }, { startLine: complexTableStartLine, targetLine: complexTableAnchorLine });
+    return row.getBoundingClientRect().top - viewport.top;
+  }, complexTableAnchorLine);
   assert.ok(
     Math.abs(complexTableLiveProjection - complexTableSourceOffset) <= 20,
     JSON.stringify({ complexTableSourceOffset, complexTableLiveProjection })
@@ -1492,9 +2432,18 @@ try {
     const rect = element.getBoundingClientRect();
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
   });
+  await startPreviewAnchorSampling(transitionTableAnchorLine);
+  const beforePreviewOwnership = (await stopPreviewAnchorSampling()).at(-1)?.offset;
+  assert.ok(typeof beforePreviewOwnership === 'number', 'the complex Preview anchor must be measurable before its gesture');
   await page.mouse.move(splitPreviewBounds.x, splitPreviewBounds.y);
-  await page.mouse.wheel({ deltaY: 1 });
+  // This transition is owned by Preview. Align its actual rendered range;
+  // aligning Source first does not put a differently sized table at that band.
+  await page.mouse.wheel({ deltaY: Math.abs(beforePreviewOwnership) > 0.5 ? beforePreviewOwnership : 1 });
   await new Promise(resolve => setTimeout(resolve, 80));
+  await startPreviewAnchorSampling(transitionTableAnchorLine);
+  const alignedPreviewOwnership = (await stopPreviewAnchorSampling()).at(-1)?.offset;
+  assert.ok(typeof alignedPreviewOwnership === 'number' && Math.abs(alignedPreviewOwnership) <= 2,
+    `Preview must actually own the complex anchor at its reading band before switching: ${alignedPreviewOwnership}`);
   const sourceToFullReadingAnchor = await page.evaluate(() => {
     const frameDocument = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
     const viewportTop = frameDocument.scrollingElement?.scrollTop ?? 0;
@@ -1967,6 +2916,18 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await page.$eval('.source-preview-more-panel', panel => (panel as HTMLElement).hidden), true);
   await page.waitForFunction(() => document.activeElement === document.querySelector('.source-preview-more-button'));
+  }
+  await assertScrollContinuityAndAlignment(await browser.newPage(), await build.outputs[0]!.text(), false);
+  await assertScrollContinuityAndAlignment(await browser.newPage(), await build.outputs[0]!.text(), true);
+  }
+  if (!process.argv.includes('--collapsed-only')) {
+    await assertFootnoteLinkedScroll(await browser.newPage(), await build.outputs[0]!.text(), false);
+    await assertFootnoteLinkedScroll(await browser.newPage(), await build.outputs[0]!.text(), true);
+  }
+  for (const disclosure of ['single', 'nested'] as const) {
+    await assertFootnoteLinkedScroll(await browser.newPage(), await build.outputs[0]!.text(), false, disclosure);
+    await assertFootnoteLinkedScroll(await browser.newPage(), await build.outputs[0]!.text(), true, disclosure);
+  }
 } catch (error) {
   primaryError = error;
 } finally {

@@ -6,11 +6,15 @@ import { collectDocumentMathRanges, getDisplayMathCopySource, getDisplayMathSour
 import { createCopyCodeButton, createSelectAllCodeButton } from './codeBlockControls';
 import { createRenderedBlockImageButton } from './renderedBlockImage';
 import { uiLanguageFacet } from '../editor/uiLanguage';
+import { isLiveInputDerivedWorkRefresh, isMappedLiveInputRefresh, shouldDeferLiveInputDerivedWork, usesLargeDocumentDerivedWorkBudget } from '../editor/liveInputDerivedWork';
+import { getLivePresentationBand, livePresentationBandChanged } from './liveViewportPresentation';
 import { sourcePresentationSelection } from '../editor/livePointerSelection';
 import { formatLatexSource } from '../editor/latexFormatting';
 import { createSourceFormatButton, type SourceFormatOutcome } from '../editor/sourceFormatButton';
 import { getUiStrings } from '../application/uiLanguage';
 import { getViewportController } from './viewportController';
+import { isBlockReading } from '../editor/blockInteraction';
+import { insertLiteralSourceNewline } from '../editor/indentedCodeEditing';
 
 function activeMathSource(state: EditorState) {
   if (state.readOnly || state.selection.ranges.length !== 1) return null;
@@ -57,6 +61,7 @@ export async function formatActiveDisplayMathSource(view: EditorView, isCurrent:
 
 /** Formula editing belongs to the document selection, including both delimiters. */
 export function isDisplayMathEditing(state: EditorState, startLine: number, endLine: number): boolean {
+  if (isBlockReading(state, state.doc.line(startLine).from, state.doc.line(endLine).to)) return false;
   return sourcePresentationSelection(state).ranges.some(range => {
     const first = state.doc.lineAt(range.from).number;
     const last = state.doc.lineAt(range.empty ? range.to : range.to - 1).number;
@@ -66,20 +71,35 @@ export function isDisplayMathEditing(state: EditorState, startLine: number, endL
 
 type ValidResult = { from: number; to: number; html: string };
 
-function collectValidResults(state: EditorState, previous: readonly ValidResult[], transaction?: Transaction): ValidResult[] {
-  const mapped = transaction ? previous.filter(result => {
+function mapValidResults(previous: readonly ValidResult[], transaction: Transaction): ValidResult[] {
+  return previous.filter(result => {
     let deleted = false;
     transaction.changes.iterChangedRanges((from, to) => {
       if (from <= result.from && to >= result.to) deleted = true;
     });
     return !deleted;
-  }).map(result => ({ ...result, from: transaction.changes.mapPos(result.from, 1), to: transaction.changes.mapPos(result.to, -1) })) : previous;
-  const results: ValidResult[] = [];
-  for (const range of collectDocumentMathRanges(state)) {
+  }).map(result => ({ ...result, from: transaction.changes.mapPos(result.from, 1), to: transaction.changes.mapPos(result.to, -1) }));
+}
+
+function collectValidResults(state: EditorState, previous: readonly ValidResult[], transaction?: Transaction): ValidResult[] {
+  const mapped = transaction ? mapValidResults(previous, transaction) : previous;
+  const ranges = collectDocumentMathRanges(state);
+  const band = getLivePresentationBand(state);
+  const current = ranges.filter(range => !band || range.to >= band.from && range.from <= band.to
+    || state.selection.ranges.some(selection => selection.head <= range.to && selection.head >= range.from));
+  const candidates = new Set(current.map(range => `${range.from}:${range.to}`));
+  const remaining = new Set(ranges.map(range => `${range.from}:${range.to}`));
+  const results: ValidResult[] = band ? mapped.filter(result => remaining.has(`${result.from}:${result.to}`)
+    && !candidates.has(`${result.from}:${result.to}`)) : [];
+  for (const range of current) {
     if (!range.fencedDisplay || !range.content.trim()) continue;
     const html = renderLatexMathToHtml(range.content, 'display');
     const valid = html && !html.includes('class="katex-error"') ? html : mapped.find(result => result.from === range.from && result.to === range.to)?.html;
     if (valid) results.push({ from: range.from, to: range.to, html: valid });
+  }
+  let bytes = results.reduce((sum, result) => sum + result.html.length * 2 + 64, 0);
+  while (bytes > 2 * 1024 * 1024 && results.length > 1) {
+    const oldest = results.shift()!; bytes -= oldest.html.length * 2 + 64;
   }
   return results;
 }
@@ -87,7 +107,24 @@ function collectValidResults(state: EditorState, previous: readonly ValidResult[
 // Retain a valid result across incomplete input, but never carry it to a replaced block.
 export const displayMathResultField = StateField.define<readonly ValidResult[]>({
   create: state => collectValidResults(state, []),
-  update: (value, transaction) => transaction.docChanged ? collectValidResults(transaction.state, value, transaction) : value
+  update(value, transaction) {
+    const largeDocument = usesLargeDocumentDerivedWorkBudget(transaction.state);
+    if (largeDocument && !transaction.docChanged && shouldDeferLiveInputDerivedWork(transaction)) return value;
+    if (largeDocument && isMappedLiveInputRefresh(transaction)) return value;
+    if (largeDocument && isLiveInputDerivedWorkRefresh(transaction)) return collectValidResults(transaction.state, value);
+    if (!transaction.docChanged) return largeDocument && (livePresentationBandChanged(transaction) || transaction.selection)
+      ? collectValidResults(transaction.state, value) : value;
+    if (largeDocument && shouldDeferLiveInputDerivedWork(transaction)) {
+      let touchesKnownFormula = false;
+      transaction.changes.iterChangedRanges((from, to) => {
+        if (value.some(result => from <= result.to && to >= result.from)) touchesKnownFormula = true;
+      });
+      // Ordinary prose edits only map the last valid formula positions. Edits
+      // inside a known formula still capture every valid intermediate result.
+      if (!touchesKnownFormula) return mapValidResults(value, transaction);
+    }
+    return collectValidResults(transaction.state, value, transaction);
+  }
 });
 
 export function getPreviousDisplayMathResult(state: EditorState, from: number, to: number): string | undefined {
@@ -134,11 +171,7 @@ export function insertDisplayMathNewline(view: EditorView): boolean {
   if (view.state.readOnly || view.state.selection.ranges.length !== 1) return false;
   const body = selectedDisplayMathBody(view.state);
   if (!body) return false;
-  const { from, to } = view.state.selection.main;
-  const insert = '\n' + body.prefix;
-  view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length },
-    annotations: Transaction.userEvent.of('input') });
-  return true;
+  return insertLiteralSourceNewline(view, body.prefix);
 }
 
 type MathActionsElement = HTMLSpanElement & { disposeMathActions?: () => void };

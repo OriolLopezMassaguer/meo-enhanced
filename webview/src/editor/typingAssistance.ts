@@ -6,6 +6,7 @@ import { markdownCodeRanges } from './blockInsertion';
 import { beginHtmlCommentTemplate } from './htmlCommentEditing';
 import { planHtmlCommentInput, deleteEmptyHtmlComment } from '../application/htmlCommentInput';
 import { syntaxTree } from '@codemirror/language';
+import { indentedCodeBlockAt } from './codeBlockSource';
 import { planSymbolInput, shouldDeleteSymbolPair } from '../application/symbolInput';
 import { isExternalDocumentPresentation } from './externalDocumentPresentation';
 
@@ -20,6 +21,10 @@ class AutomaticPair extends RangeValue {
 }
 
 const replacePairs = StateEffect.define<RangeSet<AutomaticPair>>({ map: (pairs, mapping) => pairs.map(mapping) });
+/** History restores invisible pair identity independently of Markdown presentation. */
+export function isAutomaticSymbolPairHistoryEffect(effect: StateEffect<unknown>): boolean {
+  return effect.is(replacePairs);
+}
 export const addAutomaticSymbolPair = StateEffect.define<{ from: number; to: number; open: string; close: string }>({
   map: (pair, mapping) => ({ ...pair, from: mapping.mapPos(pair.from, 1), to: mapping.mapPos(pair.to, -1) })
 });
@@ -68,6 +73,7 @@ function automaticRightAt(view: EditorView, position: number, closing?: string):
 }
 
 function insideCode(view: EditorView): boolean {
+  if (indentedCodeBlockAt(view.state, view.state.selection.main.head)) return true;
   for (let node = syntaxTree(view.state).resolveInner(view.state.selection.main.head, -1); node; node = node.parent!)
     if (/^(?:FencedCode|CodeBlock|InlineCode|CodeText|CodeInfo)$/.test(node.name)) return true;
   return false;

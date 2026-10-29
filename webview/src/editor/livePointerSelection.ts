@@ -3,12 +3,14 @@ import { StateEffect, StateField, type EditorSelection, type EditorState } from 
 type LivePointerSelectionState = {
   active: boolean;
   preservedLine: number | null;
+  awaitingSelection?: true;
   presentationSelection: EditorSelection | null;
 };
 
 export const setLivePointerSelectionActiveEffect = StateEffect.define<{
   active: boolean;
   preservedLine: number | null;
+  awaitingSelection?: true;
 }>();
 
 // The document selection remains native. Only presentation waits for release,
@@ -21,6 +23,11 @@ export const livePointerSelectionActiveField = StateField.define<LivePointerSele
         return { ...effect.value, presentationSelection: effect.value.active ? transaction.startState.selection : null };
       }
     }
+    if (value.awaitingSelection && transaction.selection) return {
+      active: value.active, preservedLine: value.preservedLine,
+      presentationSelection: value.presentationSelection && transaction.docChanged
+        ? value.presentationSelection.map(transaction.changes) : value.presentationSelection
+    };
     return value.presentationSelection && transaction.docChanged
       ? { ...value, presentationSelection: value.presentationSelection.map(transaction.changes) } : value;
   }

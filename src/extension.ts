@@ -1,6 +1,8 @@
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as vscode from 'vscode';
+import { createBackgroundPreviewRenderer } from './host/previewRenderWorker';
+import { createImageDimensionCatalog } from './host/imageDimensions';
 import { disposeWikiResources, resolveDocumentWikiResources } from './host/wikiResources';
 import type { ResolvedWikiResources } from './foundation/wikiReference';
 import { shouldPreloadMermaid } from './extension/webviewResourceHints';
@@ -81,7 +83,7 @@ import {
   type AppearanceSettingsStore
 } from './host/appearanceSettings';
 import {
-  collectWebviewImageResourceRoots,
+  collectWebviewImageResources,
   getDocumentFragmentHref,
   resolveImageSearchRoots,
   resolveLocalLinkTargetUri
@@ -96,6 +98,7 @@ import { resolveUiLanguage } from './foundation/uiLanguage';
 import type { ImageStorageChangedEvent } from './protocol/imageStorage';
 import { createVscodeImageStorage } from './host/vscodeImageStorage';
 import { createVscodeEditingPreferences } from './host/vscodeEditingPreferences';
+import { migrateLargeDocumentOpening } from './host/vscodeLargeDocumentOpening';
 import { EDITING_PREFERENCES_SETTING } from './host/editingPreferences';
 import type { EditingPreferencesChangedEvent } from './protocol/editingPreferences';
 import { createVscodePreviewPresets } from './host/vscodePreviewPresets';
@@ -215,6 +218,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   });
   void agentReviewOverrides.syncNow();
 
+  await migrateLargeDocumentOpening(context);
   const editingPreferences = await createVscodeEditingPreferences(resolveUiLanguage(
     vscode.workspace.getConfiguration(EXTENSION_CONFIG_SECTION).get('language', 'auto'), vscode.env.language
   ), context);
@@ -388,6 +392,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 }
 
 class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
+  private readonly previewRenderer: ReturnType<typeof createBackgroundPreviewRenderer>;
+  private nextPreviewOwner = 0;
   private readonly previewFonts = createPreviewFonts(() => vscode.env.remoteName
     ? Promise.reject(new Error('Local font list unavailable in remote Host')) : readSystemPreviewFonts());
   private readonly previewPresetPreferences: ReturnType<typeof createPreviewPresetPreferences>;
@@ -404,6 +410,9 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     private readonly imageStorage: ReturnType<typeof createVscodeImageStorage>,
     private readonly customPreviewPresets: Awaited<ReturnType<typeof createVscodePreviewPresets>>
   ) {
+    this.previewRenderer = createBackgroundPreviewRenderer(
+      vscode.Uri.joinPath(context.extensionUri, 'dist', 'preview-render-worker.js').fsPath);
+    context.subscriptions.push(this.previewRenderer, this.previewFonts);
     this.previewPresetPreferences = createPreviewPresetPreferences({
       readStored: () => context.globalState.get(PREVIEW_PRESET_PREFERENCES_STATE_KEY),
       writeStored: preferences => context.globalState.update(PREVIEW_PRESET_PREFERENCES_STATE_KEY, preferences),
@@ -519,6 +528,9 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
   }
 
   async handleConfigurationChanged(event: vscode.ConfigurationChangeEvent): Promise<void> {
+    if (event.affectsConfiguration(`${EXTENSION_CONFIG_SECTION}.appearance.mouseWheelZoom`)) {
+      this.broadcast({ type: 'editorMouseWheelZoomChanged', enabled: this.appearanceSettings.getEditorMouseWheelZoom() });
+    }
     if (event.affectsConfiguration(`${EXTENSION_CONFIG_SECTION}.appearance.lineHeight`)) {
       this.broadcast({ type: 'editorLineHeightChanged', value: this.appearanceSettings.getEditorLineHeight() });
     }
@@ -630,14 +642,17 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     }
 
     this.activePanels.add(panel);
+    const previewOwner = `panel-${++this.nextPreviewOwner}`;
 
     const documentUri = resolveWorktreeUri(document);
     const distRoot = vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist');
     const developmentStylesRoot = vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'src');
+    const imageResources = collectWebviewImageResources(document.getText(), documentUri);
+    const imageDimensions = createImageDimensionCatalog(imageResources.localImages);
     panel.webview.options = {
       enableScripts: true,
       localResourceRoots: [
-        ...collectLocalResourceRoots(distRoot, documentUri, document.getText()),
+        ...collectLocalResourceRoots(distRoot, documentUri, imageResources.roots),
         ...(this.context.extensionMode === vscode.ExtensionMode.Development ? [developmentStylesRoot] : [])
       ]
     };
@@ -646,6 +661,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
       panel,
       document,
       documentUri,
+      imageDimensions,
       context: this.context,
       editingPreferences: this.editingPreferences,
       imageStorage: this.imageStorage,
@@ -699,11 +715,21 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
       renderPreview: async (options) => {
         const definition = options.preset?.startsWith('user:') ? this.customPreviewPresets.get(options.preset) : getPreviewPreset(options.preset);
         if (!definition || definition.custom && definition.custom.revision !== options.presetRevision) throw new Error('Preview preset was removed or updated; select it again.');
-        const exportRuntime = await loadExportRuntimeModule(this.context.extensionUri);
-        return exportRuntime.renderPreviewDocument({ ...options, presetDefinition: definition,
+        const request = { ...options, presetDefinition: definition,
           wikiResources: await resolveDocumentWikiResources(options.markdownText, documentUri)
-        });
+        };
+        if (!this.activePanels.has(panel)) throw new Error('Preview was closed');
+        const [rendered, fontStyles] = await Promise.all([
+          options.window ? this.previewRenderer.open(previewOwner, options.window.documentId, request, options.window.anchorLine)
+            : this.previewRenderer.render(previewOwner, request),
+          definition.controls.fontFamily.mode === 'editable' && !vscode.env.remoteName
+            ? this.previewFonts.styles([options.styleEnvironment?.previewFontFamily ?? '', options.styleEnvironment?.previewCodeFontFamily ?? '']) : Promise.resolve('')
+        ]);
+        return fontStyles ? { ...rendered, styles: {
+          light: `${rendered.styles.light}\n${fontStyles}`, dark: `${rendered.styles.dark}\n${fontStyles}`
+        } } : rendered;
       },
+      operatePreviewDocument: (id, operation) => this.previewRenderer.operate(previewOwner, id, operation),
       getFindOptions: () => this.getFindOptions(),
       getUiLanguage: () => this.getUiLanguage(),
       getSourceLineNumbers: () => {
@@ -734,6 +760,8 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
       setEditorLineHeight: this.appearanceSettings.setEditorLineHeight,
       getEditorFontSizePreference: this.appearanceSettings.getEditorFontSizePreference,
       setEditorFontSizePreference: this.appearanceSettings.setEditorFontSizePreference,
+      getEditorMouseWheelZoom: this.appearanceSettings.getEditorMouseWheelZoom,
+      setEditorMouseWheelZoom: this.appearanceSettings.setEditorMouseWheelZoom,
       setOutlineVisible: (visible) => this.setOutlineVisible(visible),
       onPanelActivated: (activePanel) => {
         this.lastActivePanel = activePanel;
@@ -742,6 +770,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
         this.updateActiveEditorContext();
       },
       onPanelDisposed: (disposedPanel) => {
+        void this.previewRenderer.release(previewOwner).catch(() => undefined);
         this.activePanels.delete(disposedPanel);
         this.panelSessions.delete(disposedPanel);
         if (this.lastActivePanel === disposedPanel) {
@@ -1027,6 +1056,18 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     const mermaidRuntimeUri = webview
       .asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'mermaid.min.js'))
       .toString();
+    const mermaidModuleUri = webview
+      .asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'mermaid', 'mermaidRuntime.js'))
+      .toString();
+    const gitDiffWorkerUri = webview
+      .asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'git-diff-worker.js'))
+      .toString();
+    const shikiWorkerUri = webview
+      .asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'shiki-highlight-worker.js'))
+      .toString();
+    const markdownWorkerUri = webview
+      .asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'markdown-parse-worker.js'))
+      .toString();
     const nonce = getNonce();
     const initialHtmlClass = getContentMaxWidthEnabled(this.context)
       ? ' class="meo-content-max-width-enabled"'
@@ -1036,6 +1077,8 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
       `img-src ${webview.cspSource} https: http: data: blob:`,
       `font-src ${webview.cspSource} data:`,
       `style-src ${webview.cspSource} 'unsafe-inline'`,
+      `connect-src ${webview.cspSource}`,
+      'worker-src blob:',
       `script-src ${webview.cspSource} 'nonce-${nonce}' 'wasm-unsafe-eval'`
     ].join('; ');
 
@@ -1049,12 +1092,12 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
         <style>${getWebviewPreloadShellCss()}</style>
         <link href="${katexStyleUri}" rel="stylesheet" />
         <link href="${styleUri}" rel="stylesheet" />
+        ${preloadMermaid ? `<link rel="modulepreload" href="${mermaidModuleUri}" />` : ''}
       </head>
-      <body data-meo-katex-src="${katexStyleUri}" data-meo-mermaid-src="${mermaidRuntimeUri}" data-meo-script-nonce="${nonce}">
+      <body data-meo-katex-src="${katexStyleUri}" data-meo-mermaid-src="${mermaidRuntimeUri}" data-meo-mermaid-module-src="${mermaidModuleUri}" data-meo-git-diff-worker-src="${gitDiffWorkerUri}" data-meo-shiki-worker-src="${shikiWorkerUri}" data-meo-markdown-worker-src="${markdownWorkerUri}" data-meo-script-nonce="${nonce}">
         <div id="app" class="editor-root">
           ${getWebviewPreloadShellMarkup()}
         </div>
-        ${preloadMermaid ? `<script nonce="${nonce}" src="${mermaidRuntimeUri}"></script>` : ''}
         <script type="module" nonce="${nonce}" src="${scriptUri}"></script>
       </body>
     </html>`;
@@ -1070,28 +1113,39 @@ function getNonce(): string {
   return nonce;
 }
 
+// Keep viewport ownership stable before the external stylesheet and editor load.
 function getWebviewPreloadShellCss(): string {
   return `
       html, body {
         margin: 0;
         padding: 0;
         height: 100%;
+        overflow: hidden;
       }
       body {
         background: var(--meo-background, var(--vscode-editor-background));
       }
       #app {
-        min-height: 100%;
+        position: fixed;
+        inset: 0;
+        height: 100%;
+        min-height: 0;
+        min-width: 0;
         display: flex;
         flex-direction: column;
+        overflow: clip;
       }
       #app > .mode-toolbar.meo-preload-toolbar {
+        position: absolute;
+        inset: 0 0 auto;
+        height: 40px;
         min-height: 40px;
         box-sizing: border-box;
         background: var(--vscode-sideBar-background);
       }
       #app > .editor-wrapper.meo-preload-editor-shell {
-        flex: 1;
+        position: absolute;
+        inset: 40px 0 0;
         min-height: 0;
         display: flex;
       }
@@ -1152,7 +1206,7 @@ function unwrapExportRuntimeModule(mod: unknown): ExportRuntimeModule {
   throw new Error('Loaded export runtime does not expose the expected export functions.');
 }
 
-function collectLocalResourceRoots(distRoot: vscode.Uri, documentUri: vscode.Uri, documentText: string): vscode.Uri[] {
+function collectLocalResourceRoots(distRoot: vscode.Uri, documentUri: vscode.Uri, imageRoots: readonly vscode.Uri[]): vscode.Uri[] {
   const roots = new Map<string, vscode.Uri>();
   roots.set(distRoot.toString(), distRoot);
 
@@ -1163,7 +1217,7 @@ function collectLocalResourceRoots(distRoot: vscode.Uri, documentUri: vscode.Uri
     roots.set(folder.uri.toString(), folder.uri);
   }
 
-  for (const imageUri of collectWebviewImageResourceRoots(documentText, documentUri)) {
+  for (const imageUri of imageRoots) {
     roots.set(imageUri.toString(), imageUri);
   }
 

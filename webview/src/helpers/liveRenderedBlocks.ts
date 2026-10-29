@@ -1,13 +1,16 @@
-import { EditorState } from '@codemirror/state';
-import type { SyntaxNode, SyntaxNodeRef, Tree } from '@lezer/common';
+import { documentLines } from './documentLines';
+import { language, type Language } from '@codemirror/language';
+import { EditorState, type ChangeDesc } from '@codemirror/state';
+import { IterMode, type SyntaxNodeRef, type Tree } from '@lezer/common';
 import { isThematicBreakLine } from './frontmatter';
 import { parseBlockLinePrefix } from './blockIndent';
-import { getFencedCodeInfo, resolvedSyntaxTree } from './markdownSyntax';
+import { getFencedCodeInfo, resolvedSyntaxTree, withMarkdownSyntaxSnapshot } from './markdownSyntax';
 import { resolveFencedDisplayMathInnerLineRange } from './math';
 import { collectDocumentMathRanges } from './displayMathBlocks';
-import { isTableDelimiterLine, parseTableInfo } from './tables';
+import { isTableDelimiterLine, getTableSourceBounds } from './tables';
 import { collectRenderableHtmlBlocks, getHtmlEditingRange } from './htmlContent';
-import { isUnfinishedMermaidSourceActive } from './mermaidEditing';
+import { markdownStructureIdentity } from '../editor/markdownStructure';
+import type { MarkdownBlockKind, MarkdownBlock, DiscoveredMarkdownBlock } from '../../../src/foundation/markdownDocumentContext';
 
 type LineFlagLike = {
   added?: boolean;
@@ -16,17 +19,10 @@ type LineFlagLike = {
   trailingEofProxyOnly?: boolean;
 } | undefined;
 
-export type LiveRenderedBlockKind = 'table' | 'mermaid' | 'math' | 'html';
+export type LiveRenderedBlockKind = MarkdownBlockKind;
 export type LiveGitChangeKind = 'added' | 'modified' | 'deleted';
 
-export interface LiveRenderedBlock {
-  kind: LiveRenderedBlockKind;
-  startLine: number;
-  endLine: number;
-  delimiterLine: number | null;
-  lineNumberHiddenFrom: number;
-  lineNumberHiddenTo: number;
-}
+export type LiveRenderedBlock = MarkdownBlock;
 
 export interface LiveCollapsedGitBlock {
   kind: LiveRenderedBlockKind;
@@ -38,10 +34,71 @@ export interface LiveCollapsedGitBlock {
 }
 
 const renderedBlockCache = new WeakMap<EditorState, { tree: any; blocks: LiveRenderedBlock[] }>();
-type DiscoveredBlock = { block: LiveRenderedBlock; htmlFrom?: number; mermaidNode?: SyntaxNode };
+type DiscoveredBlock = DiscoveredMarkdownBlock;
 // Discovery depends on text and the resolved parse. Selection and HTML editing
 // only filter that discovery; they must not invalidate its whole-document scans.
-const discoveredBlockCache = new WeakMap<EditorState['doc'], { tree: Tree; blocks: DiscoveredBlock[] }>();
+const discoveredBlockCache = new WeakMap<EditorState['doc'], {
+  tree: Tree; tabSize: number; blocks: DiscoveredBlock[];
+  // A proven source projection remains valid while the parser publishes its
+  // next tree. This certifies block membership, never parser completeness.
+  projected?: { language: Language | null };
+}>();
+
+export function prepareLiveBlockContext(state: EditorState, tree: Tree): DiscoveredMarkdownBlock[] {
+  return withMarkdownSyntaxSnapshot(state, tree, () => discoverRenderedBlocks(state, tree));
+}
+
+export function adoptLiveBlockContext(doc: EditorState['doc'], tree: Tree, tabSize: number, blocks: DiscoveredMarkdownBlock[]): void {
+  discoveredBlockCache.set(doc, { tree, tabSize, blocks });
+}
+
+/** The caller proves a complete plain-prose projection with unchanged rich
+ * membership. Map line coordinates and HTML editing anchors without discovering
+ * the same blocks again. Never warm a missing or provisional index. */
+export function projectUnchangedLiveRenderedBlocks(
+  before: EditorState,
+  state: EditorState,
+  changes: ChangeDesc,
+  oldTree: Tree,
+  newTree: Tree
+): void {
+  const previous = discoveredBlockCache.get(before.doc);
+  const sourceLanguage = state.facet(language);
+  if (!previous || before.facet(language) !== sourceLanguage || before.tabSize !== state.tabSize
+    || previous.tabSize !== state.tabSize || !(previous.projected?.language === sourceLanguage
+      || markdownStructureIdentity(previous.tree) === markdownStructureIdentity(oldTree) && oldTree.length === before.doc.length)) return;
+  let unchangedLines = true;
+  changes.iterChangedRanges((from, to, nextFrom, nextTo) => {
+    if (before.doc.lineAt(from).number !== before.doc.lineAt(to).number
+      || state.doc.lineAt(nextFrom).number !== state.doc.lineAt(nextTo).number) unchangedLines = false;
+  });
+  const lineMap = new Map<number, number>();
+  const mapLine = (line: number) => {
+    let mapped = lineMap.get(line);
+    if (mapped === undefined) {
+      mapped = state.doc.lineAt(changes.mapPos(before.doc.line(line).from, 1)).number;
+      lineMap.set(line, mapped);
+    }
+    return mapped;
+  };
+  const blocks = previous.blocks.map(({ block, htmlFrom }) => {
+    let mapped = block;
+    if (!unchangedLines) {
+      const startLine = mapLine(block.startLine), endLine = mapLine(block.endLine);
+      mapped = { ...block, startLine, endLine,
+        delimiterLine: block.delimiterLine === null ? null : mapLine(block.delimiterLine),
+        // Empty HTML/code ranges still follow their block edges. Only the
+        // explicit 1..0 sentinel is independent of source line coordinates.
+        ...(block.lineNumberHiddenFrom === 1 && block.lineNumberHiddenTo === 0 ? {} : {
+          lineNumberHiddenFrom: block.lineNumberHiddenFrom + startLine - block.startLine,
+          lineNumberHiddenTo: block.lineNumberHiddenTo + endLine - block.endLine
+        })
+      };
+    }
+    return { block: mapped, htmlFrom: htmlFrom === undefined ? undefined : changes.mapPos(htmlFrom, 1) };
+  });
+  discoveredBlockCache.set(state.doc, { tree: newTree, tabSize: state.tabSize, blocks, projected: { language: sourceLanguage } });
+}
 const collapsedBlockCache = new WeakMap<EditorState, {
   lineFlags: readonly LineFlagLike[];
   blocks: LiveCollapsedGitBlock[];
@@ -78,67 +135,61 @@ function createRenderedBlock(
   };
 }
 
-function rangesOverlap(fromA: number, toA: number, fromB: number, toB: number): boolean {
-  return fromA < toB && toA > fromB;
-}
-
 function isTableContentLine(lineText: string): boolean {
   return lineText.includes('|');
 }
 
-function isInsideCodeBlock(tree: any, pos: number): boolean {
-  let node = tree.resolveInner(pos, 1);
-  while (node) {
-    if (node.name === 'FencedCode' || node.name === 'CodeBlock') {
-      return true;
-    }
-    node = node.parent;
-  }
-  return false;
-}
-
 function detectFallbackTableBlocks(
   state: EditorState,
-  tree: any,
-  parsedTableRanges: Array<{ from: number; to: number }>
+  parsedTableRanges: Array<{ from: number; to: number }>,
+  codeRanges: Array<{ from: number; to: number }>
 ): LiveRenderedBlock[] {
   const blocks: LiveRenderedBlock[] = [];
 
-  for (let lineNo = 2; lineNo <= state.doc.lines; lineNo += 1) {
-    const delimiterLine = state.doc.line(lineNo);
-    const delimiterText = state.doc.sliceString(delimiterLine.from, delimiterLine.to);
+  // Candidates advance in source order. Reuse the existing discovery walk's
+  // ranges instead of restarting a tree seek or scanning every earlier table.
+  parsedTableRanges.sort((left, right) => left.from - right.from);
+  codeRanges.sort((left, right) => left.from - right.from);
+  let tableIndex = 0, codeIndex = 0;
+  let scannedThrough = 1;
+  for (const delimiterLine of documentLines(state.doc)) {
+    const lineNo = delimiterLine.number;
+    if (lineNo <= scannedThrough) continue;
+    const delimiterText = delimiterLine.text;
     if (isThematicBreakLine(delimiterText)) continue;
     if (!isTableDelimiterLine(delimiterText)) continue;
     const prefix = parseBlockLinePrefix(delimiterText, state.tabSize).prefix;
 
     const headerLineNo = lineNo - 1;
     const headerLine = state.doc.line(headerLineNo);
-    const headerText = state.doc.sliceString(headerLine.from, headerLine.to);
+    const headerText = headerLine.text;
     if (!isTableContentLine(headerText) || parseBlockLinePrefix(headerText, state.tabSize).prefix !== prefix) continue;
 
     let endLineNo = lineNo;
     for (let rowLineNo = lineNo + 1; rowLineNo <= state.doc.lines; rowLineNo += 1) {
       const rowLine = state.doc.line(rowLineNo);
-      const rowText = state.doc.sliceString(rowLine.from, rowLine.to);
+      const rowText = rowLine.text;
       if (!isTableContentLine(rowText) || parseBlockLinePrefix(rowText, state.tabSize).prefix !== prefix) break;
       endLineNo = rowLineNo;
     }
 
     const from = state.doc.line(headerLineNo).from;
     const to = state.doc.line(endLineNo).to;
-    if (parsedTableRanges.some((range) => rangesOverlap(from, to, range.from, range.to))) {
-      lineNo = endLineNo;
+    while (tableIndex < parsedTableRanges.length && parsedTableRanges[tableIndex]!.to <= from) tableIndex++;
+    if (tableIndex < parsedTableRanges.length && parsedTableRanges[tableIndex]!.from < to) {
+      scannedThrough = endLineNo;
       continue;
     }
-    if (isInsideCodeBlock(tree, from)) {
-      lineNo = endLineNo;
+    while (codeIndex < codeRanges.length && codeRanges[codeIndex]!.to <= from) codeIndex++;
+    if (codeIndex < codeRanges.length && codeRanges[codeIndex]!.from <= from) {
+      scannedThrough = endLineNo;
       continue;
     }
     const block = createRenderedBlock('table', headerLineNo, endLineNo, lineNo);
     if (block) {
       blocks.push(block);
     }
-    lineNo = endLineNo;
+    scannedThrough = endLineNo;
   }
 
   return blocks;
@@ -181,19 +232,20 @@ export function getLiveRenderedBlocks(
 ): LiveRenderedBlock[] {
   const tree = options.tree ?? resolvedSyntaxTree(state);
   const cached = renderedBlockCache.get(state);
-  if (!options.includeSelectedMath && cached && cached.tree === tree) {
+  if (!options.includeSelectedMath && cached && markdownStructureIdentity(cached.tree) === markdownStructureIdentity(tree)) {
     return cached.blocks;
   }
 
   let discovered = discoveredBlockCache.get(state.doc);
-  if (!discovered || discovered.tree !== tree) {
-    discovered = { tree, blocks: discoverRenderedBlocks(state, tree) };
+  if (!discovered || discovered.tabSize !== state.tabSize
+    || (discovered.projected ? discovered.projected.language !== state.facet(language)
+      : markdownStructureIdentity(discovered.tree) !== markdownStructureIdentity(tree))) {
+    discovered = { tree, tabSize: state.tabSize, blocks: prepareLiveBlockContext(state, tree) };
     discoveredBlockCache.set(state.doc, discovered);
   }
   const htmlEditingRange = getHtmlEditingRange(state);
-  const blocks = discovered.blocks.filter(({ block, htmlFrom, mermaidNode }) => {
+  const blocks = discovered.blocks.filter(({ block, htmlFrom }) => {
     if (block.kind === 'html' && htmlEditingRange?.from === htmlFrom) return false;
-    if (mermaidNode && isUnfinishedMermaidSourceActive(state, mermaidNode)) return false;
     return block.kind !== 'math' || options.includeSelectedMath
       || block.lineNumberHiddenTo < block.lineNumberHiddenFrom
       || !selectionTouchesLineRange(state, block.startLine, block.endLine);
@@ -205,19 +257,20 @@ export function getLiveRenderedBlocks(
 function discoverRenderedBlocks(state: EditorState, tree: Tree): DiscoveredBlock[] {
   const blocks: LiveRenderedBlock[] = [];
   const htmlFromByBlock = new Map<LiveRenderedBlock, number>();
-  const mermaidNodeByBlock = new Map<LiveRenderedBlock, SyntaxNode>();
   const parsedTableRanges: Array<{ from: number; to: number }> = [];
+  const codeRanges: Array<{ from: number; to: number }> = [];
 
   tree.iterate({
+    mode: IterMode.IgnoreMounts,
     enter(node: SyntaxNodeRef) {
       if (node.name === 'Table') {
-        const tableInfo = parseTableInfo(state, node);
+        const tableInfo = getTableSourceBounds(state, node);
         parsedTableRanges.push({ from: tableInfo.from, to: tableInfo.to });
         const block = createRenderedBlock(
           'table',
           tableInfo.startLine,
           tableInfo.endLine,
-          tableInfo.delimiterRow?.lineNo ?? null
+          tableInfo.delimiterLine
         );
         if (block) {
           blocks.push(block);
@@ -225,6 +278,7 @@ function discoverRenderedBlocks(state: EditorState, tree: Tree): DiscoveredBlock
         return;
       }
 
+      if (node.name === 'FencedCode' || node.name === 'CodeBlock') codeRanges.push({ from: node.from, to: node.to });
       if (node.name !== 'FencedCode') {
         return;
       }
@@ -237,7 +291,6 @@ function discoverRenderedBlocks(state: EditorState, tree: Tree): DiscoveredBlock
       const endLine = state.doc.lineAt(Math.max(node.to - 1, node.from)).number;
       const block = createRenderedBlock('mermaid', startLine, endLine, null);
       if (block) {
-        mermaidNodeByBlock.set(block, node.node);
         blocks.push(block);
       }
     }
@@ -277,12 +330,12 @@ function discoverRenderedBlocks(state: EditorState, tree: Tree): DiscoveredBlock
     blocks.push(block);
   }
 
-  blocks.push(...detectFallbackTableBlocks(state, tree, parsedTableRanges));
+  blocks.push(...detectFallbackTableBlocks(state, parsedTableRanges, codeRanges));
   blocks.sort((left, right) => (
     left.startLine - right.startLine ||
     left.endLine - right.endLine
   ));
-  return blocks.map(block => ({ block, htmlFrom: htmlFromByBlock.get(block), mermaidNode: mermaidNodeByBlock.get(block) }));
+  return blocks.map(block => ({ block, htmlFrom: htmlFromByBlock.get(block) }));
 }
 
 function createCollapsedBlock(

@@ -5,7 +5,7 @@ import type {
   DocumentPresentationCompletion,
   DocumentPresentationSource
 } from '../../../src/application/documentSession';
-import type { ApplyChangesMessage, DraftChangedMessage } from '../../../src/protocol/documentSync';
+import type { ApplyChangesMessage, DraftRecoveryMessage } from '../../../src/protocol/documentSync';
 import type { InitMessage } from '../../../src/protocol/readyInit';
 import {
   createDocumentSessionActionAdapter,
@@ -13,6 +13,8 @@ import {
   type DocumentSessionNotice
 } from './documentSessionActions';
 import { createDocumentSessionCoordinatorFromInit } from './documentSessionTransport';
+import { documentSnapshotFromString } from './documentSnapshot';
+import type { DocumentText } from '../../../src/foundation/documentSnapshot';
 
 type RemoteDocumentSessionAction = Extract<
   DocumentSessionAction,
@@ -20,15 +22,17 @@ type RemoteDocumentSessionAction = Extract<
 >;
 
 export type DocumentSessionRuntime = {
+  currentText(): DocumentText | null;
   initialize(message: InitMessage): Promise<void>;
   handle(input: DocumentSessionInput): Promise<readonly DocumentPresentationCompletion[]>;
   retryPresentation(): Promise<boolean>;
+  resendDraftRecovery(): Promise<void>;
   draftRecoveryReceiptVersion(): number;
   whenIdle(): Promise<void>;
 };
 
 export type DocumentSessionRuntimeDependencies = {
-  readonly postMessage: (message: ApplyChangesMessage | DraftChangedMessage) => void;
+  readonly postMessage: (message: ApplyChangesMessage | DraftRecoveryMessage) => void;
   readonly presentText: (
     text: string,
     source: DocumentPresentationSource
@@ -62,9 +66,10 @@ export function createDocumentSessionRuntime(
   };
 
   return {
+    currentText: () => coordinator?.currentText() ?? null,
     initialize(message) {
       if (coordinator !== null) return operation;
-      coordinator = createDocumentSessionCoordinatorFromInit(message);
+      coordinator = createDocumentSessionCoordinatorFromInit(message, documentSnapshotFromString);
       actionAdapter = createDocumentSessionActionAdapter({
         ...dependencies,
         handleInput: (input) => requireSession().coordinator.handle(input)
@@ -80,6 +85,9 @@ export function createDocumentSessionRuntime(
     },
     retryPresentation() {
       return enqueue(() => requireSession().actionAdapter.retryPresentation());
+    },
+    resendDraftRecovery() {
+      return enqueue(async () => { requireSession().actionAdapter.resendDraftRecovery(); });
     },
     draftRecoveryReceiptVersion() {
       return requireSession().coordinator.draftRecoveryReceiptVersion();

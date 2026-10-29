@@ -1,3 +1,9 @@
+import { EditorState, StateEffect } from '@codemirror/state';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
+import { editorMarkdownLanguage } from '../webview/src/liveMode';
+import { collectRenderableHtmlBlocks } from '../webview/src/helpers/htmlContent';
+import { getDetailsBlocks, detailsBlockStateExtensions, detailsBlockLiveExtensions, toggleDetailsBlock } from '../webview/src/helpers/detailsBlocks';
+
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,6 +12,31 @@ import type { Page } from 'puppeteer-core';
 import { launchTestBrowser } from './browser-test-helpers';
 import { renderMarkdownToHtml } from '../src/export/renderMarkdown';
 import { formatHtmlFragment } from '../webview/src/editor/htmlFormatting';
+import { checkHtmlStyleRendering } from './test-html-styles-browser';
+
+{
+// HTML discovery also depends on the runtime details owner, even with the
+// same immutable document and syntax tree during Source-to-Live activation.
+let state = EditorState.create({ doc: '<details open><summary>Stable</summary>Body.</details>\n\nInput.',
+  extensions: [editorMarkdownLanguage, detailsBlockStateExtensions()] });
+ensureSyntaxTree(state, state.doc.length, 1000);
+state = state.update({}).state;
+const initial = collectRenderableHtmlBlocks(state);
+const doc = state.doc, tree = syntaxTree(state);
+state = state.update({ effects: StateEffect.appendConfig.of(detailsBlockLiveExtensions()) }).state;
+assert.equal(state.doc, doc);
+assert.equal(syntaxTree(state), tree);
+assert.equal(getDetailsBlocks(state)[0]?.collapsed, false);
+const active = collectRenderableHtmlBlocks(state);
+console.log(JSON.stringify({ initial: initial[0]?.detailsCollapsed, active: active[0]?.detailsCollapsed,
+  expected: getDetailsBlocks(state)[0]?.collapsed }));
+assert.equal(active[0]?.detailsCollapsed, false, 'HTML cache must observe activated details state on the same doc and tree');
+const view = { get state() { return state; }, dispatch(spec: any) { state = state.update(spec).state; },
+  dom: { querySelectorAll: () => [] }, focus() {} };
+assert.ok(toggleDetailsBlock(view as any, getDetailsBlocks(state)[0]!.anchorFrom));
+assert.equal(collectRenderableHtmlBlocks(state)[0]?.detailsCollapsed, true, 'HTML cache must observe a collapse without a source edit');
+console.log('HTML cache context probe passed');
+}
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meo-html-content-'));
@@ -146,7 +177,8 @@ async function checkSourceExpansionAnchor(page: Page): Promise<void> {
       const probe = (window as any).__htmlExpansionProbe;
       return Math.max(...probe.samples.map((top: number) => Math.abs(top - probe.baseline)));
     });
-    assert.ok(movement <= 1, `${kind}: opening source after trusted wheel input moved preceding content by ${movement}px`);
+    assert.ok(movement <= 1, `${kind}: opening source after trusted wheel input moved preceding content by ${movement}px: ` +
+      JSON.stringify(await page.evaluate(() => (window as any).__htmlExpansionProbe)));
   }
 }
 
@@ -489,7 +521,11 @@ async function checkHtmlEditingTools(page: Page): Promise<void> {
       hidden: (element as HTMLElement).hidden, label: (element as HTMLElement).dataset.tooltip
     }));
     assert.equal(tooltip.hidden, false);
-    for (const name of ['class', 'onclick', 'padding', 'border', 'opacity', 'href']) assert.ok(tooltip.label?.includes(name), name);
+    for (const name of ['class', 'onclick', 'opacity', 'href']) assert.ok(tooltip.label?.includes(name), name);
+    assert.doesNotMatch(tooltip.label!, /\b(?:padding|border)\b/, 'accepted formatting must not be reported as filtered');
+    assert.deepEqual(await page.$eval('#format-target', node => {
+      const style = getComputedStyle(node); return { padding: style.paddingTop, border: style.borderTopWidth };
+    }), { padding: '8px', border: '1px' });
     assert.match(tooltip.label!, language === 'zh-CN' ? /源码已保留/ : /source retained/);
     assert.equal(await page.evaluate(() => (window as any).__htmlEditor.getText()), text, 'Policy feedback does not modify source');
     await page.click('.meo-format-html-btn');
@@ -605,6 +641,8 @@ async function checkHtmlEditingTools(page: Page): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  if (!['--format-only', '--expansion-only', '--pointer-only', '--selection-only'].some(flag => process.argv.includes(flag))) await checkHtmlStyleRendering();
+  if (process.argv.includes('--styles-only')) return;
   checkExport();
   const plain = '<div id="one" title="long title" style="color:red"><p>Hello <strong>world</strong>.</p></div>';
   const formatted = await formatHtmlFragment(plain, [0, plain.indexOf('world')]);
@@ -637,6 +675,10 @@ async function main(): Promise<void> {
     }, source);
     await frames(page, 12);
     assert.deepEqual(errors, [], 'Editor initialization');
+    if (process.argv.includes('--expansion-only')) {
+      await checkSourceExpansionAnchor(page);
+      assert.deepEqual(errors, []); console.log('HTML/math source expansion preserves preceding content through every frame.'); return;
+    }
     if (process.argv.includes('--format-only')) {
       await checkHtmlEditingTools(page);
       assert.deepEqual(errors, []); console.log('HTML icon-only formatting, feedback, undo and customized shortcuts passed.'); return;
@@ -838,11 +880,8 @@ async function main(): Promise<void> {
     await select(page, '<p id="center"', 2);
     await page.keyboard.type(' ti');
     await page.keyboard.down('Control'); await page.keyboard.press('Space'); await page.keyboard.up('Control');
-    await page.waitForFunction(() => document.querySelector('.cm-tooltip-autocomplete')?.textContent?.includes('title'), { timeout: 3000 });
+    await page.waitForFunction(() => document.querySelector('.meo-html-suggestions:not([hidden])')?.textContent?.includes('title'), { timeout: 3000 });
     await frames(page);
-    // Completion acceptance has a 75ms interaction guard. A frame count does
-    // not guarantee that duration, including when a newer result reopens it.
-    await new Promise(resolve => setTimeout(resolve, 100));
     await page.keyboard.press('Enter'); await frames(page);
     const completed = await page.evaluate(() => (window as any).__htmlEditor.view.state.doc.toString());
     assert.ok(completed.includes('<p title id="center"'), `HTML attribute completion edits the main document: ${completed.slice(htmlFrom, htmlFrom + 60)}`);

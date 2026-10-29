@@ -1,4 +1,4 @@
-import { renderMarkdownToHtml } from './renderMarkdown';
+import { prepareMarkdownPresentation, renderMarkdownToHtml } from './renderMarkdown';
 import { buildExportHtmlDocument as buildStandaloneExportHtmlDocument } from './exportHtmlTemplate';
 import { buildExportStyles, type ExportStyleEnvironment } from './exportStyles';
 import { writeHtmlExport } from './htmlExport';
@@ -13,6 +13,7 @@ import { getPreviewPreset, getPreviewPresetCodeTheme, resolvePresetAppearance, r
 import { buildPresetPreviewStyles } from '../preview/presetStyles';
 import type { ResolvedWikiResources } from '../foundation/wikiReference';
 import { githubPictureMedia } from '../shared/githubPicture';
+import { assessLargeDocument } from '../foundation/largeDocument';
 
 export type ExportRuntimeBuildHtmlOptions = {
   wikiResources?: ResolvedWikiResources;
@@ -100,7 +101,7 @@ async function renderExportHtmlDocument(
   return { htmlDocument, hasMermaid, hasMath };
 }
 
-function renderPreviewDocument(options: {
+export type PreviewDocumentOptions = {
   wikiResources?: ResolvedWikiResources;
   markdownText: string;
   sourceDocumentPath: string;
@@ -109,7 +110,13 @@ function renderPreviewDocument(options: {
   preset?: PreviewPresetId;
   presetDefinition?: PreviewPresetDefinition;
   contentWidth?: PreviewContentWidth;
-}): PreviewRenderResult {
+};
+
+export function renderPreviewDocument(options: PreviewDocumentOptions): PreviewRenderResult {
+  return preparePreviewDocument(options).renderAll();
+}
+
+export function preparePreviewDocument(options: PreviewDocumentOptions, windowed = false) {
   const preset = options.preset ?? 'default';
   const definition = options.presetDefinition ?? getPreviewPreset(preset);
   if (definition.id !== preset) throw new Error('Preview preset does not match its request');
@@ -117,7 +124,7 @@ function renderPreviewDocument(options: {
     ...options.styleEnvironment,
     ...resolvePreviewPresetSettings(preset, options.styleEnvironment ?? { previewFontFamily: '' }, definition)
   };
-  const rendered = renderMarkdownToHtml({
+  const prepared = prepareMarkdownPresentation({
     wikiResources: options.wikiResources,
     markdownText: options.markdownText,
     markdownFilePath: options.sourceDocumentPath,
@@ -125,22 +132,56 @@ function renderPreviewDocument(options: {
     uiLanguage: options.uiLanguage,
     showComments: environment.previewShowComments === true,
     deferImages: true,
+    deferDisplayMath: assessLargeDocument(options.markdownText).windowedPreview,
+    windowedPresentation: windowed,
     deferLocalLinks: true,
     allowLocalLinks: true,
     preset,
     presetDefinition: definition
   });
-  return {
-    html: rendered.html,
-    hasMermaid: rendered.hasMermaid,
+  const presentation = {
     preset,
     ...(definition.custom ? { presetRevision: definition.custom.revision } : {}),
     styles: {
-      dark: buildPresetPreviewStyles(preset, environment, 'dark', options.contentWidth, definition),
+      dark: buildPresetPreviewStyles(preset, environment, 'dark', options.contentWidth, definition)
+        + (windowed ? windowedPreviewStyles : ''),
       light: buildPresetPreviewStyles(preset, environment, 'light', options.contentWidth, definition)
+        + (windowed ? windowedPreviewStyles : '')
+    }
+  };
+  return {
+    ...presentation,
+    blocks: prepared.blocks,
+    hasMermaid: prepared.hasMermaid,
+    headings: prepared.headings,
+    codeSources: prepared.codeSources,
+    renderBlock: prepared.renderBlock,
+    renderAll: (): PreviewRenderResult => {
+      const rendered = prepared.renderAll();
+      return { html: rendered.html, hasMermaid: rendered.hasMermaid, ...presentation };
     }
   };
 }
+
+const windowedPreviewStyles = `
+.meo-export-doc [data-meo-container-part]:not([data-meo-container-part="end"]){margin-bottom:0}
+.meo-export-doc [data-meo-container-part]:not([data-meo-container-part="start"]){margin-top:0}
+html[data-meo-preview-preset="default"] .meo-export-doc :is(ul,ol)[data-meo-container-part]:not([data-meo-container-part="start"])>li:first-child{margin-top:.2em}
+.meo-export-doc blockquote[data-meo-container-part]{display:flow-root}
+.meo-export-doc blockquote[data-meo-container-part]:not([data-meo-container-part="end"]){padding-bottom:0}
+.meo-export-doc blockquote[data-meo-container-part]:not([data-meo-container-part="start"]){padding-top:0}
+.meo-export-doc blockquote[data-meo-container-part]:not([data-meo-container-part="end"])>p:last-child{margin-bottom:1em}
+html[data-meo-preview-preset="newsprint"] .meo-export-doc blockquote[data-meo-container-part]:not([data-meo-container-part="end"])>p:last-child{margin-bottom:1.35em}
+.footnotes.meo-preview-footnotes-continuation{margin-top:.45em!important;padding-top:0!important;border-top:0!important}
+.meo-table-scroll:has(>table[data-meo-preview-table-part]){margin-bottom:0}
+.meo-table-scroll:has(>table[data-meo-preview-table-part="end"]){margin-bottom:1em}
+table:is([data-meo-preview-table-part="middle"],[data-meo-preview-table-part="end"])>tbody>tr:first-child>td{border-top-width:0}
+.meo-export-code-block-wrap[data-meo-code-part]{margin-bottom:0}
+.meo-export-code-block-wrap[data-meo-code-part="end"]{margin-bottom:1em}
+.meo-export-code-block-wrap:is([data-meo-code-part="start"],[data-meo-code-part="middle"])>pre{padding-bottom:0;border-bottom:0;border-bottom-left-radius:0;border-bottom-right-radius:0}
+.meo-export-code-block-wrap:is([data-meo-code-part="middle"],[data-meo-code-part="end"])>pre{padding-top:0;border-top:0;border-top-left-radius:0;border-top-right-radius:0}
+${Array.from({ length: 8 }, (_, index) => `[data-meo-code-digits="${index + 3}"] .meo-export-code-line{grid-template-columns:${index + 3}ch minmax(0,1fr)}`).join('\n')}
+`;
 
 async function importPresetCodeTheme(name: string): Promise<CodeThemeDto> {
   switch (name) {

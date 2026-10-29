@@ -3,7 +3,8 @@ import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
 import exportRuntime from '../src/export/runtime';
 
 const tableStartLine = 1131;
-const lines = Array.from({ length: 2005 }, (_, index) => `Reading line ${index + 1}`);
+const largeDocument = process.argv.includes('--large');
+const lines = Array.from({ length: largeDocument ? 10_005 : 2_005 }, (_, index) => `Reading line ${index + 1}`);
 lines[1124] = '> A quote above the table';
 lines[1125] = '> **Emphasized quote** with `inline code`';
 lines[1126] = '';
@@ -70,19 +71,43 @@ try {
       restoreReadingPositionOnOpen: false, vscodeTheme: null
     } }));
   }, markdown);
+  if (largeDocument) {
+    await page.waitForSelector('.cm-content');
+    await page.click('button[data-mode="live"]');
+  }
   await page.waitForSelector('.cm-editor.meo-mode-live');
-  await page.evaluate(async (line) => {
+  await page.evaluate(async ({ line, lineCount }) => {
     const scroller = document.querySelector<HTMLElement>('.cm-scroller')!;
-    scroller.scrollTop = scroller.scrollHeight * line / 2005;
+    scroller.scrollTop = scroller.scrollHeight * line / lineCount;
     await new Promise(resolve => setTimeout(resolve, 300));
     const table = document.querySelector<HTMLElement>(
       `.meo-md-html-table-shell[data-meo-rendered-block-start-line="${line}"]`
     );
     if (table) scroller.scrollTop += table.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 100;
-  }, tableStartLine);
+  }, { line: tableStartLine, lineCount: lines.length });
   await page.waitForFunction((line) => Boolean(document.querySelector(
     `.meo-md-html-table-shell[data-meo-rendered-block-start-line="${line}"]`
   )), {}, tableStartLine);
+  // Optimized startup first opens Source, so entering Live retains a mode
+  // round-trip origin. Programmatic fixture positioning does not replace that
+  // origin; establish a real reading gesture before testing the later return.
+  await page.waitForFunction(() => !document.querySelector<HTMLElement>('.editor-host')!.inert
+    && document.querySelector<HTMLElement>('.preview-host')!.hidden);
+  const readingPoint = await page.$eval('.cm-scroller', element => {
+    const rect = element.getBoundingClientRect();
+    (window as any).__roundtripReadingWheel = null;
+    element.addEventListener('wheel', event => {
+      (window as any).__roundtripReadingWheel = { trusted: event.isTrusted, delta: (event as WheelEvent).deltaY };
+    }, { once: true, passive: true });
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, top: element.scrollTop };
+  });
+  await page.mouse.move(readingPoint.x, readingPoint.y);
+  await page.mouse.wheel({ deltaY: 1 });
+  await page.waitForFunction(top => {
+    const wheel = (window as any).__roundtripReadingWheel;
+    return wheel?.trusted && wheel.delta === 1
+      && document.querySelector<HTMLElement>('.cm-scroller')!.scrollTop > top + 0.5;
+  }, {}, readingPoint.top);
   await page.click('button[data-mode="source"]');
   await page.waitForFunction(() => document.querySelector<HTMLElement>('.editor-root')?.dataset.mode === 'source');
   await page.click('button[data-mode="preview"]');

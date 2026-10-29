@@ -1,3 +1,4 @@
+import { enterMermaidSource } from './history-mermaid-chromium';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -350,7 +351,12 @@ async function verifyCodeContainerLayouts(browser: Awaited<ReturnType<typeof lau
                   if(style.opacity==='0'||style.color==='transparent'||style.color==='rgba(0, 0, 0, 0)'||style.display==='none'||style.visibility==='hidden'){headerSourceHidden=true;break;}
                 }
               }
-              return {rows:[...rows.values()],expectedLeft,numberRight:r.left+parseFloat(number.left)+parseFloat(number.width),lastRail,panelLeft:r.left,childLeft:childRange.getBoundingClientRect().left,ch,numberTop:parseFloat(number.top),topPadding:parseFloat(s.paddingTop),payloadRight,panelRight:r.right,rightPadding:parseFloat(s.paddingRight),prefixHidden:[...line.querySelectorAll('.meo-md-code-container-prefix')].every(e=>getComputedStyle(e).opacity==='0'),headerSourceHidden,labels:header.querySelectorAll('.meo-code-language-label').length};
+              const transparent=(color:string)=>color==='transparent'||color==='rgba(0, 0, 0, 0)';
+              const prefixHidden=[...line.querySelectorAll('.meo-md-code-container-prefix')].every(e=>{
+                const style=getComputedStyle(e);
+                return transparent(style.color)&&style.opacity==='1'&&!transparent(style.caretColor);
+              });
+              return {rows:[...rows.values()],expectedLeft,numberRight:r.left+parseFloat(number.left)+parseFloat(number.width),lastRail,panelLeft:r.left,childLeft:childRange.getBoundingClientRect().left,ch,numberTop:parseFloat(number.top),topPadding:parseFloat(s.paddingTop),payloadRight,panelRight:r.right,rightPadding:parseFloat(s.paddingRight),prefixHidden,headerSourceHidden,labels:header.querySelectorAll('.meo-code-language-label').length};
             });
             count++;
             const label=fixture.name+'/'+font.family+'/'+width+'/'+(active?'active':'inactive');
@@ -584,28 +590,28 @@ async function main() {
     await page.waitForFunction(source=>(window as any).__editors.table.getText()===source,{timeout:2000},fixtures.table.slice(0,editAnchor)+' '+fixtures.table.slice(editAnchor));
     await page.keyboard.down('Control'); await page.keyboard.press('z'); await page.keyboard.up('Control');
     await page.waitForFunction(source=>(window as any).__editors.table.getText()===source,{timeout:2000},fixtures.table);
-    await page.click('#quote .meo-mermaid-mode-btn');
-    await page.evaluate(async()=>{for(let i=0;i<4;i++)await new Promise<void>(r=>requestAnimationFrame(()=>r()));});
-    const splitSelector='#quote .meo-mermaid-editing-block.is-split .cm-content';
-    if(await page.$(splitSelector)) {
-      await page.click(splitSelector);
-      await page.keyboard.down('Control');
-      await page.keyboard.press('End');
-      await page.keyboard.up('Control');
-      await page.keyboard.type('\nB --> C');
-      await page.waitForFunction(()=>(window as any).__editors.quote.getText().includes('>   B --> C'),{timeout:2000});
-      await page.keyboard.down('Control');
-      await page.keyboard.press('z');
-      await page.keyboard.up('Control');
-      await page.waitForFunction(source=>(window as any).__editors.quote.getText()===source,{timeout:2000},fixtures.quote);
-    }
+    await page.evaluate(() => { (window as any).__quoteMermaidEditor = (window as any).__editors.quote; });
+    await enterMermaidSource(page, '__quoteMermaidEditor', 5, 'end');
+    await page.keyboard.type('\nB --> C');
+    const quoteEdited = await page.evaluate(() => (window as any).__editors.quote.getText());
+    assert.match(quoteEdited, />\s+B --> C/, 'Native Enter must preserve the quotation prefix');
+    await page.keyboard.down('Control'); await page.keyboard.press('z'); await page.keyboard.up('Control');
+    await page.waitForFunction(source=>(window as any).__editors.quote.getText()===source,{timeout:2000},fixtures.quote);
+    const reference = (await page.$('#table tbody .meo-md-footnote-ref'))!;
+    await reference.evaluate(node => node.scrollIntoView({ block: 'center' }));
+    const referenceBox = (await reference.boundingBox())!;
+    await page.mouse.move(referenceBox.x + referenceBox.width / 2, referenceBox.y + referenceBox.height / 2);
+    // Establish reading intent after leaving the other editor. Programmatic
+    // positioning alone still competes with the earlier code caret's reveal.
+    await page.mouse.wheel({ deltaY: 8 });
+    await page.evaluate(async () => { for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame); });
     await page.click('#table tbody .meo-md-footnote-ref');
     // Table pointer release commits deferred source presentation on its next
     // frame; read the resulting activity marker after that presentation lands.
     await page.waitForFunction(() => document.querySelector('#table .cm-activeLine')?.textContent?.includes('[^cell]'));
     const after = await page.evaluate(()=>({
       footnoteNavigation:document.querySelector('#table .cm-activeLine')?.textContent?.includes('[^cell]'),
-      split:!!document.querySelector('#quote .meo-mermaid-editing-block.is-split'),
+      split:!!document.querySelector('#quote .meo-mermaid-toolbar[data-meo-mermaid-mode="edit"]'),
       sources:Object.fromEntries(Object.entries((window as any).__editors).map(([id,e]:any)=>[id,e.getText()]))
     }));
     const failures:string[]=[];

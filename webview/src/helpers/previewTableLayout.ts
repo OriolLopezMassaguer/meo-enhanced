@@ -1,4 +1,5 @@
 import { planAutomaticTableWidths, type AutomaticTableWidthPlan } from '../application/automaticTableWidths';
+import { createPreviewTableColumnPreferences } from './previewTableColumns';
 
 const DEFAULT_MINIMUM_COLUMN_WIDTH = 90;
 const preferredWidthCache = new WeakMap<HTMLTableElement, {
@@ -129,10 +130,11 @@ function visibleRightEdgeInset(table: HTMLTableElement): number {
   return Math.max(1 / devicePixelRatio, outerBorderWidth);
 }
 
-function layoutTables(tables: readonly HTMLTableElement[]): void {
+function layoutTables(tables: readonly HTMLTableElement[], preferences: ReturnType<typeof createPreviewTableColumnPreferences>): void {
   const visibleTables = tables.map(table => {
-    const wrapper = table.parentElement?.closest<HTMLElement>('td, th')
-      ?? table.closest<HTMLElement>('.meo-table-scroll, .meo-export-html-block, .meo-md-html-content') ?? table.parentElement;
+    // HTML may introduce a narrower, padded container inside the reading root.
+    // Its content box owns these columns, including nested tables inside cells.
+    const wrapper = table.parentElement;
     return { table, wrapper };
   }).filter(({ table, wrapper }) => wrapper && table.getClientRects().length && wrapper.clientWidth > 0);
   const entries = visibleTables.flatMap(({ table, wrapper }) => {
@@ -143,6 +145,13 @@ function layoutTables(tables: readonly HTMLTableElement[]): void {
     table.style.removeProperty('--meo-preview-table-cell-inline-padding');
     return [{ table, wrapper, columns, columnCount }];
   }).map(entry => {
+    const units = preferences.read(entry.table, entry.columnCount);
+    if (units) {
+      const cell = entry.table.querySelector('th,td');
+      const style = entry.table.ownerDocument.defaultView!.getComputedStyle(cell ?? entry.table);
+      const padding = (Number.parseFloat(style.paddingInlineStart) || 0) + (Number.parseFloat(style.paddingInlineEnd) || 0) + 1;
+      return { ...entry, signature: '', preferred: units.map(unit => unit * (Number.parseFloat(style.fontSize) || 16) + padding) };
+    }
     const signature = preferredWidthSignature(entry.table, entry.columnCount);
     const cached = preferredWidthCache.get(entry.table);
     return { ...entry, signature, preferred: cached?.signature === signature && cached.widths.length === entry.columnCount
@@ -169,7 +178,11 @@ function layoutTables(tables: readonly HTMLTableElement[]): void {
     const firstCell = entry.table.querySelector<HTMLTableCellElement>('th, td');
     const style = firstCell ? entry.table.ownerDocument.defaultView?.getComputedStyle(firstCell) ?? getComputedStyle(firstCell) : null;
     const authoredPadding = style ? Math.max(1, Math.min(Number.parseFloat(style.paddingInlineStart) || 0, Number.parseFloat(style.paddingInlineEnd) || 0)) : 1;
-    return { ...entry, rightEdgeInset, authoredPadding, availableWidth: Math.max(0, entry.wrapper.clientWidth - rightEdgeInset) };
+    const containerStyle = entry.table.ownerDocument.defaultView!.getComputedStyle(entry.wrapper);
+    const containerPadding = (Number.parseFloat(containerStyle.paddingLeft) || 0) + (Number.parseFloat(containerStyle.paddingRight) || 0);
+    const rightPadding = Number.parseFloat(containerStyle.paddingRight) || 0;
+    return { ...entry, rightEdgeInset, rightPadding, authoredPadding,
+      availableWidth: Math.max(0, entry.wrapper.clientWidth - containerPadding - rightEdgeInset) };
   });
   // Keep fitting synchronous, but batch each correction pass across the document.
   // This preserves the existing three-pass border convergence without a forced
@@ -179,7 +192,7 @@ function layoutTables(tables: readonly HTMLTableElement[]): void {
       applyTableWidthPlan(entry.table, entry.columns, entry.preferred!, entry.availableWidth, entry.authoredPadding);
     }
     pending = pending.filter(entry => {
-      const clippedRightEdge = entry.wrapper.getBoundingClientRect().left + entry.wrapper.clientLeft + entry.wrapper.clientWidth - entry.rightEdgeInset;
+      const clippedRightEdge = entry.wrapper.getBoundingClientRect().left + entry.wrapper.clientLeft + entry.wrapper.clientWidth - entry.rightPadding - entry.rightEdgeInset;
       const overhang = entry.table.getBoundingClientRect().right - clippedRightEdge;
       if (overhang <= 0.01) return false;
       entry.availableWidth = Math.max(0, entry.availableWidth - overhang);
@@ -194,7 +207,8 @@ function layoutTables(tables: readonly HTMLTableElement[]): void {
 /** Mount after attachment and dispose with the reading document or rendered HTML widget. */
 export function createPreviewTableLayoutController(
   frameDocument: Document,
-  root: Document | HTMLElement = frameDocument
+  root: Document | HTMLElement = frameDocument,
+  preferences = createPreviewTableColumnPreferences()
 ): PreviewTableLayoutController {
   let disposed = false;
   let frame: number | null = null;
@@ -202,13 +216,23 @@ export function createPreviewTableLayoutController(
   const tables = () => Array.from(root.querySelectorAll<HTMLTableElement>(
     '.meo-table-scroll > table, .meo-export-html-block table, .meo-md-html-content table'
   ));
+  const frameWindow = frameDocument.defaultView;
+  const deferOffscreen = root === frameDocument
+    && frameDocument.documentElement.dataset.meoPreviewLargeDocument === 'true'
+    // A logical document window already bounds these tables. Fit the mounted
+    // band before paint instead of replacing its widths in a later callback.
+    && frameDocument.documentElement.dataset.meoPreviewWindowed !== 'true'
+    && !!frameWindow?.IntersectionObserver;
+  const nearbyTables = new Set<HTMLTableElement>();
   const refresh = () => {
     if (disposed) return;
-    const currentTables = tables();
+    const currentTables = deferOffscreen ? [...nearbyTables].filter(table => table.isConnected) : tables();
     // Nested tables depend on their parent geometry; retain document order there.
     if (currentTables.some(table => table.parentElement?.closest('table'))) {
-      for (const table of currentTables) layoutTables([table]);
-    } else layoutTables(currentTables);
+      currentTables.sort((left, right) => left === right ? 0
+        : left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+      for (const table of currentTables) layoutTables([table], preferences);
+    } else layoutTables(currentTables, preferences);
   };
   const scheduleRefresh = () => {
     if (disposed || frame !== null) return;
@@ -229,20 +253,52 @@ export function createPreviewTableLayoutController(
     });
     if (widthChanged) scheduleRefresh();
   }) : null;
-  for (const table of tables()) {
-    const wrapper = table.closest<HTMLElement>('.meo-table-scroll, .meo-export-html-block, .meo-md-html-content') ?? table.parentElement;
+  const widthOwner = (table: HTMLTableElement) => table.parentElement;
+  const observeWidth = (table: HTMLTableElement, visible: boolean) => {
+    const wrapper = widthOwner(table);
     if (wrapper) {
-      observedWidths.set(wrapper, wrapper.clientWidth);
-      observer?.observe(wrapper);
+      if (visible) {
+        observedWidths.set(wrapper, wrapper.clientWidth);
+        observer?.observe(wrapper);
+      } else if (![...nearbyTables].some(nearby => widthOwner(nearby) === wrapper)) observer?.unobserve(wrapper);
     }
-  }
+  };
+  // Intrinsic column measurement forces layout. Limit it to tables approaching
+  // the viewport; revisiting a table still reuses its measured font/content key.
+  const visibilityObserver = deferOffscreen ? new frameWindow!.IntersectionObserver(entries => {
+    if (disposed) return;
+    for (const entry of entries) {
+      const table = entry.target as HTMLTableElement;
+      if (entry.isIntersecting) nearbyTables.add(table);
+      else nearbyTables.delete(table);
+      observeWidth(table, entry.isIntersecting);
+    }
+    scheduleRefresh();
+  }, { rootMargin: '800px 0px' }) : null;
+  const trackedTables = new Set<HTMLTableElement>();
+  const synchronizeTables = () => {
+    const current = new Set(tables());
+    for (const table of trackedTables) if (!current.has(table)) {
+      trackedTables.delete(table); nearbyTables.delete(table);
+      visibilityObserver?.unobserve(table); observeWidth(table, false);
+    }
+    for (const table of current) if (!trackedTables.has(table)) {
+      trackedTables.add(table);
+      if (visibilityObserver) visibilityObserver.observe(table);
+      else observeWidth(table, true);
+    }
+  };
+  synchronizeTables();
   root.addEventListener('toggle', scheduleRefresh, true);
   refresh();
   return {
-    refresh,
+    refresh() { synchronizeTables(); refresh(); },
     dispose() {
       disposed = true;
       observer?.disconnect();
+      visibilityObserver?.disconnect();
+      nearbyTables.clear();
+      trackedTables.clear();
       root.removeEventListener('toggle', scheduleRefresh, true);
       if (frame !== null) frameDocument.defaultView?.cancelAnimationFrame(frame);
       frame = null;

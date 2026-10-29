@@ -28,6 +28,10 @@ let failColors = false;
 let lineHeight = 1.8;
 let concurrentColors: UiColors | undefined;
 let releaseDiskRead: (() => void) | undefined;
+let releaseImageHeaders!: () => void;
+const imageHeaders = new Promise<void>(resolve => { releaseImageHeaders = resolve; });
+let imageHeadersDisposed = false;
+const dimensions = [{ src: 'picture.png', width: 640, height: 360 }];
 const diskRead = new Promise<void>((resolve) => { releaseDiskRead = resolve; });
 const panel = {
   active: true,
@@ -50,6 +54,7 @@ const controller = createPanelSessionController(createPanelSessionControllerPara
   }),
   readDiskText: () => document.text,
   overrides: {
+    imageDimensions: { snapshot: () => dimensions, ready: imageHeaders, dispose: () => { imageHeadersDisposed = true; } },
     getEditorLineHeight: () => lineHeight,
     setEditorLineHeight: async (value: number) => { lineHeight = value; },
     getUiColors: () => colors,
@@ -85,6 +90,11 @@ await controller.handleMessage({ type: 'ready' });
 const initMessages = messages.filter((message) => message.type === 'init');
 assert.equal(initMessages.length, 2, 'a later ready must retry an init lost during Webview startup');
 assert.equal(initMessages[0]?.mode, 'preview');
+assert.deepEqual(initMessages[0]?.imageIntrinsicSizes, dimensions, 'available headers travel with Init without waiting for the catalog');
+releaseImageHeaders();
+await Bun.sleep(0);
+assert.ok(messages.some(message => message.type === 'imageIntrinsicSizes' && message.documentId === document.uri.toString()),
+  'completed headers must publish after Init with document correlation');
 assert.equal(initMessages[0]?.editorLineHeight, 1.8);
 assert.equal(decodeInitMessage({...initMessages[0], editorLineHeight: 0.8}), null);
 await controller.handleMessage({type: 'setEditorLineHeight', value: 1.9});
@@ -111,6 +121,7 @@ failColors = false; concurrentColors = { light: {}, dark: { accent: '#5588CC' } 
 await controller.handleMessage({ type: 'updateUiColors', requestId: 'color-concurrent', colors: requestedColors });
 assert.deepEqual(messages.at(-2), { type: 'uiColorsChanged', colors: concurrentColors }, 'delivery reads the latest owner snapshot instead of an earlier save result');
 controller.dispose();
+assert.equal(imageHeadersDisposed, true, 'disposing the panel must retire pending header reads');
 
 const refreshedMessages: Array<Record<string, unknown>> = [];
 let refresh: (() => void) | undefined;

@@ -126,18 +126,22 @@ body {
 }
 
 .editor-root {
-  position: relative;
+  /* Anchor window chrome even when inner reveal/focus scrolls an ancestor. */
+  position: fixed;
+  inset: 0;
   isolation: isolate;
   display: flex;
   flex-direction: column;
+  overflow: clip;
 }
 
 .editor-wrapper {
-  position: relative;
+  position: absolute;
+  inset: var(--meo-editor-toolbar-height) 0 0;
   z-index: var(--meo-layer-document-base);
   display: flex;
-  flex: 1;
   min-height: 0;
+  min-width: 0;
 }
 
 .editor-wrapper[data-outline-position='left'] {
@@ -232,7 +236,7 @@ body {
   --meo-scroll-top-foreground: var(--meo-foreground);
   --meo-scroll-top-focus: var(--meo-document-focus, var(--meo-ui-focus));
   position: absolute;
-  right: 18px;
+  right: 16px;
   bottom: 18px;
   z-index: var(--meo-layer-document-floating);
   display: inline-flex;
@@ -351,10 +355,12 @@ html[data-meo-ui-contrast='high'] .document-scroll-top {
 
 .mode-toolbar {
   box-sizing: border-box;
-  position: relative;
+  position: absolute;
+  inset: 0 0 auto;
   z-index: var(--meo-layer-window-chrome);
   display: flex;
   align-items: center;
+  height: var(--meo-editor-toolbar-height);
   min-height: var(--meo-editor-toolbar-height);
   padding: 7px 14px 7px 10px;
   background-color: var(--meo-ui-surface);
@@ -1273,10 +1279,7 @@ html[data-editor-appearance='dark'] .preview-preset-dropdown-panel {
   border-radius: 8px;
   color: var(--meo-ui-text);
   background: var(--meo-ui-surface);
-  transition:
-    opacity 80ms ease,
-    transform 80ms ease,
-    visibility 0s linear 80ms;
+  transition: none;
 }
 
 .preview-export-menu::before {
@@ -1293,7 +1296,7 @@ html[data-editor-appearance='dark'] .preview-preset-dropdown-panel {
   visibility: visible;
   pointer-events: auto;
   transform: translateY(0);
-  transition-delay: 0s;
+  transition: opacity 80ms ease, transform 80ms ease;
 }
 
 .preview-export-control.is-dismissed .preview-export-menu {
@@ -2419,6 +2422,20 @@ html[data-meo-ui-contrast='high'] :is(.format-button, .preview-toolbar-action, .
   background-color: var(--meo-semantic-codeCopyBackground);
 }
 
+.cm-editor .meo-block-reading-target:focus {
+  opacity: 1;
+  box-shadow: inset 0 0 0 1px var(--meo-document-focus);
+}
+.cm-editor.meo-block-reading .cm-cursorLayer { visibility: hidden; }
+.cm-editor.meo-block-reading {
+  --meo-active-line-bg: transparent;
+  --meo-code-block-active-line-bg: var(--meo-code-background);
+}
+.cm-editor .meo-md-long-code-placeholder.meo-block-reading-target:focus { box-shadow: none; }
+.cm-editor .meo-md-long-code-placeholder.meo-block-reading-target:focus .meo-long-code-action {
+  box-shadow: inset 0 0 0 1px var(--meo-document-focus);
+}
+
 .meo-select-all-code-btn:hover,
 .meo-select-all-code-btn:focus-visible {
   color: var(--meo-code-action-hover-foreground);
@@ -2514,6 +2531,10 @@ html[data-editor-appearance='dark'] .cm-editor.meo-mode-live {
      Shared padding narrows the space for gutters and content together. */
   padding-left: max(0px, calc((100% - var(--meo-content-max-width)) / 2));
   padding-right: calc(10px + max(0px, (100% - var(--meo-content-max-width)) / 2));
+}
+
+.editor-host > .cm-editor > .cm-scroller {
+  padding-top: var(--meo-native-input-scroll-offset, 0px);
 }
 
 .cm-editor .cm-scroller::-webkit-scrollbar {
@@ -2723,7 +2744,7 @@ html[data-editor-appearance='dark'] .cm-editor.meo-mode-live {
   margin-left: -10px;
   padding-top: 0;
   padding-right: var(--meo-editor-inline-end-padding);
-  padding-bottom: 50px;
+  padding-bottom: 64px;
   padding-left: 10px !important;
   caret-color: var(--meo-caret-color);
   cursor: text;
@@ -3087,8 +3108,8 @@ html[data-editor-appearance='dark'] .meo-tooltip-shortcut { background: rgba(255
 
 .meo-live-strong-coloring .cm-editor.meo-mode-live :is(.meo-md-link, .meo-md-wiki-link) .meo-md-strong,
 .meo-live-strong-coloring .cm-editor.meo-mode-live .meo-md-strong:is(.meo-md-link, .meo-md-wiki-link) {
-  color: var(--meo-ui-text-emphasis-content) !important;
-  -webkit-text-fill-color: var(--meo-ui-text-emphasis-content) !important;
+  color: var(--meo-ui-link) !important;
+  -webkit-text-fill-color: var(--meo-ui-link) !important;
 }
 
 .cm-editor.meo-mode-live :is(.meo-md-marker, .meo-md-marker-active, .meo-md-code-marker, .meo-md-code-marker-active),
@@ -3219,11 +3240,17 @@ html:not(.meo-critic-markup) .cm-tooltip.meo-critic-review { display: none; }
 }
 
 .cm-editor.meo-mode-live .meo-md-link {
-  color: var(--meo-ui-text-emphasis-content, #79b8ff);
-  -webkit-text-fill-color: var(--meo-ui-text-emphasis-content, #79b8ff);
+  color: var(--meo-ui-link, #79b8ff);
+  -webkit-text-fill-color: var(--meo-ui-link, #79b8ff);
   text-decoration: underline;
-  text-decoration-color: var(--meo-ui-text-emphasis-content, #79b8ff);
+  text-decoration-color: var(--meo-ui-link, #79b8ff);
   text-underline-offset: 4px;
+}
+
+/* Embedded links keep their own ink inside the heading's formatted text. */
+.cm-editor.meo-mode-live .cm-line:is(.meo-md-h1, .meo-md-h2, .meo-md-h3, .meo-md-h4, .meo-md-h5, .meo-md-h6) :is(.meo-md-link, .meo-md-link :is(.meo-md-heading-content, .meo-md-em, .meo-md-strong, .meo-md-strike, .meo-md-highlight, .meo-md-inline-code), .meo-md-footnote-ref) {
+  color: var(--meo-ui-link) !important;
+  -webkit-text-fill-color: var(--meo-ui-link) !important;
 }
 
 .cm-editor.meo-mode-live .meo-md-url-boundary {
@@ -3295,11 +3322,11 @@ html:not(.meo-critic-markup) .cm-tooltip.meo-critic-review { display: none; }
 }
 
 .cm-editor.meo-mode-live :is(.meo-md-footnote-ref, .meo-md-footnote-backref, .meo-md-footnote-separator) {
-  color: var(--meo-ui-text-emphasis-content);
+  color: var(--meo-ui-link);
 }
 
 .cm-editor.meo-mode-live :is(.meo-md-footnote-ref, .meo-md-footnote-backref) {
-  background: var(--meo-ui-text-emphasis-background);
+  background: var(--meo-ui-link-background);
 }
 
 .cm-editor .meo-md-footnote-ref {
@@ -3323,8 +3350,8 @@ html:not(.meo-critic-markup) .cm-tooltip.meo-critic-review { display: none; }
 
 .cm-editor.meo-mode-live .meo-md-footnote-literal,
 .cm-editor.meo-mode-live .meo-md-footnote-literal * {
-  color: var(--meo-ui-text-emphasis-content) !important;
-  -webkit-text-fill-color: var(--meo-ui-text-emphasis-content) !important;
+  color: var(--meo-ui-link) !important;
+  -webkit-text-fill-color: var(--meo-ui-link) !important;
   text-decoration: none !important;
   vertical-align: baseline !important;
   font-size: inherit !important;
@@ -4312,6 +4339,7 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
 }
 
 .meo-mermaid-mode-btn,
+.meo-mermaid-layout-btn,
 .meo-latex-math-mode-btn {
   display: inline-flex;
   align-items: center;
@@ -4328,6 +4356,8 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
 
 .meo-mermaid-mode-btn:hover,
 .meo-mermaid-mode-btn:focus-visible,
+.meo-mermaid-layout-btn:hover,
+.meo-mermaid-layout-btn:focus-visible,
 .meo-latex-math-mode-btn:hover,
 .meo-latex-math-mode-btn:focus-visible {
   color: var(--meo-code-action-hover-foreground);
@@ -4396,8 +4426,13 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
   z-index: 20;
 }
 
+.cm-editor .meo-rendered-block-preview > .meo-mermaid-toolbar {
+  background: var(--meo-code-background);
+  border-radius: 6px;
+}
+
 .cm-editor :is(.meo-code-block-actions, .meo-mermaid-toolbar, .meo-latex-math-toolbar)
-  > :is(.meo-code-block-pill, .meo-mermaid-mode-btn, .meo-latex-math-mode-btn) {
+  > :is(.meo-code-block-pill, .meo-mermaid-mode-btn, .meo-mermaid-layout-btn, .meo-latex-math-mode-btn) {
   border: 0;
   border-radius: 6px;
   background-color: transparent;
@@ -4406,7 +4441,7 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
 
 /* The same controls also appear on source fence rows and floating headers. */
 .cm-editor :is(.meo-code-block-actions, .meo-mermaid-toolbar, .meo-latex-math-toolbar)
-  > :is(.meo-code-block-pill, .meo-mermaid-mode-btn, .meo-latex-math-mode-btn):is(:hover, :focus-visible) {
+  > :is(.meo-code-block-pill, .meo-mermaid-mode-btn, .meo-mermaid-layout-btn, .meo-latex-math-mode-btn):is(:hover, :focus-visible) {
   color: var(--meo-code-action-hover-foreground);
   background-color: var(--meo-semantic-codeCopyHoverBackground);
 }
@@ -4739,12 +4774,12 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
 }
 
 .cm-editor :is(.meo-copy-code-btn, .meo-copy-image-btn, .meo-select-all-code-btn, .meo-mermaid-mode-btn,
-  .meo-latex-math-mode-btn, .meo-long-code-action):active {
+  .meo-mermaid-layout-btn, .meo-latex-math-mode-btn, .meo-long-code-action):active {
   background: var(--meo-document-block-pressed);
 }
 
 .cm-editor :is(.meo-copy-code-btn, .meo-copy-image-btn, .meo-select-all-code-btn, .meo-mermaid-mode-btn,
-  .meo-latex-math-mode-btn, .meo-long-code-action):focus-visible:not([data-meo-pointer-focus]) {
+  .meo-mermaid-layout-btn, .meo-latex-math-mode-btn, .meo-long-code-action):focus-visible:not([data-meo-pointer-focus]) {
   box-shadow: inset 0 0 0 1px var(--meo-document-focus);
 }
 
@@ -4840,20 +4875,6 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
   font-family: inherit;
 }
 
-.cm-editor .cm-tooltip-autocomplete {
-  color: var(--meo-ui-text);
-  background: var(--meo-ui-surface-raised);
-  border: 1px solid var(--meo-ui-border-float);
-  border-radius: 6px;
-  box-shadow: var(--meo-ui-shadow);
-  font-family: var(--meo-font-source);
-}
-
-.cm-editor .cm-tooltip-autocomplete > ul > li[aria-selected] {
-  color: var(--meo-ui-text);
-  background: var(--meo-ui-surface-selected);
-}
-
 .cm-editor .meo-md-html-inline .meo-md-html-strong,
 .cm-editor .meo-md-html-inline strong {
   font-weight: 700;
@@ -4920,12 +4941,35 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
 }
 
 .cm-editor.meo-mode-live .meo-md-code-container-prefix {
+  /* Hidden quote markers must use code columns too. Their prose-font widths
+     otherwise move the native caret away from the payload boundary. */
+  --meo-live-container-ch: 1ch;
   display: inline-block;
   width: var(--meo-code-prefix-width);
+  /* Quote glyphs consume source columns but no code-panel columns. Scale the
+     hidden contents so native caret paint ends at the same boundary as layout. */
+  transform: scaleX(var(--meo-code-prefix-scale, 1));
+  transform-origin: left center;
   white-space: pre;
   text-indent: 0;
-  /* Container syntax remains in the document, while rails express it in Live. */
-  opacity: 0;
+  /* Keep the native caret visible when it lands inside a structural prefix.
+     Opacity also hides the caret; only the source glyphs should disappear. */
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  caret-color: var(--meo-caret-color);
+}
+
+.cm-editor.meo-mode-live .meo-md-code-container-prefix * {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+}
+
+.cm-editor.meo-mode-live .meo-code-header-caret-anchor {
+  display: inline-block;
+  width: 0;
+  height: 1em;
+  vertical-align: baseline;
+  text-indent: 0;
 }
 
 .cm-editor.meo-mode-live .cm-line.meo-md-quoted-code-block.meo-md-quote-source-order:is(.meo-md-quote, .meo-md-alert)::before {
@@ -5356,20 +5400,185 @@ html[data-editor-appearance='light'] .meo-visual-control-btn {
   );
 }
 
-.cm-editor .meo-mermaid-mode-btn {
-  width: 76px;
-  gap: 4px;
-  padding: 0 4px;
-  font: 12px/20px var(--meo-font-live, sans-serif);
+.cm-editor .meo-mermaid-toolbar [hidden] { display: none; }
+
+.cm-editor.meo-mode-live .cm-line.meo-mermaid-source-join {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.cm-editor .meo-mermaid-editing-preview {
+  position: relative;
+  background: var(--meo-code-background);
+  border-radius: 0 0 6px 6px;
+  overflow: clip;
+}
+
+.cm-editor .meo-native-source-preview-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 12px;
+  padding: 4px 0;
+  position: relative;
+  z-index: 1;
+  background: var(--meo-code-background);
+  color: var(--meo-code-action-foreground);
+  font: 11px/20px var(--meo-font-live, sans-serif);
+  user-select: none;
+}
+
+.cm-editor .meo-native-source-preview-label::before,
+.cm-editor .meo-native-source-preview-label::after {
+  content: '';
+  height: 1px;
+  flex: 1;
+  background: var(--meo-semantic-tableBorder, var(--meo-content-panel-border));
+}
+
+.cm-editor .meo-native-source-preview-label .meo-mermaid-layout-btn {
+  flex: 0 0 auto;
+  width: auto;
+  height: 20px;
+  gap: 5px;
+  padding: 0 6px;
+  border: 0;
+  font: inherit;
   white-space: nowrap;
 }
 
-.cm-editor .meo-mermaid-toolbar[data-meo-ui-language='zh-CN'] .meo-mermaid-mode-btn {
-  width: 60px;
+.meo-mermaid-layout-caption {
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
 }
 
-/* Fixed chrome never contributes height or line-number geometry to the document. */
-.cm-editor .meo-mermaid-preview-controls {
+.cm-editor .meo-mermaid-editing-preview > .meo-mermaid-block {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  margin: 0;
+  min-height: clamp(200px, 36vh, 360px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+/* Keep the full block surface; only native text wraps before its local canvas. */
+.cm-editor.meo-mode-live .cm-line.meo-md-code-block.meo-mermaid-inline-source {
+  padding-right: calc((100% - var(--meo-live-block-indent, 0px)) * var(--meo-mermaid-preview-share, 0.6) + 2ch);
+}
+
+.cm-editor .meo-mermaid-side-space {
+  background: var(--meo-code-background);
+  border-radius: 0 0 6px 6px;
+}
+
+.cm-editor > .cm-scroller > .meo-mermaid-inline-preview {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  border-radius: 0 6px 6px 0;
+  overflow: clip;
+  user-select: none;
+  background: var(--meo-code-background);
+}
+
+.cm-editor .meo-mermaid-inline-preview .meo-native-source-preview-label {
+  flex: 0 0 auto;
+  justify-content: flex-start;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 5px calc(var(--meo-mermaid-actions-width, 100px) + 8px) 5px 0;
+  white-space: nowrap;
+}
+
+.cm-editor .meo-mermaid-inline-preview .meo-native-source-preview-label > span,
+.cm-editor .meo-block-sticky-header .meo-native-source-preview-label > span {
+  flex: none;
+}
+
+.cm-editor .meo-mermaid-inline-preview .meo-native-source-preview-label::before,
+.cm-editor .meo-mermaid-inline-preview .meo-native-source-preview-label::after,
+.cm-editor .meo-block-sticky-header .meo-native-source-preview-label::before,
+.cm-editor .meo-block-sticky-header .meo-native-source-preview-label::after {
+  display: none;
+}
+
+.cm-editor .meo-mermaid-inline-preview.has-sticky-header .meo-native-source-preview-label {
+  visibility: hidden;
+}
+
+.cm-editor .meo-mermaid-inline-preview > .meo-mermaid-editing-preview {
+  position: sticky;
+  top: 0;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.cm-editor .meo-mermaid-inline-preview .meo-mermaid-block {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-height: 0 !important;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 8px 12px;
+  margin: 0;
+}
+
+.cm-editor .meo-mermaid-inline-preview .meo-mermaid-svg-wrapper {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+}
+
+.cm-editor .meo-mermaid-inline-preview .meo-mermaid-svg-wrapper > svg { width: 100%; height: 100%; }
+
+.cm-editor .meo-mermaid-inline-separator {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 6px;
+  cursor: col-resize;
+  border-left: 1px solid var(--meo-semantic-tableBorder, var(--meo-content-panel-border));
+}
+
+.cm-editor .meo-mermaid-inline-separator::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  width: 4px;
+  pointer-events: none;
+}
+
+.cm-editor .meo-mermaid-inline-separator:is(:hover, :focus-visible)::before {
+  background: #316dca;
+}
+
+.cm-editor .meo-mermaid-inline-separator:focus-visible {
+  outline: none;
+}
+
+.meo-mermaid-layout-btn:disabled { opacity: 0.45; cursor: default; }
+
+.cm-editor .meo-mermaid-editing-preview .meo-mermaid-fallback {
+  display: none;
+}
+
+.cm-editor .meo-mermaid-editing-preview .meo-mermaid-error-badge {
+  white-space: pre-wrap;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+/* Inline controls stay flat above shared light-mode floating toolbar styles. */
+.cm-editor .meo-visual-controls.meo-mermaid-preview-controls {
   position: fixed;
   inset: auto;
   display: grid;
@@ -5378,7 +5587,7 @@ html[data-editor-appearance='light'] .meo-visual-control-btn {
   padding: 4px;
   z-index: 25;
   border-radius: 7px;
-  background: color-mix(in srgb, var(--meo-code-background) 94%, transparent);
+  background: var(--meo-code-background);
   box-shadow: none;
   backdrop-filter: none;
   opacity: 0;
@@ -5396,6 +5605,7 @@ html[data-editor-appearance='light'] .meo-visual-control-btn {
 }
 
 .cm-editor .meo-mermaid-block:hover .meo-mermaid-preview-controls,
+.cm-editor .meo-mermaid-editing-preview .meo-mermaid-preview-controls,
 .cm-editor .meo-mermaid-preview-controls:has(:focus-visible:not([data-meo-pointer-focus])) {
   opacity: 1;
   pointer-events: auto;
@@ -5482,7 +5692,8 @@ html[data-editor-appearance='light'] .meo-visual-control-btn {
   line-height: normal;
 }
 
-.cm-editor .meo-md-image-img {
+.cm-editor .meo-md-image-img,
+.cm-editor .meo-md-image-size-placeholder {
   display: block;
   width: auto;
   max-width: 100%;
@@ -6000,7 +6211,7 @@ html[data-editor-appearance='light'] .meo-visual-control-btn {
 
 .outline-resizer:hover::before,
 body.outline-resizing .outline-resizer::before {
-  background: var(--meo-outline-focus, #316dca);
+  background: #316dca;
 }
 
 .outline-sidebar:has(.outline-resizer:hover) .outline-content {
@@ -6514,7 +6725,7 @@ body.outline-resizing .preview-frame {
   position: relative;
   z-index: 1;
   padding: 0;
-  width: calc(100% - 24px - var(--meo-html-table-indent));
+  width: calc(100% - var(--meo-html-table-indent));
   max-width: 100%;
   min-width: 0;
   margin: 0 0 0 var(--meo-html-table-indent);
@@ -6578,10 +6789,6 @@ body.outline-resizing .preview-frame {
   overflow: clip;
 }
 
-/* Fence rows own the outer corners; the Mermaid middle joins must stay square. */
-.cm-editor .meo-mermaid-editing-block {
-  border-radius: 0;
-}
 
 .cm-editor .meo-rendered-block-mode-shell[data-meo-rendered-block-layout="source-only"] {
   grid-template-columns: minmax(0, 1fr);
@@ -6597,15 +6804,13 @@ body.outline-resizing .preview-frame {
   border-left: 1px solid var(--meo-semantic-tableBorder, var(--meo-content-panel-border));
 }
 
-.cm-editor .meo-mermaid-source-sticky,
-.cm-editor .meo-mermaid-preview-sticky,
+
 .cm-editor .meo-latex-math-source-sticky,
 .cm-editor .meo-latex-math-preview-sticky {
   width: 100%;
 }
 
-.cm-editor .meo-rendered-block-mode-shell[data-meo-rendered-block-layout="side-by-side"] .meo-mermaid-source-sticky,
-.cm-editor .meo-rendered-block-mode-shell[data-meo-rendered-block-layout="side-by-side"] .meo-mermaid-preview-sticky,
+
 .cm-editor .meo-rendered-block-mode-shell[data-meo-rendered-block-layout="side-by-side"] .meo-latex-math-source-sticky,
 .cm-editor .meo-rendered-block-mode-shell[data-meo-rendered-block-layout="side-by-side"] .meo-latex-math-preview-sticky {
   position: relative;
@@ -6613,12 +6818,6 @@ body.outline-resizing .preview-frame {
   align-self: stretch;
 }
 
-.cm-editor .meo-mermaid-preview-sticky {
-  display: flex;
-  align-items: stretch;
-  min-height: var(--meo-mermaid-preview-preferred-height, 0px);
-  overflow: hidden;
-}
 
 .cm-editor .meo-latex-math-preview-sticky {
   display: flex;
@@ -6640,35 +6839,11 @@ body.outline-resizing .preview-frame {
   white-space: pre-wrap;
 }
 
-.cm-editor .meo-mermaid-preview-sticky > .meo-mermaid-block {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  min-height: 0;
-}
 
-.cm-editor .meo-mermaid-preview-sticky > .meo-mermaid-block .meo-mermaid-svg-wrapper {
-  flex: 1 1 auto;
-  width: 100%;
-  min-height: 0;
-}
 
-.cm-editor .meo-mermaid-preview-sticky > .meo-mermaid-block .meo-mermaid-svg-wrapper svg {
-  width: 100%;
-  height: 100%;
-  max-height: 100%;
-}
 
-@media (min-width: 761px) {
-  .cm-editor .meo-rendered-block-mode-shell[data-meo-rendered-block-layout="side-by-side"] .meo-mermaid-preview-sticky {
-    height: 100%;
-  }
-}
 
-.cm-editor .meo-mermaid-source-editor > .cm-editor,
+
 .cm-editor .meo-latex-math-source-editor > .cm-editor {
   height: auto;
   outline: none;
@@ -6681,7 +6856,6 @@ body.outline-resizing .preview-frame {
   text-rendering: auto;
 }
 
-.cm-editor .meo-mermaid-source-editor .cm-scroller,
 .cm-editor .meo-latex-math-source-editor .cm-scroller {
   overflow: visible !important;
   padding-right: 0;
@@ -6689,7 +6863,6 @@ body.outline-resizing .preview-frame {
   background: var(--meo-code-background);
 }
 
-.cm-editor .meo-mermaid-source-editor .cm-gutters,
 .cm-editor .meo-latex-math-source-editor .cm-gutters {
   min-width: 0;
   max-width: none;
@@ -6702,7 +6875,7 @@ body.outline-resizing .preview-frame {
   font-weight: var(--meo-font-source-weight);
 }
 
-.cm-editor :is(.meo-mermaid-source-editor, .meo-latex-math-source-editor)
+.cm-editor .meo-latex-math-source-editor
   :is(.cm-gutter.cm-lineNumbers, .cm-lineNumbers .cm-gutterElement) {
   /* Local line counts must not inherit the document gutter's fixed width. */
   width: auto;
@@ -6710,7 +6883,6 @@ body.outline-resizing .preview-frame {
   max-width: none;
 }
 
-.cm-editor .meo-mermaid-source-editor .cm-content,
 .cm-editor .meo-latex-math-source-editor .cm-content {
   min-width: 0;
   padding: 0 12px 0 4px;
@@ -6718,7 +6890,6 @@ body.outline-resizing .preview-frame {
   caret-color: var(--meo-caret);
 }
 
-.cm-editor .meo-mermaid-source-editor .cm-line,
 .cm-editor .meo-latex-math-source-editor .cm-line {
   padding-left: 8px;
   background: var(--meo-code-background);
@@ -6726,7 +6897,6 @@ body.outline-resizing .preview-frame {
   font-weight: var(--meo-font-source-weight);
 }
 
-.cm-editor .meo-mermaid-source-editor .cm-line.cm-activeLine,
 .cm-editor .meo-latex-math-source-editor .cm-line.cm-activeLine {
   background: var(--meo-code-block-active-line-bg);
 }
@@ -6741,8 +6911,7 @@ body.outline-resizing .preview-frame {
     border-left: 0;
   }
 
-  .cm-editor .meo-rendered-block-mode-shell[data-meo-rendered-block-layout="side-by-side"] .meo-mermaid-source-sticky,
-  .cm-editor .meo-rendered-block-mode-shell[data-meo-rendered-block-layout="side-by-side"] .meo-mermaid-preview-sticky,
+
   .cm-editor .meo-rendered-block-mode-shell[data-meo-rendered-block-layout="side-by-side"] .meo-latex-math-source-sticky,
   .cm-editor .meo-rendered-block-mode-shell[data-meo-rendered-block-layout="side-by-side"] .meo-latex-math-preview-sticky {
     position: relative;
@@ -6766,6 +6935,7 @@ body.outline-resizing .preview-frame {
   margin-left: 0;
   overflow-x: clip;
   overflow-y: visible;
+  overflow-clip-margin: 1px;
   scrollbar-color: var(--meo-scrollbar-thumb) transparent;
   scrollbar-width: thin;
 }
@@ -6811,6 +6981,8 @@ body.outline-resizing .preview-frame {
 }
 
 .cm-editor .meo-md-html-table {
+  --meo-table-outline-width: 1.5px;
+  --meo-table-outline-color: color-mix(in srgb, var(--meo-semantic-tableSelectionBorder) 80%, var(--meo-background));
   border-collapse: collapse;
   width: fit-content;
   max-width: 100%;
@@ -6819,13 +6991,12 @@ body.outline-resizing .preview-frame {
 }
 
 html[data-editor-appearance='light'] .cm-editor .meo-md-html-table {
-  --meo-table-editing-outline-color: var(--meo-semantic-tableSelectionBorder);
+  --meo-table-outline-color: var(--meo-semantic-tableSelectionBorder);
 }
 
 html[data-meo-ui-contrast='high'] .cm-editor .meo-md-html-table {
   --meo-semantic-tableSelectionBorder: var(--meo-ui-focus);
-  --meo-table-editing-outline-width: 1.5px;
-  --meo-table-editing-outline-color: var(--meo-semantic-tableSelectionBorder);
+  --meo-table-outline-color: var(--meo-semantic-tableSelectionBorder);
 }
 
 .cm-editor .meo-md-html-table th,
@@ -6839,15 +7010,15 @@ html[data-meo-ui-contrast='high'] .cm-editor .meo-md-html-table {
   white-space: normal;
 }
 
-/* Cover the collapsed grid on all four sides, including a taller row's full height. */
-.cm-editor .meo-md-html-table :is(th, td):not(.meo-md-html-table-cell-selected):has(> .meo-md-html-table-cell-content.is-editing > textarea:focus)::after {
+/* Editing and range selection share a stroke without moving its inner edge. */
+.cm-editor .meo-md-html-table :is(th, td):not(.meo-md-html-table-cell-selected):has(> .meo-md-html-table-cell-content.is-editing > textarea:focus)::after,
+.editor-root.meo-editor-focus-owned .cm-editor .meo-md-html-table :is(th, td):not(.meo-md-html-table-cell-selected):has(> .meo-md-html-table-cell-content.is-editing > textarea)::after {
   content: '';
   position: absolute;
   z-index: 3;
-  inset: -0.5px;
+  inset: calc(0.5px - var(--meo-table-outline-width));
   pointer-events: none;
-  box-shadow: inset 0 0 0 var(--meo-table-editing-outline-width, 1px)
-    var(--meo-table-editing-outline-color, color-mix(in srgb, var(--meo-semantic-tableSelectionBorder) 80%, var(--meo-background)));
+  box-shadow: inset 0 0 0 var(--meo-table-outline-width) var(--meo-table-outline-color);
 }
 
 .cm-editor .meo-md-html-table th.meo-md-html-table-cell-selected,
@@ -6865,13 +7036,13 @@ html[data-meo-ui-contrast='high'] .cm-editor .meo-md-html-table {
   content: '';
   position: absolute;
   z-index: 3;
-  inset: -0.5px;
+  inset: calc(0.5px - var(--meo-table-outline-width));
   pointer-events: none;
   box-shadow:
-    inset 0 1px 0 var(--meo-table-sel-top),
-    inset -1px 0 0 var(--meo-table-sel-right),
-    inset 0 -1px 0 var(--meo-table-sel-bottom),
-    inset 1px 0 0 var(--meo-table-sel-left);
+    inset 0 var(--meo-table-outline-width) 0 var(--meo-table-sel-top),
+    inset calc(-1 * var(--meo-table-outline-width)) 0 0 var(--meo-table-sel-right),
+    inset 0 calc(-1 * var(--meo-table-outline-width)) 0 var(--meo-table-sel-bottom),
+    inset var(--meo-table-outline-width) 0 0 var(--meo-table-sel-left);
 }
 
 .cm-editor .meo-md-html-table th.meo-md-html-table-cell-selected::before,
@@ -6886,22 +7057,22 @@ html[data-meo-ui-contrast='high'] .cm-editor .meo-md-html-table {
 
 .cm-editor .meo-md-html-table th.meo-md-html-table-cell-selected-top,
 .cm-editor .meo-md-html-table td.meo-md-html-table-cell-selected-top {
-  --meo-table-sel-top: var(--meo-semantic-tableSelectionBorder);
+  --meo-table-sel-top: var(--meo-table-outline-color);
 }
 
 .cm-editor .meo-md-html-table th.meo-md-html-table-cell-selected-right,
 .cm-editor .meo-md-html-table td.meo-md-html-table-cell-selected-right {
-  --meo-table-sel-right: var(--meo-semantic-tableSelectionBorder);
+  --meo-table-sel-right: var(--meo-table-outline-color);
 }
 
 .cm-editor .meo-md-html-table th.meo-md-html-table-cell-selected-bottom,
 .cm-editor .meo-md-html-table td.meo-md-html-table-cell-selected-bottom {
-  --meo-table-sel-bottom: var(--meo-semantic-tableSelectionBorder);
+  --meo-table-sel-bottom: var(--meo-table-outline-color);
 }
 
 .cm-editor .meo-md-html-table th.meo-md-html-table-cell-selected-left,
 .cm-editor .meo-md-html-table td.meo-md-html-table-cell-selected-left {
-  --meo-table-sel-left: var(--meo-semantic-tableSelectionBorder);
+  --meo-table-sel-left: var(--meo-table-outline-color);
 }
 
 .cm-editor .meo-md-html-table thead th {
@@ -6910,6 +7081,28 @@ html[data-meo-ui-contrast='high'] .cm-editor .meo-md-html-table {
 
 .cm-editor .meo-md-html-table tbody tr:nth-child(even) td {
   background-color: var(--meo-live-table-header-background, var(--meo-inset-background));
+}
+
+.cm-editor .meo-md-html-table[data-meo-table-windowed] tbody tr[data-table-row-even='false'] td {
+  background: transparent;
+}
+.cm-editor .meo-md-html-table[data-meo-table-windowed] tbody tr[data-table-row-even='true'] td {
+  background: var(--meo-live-table-header-background, var(--meo-inset-background));
+}
+.cm-editor .meo-md-html-table[data-meo-table-windowed] {
+  overflow-anchor: none;
+}
+.cm-editor .meo-md-html-table tr.meo-table-row-gap td {
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  font-size: 0;
+  line-height: 0;
+  pointer-events: none;
+}
+
+.editor-root.meo-host-window-blurred .cm-editor .meo-md-html-table :is(th, td):has(> .meo-md-html-table-cell-content.is-editing)::after {
+  visibility: hidden;
 }
 
 .cm-editor .meo-md-html-table th {
@@ -7142,6 +7335,57 @@ html[data-meo-ui-contrast='high'] .meo-preview-viewport-alignment {
   background: var(--meo-content-editorWidget-background, var(--meo-content-sideBar-background));
 }
 
+.preview-loading,
+.editor-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--meo-preview-foreground, var(--meo-foreground));
+  background: var(--meo-preview-background, var(--meo-background));
+  font-size: 13px;
+}
+
+.editor-loading {
+  grid-area: 1 / 1 / 2 / 2;
+  z-index: 5;
+  color: var(--meo-foreground);
+  background: var(--meo-background);
+}
+
+/* A full Preview still spans both columns until the atomic split commit. */
+.editor-surface[data-source-preview-preparing] > .editor-loading {
+  grid-column: 1 / -1;
+}
+
+.preview-loading[hidden],
+.editor-loading[hidden] {
+  display: none;
+}
+
+.preview-loading-spinner,
+.editor-loading-spinner {
+  width: 22px;
+  height: 22px;
+  box-sizing: border-box;
+  border: 2px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-top-color: var(--meo-ui-focus);
+  border-radius: 50%;
+  animation: preview-loading-spin 0.85s linear infinite;
+}
+
+@keyframes preview-loading-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .preview-loading-spinner, .editor-loading-spinner { animation: none; }
+}
+
 .editor-root[data-mode='preview'] .format-group {
   display: none;
 }
@@ -7319,7 +7563,7 @@ html[data-editor-appearance='dark'] body.vscode-dark
 }
 
 .cm-editor.meo-mode-live .meo-md-html-table-cell-preview .meo-md-link {
-  color: var(--meo-ui-text-emphasis-content, #79b8ff);
+  color: var(--meo-ui-link, #79b8ff);
   overflow-wrap: anywhere;
   word-break: normal;
 }
@@ -8146,7 +8390,7 @@ html[data-meo-ui-contrast='high'] .cm-editor :is(.meo-md-html-table-context-trig
 }
 
 .cm-editor.meo-mode-live .meo-md-html-table-shell.meo-live-indented-block {
-  width: calc(100% - 24px - var(--meo-live-block-indent));
+  width: calc(100% - var(--meo-live-block-indent));
 }
 
 .cm-editor .meo-rendered-block-preview.meo-live-quoted-block > :is(.meo-mermaid-block, .meo-md-math-fenced-display) {
@@ -8218,6 +8462,9 @@ html[data-meo-ui-contrast='high'] .cm-editor :is(.meo-md-html-table-context-trig
 .settings-item:last-child { border-bottom: 0; }
 .settings-item-text { flex: 1 1 180px; min-width: 0; }
 .settings-item-title { font-size: 13px; font-weight: 400; line-height: 1.5; }
+.settings-item-title-with-badge { display: flex; align-items: center; gap: 6px; }
+.meo-beta-badge { display: inline-flex; flex: 0 0 auto; align-items: center; box-sizing: border-box; padding: 1px 5px; border: 1px solid var(--meo-ui-border-float); border-radius: 4px; background: var(--meo-ui-surface-field); color: var(--meo-ui-accent-text); font: 600 10px/14px var(--meo-ui-font-family, sans-serif); letter-spacing: .02em; white-space: nowrap; vertical-align: middle; cursor: help; }
+.meo-beta-badge:focus-visible { border-color: var(--meo-ui-focus); box-shadow: 0 0 0 1px var(--meo-ui-focus); }
 .appearance-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .appearance-section-heading .settings-section-title { margin: 0; }
 .appearance-scheme { flex: 0 0 auto; padding: 3px 7px; border-radius: 4px; color: var(--meo-ui-text-muted); background: var(--meo-ui-surface-field); font-size: 11px; line-height: 16px; white-space: nowrap; }
@@ -8401,8 +8648,17 @@ html[data-editor-appearance='dark'] :is(.settings-warning, .settings-shortcut-co
   font-family: var(--meo-suggestion-font, var(--meo-active-editor-font));
   font-size: var(--meo-suggestion-font-size, 13px);
 }
-.meo-path-suggestions { width: min(clamp(260px, 20em, 300px), calc(100vw - 16px)); }
-.meo-narrow-suggestions { width: min(240px, calc(100vw - 16px)); }
+.meo-link-suggestions { width: min(max(320px, calc(24em + 8px)), calc(100vw - 16px)); }
+.meo-path-suggestions { width: min(clamp(248px, calc(19em + 1px), 300px), calc(100vw - 16px)); }
+.meo-input-suggestions[data-suggestion-kind='slash'] { width: min(max(288px, 22.15em), calc(100vw - 16px)); }
+.meo-input-suggestions[data-suggestion-kind='slash']:lang(en) { width: min(max(336px, 25.85em), calc(100vw - 16px)); }
+.meo-input-suggestions[data-suggestion-kind='headings'] { width: min(max(272px, 20.92em), calc(100vw - 16px)); }
+.meo-input-suggestions[data-suggestion-kind='headings']:lang(en) { width: min(max(360px, 27.69em), calc(100vw - 16px)); }
+.meo-narrow-suggestions { width: min(max(184px, 14.15em), calc(100vw - 16px)); }
+.meo-html-suggestions { width: min(max(208px, 16em), calc(100vw - 16px)); }
+.meo-html-suggestions[data-html-kind='property'] { width: min(max(224px, 17.23em), calc(100vw - 16px)); }
+.meo-html-suggestions[data-html-kind='constant'] { width: min(max(304px, 23.38em), calc(100vw - 16px)); }
+.meo-math-suggestions { width: min(max(336px, 25.85em), calc(100vw - 16px)); }
 .meo-input-suggestions[hidden] { display: none; }
 html[data-editor-appearance='dark'] .meo-input-suggestions {
   --meo-suggestion-match-color: var(--meo-ui-text-emphasis);
@@ -8469,7 +8725,7 @@ html[data-meo-ui-contrast='normal'] .meo-input-suggestions:not(.meo-narrow-sugge
 .meo-input-suggestion-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--meo-ui-text-muted); font: inherit; text-align: right; white-space: nowrap; overflow-wrap: normal; }
 
 .meo-math-suggestions .meo-input-suggestion {
-  grid-template-columns: 16px minmax(0, 1fr) minmax(48px, 25%);
+  grid-template-columns: 16px minmax(0, 1fr) 4em;
   height: max(28px, calc(1.45em + 6px));
   min-height: 0;
   overflow: hidden;
@@ -8542,6 +8798,39 @@ html[data-meo-ui-contrast='normal'] .meo-input-suggestions:not(.meo-narrow-sugge
   user-select: none;
 }
 .cm-editor .meo-block-sticky-header[hidden] { display: none; }
+.cm-editor .meo-block-sticky-header.is-mermaid-side {
+  pointer-events: none;
+}
+.cm-editor .meo-block-sticky-header.is-mermaid-side::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--meo-mermaid-source-width);
+  border-right: 1px solid var(--meo-semantic-tableBorder, var(--meo-content-panel-border));
+  pointer-events: auto;
+}
+/* Continue the separator highlight above the scroller's stacking context. */
+.cm-editor:has(.meo-mermaid-inline-separator:is(:hover, :focus-visible)) .meo-block-sticky-header.is-mermaid-side::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 var(--meo-mermaid-source-width);
+  width: 4px;
+  background: #316dca;
+  pointer-events: none;
+}
+.cm-editor .meo-block-sticky-header .meo-native-source-preview-label {
+  position: absolute;
+  inset: 0 0 0 calc(var(--meo-mermaid-source-width) + 6px);
+  box-sizing: border-box;
+  height: 30px;
+  margin: 0;
+  padding: 5px 6px;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.cm-editor .meo-block-sticky-header.is-mermaid-side > .meo-mermaid-toolbar {
+  z-index: 1;
+}
 .cm-editor .meo-block-sticky-header .meo-block-sticky-language {
   position: static;
   margin-left: 2ch;

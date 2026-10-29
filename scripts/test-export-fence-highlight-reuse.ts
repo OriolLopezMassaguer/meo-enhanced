@@ -15,6 +15,7 @@ try {
       builder.onLoad({ filter: /[\\/]highlight\.js[\\/]lib[\\/]index\.js$/ }, args => {
         observed++;
         return { loader: 'js', resolveDir: path.dirname(args.path), contents: fs.readFileSync(args.path, 'utf8') + `
+          globalThis.__fenceLibraryLoads = (globalThis.__fenceLibraryLoads ?? 0) + 1;
           const originalHighlight = module.exports.highlight;
           module.exports.highlight = (...args) => {
             globalThis.__fenceHighlightCalls = (globalThis.__fenceHighlightCalls ?? 0) + 1;
@@ -41,15 +42,22 @@ try {
   fs.writeFileSync(runner, `
     const assert = require('node:assert/strict');
     const { renderMarkdownToHtml } = require('./runtime.cjs');
+    assert.equal(globalThis.__fenceLibraryLoads ?? 0, 0, 'Loading Markdown rendering must not initialize every fallback language');
     const options = { markdownFilePath: 'C:/fences.md', target: 'html' };
     const calls = () => globalThis.__fenceHighlightCalls ?? 0;
     const fence = (language, source) => '\\x60\\x60\\x60' + language + '\\n' + source + '\\n\\x60\\x60\\x60';
     const render = (text, extra = {}) => renderMarkdownToHtml({ ...options, markdownText: text, ...extra });
+    render('# Text first\\n\\nAn ordinary paragraph.');
+    render(fence('', '<literal> & plain code'));
+    render(fence('javascript', 'const supplied = 1;'), { highlightCode: () => 'supplied color' });
+    render(fence('javascript', 'const later = 1;\\n'.repeat(4000)), { windowedPresentation: true });
+    assert.equal(globalThis.__fenceLibraryLoads ?? 0, 0, 'Text, supplied highlighting and viewport-deferred code do not load fallback grammars');
     const firstFence = fence('typescript', 'const first = 42;');
     const secondFence = fence('typescript', 'const second = 43;');
     const text = firstFence + '\\n\\n' + secondFence;
     const first = render(text);
     assert.equal(calls(), 2, 'The initial render must highlight both fences before returning');
+    assert.equal(globalThis.__fenceLibraryLoads, 1, 'The first actual fallback loads the complete shared language catalogue once');
     assert.match(first.html, /hljs-keyword/);
     assert.deepEqual(render(text), first);
     assert.equal(calls(), 2, 'An unchanged render must reuse both successful highlights');
@@ -119,6 +127,17 @@ try {
     global.gc();
     assert.ok(process.memoryUsage().heapUsed - beforeLargeDocuments < 8 * 1024 * 1024,
       'Small cached highlights must not retain their large parent documents');
+    const giant = fence('javascript', 'const viewportOnly = 123;\\n'.repeat(3000));
+    before = calls();
+    const deferred = render(giant, { windowedPresentation: true });
+    assert.equal(calls(), before, 'Windowed Preview must avoid building a second whole-fence token tree');
+    assert.ok(deferred.html.includes('const viewportOnly = 123;') && !deferred.html.includes('hljs-keyword'));
+    assert.match(render(giant).html, /hljs-keyword/, 'Complete standalone rendering must retain code highlighting');
+    assert.match(render(giant, { windowedPresentation: true, highlightCode: () => '<span style="color:#123456">injected</span>' }).html,
+      /color:#123456/, 'An explicitly supplied highlighter remains authoritative');
+    const fallbackOnly = fence('accesslog', '127.0.0.1 - - [01/Jan/2026:00:00:00 +0000] "GET / HTTP/1.1" 200 12\\n'.repeat(1200));
+    before = calls(); render(fallbackOnly, { windowedPresentation: true });
+    assert.equal(calls(), before + 1, 'Languages without viewport Shiki support must keep the existing fallback');
     console.log('Fallback fence reuse, invalidation, retry, and capacity checks passed in Node');
   `);
   console.log(execFileSync('node', ['--expose-gc', runner], { encoding: 'utf8', timeout: 60_000 }).trim());

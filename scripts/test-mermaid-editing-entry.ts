@@ -1,18 +1,24 @@
 import { StateEffect, Transaction } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { isLiveInputDerivedWorkPending, isLiveInputDerivedWorkRefresh, requestLiveInputDerivedWork } from '../webview/src/editor/liveInputDerivedWork';
+import { isLiveInputDerivedWorkPending, isLiveInputDerivedWorkRefresh, requestLiveInputDerivedWork, usesLargeDocumentDerivedWorkBudget } from '../webview/src/editor/liveInputDerivedWork';
 import { createEditor, refreshMermaidTheme } from './test-editor-factory';
 import { editorViewportBounds } from '../webview/src/editor/editorViewportBounds';
 import darkPlus from '@shikijs/themes/dark-plus';
 import lightPlus from '@shikijs/themes/light-plus';
 import { setShikiTheme, type RawVscodeTheme } from '../webview/src/helpers/shikiHighlighter';
 import { applyUiTheme } from '../webview/src/helpers/uiTheme';
+import { applyBuiltInVisualBaseline } from '../webview/src/helpers/theme';
 import { createMermaidToolbarWidget } from '../webview/src/helpers/mermaidEditing';
+import { createWidgetRemountProbe } from './widget-remount-test-helpers';
 
 function applyCodeTheme(appearance: 'light' | 'dark'): void {
   const theme = (appearance === 'light' ? lightPlus : darkPlus) as RawVscodeTheme;
   setShikiTheme(theme);
   setShikiTheme(theme, 'source');
+}
+
+function refreshPresentation(editor: ReturnType<typeof createEditor>): void {
+  editor.view.dispatch({ effects: StateEffect.define<true>().of(true) });
 }
 
 function createMermaidDerivedPointerProbe(parent: HTMLElement) {
@@ -66,11 +72,15 @@ function createMermaidDerivedPointerProbe(parent: HTMLElement) {
 (globalThis as typeof globalThis & {
   MermaidEditingHarness?: {
     createEditor: typeof createEditor;
+    createWidgetRemountProbe: typeof createWidgetRemountProbe;
+    refreshPresentation: typeof refreshPresentation;
+    usesLargeDocumentDerivedWorkBudget: typeof usesLargeDocumentDerivedWorkBudget;
       createMermaidDerivedPointerProbe: typeof createMermaidDerivedPointerProbe;
     refreshMermaidTheme: typeof refreshMermaidTheme;
     applyCodeTheme: typeof applyCodeTheme;
     editorViewportBounds: typeof editorViewportBounds;
     applyUiTheme: typeof applyUiTheme;
+    applyBuiltInVisualBaseline: typeof applyBuiltInVisualBaseline;
     createMermaidToolbarWidget: typeof createMermaidToolbarWidget;
   };
-}).MermaidEditingHarness = { createEditor, createMermaidDerivedPointerProbe, refreshMermaidTheme, applyCodeTheme, editorViewportBounds, applyUiTheme, createMermaidToolbarWidget };
+}).MermaidEditingHarness = { createEditor, createWidgetRemountProbe, refreshPresentation, usesLargeDocumentDerivedWorkBudget, createMermaidDerivedPointerProbe, refreshMermaidTheme, applyCodeTheme, editorViewportBounds, applyUiTheme, applyBuiltInVisualBaseline, createMermaidToolbarWidget };

@@ -1,58 +1,30 @@
-import { EditorState } from '@codemirror/state';
+import { documentLines } from './documentLines';
+import { EditorState, type ChangeDesc } from '@codemirror/state';
 import type { MarkdownConfig } from '@lezer/markdown';
 import { parseFrontmatter, isInsideFrontmatter } from './frontmatter';
-import { resolvedSyntaxTree } from './markdownSyntax';
+import { currentSyntaxTree, resolvedSyntaxTree } from './markdownSyntax';
+import { hasSameLiveMarkdownSyntax } from './livePresentationSyntax';
 import { collectInlineFootnoteMarkerRanges } from './inlineFootnotes';
-
-export interface FootnoteReference {
-  from: number;
-  to: number;
-  containerFrom: number;
-  containerTo: number;
-  label: string;
-  normalizedLabel: string;
-  number: number | null;
-  definition: FootnoteDefinition | null;
-}
-
-export interface FootnoteDefinition {
-  label: string;
-  normalizedLabel: string;
-  markerFrom: number;
-  markerTo: number;
-  colonFrom: number;
-  colonTo: number;
-  contentFrom: number;
-  contentTo: number;
-  lineFrom: number;
-  lineTo: number;
-  number: number | null;
-  firstReferenceFrom: number | null;
-  continuationLines: FootnoteContinuationLine[];
-  isPrimary: boolean;
-}
-
-export interface FootnoteContinuationLine {
-  from: number;
-  to: number;
-  hideIndentFrom: number | null;
-  hideIndentTo: number | null;
-  extraIndentColumns: number;
-}
-
-export interface ParsedFootnotes {
-  references: FootnoteReference[];
-  definitions: FootnoteDefinition[];
-  numberByLabel: Map<string, number>;
-  referencesByContainerKey: Map<string, FootnoteReference[]>;
-}
+import { language } from '@codemirror/language';
+import type { Parser, Tree } from '@lezer/common';
+import type { FootnoteReference, FootnoteDefinition, FootnoteContinuationLine, ParsedFootnotes } from '../../../src/foundation/markdownDocumentContext';
+import { readDocumentTextProjection } from '../application/documentTextProjection';
+import { footnoteReferenceKey, mapFootnoteSourcePositions, type FootnoteContainerProjection } from '../../../src/foundation/markdownContextCoordinates';
+export type { FootnoteReference, FootnoteDefinition, FootnoteContinuationLine, ParsedFootnotes } from '../../../src/foundation/markdownDocumentContext';
+export { footnoteReferenceKey } from '../../../src/foundation/markdownContextCoordinates';
 
 interface ProtectedRange {
   from: number;
   to: number;
 }
 
-const footnoteCache = new WeakMap<object, ParsedFootnotes>();
+const footnoteCache = new WeakMap<object, { tree: ReturnType<typeof resolvedSyntaxTree>; parsed: ParsedFootnotes;
+  tabSize: number; verified?: { parser: Parser | null } }>();
+
+export function adoptFootnoteContext(doc: EditorState['doc'], tree: Tree, tabSize: number,
+  parsed: ParsedFootnotes, parser: Parser | null): void {
+  footnoteCache.set(doc, { tree, tabSize, parsed, verified: { parser } });
+}
 const definitionMarkerPattern = /^[ \t]{0,3}\[\^([^\]\r\n]+)\]:(?:[ \t]|$)/;
 const footnoteCompositeMarkerPattern = /^\[\^([^\]\r\n]+)\]:(?:[ \t]|$)/;
 const footnoteContinuationIndent = 4;
@@ -90,13 +62,30 @@ export function normalizeFootnoteLabel(rawLabel: string): string {
 }
 
 export function parseFootnotes(state: EditorState): ParsedFootnotes {
-  const cached = footnoteCache.get(state.doc);
-  if (cached) {
-    return cached;
+  // References and protected code ranges depend on the parser's progress as
+  // well as the text. A partial result must not become a complete projection.
+  const entry = footnoteCache.get(state.doc);
+  const parser = state.facet(language)?.parser ?? null;
+  const cached = entry?.tabSize === state.tabSize && (!entry.verified || entry.verified.parser === parser) ? entry : undefined;
+  // A worker result or a proven local edit owns this exact document/grammar.
+  // Embedded language publication cannot invalidate those source facts.
+  // Ordinary partial caches still resolve the parse and cannot hide late notes.
+  if (cached?.verified) return cached.parsed;
+  // The read-only worker context has no language field. Ordinary editor states
+  // retain the existing syntax-resolution contract used by local edit proofs.
+  if (!cached && !parser && !readDocumentTextProjection(state.doc).includes('[^')) {
+    const parsed: ParsedFootnotes = { references: [], definitions: [], numberByLabel: new Map(), referencesByContainerKey: new Map() };
+    footnoteCache.set(state.doc, { tree: currentSyntaxTree(state), tabSize: state.tabSize, parsed,
+      verified: { parser } });
+    return parsed;
+  }
+  const tree = resolvedSyntaxTree(state);
+  if (cached && (cached.tree === tree || hasSameLiveMarkdownSyntax(cached.tree, tree))) {
+    if (cached.tree !== tree) footnoteCache.set(state.doc, { tree, tabSize: state.tabSize, parsed: cached.parsed });
+    return cached.parsed;
   }
 
   const frontmatter = parseFrontmatter(state);
-  const tree = resolvedSyntaxTree(state);
   const protectedRanges = collectProtectedRanges(state, tree);
   const definitions = collectDefinitions(state, frontmatter, protectedRanges);
   const definitionMarkerToByFrom = new Map<number, number>();
@@ -169,12 +158,31 @@ export function parseFootnotes(state: EditorState): ParsedFootnotes {
     referencesByContainerKey
   };
 
-  footnoteCache.set(state.doc, parsed);
+  footnoteCache.set(state.doc, { tree, tabSize: state.tabSize, parsed });
   return parsed;
 }
 
-export function footnoteReferenceKey(from: number, to: number): string {
-  return `${from}:${to}`;
+/** Only after proving unchanged labels, references and protected membership.
+ * Numbering stays global. A changed continuation gets fresh local line metadata. */
+export function projectUnchangedFootnotes(before: EditorState, state: EditorState, changes: ChangeDesc,
+  options: { editedDefinition?: FootnoteDefinition; container?: FootnoteContainerProjection } = {}): boolean {
+  if (before.tabSize !== state.tabSize || before.facet(language)?.parser !== state.facet(language)?.parser) return false;
+  const previous = parseFootnotes(before), parsed = mapFootnoteSourcePositions(previous, changes, options.container);
+  const { editedDefinition } = options;
+  if (editedDefinition) {
+    const index = previous.definitions.indexOf(editedDefinition);
+    if (index < 0) return false;
+    const mapped = parsed.definitions[index];
+    const line = state.doc.lineAt(mapped.lineFrom).number;
+    const rebuilt = collectDefinitions(state, parseFrontmatter(state), [], { fromLine: line, toLine: line })[0];
+    if (!rebuilt || rebuilt.normalizedLabel !== mapped.normalizedLabel || rebuilt.lineTo !== mapped.lineTo) return false;
+    const replacement = { ...rebuilt, number: mapped.number, firstReferenceFrom: mapped.firstReferenceFrom, isPrimary: mapped.isPrimary };
+    parsed.definitions[index] = replacement;
+    for (const reference of parsed.references) if (reference.definition === mapped) reference.definition = replacement;
+  }
+  footnoteCache.set(state.doc, { tree: currentSyntaxTree(state), tabSize: state.tabSize,
+    verified: { parser: state.facet(language)?.parser ?? null }, parsed });
+  return true;
 }
 
 function collectProtectedRanges(state: EditorState, tree: any): ProtectedRange[] {
@@ -195,19 +203,19 @@ function collectProtectedRanges(state: EditorState, tree: any): ProtectedRange[]
 function collectDefinitions(
   state: EditorState,
   frontmatter: ReturnType<typeof parseFrontmatter>,
-  protectedRanges: ProtectedRange[]
+  protectedRanges: ProtectedRange[],
+  scope?: { fromLine: number; toLine: number }
 ): FootnoteDefinition[] {
   const definitions: FootnoteDefinition[] = [];
   const seenLabels = new Set<string>();
 
-  for (let lineNo = 1; lineNo <= state.doc.lines; lineNo += 1) {
-    const line = state.doc.line(lineNo);
-    if (isInsideFrontmatter(frontmatter, line.from) || isInsideProtectedRange(line.from, protectedRanges)) {
-      continue;
-    }
-
+  let scannedThrough = 0;
+  for (const line of documentLines(state.doc, scope?.fromLine, scope?.toLine)) {
+    const lineNo = line.number;
+    if (lineNo <= scannedThrough) continue;
     const markerMatch = definitionMarkerPattern.exec(line.text);
-    if (!markerMatch) {
+    if (!markerMatch) continue;
+    if (isInsideFrontmatter(frontmatter, line.from) || isInsideProtectedRange(line.from, protectedRanges)) {
       continue;
     }
 
@@ -278,7 +286,7 @@ function collectDefinitions(
 
     definitions.push(definition);
     seenLabels.add(normalizedLabel);
-    lineNo = endLineNo;
+    scannedThrough = endLineNo;
   }
 
   return definitions;

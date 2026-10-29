@@ -1,7 +1,10 @@
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { EditorState, type Transaction } from '@codemirror/state';
-import type { SyntaxNode, Tree } from '@lezer/common';
+import { IterMode, type SyntaxNode, type Tree } from '@lezer/common';
 import { isInsideFrontmatter, parseFrontmatter } from './frontmatter';
+import { isCompleteMarkdownStructure, markdownStructureIdentity } from '../editor/markdownStructure';
+import { completedBackgroundMarkdownStructure, isBackgroundMarkdownPreparationPending } from '../editor/backgroundMarkdownStructure';
+import type { MarkdownDetailsBlock } from '../../../src/foundation/markdownDocumentContext';
 
 /** Returns CodeMirror's published, possibly partial tree without extending the parse synchronously. */
 export function currentSyntaxTree(state: EditorState): ReturnType<typeof syntaxTree> {
@@ -23,6 +26,21 @@ export function getFencedCodeInfo(state: EditorState, node: any): string | null 
   return null;
 }
 
+const syntaxSnapshots = new WeakMap<EditorState, Tree>();
+
+/** A proven local presentation reads one outer Markdown snapshot throughout.
+ * Nested helpers must not advance embedded parsers and invalidate that proof.
+ * This scope is synchronous and never changes CodeMirror's published tree. */
+export function withMarkdownSyntaxSnapshot<T>(state: EditorState, tree: Tree, read: () => T): T {
+  const previous = syntaxSnapshots.get(state);
+  syntaxSnapshots.set(state, tree);
+  try { return read(); }
+  finally {
+    if (previous) syntaxSnapshots.set(state, previous);
+    else syntaxSnapshots.delete(state);
+  }
+}
+
 /** Physical payload bounds, including container prefixes but excluding real fence rows. */
 export function getFencedCodeBodyRange(state: EditorState, node: SyntaxNode): { from: number; to: number } | null {
   const opening = state.doc.lineAt(node.from);
@@ -36,7 +54,21 @@ export function getFencedCodeBodyRange(state: EditorState, node: SyntaxNode): { 
 }
 
 export function resolvedSyntaxTree(state: EditorState, timeout: number = 50): Tree {
-  return ensureSyntaxTree(state, state.doc.length, timeout) ?? syntaxTree(state);
+  return resolvedSyntaxTreeAt(state, state.doc.length, timeout);
+}
+
+/** Structural input guards need only the caret's block on synchronous documents. */
+export function resolvedSyntaxTreeAt(state: EditorState, upto: number, timeout: number = 50): Tree {
+  const snapshot = syntaxSnapshots.get(state);
+  if (snapshot) return snapshot;
+  const published = syntaxTree(state);
+  if (isCompleteMarkdownStructure(published, state.doc.length)) return published;
+  const completed = completedBackgroundMarkdownStructure(state);
+  if (completed) return completed;
+  // Synchronous parser work cannot make another thread's pending reply arrive.
+  // Keep the current projection until the existing publication path wakes it.
+  if (isBackgroundMarkdownPreparationPending(state)) return published;
+  return ensureSyntaxTree(state, upto, timeout) ?? syntaxTree(state);
 }
 export function headingLevelFromName(name: string): number | null {
   const match = /^(?:ATXHeading([1-6])|SetextHeading([12]))$/.exec(name);
@@ -72,22 +104,11 @@ export interface HeadingInlineSegment {
   highlight: boolean;
 }
 
-export interface DetailsBlockInfo {
-  kind: 'details';
-  anchorFrom: number;
-  anchorTo: number;
-  summaryFrom: number;
-  summaryTo: number;
-  lineFrom: number;
-  lineTo: number;
-  sectionFrom: number;
-  sectionTo: number;
-  bodyFrom: number;
-  bodyTo: number;
-  closingFrom: number;
-  closingTo: number;
-  summaryText: string;
-  defaultCollapsed: boolean;
+export type DetailsBlockInfo = MarkdownDetailsBlock;
+const detailsSourceCache = new WeakMap<EditorState['doc'], { tree: Tree; tabSize: number; blocks: DetailsBlockInfo[] }>();
+
+export function adoptDetailsBlockContext(doc: EditorState['doc'], tree: Tree, tabSize: number, blocks: DetailsBlockInfo[]): void {
+  detailsSourceCache.set(doc, { tree: markdownStructureIdentity(tree), tabSize, blocks: blocks.map(block => ({ ...block })) });
 }
 
 const detailsOpenTagPattern = /<details\b[^>]*>/i;
@@ -147,9 +168,8 @@ function extractHeadingInlineSegments(state: EditorState, headingNode: any): Hea
   return segments;
 }
 
-export function extractHeadings(state: EditorState): HeadingInfo[] {
+export function extractHeadings(state: EditorState, tree: Tree = resolvedSyntaxTree(state)): HeadingInfo[] {
   const headings: HeadingInfo[] = [];
-  const tree = resolvedSyntaxTree(state);
   const frontmatter = parseFrontmatter(state);
 
   tree.iterate({
@@ -193,6 +213,8 @@ export function extractDetailsBlocks(
   state: EditorState,
   tree: Tree = resolvedSyntaxTree(state)
 ): DetailsBlockInfo[] {
+  const cached = detailsSourceCache.get(state.doc);
+  if (cached?.tree === markdownStructureIdentity(tree) && cached.tabSize === state.tabSize) return cached.blocks.map(block => ({ ...block }));
   const detailsBlocks: DetailsBlockInfo[] = [];
   const pendingBlocks: Array<{
     anchorFrom: number;
@@ -205,6 +227,7 @@ export function extractDetailsBlocks(
     defaultCollapsed: boolean;
   }> = [];
   tree.iterate({
+    mode: IterMode.IgnoreMounts,
     enter(node: any) {
       if (node.name !== 'HTMLBlock') {
         return;
@@ -270,5 +293,6 @@ export function extractDetailsBlocks(
   });
 
   detailsBlocks.sort((a, b) => a.anchorFrom - b.anchorFrom);
+  adoptDetailsBlockContext(state.doc, tree, state.tabSize, detailsBlocks);
   return detailsBlocks;
 }

@@ -3,7 +3,10 @@ import type {
   PreviewRenderResponse
 } from '../../../src/protocol/previewRender';
 import type { EditorAppearance as PreviewAppearance } from '../../../src/protocol/editorCommands';
+import { assessLargeDocument } from '../../../src/foundation/largeDocument';
 import type { PreviewPresetDefinition, PreviewPresetDiagnostic, PreviewPresetId } from '../../../src/foundation/previewPresets';
+import { readDocumentText, type DocumentText } from '../../../src/foundation/documentSnapshot';
+import type { PreviewDocumentResponse } from '../../../src/protocol/previewDocument';
 
 type ResolvedPreviewAppearance = Exclude<PreviewAppearance, 'auto'>;
 
@@ -25,6 +28,7 @@ export type PreviewSurface = {
     preserveFrame?: boolean;
   }): void | Promise<void>;
   acceptRenderResponse(message: PreviewRenderResponse): boolean;
+  acceptDocumentResponse?(message: PreviewDocumentResponse): boolean;
   getTopVisiblePosition(): { topLine: number; topLineOffset: number; editorLineOffset?: number } | null;
   dispose(): void;
 };
@@ -35,8 +39,9 @@ export type PreviewWebviewAdapter = {
     active: boolean;
     text: string;
   }): void;
+  /** Invalidate retained settings/results even while hidden; render only when active. */
   refreshVisible(text: string, options?: { preserveViewport?: boolean; preserveFrame?: boolean }): void;
-  scheduleVisibleRefresh(text: string): void;
+  scheduleVisibleRefresh(text: DocumentText): void;
   invalidateResources(text?: string): void;
   accept(message: HostToWebviewMessage): boolean;
   getAppearance(): ResolvedPreviewAppearance;
@@ -56,12 +61,12 @@ export function createPreviewWebviewAdapter(
   let disposed = false;
   let scheduledRefresh: unknown = null;
   let queuedRender: {
-    readonly text: string;
+    readonly text: DocumentText;
     readonly options: { force?: boolean; preserveViewport?: boolean; preserveFrame?: boolean };
   } | null = null;
   let renderInFlight = false;
-  let currentText: string | null = null;
-  let resourcesInvalidated = false;
+  let currentText: DocumentText | null = null;
+  let renderInvalidated = false;
   const refreshDelayMs = options.refreshDelayMs ?? 300;
   const scheduleTimeout = options.scheduleTimeout ?? ((callback, delayMs) => globalThis.setTimeout(callback, delayMs));
   const cancelTimeout = options.cancelTimeout ?? ((timeout) => globalThis.clearTimeout(timeout as ReturnType<typeof setTimeout>));
@@ -78,11 +83,11 @@ export function createPreviewWebviewAdapter(
     const request = queuedRender;
     queuedRender = null;
     renderInFlight = true;
-    const forceResources = resourcesInvalidated;
-    resourcesInvalidated = false;
-    const completion = surface.requestRender(request.text, {
+    const forceRefresh = renderInvalidated;
+    renderInvalidated = false;
+    const completion = surface.requestRender(readDocumentText(request.text), {
       ...request.options,
-      ...(forceResources ? { force: true } : {})
+      ...(forceRefresh ? { force: true } : {})
     });
     if (!completion || typeof (completion as Promise<void>).then !== 'function') {
       renderInFlight = false;
@@ -96,7 +101,7 @@ export function createPreviewWebviewAdapter(
   };
 
   const requestImmediateRender = (
-    text: string,
+    text: DocumentText,
     renderOptions: { force?: boolean; preserveViewport?: boolean; preserveFrame?: boolean } = {}
   ): void => {
     if (disposed || !active) return;
@@ -114,13 +119,17 @@ export function createPreviewWebviewAdapter(
     });
   };
 
+  const invalidateRender = (): void => {
+    // Reject obsolete payloads when their requests settle; the next active
+    // render must bypass the same-text cache, including an in-flight preload.
+    surface.invalidateRender?.();
+    renderInvalidated = true;
+  };
+
   const invalidateResources = (text?: string): void => {
     if (disposed) return;
     if (text !== undefined) currentText = text;
-    // Settle obsolete requests without accepting their payload; the next active
-    // render must bypass the same-text cache, including an in-flight preload.
-    surface.invalidateRender?.();
-    resourcesInvalidated = true;
+    invalidateRender();
     if (active && currentText !== null) requestImmediateRender(currentText, { force: true, preserveViewport: true });
   };
 
@@ -136,7 +145,12 @@ export function createPreviewWebviewAdapter(
       surface.setFontFamily(input.fontFamily);
       surface.setCodeFontFamily?.(input.codeFontFamily ?? '');
       if (input.presetState !== undefined) surface.restorePresetState?.(input.presetState);
-      if (!input.active) trackBackgroundRender(surface.preload(input.text));
+      // Full document preparation stays off expensive Source/Live startups.
+      // Short complex documents preload their bounded reading window, keeping
+      // the first Preview switch warm without constructing their complete DOM.
+      if (!input.active && !assessLargeDocument(input.text).preferSource) {
+        trackBackgroundRender(surface.preload(input.text));
+      }
     },
     setActive(input) {
       if (disposed) return;
@@ -151,8 +165,12 @@ export function createPreviewWebviewAdapter(
       requestImmediateRender(input.text);
     },
     refreshVisible(text, options = {}) {
-      if (!disposed) currentText = text;
-      if (disposed || !active) return;
+      if (disposed) return;
+      currentText = text;
+      // Settings can change while this retained surface is hidden. Invalidate
+      // its cache and in-flight result now; defer rendering until activation.
+      invalidateRender();
+      if (!active) return;
       requestImmediateRender(text, {
         force: true,
         preserveViewport: options.preserveViewport !== false,
@@ -181,6 +199,10 @@ export function createPreviewWebviewAdapter(
       }
       if (message.type === 'previewRenderResult') {
         if (!disposed) surface.acceptRenderResponse(message);
+        return true;
+      }
+      if (message.type === 'previewDocumentResult') {
+        if (!disposed) surface.acceptDocumentResponse?.(message);
         return true;
       }
       return false;

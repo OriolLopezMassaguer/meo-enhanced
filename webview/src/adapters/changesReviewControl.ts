@@ -15,6 +15,8 @@ import {
 } from 'lucide';
 import type { GitBaselinePayload } from '../../../src/protocol/git';
 import type {
+  ChangesReviewBaseline,
+  ChangesReviewComparison,
   ChangesReviewDiffSummary,
   ChangesReviewUnavailableReason
 } from '../application/changesReview';
@@ -38,12 +40,11 @@ const beforeContentIcon: typeof SquareSplitVertical = [
   }])
 ];
 
-export type ChangesReviewBaseline = 'current-edit' | 'recent-save' | 'git-head' | 'manual';
-
 export type ChangesReviewState = {
   readonly mode: 'live' | 'source' | 'preview';
   readonly baseline: ChangesReviewBaseline;
   readonly summary: ChangesReviewDiffSummary;
+  readonly comparison: ChangesReviewComparison;
   readonly markersVisible: boolean;
   readonly beforeContentVisible: boolean;
   readonly gitBaseline: Pick<GitBaselinePayload, 'available' | 'tracked' | 'headOid' | 'reason'> | null;
@@ -100,12 +101,19 @@ export function createChangesReviewControl(options: {
     mode: 'source',
     baseline: 'current-edit',
     summary: { status: 'pending', added: 0, deleted: 0 },
+    comparison: { baseline: 'current-edit', generation: -1 },
     markersVisible: false,
     beforeContentVisible: false,
     gitBaseline: null,
     manualSnapshot: { exists: false, updatedAt: null }
   };
   let open = false;
+  // Presentation only: never feed these previous counts back to diff actions.
+  let lastReady: Extract<ChangesReviewDiffSummary, { status: 'ready' }> | null = null;
+  let awaitingComparison = false;
+
+  const comparisonPending = (): boolean => state.summary.status === 'pending'
+    || awaitingComparison || state.baseline !== state.comparison.baseline;
 
   const strings = () => getUiStrings(language);
 
@@ -265,13 +273,15 @@ export function createChangesReviewControl(options: {
 
   const render = (): void => {
     const value = strings();
+    const pending = comparisonPending();
     const unavailableGitBaseline = state.baseline === 'git-head' && gitHeadUnavailable();
-    const unavailableReason: ChangesReviewUnavailableReason | null = state.summary.status === 'unavailable'
+    const unavailableReason: ChangesReviewUnavailableReason | null = !pending && state.summary.status === 'unavailable'
       ? state.summary.reason
       : unavailableGitBaseline
         ? (gitHeadDisplayStatus() as ChangesReviewUnavailableReason)
         : null;
     const comparisonUnavailable = unavailableReason !== null;
+    const counts = pending ? lastReady ?? { added: 0, deleted: 0 } : state.summary;
     let accessibleSummary: string;
     if (!state.markersVisible) {
       triggerSummary.replaceChildren();
@@ -288,7 +298,7 @@ export function createChangesReviewControl(options: {
       triggerSummary.appendChild(unavailable);
       accessibleSummary = `${value.comparisonUnavailable}: ${value.comparisonUnavailableReason(unavailableReason)}`;
     } else {
-      accessibleSummary = appendCounts(triggerSummary, state.summary);
+      accessibleSummary = appendCounts(triggerSummary, counts);
     }
     trigger.setAttribute('aria-label', accessibleSummary);
     trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -308,7 +318,7 @@ export function createChangesReviewControl(options: {
       headerCounts.textContent = value.comparisonUnavailable;
       headerSummary = value.comparisonUnavailable;
     } else {
-      headerSummary = appendCounts(headerCounts, state.summary);
+      headerSummary = appendCounts(headerCounts, counts);
     }
     const separator = document.createElement('span');
     separator.className = 'changes-review-header-separator';
@@ -449,7 +459,19 @@ export function createChangesReviewControl(options: {
   return {
     element,
     present(nextState) {
+      const comparisonChanged = state.comparison.baseline !== nextState.comparison.baseline
+        || state.comparison.generation !== nextState.comparison.generation;
+      const selectionChanged = state.baseline !== nextState.baseline
+        || (nextState.baseline === 'manual' && state.manualSnapshot.updatedAt !== nextState.manualSnapshot.updatedAt)
+        || (!state.markersVisible && nextState.markersVisible);
+      if (selectionChanged) awaitingComparison = !comparisonChanged;
+      else if (comparisonChanged) awaitingComparison = false;
+      if (selectionChanged || comparisonChanged || !nextState.markersVisible) lastReady = null;
       state = nextState;
+      const unavailable = state.summary.status === 'unavailable'
+        || (state.baseline === 'git-head' && gitHeadUnavailable());
+      if (unavailable) lastReady = null;
+      else if (state.markersVisible && !comparisonPending() && state.summary.status === 'ready') lastReady = state.summary;
       render();
     },
     setUiLanguage(nextLanguage) {

@@ -13,6 +13,34 @@ const browser = await launchTestBrowser();
 let page = await browser.newPage();
 let imagePasteRoot: string | null = null;
 const errors: string[] = []; page.on('pageerror', error => errors.push(String(error)));
+async function clickImageMode(mode: string) {
+  const selector = '.image-location-modes input[value="' + mode + '"]';
+  await page.evaluate(selector => {
+    const scope = window as any, events: unknown[] = [];
+    let pressed: EventTarget | null = null;
+    const record = (event: Event) => {
+      if (event.type === 'pointerdown') pressed = event.target;
+      events.push({ type: event.type, trusted: event.isTrusted,
+        target: event.target === document.querySelector(selector), samePress: event.target === pressed });
+    };
+    for (const type of ['pointerdown', 'pointerup', 'click']) window.addEventListener(type, record, true);
+    scope.__imageModeDelivery = { events, stop() {
+      for (const type of ['pointerdown', 'pointerup', 'click']) window.removeEventListener(type, record, true);
+    } };
+  }, selector);
+  try {
+    // Viewport changes and path feedback can move this radio by one text line.
+    // The locator waits for visible, stable geometry before its single gesture.
+    await page.locator(selector).click();
+    const events = await page.evaluate(() => (window as any).__imageModeDelivery.events);
+    assert.deepEqual(events, ['pointerdown', 'pointerup', 'click'].map(type =>
+      ({ type, trusted: true, target: true, samePress: true })), 'The mode radio must receive the complete trusted click');
+    assert.equal(await page.$eval(selector, element => (element as HTMLInputElement).checked), true,
+      'The delivered mode click must immediately select its input');
+  } finally {
+    await page.evaluate(() => { const scope = window as any; scope.__imageModeDelivery?.stop(); delete scope.__imageModeDelivery; }).catch(() => {});
+  }
+}
 try {
   let imageContext: ImageStorageContext = { documentFsPath: path.join(os.tmpdir(), 'meo-image-notes', 'draft.md'), workspaceFsPath: path.join(os.tmpdir(), 'unrelated-workspace') };
   let imageWriteFailure = false;
@@ -30,15 +58,23 @@ try {
   const openFixture = async (text = 'hello\n\n# Heading\n\ntext', mode: 'source' | 'live' = 'source', stubMermaid = false, outline: 'left' | 'right' | 'hidden' = 'hidden') => {
     if (!imagePages.has(page)) {
       await page.exposeFunction('__imageLocationHost', (request: ImageLocationRequest) => imageHost.handle(request, 'settings-document'));
-      await page.exposeFunction('__imageSaveHost', async (request: {requestId: string; imageData: string; fileName: string}) => {
+      await page.exposeFunction('__imageSaveHost', async (request: {requestId: string; imageData: string; extension: string}) => {
         try {
           if (!imageContext.documentFsPath) throw new Error('Save the document as a local Markdown file before pasting images.');
           const saved = await saveClipboardImageFile({
             ...imageContext, documentFsPath: imageContext.documentFsPath,
-            requestedFileName: request.fileName, contents: Buffer.from(request.imageData.replace(/^data:image\/[^;]+;base64,/, ''), 'base64')
+            extension: request.extension, contents: Buffer.from(request.imageData.replace(/^data:image\/[^;]+;base64,/, ''), 'base64')
           });
-          return {type: 'savedImagePath', requestId: request.requestId, result: {ok: true, value: {path: saved.relativePath}}};
+          return {type: 'savedImagePath', requestId: request.requestId, result: {ok: true, value: {path: saved.relativePath, fileName: saved.fileName}}};
         } catch (error) { return {type: 'savedImagePath', requestId: request.requestId, result: {ok: false, error: {code: 'operation-failed', message: String(error)}}}; }
+      });
+      await page.exposeFunction('__imageResolutionHost', async (request: {requestId: string; url: string}) => {
+        let resolvedUrl = '';
+        if (imageContext.documentFsPath) {
+          const bytes = await fs.readFile(path.resolve(path.dirname(imageContext.documentFsPath), decodeURIComponent(request.url))).catch(() => null);
+          if (bytes) resolvedUrl = 'data:image/png;base64,' + bytes.toString('base64');
+        }
+        return {type: 'resolvedImageSrc', requestId: request.requestId, result: {ok: true, value: {resolvedUrl}}};
       });
       imagePages.add(page);
     }
@@ -66,6 +102,9 @@ try {
         }
         if(message.type==='saveImageFromClipboard') {
           window.__imageSaveHost(message).then(response => window.dispatchEvent(new MessageEvent('message', {data: response})));
+        }
+        if(message.type==='resolveImageSrc') {
+          window.__imageResolutionHost(message).then(response => window.dispatchEvent(new MessageEvent('message', {data: response})));
         }
         if(message.type==='imageLocation') {
           window.__imageLocationHost(message).then(response => {
@@ -98,6 +137,9 @@ try {
     const label = `${mode}/${outline}/${floating ? 'floating' : 'fixed'}`;
     await openFixture('', mode, false, outline);
     await page.waitForSelector('.editor-wrapper:not(.meo-preload-editor-shell) .cm-content');
+    await page.waitForFunction(() => !document.querySelector<HTMLElement>('.editor-host')!.inert
+      && document.querySelector<HTMLElement>('.editor-loading')?.hidden !== false);
+
     if (floating) await page.click('.outline-header-button[data-action="toggle-mode"]');
     await page.evaluate(() => {
       const g = window as any;
@@ -233,12 +275,16 @@ try {
   await page.click('[data-setting="lineHeight"] .appearance-typography-reset');
   assert.equal(await page.$eval(lineSpacing + ' output', el => el.textContent), '1.5 倍');
   await page.click('.settings-tab[data-tab="typing"]');
-  assert.equal(await page.$$eval('.settings-item', elements => elements.length), 15);
+  assert.equal(await page.$$eval('.settings-item', elements => elements.length), 16);
   const slashSwitch = '[data-setting="slash"] [role="switch"]';
   const slashAboveSwitch = '[data-setting="slashPreferAbove"] [role="switch"]';
   assert.equal(await page.$eval(slashAboveSwitch, e => e.getAttribute('aria-label')), '候选菜单优先在上方显示');
-  assert.equal(await page.$eval('[data-setting="slashPreferAbove"] .settings-description', e => e.textContent), '斜杠、路径、表情和公式菜单优先显示在输入行上方，推荐输入法用户开启。');
-  assert.deepEqual(await page.$$eval('.settings-item[data-setting]', items => items.map(item => (item as HTMLElement).dataset.setting).filter(key => ['documentSuggestions', 'slash', 'emoji', 'math', 'slashPreferAbove'].includes(key!))), ['documentSuggestions', 'slash', 'emoji', 'math', 'slashPreferAbove'], 'shared placement follows all menu enable switches');
+  assert.equal(await page.$eval('[data-setting="slashPreferAbove"] .settings-description', e => e.textContent), '斜杠、路径、表情、公式和 HTML 菜单优先显示在输入行上方，推荐输入法用户开启。');
+  assert.deepEqual(await page.$$eval('.settings-item[data-setting]', items => items.map(item => (item as HTMLElement).dataset.setting).filter(key => ['documentSuggestions', 'slash', 'emoji', 'math', 'html', 'slashPreferAbove'].includes(key!))), ['documentSuggestions', 'slash', 'emoji', 'math', 'html', 'slashPreferAbove'], 'shared placement follows all menu enable switches');
+  const htmlSwitch = '[data-setting="html"] [role="switch"]';
+  assert.equal(await page.$eval(htmlSwitch, e => e.getAttribute('aria-checked')), 'true');
+  await page.click(htmlSwitch); await page.waitForFunction(() => (window as any).__preferences.input.html === false);
+  await page.click(htmlSwitch); await page.waitForFunction(() => (window as any).__preferences.input.html === true);
   const mathSwitch = '[data-setting="math"] [role="switch"]';
   assert.equal(await page.$eval(mathSwitch, e => e.getAttribute('aria-checked')), 'true');
   await page.click(mathSwitch); await page.waitForFunction(() => (window as any).__preferences.input.math === false);
@@ -372,6 +418,12 @@ try {
     }, value);
   };
   const waitImageSaved = async () => { await page.waitForFunction(() => document.querySelector('.image-location-feedback')?.textContent === '已自动保存'); };
+  assert.equal(await page.$eval('.image-naming-modes input:checked', element => (element as HTMLInputElement).value), 'documentSequence');
+  for (const naming of ['dateTime', 'imageSequence', 'timestamp', 'documentSequence']) {
+    await page.click('.image-naming-modes input[value="' + naming + '"]'); await waitImageSaved();
+    assert.equal(imageContext.imageStorage?.naming, naming);
+    if (naming === 'documentSequence') assert.ok((await page.$eval('.image-naming-preview dd', element => element.textContent))?.endsWith('draft-1.png'));
+  }
   await page.click('.image-location-modes input[value="perDocument"]'); await waitImageSaved();
   assert.equal(await page.$eval('.image-location-suffix', element => element.textContent), '/draft');
   await page.focus('#meo-image-folder');
@@ -456,9 +508,9 @@ try {
   await page.click('button[data-mode="source"]');
   await fs.mkdir(path.join(process.cwd(), '.local'), {recursive: true});
   imagePasteRoot = await fs.mkdtemp(path.join(process.cwd(), '.local', 'image-paste-test-'));
-  imageContext = { documentFsPath: path.join(imagePasteRoot, 'draft.md'), imageStorage: {mode: 'default', folder: 'images with spaces (v1) #100%', rule: '${fileDirname}/assets'} };
+  imageContext = { documentFsPath: path.join(imagePasteRoot, '中文 方案[甲].md'), imageStorage: {mode: 'default', folder: '中文图片 with spaces (v1) #100%', rule: '${fileDirname}/assets'} };
   await fs.writeFile(imageContext.documentFsPath!, '# Draft');
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6Nf8AAAAASUVORK5CYII=';
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwaPj/HwAFggK/465+UQAAAABJRU5ErkJggg==';
   const pasteImage = async () => {
     await page.evaluate(png => {
       const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
@@ -470,9 +522,11 @@ try {
   };
   console.log('Image settings autosave, validation, IME, stale replies, picker and close persistence passed');
   await pasteImage();
-  await page.waitForFunction(() => (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor')).state.doc.toString().includes('images%20with%20spaces%20%28v1%29%20%23100%25/'));
+  await page.waitForFunction(() => (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor')).state.doc.toString().includes('中文图片%20with%20spaces%20%28v1%29%20%23100%25/中文%20方案%5B甲%5D-1.png'));
   const images = await fs.readdir(path.join(imagePasteRoot, imageContext.imageStorage!.folder));
   assert.equal(images.length, 1);
+  assert.equal(images[0], '中文 方案[甲]-1.png');
+  assert.ok((await page.evaluate(() => (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor')).state.doc.toString())).includes('![中文 方案\\[甲\\]-1.png]('));
   console.log('Image paste created a file and inserted an escaped Markdown path');
   assert.equal((await fs.readFile(path.join(imagePasteRoot, imageContext.imageStorage!.folder, images[0]))).toString('base64'), png);
   const beforeUntitledPaste = await page.evaluate(() => (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor')).state.doc.toString());
@@ -480,11 +534,23 @@ try {
   await pasteImage();
   await page.waitForFunction(() => document.querySelector('.editor-notice')?.textContent?.includes('Save the document'));
   assert.equal(await page.evaluate(() => (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor')).state.doc.toString()), beforeUntitledPaste);
-  imageContext = {...imageContext, documentFsPath: path.join(imagePasteRoot, 'draft.md')};
+  imageContext = {...imageContext, documentFsPath: path.join(imagePasteRoot, '中文 方案[甲].md')};
   console.log('Untitled image paste retained the document and displayed an actionable failure');
   await pasteImage();
   await page.waitForFunction(before => (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor')).state.doc.toString() !== before, {}, beforeUntitledPaste);
   assert.equal((await fs.readdir(path.join(imagePasteRoot, imageContext.imageStorage!.folder))).length, 2);
+  assert.ok((await fs.readdir(path.join(imagePasteRoot, imageContext.imageStorage!.folder))).includes('中文 方案[甲]-2.png'));
+  await page.click('button[data-mode="live"]');
+  await page.evaluate(() => {
+    const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
+    view.dispatch({selection: {anchor: view.state.doc.length}});
+  });
+  await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>('.meo-md-image-img')].filter(image => image.complete && image.naturalWidth > 0 && image.alt === '中文 方案[甲]-1.png').length > 0);
+  if (process.env.MEO_SETTINGS_SCREENSHOTS) {
+    await fs.mkdir(path.resolve(process.env.MEO_SETTINGS_SCREENSHOTS), {recursive: true});
+    await page.screenshot({path: path.resolve(process.env.MEO_SETTINGS_SCREENSHOTS, 'chinese-pasted-image-live.png')});
+  }
+  await page.click('button[data-mode="source"]');
   await page.evaluate(text => {
     const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
     view.dispatch({changes: {from: 0, to: view.state.doc.length, insert: text}, selection: {anchor: 0}});
@@ -721,9 +787,9 @@ try {
       const items = await page.$$eval('.settings-item', elements => elements.map(element => ({
         id: (element as HTMLElement).dataset.setting ?? (element as HTMLElement).dataset.input ?? (element as HTMLElement).dataset.command!,
         query: element.querySelector('.settings-item-title')!.textContent!,
-        values: [...element.querySelectorAll('.settings-key, .image-location-mode-title, .image-location-field-label, .image-location-picker, .image-location-token')].map(control => control.getAttribute('aria-label') ?? control.textContent!)
+        values: [...element.querySelectorAll('.settings-key, .image-location-mode-title, .image-naming-title, .image-location-field-label, .image-location-picker, .image-location-token')].map(control => control.getAttribute('aria-label') ?? control.textContent!)
       })));
-      assert.equal(items.length, tab === 'general' ? 10 : tab === 'appearance' ? 11 : tab === 'typing' ? 15 : editorCommandIds.length, 'search inventory includes every setting and command');
+      assert.equal(items.length, tab === 'general' ? 10 : tab === 'appearance' ? 13 : tab === 'typing' ? 16 : editorCommandIds.length, 'search inventory includes every setting and command');
       searchCases.push(...items.flatMap(item => [item.query, ...item.values].map(query => ({tab, id: item.id, query}))));
     }
     await page.click('.settings-close');
@@ -733,12 +799,13 @@ try {
     ['general', 'width', '版心', 'reading width'], ['general', 'strongColor', '加粗颜色', 'bold color'],
     ['general', 'boldHeadings', '标题字重', 'heading weight'], ['general', 'criticMarkup', '修订标记', 'track changes'], ['general', 'stickyHeader', '冻结表头', 'freeze header'],
     ['general', 'restorePosition', '上次位置', 'remember position'], ['general', 'largeDocument', '启动速度', 'large file'],
-    ['appearance', 'mode', '夜间', 'night'], ['appearance', 'surface', '底色', 'surface'], ['appearance', 'documentBackground', '画布', 'canvas'], ['appearance', 'textEmphasis', '脚注', 'footnote'], ['general', 'language', '本地化', 'locale'], ['appearance', 'fontSize', '文字大小', 'zoom'], ['appearance', 'lineHeight', '行高', 'leading'],
+    ['appearance', 'mode', '夜间', 'night'], ['appearance', 'surface', '底色', 'surface'], ['appearance', 'documentBackground', '画布', 'canvas'], ['appearance', 'textEmphasis', '圆点', 'bullet'], ['appearance', 'link', '脚注', 'footnote'], ['general', 'language', '本地化', 'locale'], ['appearance', 'fontSize', '文字大小', 'zoom'], ['appearance', 'lineHeight', '行高', 'leading'], ['appearance', 'lineHeight', '未完善', 'Beta'], ['appearance', 'mouseWheelZoom', '鼠标 滚轮', 'mouse wheel'],
     ['typing', 'selectionToolbar', '浮动工具栏', 'floating toolbar'], ['typing', 'wrapSelection', '环绕选区', 'surround selection'],
     ['typing', 'pairMode', '自动闭合', 'auto close'], ['typing', 'skipMode', '跳出符号', 'overtype'],
     ['typing', 'deleteMode', '一起删除', 'paired deletion'], ['typing', 'lists', '清单', 'list continuation'],
     ['typing', 'convertTables', '制表符', 'TSV'], ['typing', 'pasteUrl', '地址栏', 'web address'],
     ['typing', 'pasteHtml', '富文本', 'rich text'], ['typing', 'documentSuggestions', '锚点', 'backlink'],
+    ['typing', 'html', '闭合标签', 'attribute'],
     ['typing', 'slash', '命令面板', 'command palette'], ['typing', 'emoji', '小黄脸', 'smiley'],
     ['typing', 'imageStorage', '自定义路径', 'image storage'],
     ['shortcuts', 'save', '存盘', 'persist'], ['shortcuts', 'undo', '回退', 'rollback'],
@@ -756,7 +823,40 @@ try {
   const searchChecks = searchCases.length * 4;
   for (const language of ['en', 'zh-CN']) for (const appearance of ['light', 'dark']) {
     await page.click('.more-tools-wrapper > .format-button'); await page.click('.more-tools-settings-button');
-    await page.click('.settings-tab[data-tab="general"]'); await page.click(`[data-setting="language"] [data-value="${language}"]`); await page.click('.settings-tab[data-tab="appearance"]'); await page.click(`[data-appearance-mode="${appearance}"]`); await page.click('.settings-close');
+    await page.click('.settings-tab[data-tab="general"]'); await page.click(`[data-setting="language"] [data-value="${language}"]`); await page.click('.settings-tab[data-tab="appearance"]'); await page.click(`[data-appearance-mode="${appearance}"]`);
+    const beta = '[data-setting="lineHeight"] .meo-beta-badge';
+    const betaDescription = language === 'en'
+      ? 'This feature is still being refined and may have interaction or display issues.'
+      : '此功能仍在完善中，可能存在交互或显示问题。';
+    for (const width of [1100, 430]) {
+      await page.setViewport({ width, height: 780 });
+      await page.$eval(beta, element => element.scrollIntoView({ block: 'center' }));
+      await page.hover(beta);
+      const waitForBetaHint = () => page.waitForFunction(({ beta, betaDescription }) => {
+        const badge = document.querySelector(beta)!;
+        const hint = document.getElementById(badge.getAttribute('aria-describedby')!);
+        return hint?.textContent === betaDescription && getComputedStyle(hint).visibility === 'visible' && getComputedStyle(hint).opacity === '1';
+      }, {}, { beta, betaDescription });
+      await waitForBetaHint();
+      assert.ok(await page.$eval(beta, element => {
+        const badge = element.getBoundingClientRect(), heading = element.parentElement!.getBoundingClientRect();
+        const hint = document.getElementById(element.getAttribute('aria-describedby')!)!.getBoundingClientRect();
+        return element.textContent === 'Beta' && !element.hasAttribute('title')
+          && badge.right <= heading.right && badge.top >= heading.top && badge.bottom <= heading.bottom
+          && hint.left >= 8 && hint.right <= innerWidth - 8 && hint.top >= 8 && hint.bottom <= innerHeight - 8;
+      }), `${language}/${appearance}/${width}: Beta and its description fit without clipping`);
+      if (process.env.MEO_SETTINGS_SCREENSHOTS) {
+        const directory = path.resolve(process.env.MEO_SETTINGS_SCREENSHOTS); await fs.mkdir(directory, { recursive: true });
+        await page.screenshot({ path: path.join(directory, `beta-${language}-${appearance}-${width}.png`) });
+      }
+      await page.mouse.move(0, 0);
+      await page.focus('.settings-search'); await page.keyboard.press('Tab'); await page.focus(beta);
+      await waitForBetaHint();
+      assert.equal(await page.$eval(beta, element => element.matches(':focus-visible') && getComputedStyle(element).boxShadow !== 'none'), true, 'keyboard focus reveals the Beta hint with a visible focus ring');
+      await page.keyboard.press('Tab');
+    }
+    await page.setViewport({ width: 1100, height: 780 });
+    await page.click('.settings-close');
     await page.click('.more-tools-wrapper > .format-button'); await page.click('.more-tools-settings-button');
     for (const tab of ['general', 'appearance', 'typing', 'shortcuts'] as const) {
       await page.click(`.settings-tab[data-tab="${tab}"]`);
@@ -790,8 +890,15 @@ try {
     await page.click('.settings-search-clear'); await page.keyboard.type(language === 'en' ? 'image' : '图片');
     await page.waitForFunction(() => !!document.querySelector<HTMLInputElement>('#meo-image-rule') && !document.querySelector<HTMLInputElement>('#meo-image-rule')!.disabled);
     assert.equal(await page.$eval('.image-location-settings .settings-item-title', element => element.textContent), language === 'en' ? 'Image save location' : '图片保存位置');
+    if (language === 'zh-CN' && appearance === 'dark') {
+      for (let round = 0; round < 4; round++) for (const mode of ['default', 'perDocument', 'advanced']) {
+        await page.setViewport({ width: round % 2 ? 320 : 1100, height: 780 });
+        await clickImageMode(mode);
+      }
+      console.log('Image-mode delivery: 12 complete trusted clicks across alternating narrow/desktop layouts passed');
+    }
     for (const mode of ['default', 'perDocument', 'advanced']) {
-      await page.click('.image-location-modes input[value="' + mode + '"]');
+      await clickImageMode(mode);
       await page.waitForFunction(() => !document.querySelector('.image-location-feedback')?.textContent?.includes('…'));
       for (const width of [1100, 320]) {
         await page.setViewport({ width, height: 780 });
@@ -822,11 +929,14 @@ try {
             : ['当前文档目录', '文档名，含扩展名', '文档名，不含扩展名', '扩展名，含点号'];
           for (const [index, description] of descriptions.entries()) {
             const selector = '.image-location-variables > button:nth-child(' + (index + 1) + ')';
+            await page.$eval(selector, element => element.scrollIntoView({block: 'center'}));
+            await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+            await page.mouse.move(0, 0);
             await page.hover(selector);
             await page.waitForFunction(selector => {
               const id = document.querySelector(selector)?.getAttribute('aria-describedby');
               return !!id && document.getElementById(id)?.classList.contains('is-visible');
-            }, {}, selector);
+            }, {}, selector).catch(error => { throw new Error(`${language}/${appearance}/${width}: variable ${index + 1} hover hint did not open`, {cause: error}); });
             const hint = await page.$eval(selector, element => {
               const tooltip = document.getElementById(element.getAttribute('aria-describedby')!)!, style = getComputedStyle(tooltip);
               const arrow = getComputedStyle(tooltip, '::before');
@@ -910,7 +1020,8 @@ try {
       const font = getComputedStyle(popup), editorFont = getComputedStyle(editor);
       return { width: popup.getBoundingClientRect().width, font: font.fontFamily, size: font.fontSize, editorFont: editorFont.fontFamily, editorSize: editorFont.fontSize };
     });
-    assert.equal(layout.width, 360); assert.equal(layout.font, layout.editorFont); assert.equal(layout.size, layout.editorSize);
+    assert.ok(Math.abs(layout.width - (language === 'en' ? 336 : 288)) < 0.1, 'slash menu uses its fixed language width');
+    assert.equal(layout.font, layout.editorFont); assert.equal(layout.size, layout.editorSize);
     const surface = await page.$eval('.meo-input-suggestions', e => getComputedStyle(e).backgroundColor);
     assert.notEqual(surface, 'rgba(0, 0, 0, 0)', 'popup uses the real Webview theme surface');
     if (process.env.MEO_SETTINGS_SCREENSHOTS) {
@@ -953,7 +1064,7 @@ try {
     }
   }
   for (const fixture of [
-    { kind: 'mermaid', text: 'intro\n\n```mermaid\ngraph TD\nA --> B\n```\n\ntail', selector: '.meo-mermaid-source-editor .cm-content', button: '.meo-mermaid-mode-btn' },
+    { kind: 'mermaid', text: 'intro\n\n```mermaid\ngraph TD\nA --> B\n```\n\ntail', selector: '.editor-host > .cm-editor .cm-content', button: '.meo-mermaid-mode-btn' },
     { kind: 'math', text: 'intro\n\n$$\nx^2 + y^2 = 1\n$$\n\ntail', selector: '.editor-host > .cm-editor .cm-content', button: null }
   ]) for (const clicks of [1, 2]) {
     await page.close(); page = await browser.newPage(); page.on('pageerror', error => errors.push(String(error)));
@@ -961,7 +1072,7 @@ try {
     await page.waitForFunction(() => !document.querySelector('.mode-toolbar')?.classList.contains('meo-preload-toolbar'));
     if (fixture.button) {
       for (let count = 0; count < clicks; count++) {
-        await page.$eval(fixture.button, element => (element as HTMLButtonElement).click());
+        await page.$eval(count===0?fixture.button:'.meo-mermaid-layout-btn', element => (element as HTMLButtonElement).click());
         await settleSelection();
       }
     } else if (clicks === 1) {
@@ -976,7 +1087,7 @@ try {
     for (const method of ['button', 'backdrop', 'escape'] as const) {
       const original = await page.evaluate(({ selector, kind }) => {
         const g = window as any, editor = g.EditingSettingsHarness.EditorView.findFromDOM(document.querySelector(selector));
-        const source = editor.state.doc.toString(), from = kind === 'math' ? source.indexOf('x^2') : 0;
+        const source = editor.state.doc.toString(), from = kind === 'math' ? source.indexOf('x^2') : source.indexOf('graph TD');
         const anchor = from + 4, head = from + 2;
         editor.dispatch({ selection: { anchor, head } }); editor.focus(); return { source, anchor, head };
       }, fixture);
@@ -1026,6 +1137,7 @@ try {
     const directory = path.resolve(process.env.MEO_SETTINGS_SCREENSHOTS); await fs.mkdir(directory, { recursive: true });
     await page.setViewport({ width: 1100, height: 780 });
     await page.click('.more-tools-wrapper > .format-button'); await page.click('.more-tools-settings-button');
+    if (await page.$('.settings-search-clear:not([hidden])')) await page.click('.settings-search-clear');
     for (const [language, appearance] of [['zh-CN', 'dark'], ['zh-CN', 'light'], ['en', 'dark'], ['en', 'light']]) {
       await page.setViewport({ width: 1100, height: 780 });
       await page.click('.settings-tab[data-tab="general"]'); await page.click(`[data-setting="language"] [data-value="${language}"]`); await page.click('.settings-tab[data-tab="appearance"]'); await page.click(`[data-appearance-mode="${appearance}"]`);
@@ -1037,6 +1149,11 @@ try {
       await page.setViewport({ width: 1100, height: 780 });
       await page.click('.settings-jump[data-section="paste"]');
       await page.screenshot({ path: path.join(directory, `settings-paste-${language}-${appearance}.png`) });
+      await page.$eval('.image-naming-modes', element => element.scrollIntoView({block: 'center'}));
+      await page.screenshot({ path: path.join(directory, `image-naming-${language}-${appearance}.png`) });
+      await page.setViewport({ width: 430, height: 740 });
+      await page.$eval('.image-naming-modes', element => element.scrollIntoView({block: 'center'}));
+      await page.screenshot({ path: path.join(directory, `image-naming-narrow-${language}-${appearance}.png`) });
     }
     await page.click('.settings-close'); await page.click('.more-tools-wrapper > .format-button');
     await page.screenshot({ path: path.join(directory, 'settings-menu-en-light.png') });

@@ -1,4 +1,6 @@
-import { RangeSetBuilder, StateField, EditorState } from '@codemirror/state';
+import { readDocumentTextProjection } from '../application/documentTextProjection';
+import { documentLines } from './documentLines';
+import { RangeSetBuilder, StateField, EditorState, type Transaction } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType } from '@codemirror/view';
 import {
   isLiveInputDerivedWorkRefresh,
@@ -33,13 +35,12 @@ interface MergeConflict {
 }
 
 interface MergeConflictState {
-  conflicts: MergeConflict[];
+  conflicts: readonly MergeConflict[];
   decorations: any;
 }
 
 function lineText(state: EditorState, lineNo: number): string {
-  const line = state.doc.line(lineNo);
-  return state.doc.sliceString(line.from, line.to);
+  return state.doc.line(lineNo).text;
 }
 
 function lineEndWithBreak(doc: any, lineNo: number): number {
@@ -53,13 +54,40 @@ function markerLabel(text: string, marker: string): string {
   return text.slice(marker.length).trim();
 }
 
-export function parseMergeConflicts(state: EditorState): MergeConflict[] {
+const conflictCache = new WeakMap<EditorState['doc'], readonly MergeConflict[]>();
+
+function changedLinesContainMarker(doc: EditorState['doc'], from: number, to: number): boolean {
+  for (const line of documentLines(doc, doc.lineAt(from).number, doc.lineAt(to).number)) {
+    if (/^(?:<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)/.test(line.text)) return true;
+  }
+  return false;
+}
+
+function reuseEmptyConflictAnalysis(tr: Transaction): void {
+  if (!tr.docChanged || conflictCache.has(tr.newDoc)) return;
+  const previous = conflictCache.get(tr.startState.doc);
+  if (!previous || previous.length) return;
+  let markerTouched = false;
+  tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+    if (!markerTouched) markerTouched = changedLinesContainMarker(tr.startState.doc, fromA, toA)
+      || changedLinesContainMarker(tr.newDoc, fromB, toB);
+  });
+  // Check complete old AND new lines: deleting a marker or joining two partial
+  // markers can complete an existing unfinished conflict elsewhere in the doc.
+  if (!markerTouched) conflictCache.set(tr.newDoc, previous);
+}
+
+export function parseMergeConflicts(state: EditorState): readonly MergeConflict[] {
+  const cached = conflictCache.get(state.doc);
+  if (cached) return cached;
   const conflicts: MergeConflict[] = [];
   const { doc } = state;
   let lineNo = 1;
 
-  while (lineNo <= doc.lines) {
-    const startText = lineText(state, lineNo);
+  for (const candidate of documentLines(doc)) {
+    if (candidate.number < lineNo) continue;
+    lineNo = candidate.number;
+    const startText = candidate.text;
     if (!startText.startsWith('<<<<<<<')) {
       lineNo += 1;
       continue;
@@ -135,7 +163,9 @@ export function parseMergeConflicts(state: EditorState): MergeConflict[] {
     lineNo = endLineNo + 1;
   }
 
-  return conflicts;
+  const result = Object.freeze(conflicts.map(conflict => Object.freeze(conflict)));
+  conflictCache.set(doc, result);
+  return result;
 }
 
 class MergeConflictActionsWidget extends UiLanguageSensitiveWidget {
@@ -207,7 +237,7 @@ function addLineDeco(builder: RangeSetBuilder<any>, state: EditorState, lineNo: 
   builder.add(line.from, line.from, deco);
 }
 
-function buildConflictDecorations(state: EditorState, conflicts: MergeConflict[]): any {
+function buildConflictDecorations(state: EditorState, conflicts: readonly MergeConflict[]): any {
   const builder = new RangeSetBuilder<any>();
 
   for (const conflict of conflicts) {
@@ -258,7 +288,8 @@ const mergeConflictField = StateField.define<MergeConflictState>({
   create(state: EditorState) {
     return buildMergeConflictState(state);
   },
-  update(value: MergeConflictState, tr: any): MergeConflictState {
+  update(value: MergeConflictState, tr: Transaction): MergeConflictState {
+    reuseEmptyConflictAnalysis(tr);
     if (shouldDeferLiveInputDerivedWork(tr)) {
       return tr.docChanged
         ? { ...value, decorations: mapLiveInputDerivedDecorations(value.decorations, tr) }
@@ -276,7 +307,7 @@ const mergeConflictField = StateField.define<MergeConflictState>({
 });
 
 function detectDocEol(state: EditorState): string {
-  const text = state.doc.toString();
+  const text = readDocumentTextProjection(state.doc);
   return text.includes('\r\n') ? '\r\n' : '\n';
 }
 

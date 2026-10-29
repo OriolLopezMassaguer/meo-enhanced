@@ -1,5 +1,6 @@
 import { DEFAULT_EDITOR_LINE_HEIGHT } from '../foundation/editorLineHeight';
 import { runEditorService } from '../host/editorServices';
+import type { createImageDimensionCatalog } from '../host/imageDimensions';
 import { onDidChangeWikiResources } from '../host/wikiResources';
 import { collectWikiReferences } from '../foundation/wikiReference';
 import * as path from 'node:path';
@@ -7,6 +8,8 @@ import * as vscode from 'vscode';
 import { normalizeDocumentText } from '../foundation/documentText';
 import type { AgentReviewHandoffController } from '../agents/reviewHandoff';
 import type { PendingDraftRecovery } from '../application/pendingDraftRecovery';
+import { createDraftRecoveryReceiver } from '../host/draftRecoveryReceiver';
+import { createDocumentEditEchoFilter } from '../host/documentEditEcho';
 import {
   createGitBaselineRefreshCoordinator,
   type GitBaselineRefreshOptions,
@@ -88,6 +91,8 @@ import type { ResolvedWikiLinksResponse } from '../protocol/wikiLinkResolution';
 import type { ResolvedLocalLinksResponse } from '../protocol/localLinkResolution';
 import type { SaveImageFromClipboardRequest, SavedImagePathResponse } from '../protocol/clipboardImageSave';
 import type { PreviewRenderResponse } from '../protocol/previewRender';
+import type { PreviewDocumentResponse } from '../protocol/previewDocument';
+import type { PreviewDocumentOperation, PreviewDocumentResult } from '../foundation/previewDocument';
 import type { ReadingSnapshot } from '../protocol/exportSnapshot';
 import { createExportSnapshotTransport } from '../host/exportSnapshotTransport';
 import { respondToDocumentSessionRequest } from '../host/documentSessionRequestHandler';
@@ -96,6 +101,7 @@ import { createVscodeDocumentCopyAdapter } from '../host/vscodeDocumentCopyAdapt
 import { createVscodeDocumentSaveAsAdapter } from '../host/vscodeDocumentSaveAsAdapter';
 import { showSavedDocumentCopyFeedback } from '../host/vscodeDocumentCopyFeedback';
 import { createVscodeDocumentSaveLifecycleAdapter } from '../host/vscodeDocumentSaveLifecycleAdapter';
+import { createVscodeLocalLinkWatcher } from '../host/vscodeLocalLinkWatcher';
 import type { createImageStorageHost } from '../host/imageStorage';
 import { readVscodeImageStorage } from '../host/vscodeImageStorage';
 import { saveClipboardImageFile } from '../host/clipboardImageSave';
@@ -134,6 +140,7 @@ type PanelSessionControllerParams = {
   panel: vscode.WebviewPanel;
   document: vscode.TextDocument;
   documentUri: vscode.Uri;
+  imageDimensions?: ReturnType<typeof createImageDimensionCatalog>;
   context: vscode.ExtensionContext;
   imageStorage?: ReturnType<typeof createImageStorageHost>;
   editingPreferences?: ReturnType<typeof createEditingPreferencesHost>;
@@ -164,7 +171,9 @@ type PanelSessionControllerParams = {
     preset?: import('../foundation/previewPresets').PreviewPresetId;
     presetRevision?: string;
     contentWidth?: import('../foundation/previewPresets').PreviewContentWidth;
+    window?: { documentId: string; anchorLine: number };
   }) => Promise<PreviewRenderResult>;
+  operatePreviewDocument?: (documentId: string, operation: PreviewDocumentOperation) => Promise<PreviewDocumentResult>;
   getFindOptions: () => FindOptions;
   getUiLanguage: () => InitMessage['uiLanguage'];
   getSourceLineNumbers: () => SourceLineNumberMode;
@@ -190,6 +199,8 @@ type PanelSessionControllerParams = {
   setEditorLineHeight?: (value: number) => Promise<void>;
   getEditorFontSizePreference: () => EditorFontSizePreference;
   setEditorFontSizePreference: (preference: EditorFontSizePreference) => Promise<void>;
+  getEditorMouseWheelZoom?: () => boolean;
+  setEditorMouseWheelZoom?: (enabled: boolean) => Promise<void>;
   setOutlineVisible: (visible: boolean) => Promise<void>;
   onPanelActivated: (panel: vscode.WebviewPanel) => void;
   onPanelViewStateChanged: () => void;
@@ -275,6 +286,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   });
   let nextDiskReloadId = 1;
   let draftRecoveryReceiptVersion = 0;
+  const documentEditEcho = createDocumentEditEchoFilter();
   const pendingDiskReloadPresentations = new Map<number, {
     readonly receiptVersion: number;
     readonly text: string;
@@ -307,6 +319,8 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       return false;
     }
   };
+  const draftRecoveryReceiver = createDraftRecoveryReceiver(pendingDraftRecovery,
+    () => postToWebview({ type: 'requestDraftRecoverySnapshot' }));
 
   type ExternalFileStatus = Extract<HostEditorEvent, { type: 'externalFileStatusChanged' }>['status'];
   let externalFileStatus: ExternalFileStatus = 'current';
@@ -483,6 +497,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       previewPresetDiagnostics: params.getPreviewPresetDiagnostics?.() ?? [],
       disabledPreviewPresets: params.getDisabledPreviewPresets?.() ?? [],
       documentId: documentKey,
+      imageIntrinsicSizes: params.imageDimensions?.snapshot() ?? [],
       text: initialText,
       version: document.version,
       savedRevision,
@@ -507,6 +522,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       editorFontSizeMode: editorFontSizePreference.mode,
       editorLineHeight: params.getEditorLineHeight?.() ?? DEFAULT_EDITOR_LINE_HEIGHT,
       editorFontSize: editorFontSizePreference.value,
+      editorMouseWheelZoom: params.getEditorMouseWheelZoom?.() ?? true,
       gitChangesGutter: getGitChangesGutterEnabled(context),
       gitDiffLineHighlights: getGitDiffLineHighlightsEnabled(),
       gitDiffDetailsVisible: getGitDiffDetailsVisible(),
@@ -530,7 +546,14 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       outlineWidth: getOutlineWidth(context),
       vscodeTheme: getCurrentVscodeCodeTheme(),
     };
-    return postToWebview(message);
+    const posted = await postToWebview(message);
+    if (posted) await postToWebview({ type: 'hostWindowFocusChanged', focused: vscode.window.state.focused } satisfies HostEditorEvent);
+    if (posted && params.imageDimensions) {
+      void params.imageDimensions.ready.then(() => {
+        if (!disposed) return postToWebview({ type: 'imageIntrinsicSizes', documentId: documentKey, entries: params.imageDimensions!.snapshot() });
+      });
+    }
+    return posted;
   };
 
   const sendDiagnosticsChanged = async (): Promise<boolean> => {
@@ -672,6 +695,11 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     refreshGitBaseline,
     getGitRepoRoot: () => gitDocumentState.getRepoRoot()
   };
+
+  const refreshLocalLinks = (): void => {
+    runBackground(postToWebview({ type: 'localLinkResourcesChanged' } satisfies HostEditorEvent), 'localLinks.refresh');
+  };
+  const localLinkWatcher = createVscodeLocalLinkWatcher(documentUri, refreshLocalLinks);
 
   const handleMessage = async (raw: WebviewToHostMessage): Promise<void> => {
     if (disposed) {
@@ -877,7 +905,19 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         }
         return;
       case 'setEditorFontSize':
-        await setEditorFontSizePreference({ mode: raw.mode, value: raw.value });
+        try {
+          await setEditorFontSizePreference({ mode: raw.mode, value: raw.value });
+        } catch (error) {
+          void vscode.window.showErrorMessage((getUiLanguage() === 'zh-CN' ? '字号保存失败：' : 'Unable to save font size: ') + (error instanceof Error ? error.message : String(error)));
+        }
+        return;
+      case 'setEditorMouseWheelZoom':
+        try {
+          await params.setEditorMouseWheelZoom?.(raw.enabled);
+        } catch (error) {
+          await postToWebview({ type: 'editorMouseWheelZoomChanged', enabled: params.getEditorMouseWheelZoom?.() ?? true });
+          void vscode.window.showErrorMessage((getUiLanguage() === 'zh-CN' ? '滚轮字号设置保存失败：' : 'Unable to save mouse wheel zoom: ') + (error instanceof Error ? error.message : String(error)));
+        }
         return;
       case 'setUiLanguagePreference':
         await vscode.workspace
@@ -890,8 +930,8 @@ export function createPanelSessionController(params: PanelSessionControllerParam
           .update('lineNumbers', raw.mode, vscode.ConfigurationTarget.Global);
         return;
       case 'openLink': {
-        if (await viewNavigation.revealDocumentLink(raw.href)) return;
-        await openLink(raw.href, documentUri);
+        if (!await viewNavigation.revealDocumentLink(raw.href)) await openLink(raw.href, documentUri);
+        refreshLocalLinks();
         return;
       }
       case 'openImageExternally':
@@ -952,6 +992,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       case 'resolveLocalLinks': {
         let response: ResolvedLocalLinksResponse;
         try {
+          await localLinkWatcher.update(raw.targets);
           response = {
             type: 'resolvedLocalLinks',
             requestId: raw.requestId,
@@ -983,7 +1024,8 @@ export function createPanelSessionController(params: PanelSessionControllerParam
             styleEnvironment: raw.environment,
             preset: raw.preset,
             presetRevision: raw.presetRevision,
-            contentWidth: raw.contentWidth
+            contentWidth: raw.contentWidth,
+            ...(raw.window ? { window: { documentId: raw.requestId, anchorLine: raw.window.anchorLine } } : {})
           });
           response = {
             type: 'previewRenderResult',
@@ -1006,19 +1048,32 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         await postToWebview(response);
         return;
       }
+      case 'requestPreviewDocument': {
+        let response: PreviewDocumentResponse;
+        try {
+          if (!params.operatePreviewDocument) throw new Error('Preview document transport is unavailable');
+          const value = await params.operatePreviewDocument(raw.documentId, raw.operation);
+          response = { type: 'previewDocumentResult', requestId: raw.requestId, documentId: raw.documentId,
+            result: { ok: true, value } };
+        } catch (error) {
+          response = { type: 'previewDocumentResult', requestId: raw.requestId, documentId: raw.documentId,
+            result: { ok: false, error: { code: 'operation-failed',
+              message: error instanceof Error ? error.message : 'Preview document operation failed' } } };
+        }
+        await postToWebview(response);
+        return;
+      }
       case 'applyChanges':
         agentReviewHandoff.noteRecentMEOOwnedFileChangeForUri(document.uri);
         const applyCompletion = enqueue(async () => {
-          await applyDocumentChanges(document, raw, sendDocChanged, sendApplied);
+          await applyDocumentChanges(document, raw, sendDocChanged, sendApplied, documentEditEcho);
         });
         latestDocumentApplyCompletion = applyCompletion.then(() => undefined, () => undefined);
         await applyCompletion;
         return;
       case 'draftChanged':
-        draftRecoveryReceiptVersion = pendingDraftRecovery.remember(
-          raw.text,
-          raw.receiptVersion
-        );
+      case 'draftPatched':
+        draftRecoveryReceiptVersion = draftRecoveryReceiver.accept(raw);
         return;
       case 'documentReloadPresentationCompleted': {
         const pendingReload = pendingDiskReloadPresentations.get(raw.reloadId);
@@ -1120,6 +1175,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     if (event.contentChanges.length === 0) {
       return;
     }
+    if (documentEditEcho.accept(event.document.version, event.contentChanges)) return;
 
     runBackground(enqueue(async () => {
       await sendDocChanged();
@@ -1179,6 +1235,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   const viewStateSubscription = panel.onDidChangeViewState((event) => {
     runBackground(postToWebview({ type: 'webviewVisibilityChanged', visible: event.webviewPanel.visible }), 'webview.visibility');
     if (event.webviewPanel.active) {
+      refreshLocalLinks();
       onPanelActivated(event.webviewPanel);
       refreshGitBaseline({ forcePost: true, delayMs: GIT_BASELINE_REFRESH_DELAY_MS });
       runBackground(enqueue(async () => {
@@ -1193,10 +1250,15 @@ export function createPanelSessionController(params: PanelSessionControllerParam
 
   let windowWasFocused = vscode.window.state.focused;
   const windowStateSubscription = vscode.window.onDidChangeWindowState(({ focused }) => {
+    const changed = focused !== windowWasFocused;
     const returnedToWindow = focused && !windowWasFocused;
     windowWasFocused = focused;
+    if (changed && webviewReady && initDelivered) {
+      runBackground(postToWebview({ type: 'hostWindowFocusChanged', focused } satisfies HostEditorEvent), 'hostWindowFocusChanged');
+    }
     // WindowState can change for user activity while focus stays in a menu.
     if (returnedToWindow && panel.active) {
+      refreshLocalLinks();
       runBackground(postFocusEditor(), 'postFocusEditor.windowState');
     }
   });
@@ -1223,6 +1285,8 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       return;
     }
     disposed = true;
+    params.imageDimensions?.dispose();
+    localLinkWatcher.dispose();
     wikiResourcesSubscription.dispose();
     viewNavigation.dispose();
     diffBaselineSelection.dispose();
@@ -1270,7 +1334,8 @@ async function applyDocumentChanges(
   document: vscode.TextDocument,
   message: ApplyChangesMessage,
   sendDocChanged: () => Promise<boolean>,
-  sendApplied: (version: number) => Promise<boolean>
+  sendApplied: (version: number) => Promise<boolean>,
+  echoFilter: ReturnType<typeof createDocumentEditEchoFilter>
 ): Promise<void> {
   if (message.baseVersion !== document.version) {
     await sendDocChanged();
@@ -1281,6 +1346,7 @@ async function applyDocumentChanges(
   const sortedChanges = [...message.changes].sort((a, b) => b.from - a.from);
   const documentText = document.getText();
   const mappedOffsetCache = new Map<number, number>();
+  const expectedChanges: Array<{ rangeOffset: number; rangeLength: number; text: string }> = [];
   const mapOffset = (offset: number): number => {
     const cached = mappedOffsetCache.get(offset);
     if (typeof cached === 'number') {
@@ -1302,16 +1368,24 @@ async function applyDocumentChanges(
       document.positionAt(endOffset)
     );
     edit.replace(document.uri, range, change.insert);
+    expectedChanges.push({ rangeOffset: startOffset, rangeLength: endOffset - startOffset, text: change.insert });
   }
 
-  const applied = await vscode.workspace.applyEdit(edit);
+  const receipt = echoFilter.expect(document.version, expectedChanges);
+  let acceptedVersion: number | null = null;
+  let applied: boolean;
+  try {
+    applied = await vscode.workspace.applyEdit(edit);
+  } finally {
+    acceptedVersion = receipt.close();
+  }
 
   if (!applied) {
     await sendDocChanged();
     return;
   }
 
-  await sendApplied(document.version);
+  await sendApplied(acceptedVersion ?? document.version);
 }
 
 function mapNormalizedOffsetToDocumentOffset(documentText: string, normalizedOffset: number): number {
@@ -1354,7 +1428,7 @@ async function handleSaveImageFromClipboard(
     const saved = await saveClipboardImageFile({
       ...storage,
       documentFsPath: storage.documentFsPath,
-      requestedFileName: message.fileName,
+      extension: message.extension,
       contents: imageBuffer
     });
 
@@ -1363,7 +1437,7 @@ async function handleSaveImageFromClipboard(
       requestId: message.requestId,
       result: {
         ok: true,
-        value: { path: saved.relativePath }
+        value: { path: saved.relativePath, fileName: saved.fileName }
       }
     };
   } catch (error) {

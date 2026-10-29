@@ -3,7 +3,7 @@ import { createElement, ZoomIn, ZoomOut, RotateCcw, Maximize2 } from 'lucide';
 import type { EditorState } from '@codemirror/state';
 import type { SyntaxNodeRef } from '@lezer/common';
 import type { MermaidConfig } from 'mermaid';
-import { getMermaidPalette } from '../../../src/shared/mermaidPalette';
+import { getMermaidColorVariables, getMermaidPalette } from '../../../src/shared/mermaidPalette';
 import { getViewportController } from './viewportController';
 import { applyLiveBlockIndent, getCodeBlockSourceLines } from './blockIndent';
 import { getFencedCodeBodyRange } from './markdownSyntax';
@@ -17,6 +17,8 @@ import { openMermaidFullscreen, type MermaidFullscreenViewer, type MermaidFullsc
 import { focusRenderedBlockAction } from './renderedBlockActionFocus';
 import { mountMermaidPreviewControls } from './renderedBlockModeControls';
 import { estimateBlockWidgetHeight } from '../editor/blockWidgetHeight';
+import { usesLargeDocumentDerivedWorkBudget } from '../editor/liveInputDerivedWork';
+import { stepVisualZoom } from './visualZoom';
 
 declare global {
   interface Window {
@@ -303,38 +305,10 @@ function getMermaidThemeConfig(): { signature: string; config: MermaidRuntimeCon
       look: 'classic',
       fontFamily,
       themeVariables: {
-        background,
-        mainBkg: nodeBackground,
-        secondBkg: palette.secondaryBackground,
-        secondaryColor: palette.secondaryBackground,
-        tertiaryColor: palette.tertiaryBackground,
-        primaryColor: nodeBackground,
-        primaryTextColor: foreground,
-        secondaryTextColor: foreground,
-        tertiaryTextColor: foreground,
-        primaryBorderColor: border,
-        secondaryBorderColor: border,
-        tertiaryBorderColor: border,
-        nodeBorder: border,
-        lineColor: palette.line,
-        signalColor: palette.line,
+        ...getMermaidColorVariables({ ...palette, background }),
         sequenceNumberColor: darkMode ? palette.chartTextColor : '#ffffff',
-        textColor: foreground,
-        nodeTextColor: foreground,
-        edgeLabelBackground: background,
-        clusterBkg: palette.clusterBackground,
-        clusterBorder: border,
-        titleColor: foreground,
-        noteBkgColor: palette.secondaryBackground,
-        noteTextColor: foreground,
-        noteBorderColor: border,
         ...Object.fromEntries(palette.chartColors.map((color, index) => [`pie${index + 1}`, color])),
-        pieSectionTextColor: palette.chartTextColor,
-        pieLegendTextColor: foreground,
-        pieTitleTextColor: foreground,
         pieOpacity: 1,
-        pieStrokeColor: border,
-        pieOuterStrokeColor: border,
         fontFamily,
         darkMode
       },
@@ -372,6 +346,7 @@ function getMermaidRuntime() {
 }
 
 type MermaidRuntimeScript = HTMLScriptElement & { runtimePromise?: Promise<MermaidRuntime> };
+type MermaidRuntimeModule = HTMLMetaElement & { runtimePromise?: Promise<MermaidRuntime> };
 
 export function loadMermaidRuntime(): Promise<MermaidRuntime> {
   const existing = getMermaidRuntime();
@@ -379,13 +354,36 @@ export function loadMermaidRuntime(): Promise<MermaidRuntime> {
     return Promise.resolve(existing);
   }
 
+  const moduleSrc = document.body.dataset.meoMermaidModuleSrc;
+  if (moduleSrc) {
+    const pending = document.querySelector<MermaidRuntimeModule>('meta[data-meo-mermaid-module-loader]');
+    if (pending?.content === moduleSrc && pending.runtimePromise) return pending.runtimePromise;
+    // The document owns pending resource loading, as with the classic script.
+    // An inert marker shares that promise without mutable module-wide state.
+    const marker: MermaidRuntimeModule = document.createElement('meta');
+    marker.dataset.meoMermaidModuleLoader = '';
+    marker.content = moduleSrc;
+    const promise: Promise<MermaidRuntime> = import(moduleSrc).then(module => {
+      const runtime: MermaidRuntime | undefined = module.default;
+      if (!runtime || typeof runtime.render !== 'function' || typeof runtime.initialize !== 'function') {
+        throw new Error('Loaded Mermaid runtime unavailable');
+      }
+      window.mermaid = runtime;
+      return runtime;
+    }).catch(error => {
+      throw new Error('Mermaid runtime failed to load', { cause: error });
+    }).finally(() => marker.remove());
+    marker.runtimePromise = promise;
+    document.head.appendChild(marker);
+    return promise;
+  }
+
   const pending = document.querySelector<MermaidRuntimeScript>('script[data-meo-mermaid-runtime-loader]');
   if (pending?.runtimePromise) return pending.runtimePromise;
   const src = document.body.dataset.meoMermaidSrc;
   if (!src) return Promise.reject(new Error('Mermaid runtime URL unavailable'));
 
-  // Keep the bundled classic runtime and CSP nonce used by Live and Preview.
-  // Only its first request is deferred; concurrent consumers share the load.
+  // Standalone/classic hosts retain their nonce-based script contract.
   const script: MermaidRuntimeScript = document.createElement('script');
   script.dataset.meoMermaidRuntimeLoader = '';
   script.runtimePromise = new Promise<MermaidRuntime>((resolve, reject) => {
@@ -456,7 +454,9 @@ export async function renderMermaidSvgInDocument(
   const renderDocument = document;
   const renderHost = renderDocument.createElement('div');
   renderHost.setAttribute('aria-hidden', 'true');
-  renderHost.style.cssText = 'position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none;';
+  // Gantt and other width-dependent renderers measure this offscreen parent.
+  // A stable layout width also keeps cached SVGs independent of the mounting pane.
+  renderHost.style.cssText = 'position:fixed;left:-100000px;top:0;width:1200px;visibility:hidden;pointer-events:none;';
   renderDocument.body.appendChild(renderHost);
   try {
     const result = await runtime.render(renderId, source, renderHost);
@@ -500,7 +500,7 @@ function mermaidEstimatedHeightKey(resultCacheKey: string, contentWidth: number)
   return `estimated:${resultCacheKey}\nwidth:${Math.max(0, Math.round(contentWidth))}`;
 }
 
-function estimateCachedMermaidHeight(svgContent: string | undefined, contentWidth: number): number {
+function estimateCachedMermaidContentHeight(svgContent: string | undefined, contentWidth: number): number {
   if (!svgContent) return -1;
   const svgTag = svgContent.match(/<svg\b[^>]*>/i)?.[0] ?? '';
   const width = Number(svgTag.match(/\bwidth=["']([\d.]+)(?:px)?["']/i)?.[1]);
@@ -511,7 +511,12 @@ function estimateCachedMermaidHeight(svgContent: string | undefined, contentWidt
   if (!(intrinsicWidth > 0) || !(intrinsicHeight > 0)) return -1;
   const availableWidth = Math.max(0, contentWidth - 24);
   const scale = availableWidth > 0 ? Math.min(1, availableWidth / intrinsicWidth) : 1;
-  return intrinsicHeight * scale + 24;
+  return intrinsicHeight * scale;
+}
+
+function estimateCachedMermaidHeight(svgContent: string | undefined, contentWidth: number): number {
+  const height = estimateCachedMermaidContentHeight(svgContent, contentWidth);
+  return height > 0 ? height + 24 : height;
 }
 
 export function isDisplayMathDiagram(diagramText: string): boolean {
@@ -589,6 +594,8 @@ export class MermaidDiagramWidget extends WidgetType {
   uiLanguage: UiLanguage;
   embeddedInteractionCleanup: () => void;
   embeddedControlsCleanup: () => void;
+  private visibilityObserver: IntersectionObserver | null = null;
+  private requestCurrentPresentation: (refresh?: boolean) => void = () => {};
 
   constructor(
     diagramText: string,
@@ -600,6 +607,9 @@ export class MermaidDiagramWidget extends WidgetType {
       indentColumns?: number;
       uiLanguage?: UiLanguage;
       viewportState?: MermaidViewportState;
+      // A proven prose-only source-position map keeps the existing presentation
+      // context. Mounted widgets still refresh independently on theme/layout changes.
+      mappedPresentation?: Pick<MermaidDiagramWidget, 'themeSignature' | 'measuredContentWidth'>;
     }
   ) {
     super();
@@ -610,7 +620,7 @@ export class MermaidDiagramWidget extends WidgetType {
     this.blockViewportState = options.viewportState;
     this.viewportState = options.viewportState ?? createMermaidViewportState();
     this.fullscreenSession = null;
-    this.themeSignature = getMermaidEditorPresentationIdentity().themeKey;
+    this.themeSignature = options.mappedPresentation?.themeSignature ?? getMermaidEditorPresentationIdentity().themeKey;
     this.presentationFactory = options.presentationFactory;
     this.presentationHandle = null;
     this.unsubscribeThemeRefresh = () => undefined;
@@ -622,7 +632,7 @@ export class MermaidDiagramWidget extends WidgetType {
     this.previewResizeObserver = null;
     const request = mermaidRenderRequest(this.diagramText, this.themeSignature);
     const cached = this.presentationFactory.getCached(request);
-    const contentWidth = currentMermaidContentWidth();
+    const contentWidth = options.mappedPresentation?.measuredContentWidth ?? currentMermaidContentWidth();
     const staleCandidate = cached?.ok === true ? null : this.presentationFactory.getStale(request);
     const staleEstimatedHeight = estimateCachedMermaidHeight(staleCandidate?.svg, contentWidth);
     const stale = staleCandidate;
@@ -666,6 +676,9 @@ export class MermaidDiagramWidget extends WidgetType {
       other.indentColumns === this.indentColumns &&
       other.uiLanguage === this.uiLanguage &&
       other.themeSignature === this.themeSignature &&
+      // A refined height estimate changes neither the diagram nor its camera.
+      // The mounted SVG and its observer already own actual layout; replacing
+      // it here reparses SVG and rebuilds controls after an unrelated refresh.
       other.blockViewportState === this.blockViewportState
     );
   }
@@ -686,12 +699,14 @@ export class MermaidDiagramWidget extends WidgetType {
     if (!sourceChanged && this.themeSignature === identity.themeKey) return;
     this.themeSignature = identity.themeKey;
     if (this.container) this.container.dataset.meoMermaidRendering = 'true';
-    this.presentationHandle?.present(diagramText, identity.themeKey, identity.configKey);
+    this.requestCurrentPresentation(true);
   }
 
   toDOM(view?: EditorView) {
     const container = document.createElement('div');
     this.container = container;
+    const gated = !!view && usesLargeDocumentDerivedWorkBudget(view.state) && typeof IntersectionObserver !== 'undefined';
+    let nearScreen = !gated;
     let presentationGeneration = 0;
     let releaseBusyAfterLayout = false;
     const finishPresentation = () => {
@@ -712,8 +727,12 @@ export class MermaidDiagramWidget extends WidgetType {
       });
     };
     container.className = 'meo-mermaid-block';
-    const initialHeight = this.estimatedHeight;
-    if (initialHeight > 0 && !this.staleSvg) {
+    // Editing uses a content-box canvas with its own padding. A reading-mode
+    // measurement includes toolbar padding and cannot be used as its min-height.
+    const sourceContentHeight = this.cachePreviewHeight ? -1
+      : estimateCachedMermaidContentHeight(this.intrinsicSvg ?? undefined, currentMermaidContentWidth());
+    const initialHeight = sourceContentHeight > 0 ? sourceContentHeight : this.estimatedHeight;
+    if (initialHeight > 0 && (!this.staleSvg || gated)) {
       container.style.minHeight = `${initialHeight}px`;
     }
     container.addEventListener('pointerdown', (event: PointerEvent) => {
@@ -733,7 +752,7 @@ export class MermaidDiagramWidget extends WidgetType {
     if (this.isDisplayMath) {
       container.classList.add('meo-mermaid-math-block');
     }
-    if (this.staleSvg) this.renderSvg(container, this.staleSvg, view, false);
+    if (this.staleSvg && !gated) this.renderSvg(container, this.staleSvg, view, false);
     if (this.cachePreviewHeight && view && typeof ResizeObserver !== 'undefined') {
       this.previewResizeObserver = new ResizeObserver(() => {
         const height = container.getBoundingClientRect().height;
@@ -791,13 +810,8 @@ export class MermaidDiagramWidget extends WidgetType {
         if (estimatedHeight > 0) {
           this.measuredHeight = estimatedHeight;
           this.measuredContentWidth = contentWidth;
-          this.presentationFactory.rememberHeight(
-            mermaidEstimatedHeightKey(
-              JSON.stringify(mermaidRenderRequest(this.diagramText, this.themeSignature)),
-              contentWidth
-            ),
-            estimatedHeight
-          );
+          // Only ResizeObserver publishes measured reading geometry. This SVG
+          // estimate must not overwrite it from a differently padded edit canvas.
         }
         container.style.removeProperty('min-height');
         container.replaceChildren();
@@ -878,8 +892,30 @@ export class MermaidDiagramWidget extends WidgetType {
         });
       }
     });
-    const identity = getMermaidEditorPresentationIdentity();
-    this.presentationHandle.present(this.diagramText, identity.themeKey, identity.configKey);
+    let needsPresentation = true;
+    this.requestCurrentPresentation = (refresh = false) => {
+      if (refresh) needsPresentation = true;
+      if (!needsPresentation || (!nearScreen && !this.fullscreenSession) || this.container !== container || !this.presentationHandle) return;
+      if (this.staleSvg && !container.querySelector('.meo-mermaid-svg-wrapper')) {
+        this.renderSvg(container, this.staleSvg, view, false);
+        container.style.removeProperty('min-height');
+      }
+      const identity = getMermaidEditorPresentationIdentity();
+      needsPresentation = false;
+      this.presentationHandle.present(this.diagramText, identity.themeKey, identity.configKey);
+    };
+    this.visibilityObserver?.disconnect();
+    this.visibilityObserver = null;
+    if (gated) {
+      // CodeMirror mounts DOM beyond the screen. Retain its height, but keep
+      // Mermaid's synchronous layout and cached SVG DOM out of that overscan.
+      this.visibilityObserver = new IntersectionObserver(entries => {
+        if (this.container !== container || !container.isConnected) return;
+        nearScreen = entries.some(entry => entry.target === container && entry.isIntersecting);
+        if (nearScreen) this.requestCurrentPresentation();
+      }, { root: view!.scrollDOM, rootMargin: '80px 0px' });
+      this.visibilityObserver.observe(container);
+    } else this.requestCurrentPresentation();
     this.unsubscribeThemeRefresh();
     this.unsubscribeThemeRefresh = this.presentationFactory.subscribeThemeRefresh(() => {
       if (!container.isConnected || !this.presentationHandle) return;
@@ -890,11 +926,7 @@ export class MermaidDiagramWidget extends WidgetType {
       }
       const refreshedIdentity = getMermaidEditorPresentationIdentity();
       this.themeSignature = refreshedIdentity.themeKey;
-      this.presentationHandle.present(
-        this.diagramText,
-        refreshedIdentity.themeKey,
-        refreshedIdentity.configKey
-      );
+      this.requestCurrentPresentation(true);
     });
 
     return container;
@@ -1230,13 +1262,13 @@ export class MermaidDiagramWidget extends WidgetType {
     zoomIn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.setZoom(svgContainer, Math.min(4, this.zoom + 0.5));
+      this.setZoom(svgContainer, stepVisualZoom(this.zoom, 1));
     });
 
     zoomOut.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.setZoom(svgContainer, Math.max(0.25, this.zoom - 0.5));
+      this.setZoom(svgContainer, stepVisualZoom(this.zoom, -1));
     });
 
     reset.addEventListener('click', (e) => {
@@ -1427,6 +1459,9 @@ export class MermaidDiagramWidget extends WidgetType {
 
   destroy() {
     this.container = null;
+    this.visibilityObserver?.disconnect();
+    this.visibilityObserver = null;
+    this.requestCurrentPresentation = () => {};
     this.embeddedControlsCleanup();
     const errors: unknown[] = [];
     try {

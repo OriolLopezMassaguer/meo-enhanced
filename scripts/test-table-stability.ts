@@ -772,10 +772,13 @@ async function main() {
 
       const dragSelectCells = (fromCell: HTMLElement, toCell: HTMLElement, pointerId: number) => {
         const table = fromCell.closest('table')!;
+        const startRect = fromCell.getBoundingClientRect();
         const targetRect = toCell.getBoundingClientRect();
         fromCell.dispatchEvent(new PointerEvent('pointerdown', {
           button: 0,
           pointerId,
+          clientX: startRect.left + startRect.width / 2,
+          clientY: startRect.top + startRect.height / 2,
           bubbles: true,
           cancelable: true
         }));
@@ -788,6 +791,8 @@ async function main() {
         }));
         table.dispatchEvent(new PointerEvent('pointerup', {
           pointerId,
+          clientX: targetRect.left + targetRect.width / 2,
+          clientY: targetRect.top + targetRect.height / 2,
           bubbles: true,
           cancelable: true
         }));
@@ -1138,7 +1143,7 @@ async function main() {
               requestId: message.requestId,
               result: fail
                 ? { ok: false, error: { code: 'operation-failed', message: 'temporary write failure' } }
-                : { ok: true, value: { path: 'images/pasted.png' } }
+                : { ok: true, value: { path: 'images/pasted.png', fileName: 'pasted.png' } }
             }));
           }
         }
@@ -1646,14 +1651,14 @@ async function main() {
     if (result.pastedImageMessageCount !== 4) {
       failures.push(`table image paste sent ${result.pastedImageMessageCount} save requests`);
     }
-    if (!/^ri!\[\d+\.png\]\(images\/pasted\.png\)ght$/.test(result.tablePasteValue)) {
+    if (!/^ri!\[pasted\.png\]\(images\/pasted\.png\)ght$/.test(result.tablePasteValue)) {
       failures.push(`table image paste inserted outside the focused cell: ${JSON.stringify({ value: result.tablePasteValue, source: result.tablePasteSource })}`);
     }
-    if (!result.bodyPasteHandled || !/^before !\[\d+\.png\]\(images\/pasted\.png\)after$/.test(result.bodyPasteSource)) {
+    if (!result.bodyPasteHandled || !/^before !\[pasted\.png\]\(images\/pasted\.png\)after$/.test(result.bodyPasteSource)) {
       failures.push(`file-only body image paste was ignored: ${JSON.stringify({ handled: result.bodyPasteHandled, source: result.bodyPasteSource })}`);
     }
     if (result.failedPasteSource !== 'retry here' ||
-      !/^retry !\[\d+\.png\]\(images\/pasted\.png\)here$/.test(result.retriedPasteSource)) {
+      !/^retry !\[pasted\.png\]\(images\/pasted\.png\)here$/.test(result.retriedPasteSource)) {
       failures.push(`failed image paste did not retry from its captured data: ${JSON.stringify({
         failed: result.failedPasteSource, retried: result.retriedPasteSource
       })}`);
@@ -1888,8 +1893,10 @@ async function main() {
           '.meo-md-html-table:not(.meo-md-html-table-sticky-table)'
         ));
         const focusedInput = tables[0].querySelector<HTMLTextAreaElement>('tbody textarea')!;
+        const oldOutline = getComputedStyle(focusedInput.closest('td')!, '::after');
         return {
           focusedInputStillActive: document.activeElement === focusedInput,
+          oldOutlineVisible: document.activeElement === focusedInput && oldOutline.visibility !== 'hidden' && oldOutline.boxShadow !== 'none',
           selectedPreviewText: document.getSelection()?.toString() ?? '',
           originalTargetConnected: Boolean((window as any).__focusedTableDragTargetPreview?.isConnected),
           originalTargetStillRendered: document.contains((window as any).__focusedTableDragTargetPreview)
@@ -1919,7 +1926,7 @@ async function main() {
       ['cross table', focusedCrossTableDrag]
     ] as const) {
       if (
-        !state.during.focusedInputStillActive ||
+        state.during.oldOutlineVisible ||
         state.during.selectedPreviewText !== 'lpha b' ||
         state.pixelChangeRatio < 0.08 ||
         state.up.selectedText !== 'lpha b' ||
@@ -1953,10 +1960,13 @@ async function main() {
       const fromCell = document.querySelector<HTMLElement>('td[data-table-row="2"][data-table-col="0"]')!;
       const toCell = document.querySelector<HTMLElement>('td[data-table-row="3"][data-table-col="0"]')!;
       const table = fromCell.closest('table')!;
+      const startRect = fromCell.getBoundingClientRect();
       const targetRect = toCell.getBoundingClientRect();
       fromCell.dispatchEvent(new PointerEvent('pointerdown', {
         button: 0,
         pointerId: 81,
+        clientX: startRect.left + startRect.width / 2,
+        clientY: startRect.top + startRect.height / 2,
         bubbles: true,
         cancelable: true
       }));
@@ -1969,6 +1979,8 @@ async function main() {
       }));
       table.dispatchEvent(new PointerEvent('pointerup', {
         pointerId: 81,
+        clientX: targetRect.left + targetRect.width / 2,
+        clientY: targetRect.top + targetRect.height / 2,
         bubbles: true,
         cancelable: true
       }));
@@ -2049,10 +2061,13 @@ async function main() {
       const fromCell = document.querySelector<HTMLElement>('td[data-table-row="2"][data-table-col="0"]')!;
       const toCell = document.querySelector<HTMLElement>('td[data-table-row="3"][data-table-col="0"]')!;
       const table = fromCell.closest('table')!;
+      const startRect = fromCell.getBoundingClientRect();
       const targetRect = toCell.getBoundingClientRect();
       fromCell.dispatchEvent(new PointerEvent('pointerdown', {
         button: 0,
         pointerId: 82,
+        clientX: startRect.left + startRect.width / 2,
+        clientY: startRect.top + startRect.height / 2,
         bubbles: true,
         cancelable: true
       }));
@@ -2065,6 +2080,8 @@ async function main() {
       }));
       table.dispatchEvent(new PointerEvent('pointerup', {
         pointerId: 82,
+        clientX: targetRect.left + targetRect.width / 2,
+        clientY: targetRect.top + targetRect.height / 2,
         bubbles: true,
         cancelable: true
       }));

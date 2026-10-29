@@ -1,17 +1,24 @@
 import type { EditorState } from '@codemirror/state';
 import type { Tree } from '@lezer/common';
+import { markdownStructureIdentity } from '../editor/markdownStructure';
+import type { MarkdownLiteralRange } from '../../../src/foundation/markdownDocumentContext';
 
-type SourceRange = { from: number; to: number; script?: boolean; htmlCode?: { from: number; to: number } };
+type SourceRange = MarkdownLiteralRange;
 const literalNodes = new Set(['InlineCode', 'FencedCode', 'CodeBlock', 'CodeText', 'InlineMathExcluded', 'Autolink', 'URL', 'LinkTitle', 'LinkLabel', 'Comment', 'CommentBlock', 'HTMLBlock', 'Subscript', 'Superscript']);
 const cache = new WeakMap<Tree, SourceRange[]>();
 
+export function adoptMarkdownLiteralRanges(tree: Tree, ranges: SourceRange[]): void {
+  cache.set(markdownStructureIdentity(tree), ranges);
+}
+
 /** Prose transforms share the parser's literal containers, while link labels remain prose. */
-export function collectMarkdownLiteralRanges(state: EditorState, tree: Tree): readonly SourceRange[] {
-  const cached = cache.get(tree);
+export function collectMarkdownLiteralRanges(state: EditorState, tree: Tree, scope?: { from: number; to: number }): readonly SourceRange[] {
+  const identity = markdownStructureIdentity(tree);
+  const cached = !scope && cache.get(identity);
   if (cached) return cached;
   const ranges: SourceRange[] = [];
   const codeTags: Array<{ from: number; to: number; name: string }> = [];
-  tree.iterate({ enter(node) {
+  tree.iterate({ ...scope, enter(node) {
     if (node.name === 'InlineHTMLCode') {
       ranges.push({ from: node.from, to: node.to, htmlCode: { from: node.node.firstChild!.to, to: node.node.lastChild!.from } });
       return false;
@@ -37,6 +44,6 @@ export function collectMarkdownLiteralRanges(state: EditorState, tree: Tree): re
     }
   } });
   ranges.sort((left, right) => left.from - right.from || left.to - right.to);
-  cache.set(tree, ranges);
+  if (!scope) cache.set(identity, ranges);
   return ranges;
 }

@@ -1,5 +1,7 @@
 import { Annotation, EditorState, Facet, StateEffect, StateField, Transaction, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, type DecorationSet } from '@codemirror/view';
+import { syntaxTree } from '@codemirror/language';
+import { mapStableLiveDecorations, updateLivePresentationRanges } from './liveWidgetPositions';
 
 export type LiveInputDerivedWorkScheduler = {
   documentChanged(): void;
@@ -27,6 +29,7 @@ const LARGE_DOCUMENT_DERIVED_WORK_DEADLINE_MS = 500;
 // large documents a real quiet window first, otherwise one full decoration
 // rebuild blocks later key events and makes characters arrive in batches.
 const LARGE_DOCUMENT_INPUT_QUIET_MS = 120;
+const LARGE_DOCUMENT_CONSUMER_SLICE_MS = 8;
 
 /**
  * Coalesces derived presentation behind one observable primary-text frame.
@@ -130,6 +133,15 @@ const changeLiveInputCompositionEffect = StateEffect.define<true>();
 const completeLiveInputCompositionEffect = StateEffect.define<true>();
 const resumeLiveInputAcceptedWorkEffect = StateEffect.define<true>();
 
+/** Phase bookkeeping does not change the document's presentation choices. */
+export function isLiveInputDerivedWorkBookkeeping(effect: StateEffect<unknown>): boolean {
+  return [deferLiveInputDerivedWorkEffect, refreshLiveInputDerivedWorkEffect,
+    settleLiveInputDerivedWorkEffect, cancelLiveInputDerivedWorkEffect,
+    supersedeLiveInputDerivedWorkEffect, beginLiveInputCompositionEffect,
+    changeLiveInputCompositionEffect, completeLiveInputCompositionEffect,
+    resumeLiveInputAcceptedWorkEffect].some(type => effect.is(type));
+}
+
 type LiveInputDerivedWorkPhase =
   | 'idle'
   | 'pending-input'
@@ -157,6 +169,14 @@ export const replaceLiveInputNestedDecorationEffect = StateEffect.define<{
 const liveInputDerivedWorkLargeDocumentFacet = Facet.define<boolean, boolean>({
   combine: (values) => values.some(Boolean)
 });
+
+/** Async producers keep their ownership outside the input scheduler. A refresh
+ * can consume their result only after it belongs to the published revision. */
+export const liveInputDerivedWorkReadiness = Facet.define<(state: EditorState) => boolean>();
+
+export function isLiveInputDerivedWorkReady(state: EditorState): boolean {
+  return state.facet(liveInputDerivedWorkReadiness).every(ready => ready(state));
+}
 
 export function usesLargeDocumentDerivedWorkBudget(state: EditorState): boolean {
   return state.facet(liveInputDerivedWorkLargeDocumentFacet);
@@ -231,7 +251,28 @@ export function isLiveInputDerivedWorkRefresh(transaction: Transaction): boolean
   return transaction.effects.some((effect) => effect.is(refreshLiveInputDerivedWorkEffect));
 }
 
+const mappedInputPresentations = new WeakSet<EditorState>();
+
+/** Only the complete, syntax-proven plain-prose projection may provide this proof. */
+export function markLiveInputPresentationMapped(state: EditorState): void {
+  mappedInputPresentations.add(state);
+}
+
+export function hasMappedLiveInputPresentation(state: EditorState): boolean {
+  return mappedInputPresentations.has(state);
+}
+
+/** A refresh still runs its consumers, but need not rebuild already mapped structure. */
+export function isMappedLiveInputRefresh(transaction: Transaction): boolean {
+  return isLiveInputDerivedWorkRefresh(transaction) && hasMappedLiveInputPresentation(transaction.startState)
+    && !transaction.docChanged && !transaction.reconfigured && transaction.startState.selection.eq(transaction.state.selection)
+    && transaction.effects.every(effect => effect.is(refreshLiveInputDerivedWorkEffect))
+    && syntaxTree(transaction.startState) === syntaxTree(transaction.state);
+}
+
 export function shouldDeferLiveInputDerivedWork(transaction: Transaction): boolean {
+  // Text consumers (Find, Git diff, conflict contents) must read the accepted
+  // source even when its structural presentation was already mapped exactly.
   if (isLiveInputDerivedWorkRefresh(transaction)) return false;
   // Settling only retires an already applied generation. It must not rebuild
   // presentation a second time after accepted consumers finish.
@@ -257,7 +298,14 @@ export function mapLiveInputDerivedDecorations(
   decorations: DecorationSet,
   transaction: Transaction
 ): DecorationSet {
-  let mapped = decorations.map(transaction.changes);
+  // An asynchronous Markdown result is not available in the input transaction.
+  // Keep the accepted, bounded presentation provisionally, including distant
+  // block heights. Rebase embedded source positions without certifying the old
+  // semantics; the authoritative refresh still owns changed syntax/references.
+  let mapped = usesLargeDocumentDerivedWorkBudget(transaction.state)
+    ? mapStableLiveDecorations(decorations, transaction.changes, transaction.state)?.decorations
+      ?? decorations.map(transaction.changes)
+    : decorations.map(transaction.changes);
   const affected: Array<{ from: number; to: number }> = [];
   transaction.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
     affected.push({ from: fromB, to: toB });
@@ -266,7 +314,7 @@ export function mapLiveInputDerivedDecorations(
     const doc = transaction.newDoc;
     const filterFrom = doc.lineAt(Math.min(range.from, doc.length)).from;
     const filterTo = doc.lineAt(Math.min(range.to, doc.length)).to;
-    mapped = mapped.update({
+    mapped = updateLivePresentationRanges(mapped, {
       filterFrom,
       filterTo,
       filter: (from, to, decoration) => {
@@ -299,6 +347,7 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
 
   let consumerGeneration: ConsumerGeneration | null = null;
   let settleGenerationToken = 0;
+  let consumerFrameId: number | null = null;
   const immediateConsumers = new Set<object>();
   const runningFrameConsumers = new Set<object>();
   const frameConsumers = new Map<object, FrameConsumerRecord>();
@@ -343,6 +392,10 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
   };
   const cancelConsumerGeneration = (): void => {
     settleGenerationToken += 1;
+    if (consumerFrameId !== null) {
+      window.cancelAnimationFrame(consumerFrameId);
+      consumerFrameId = null;
+    }
     const generation = consumerGeneration;
     if (!generation || generation.state === 'cancelled') return;
     generation.state = 'cancelled';
@@ -441,6 +494,7 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
   };
   const drainConsumerGeneration = (generation: ConsumerGeneration): number => {
     let ran = 0;
+    const started = largeDocument ? performance.now() : 0;
     generation.state = 'flushing';
     // Consumer keys are stable, caller-owned identities. Draining queued
     // records dynamically includes cross-key requests while each key can run
@@ -454,6 +508,9 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
       if (generation === consumerGeneration && next.state === 'running') {
         next.state = 'settled';
       }
+      // A consumer cannot be interrupted, but several consumers must not turn
+      // one accepted update into an unbounded main-thread task.
+      if (largeDocument && performance.now() - started >= LARGE_DOCUMENT_CONSUMER_SLICE_MS) break;
     }
     return ran;
   };
@@ -462,20 +519,25 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
   );
   const scheduleConsumerCheckpoint = (
     generation: ConsumerGeneration,
-    quietCandidate: boolean
+    quietCandidate: boolean,
+    afterPaint = false
   ): void => {
     const settleToken = settleGenerationToken += 1;
+    if (consumerFrameId !== null) {
+      window.cancelAnimationFrame(consumerFrameId);
+      consumerFrameId = null;
+    }
     // Each callback runs after observer delivery for the preceding drain.
     // A zero-work round becomes a quiet candidate and must survive one more
     // checkpoint before committed-refresh may settle.
-    queueMicrotask(() => {
+    const checkpoint = () => {
       if (settleToken !== settleGenerationToken
         || disposed || isLiveInputDerivedWorkPending(view.state)
         || !isCurrentConsumerGeneration(generation)) return;
       const ran = drainConsumerGeneration(generation);
       if (!isCurrentConsumerGeneration(generation)) return;
       if (ran > 0) {
-        scheduleConsumerCheckpoint(generation, false);
+        scheduleConsumerCheckpoint(generation, false, largeDocument);
         return;
       }
       if (!quietCandidate) {
@@ -483,21 +545,37 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
         return;
       }
       generation.state = 'settled';
-      if (view.state.field(liveInputDerivedWorkPhaseField, false)?.phase !== 'committed-refresh') return;
       try {
-        view.dispatch({
-          effects: settleLiveInputDerivedWorkEffect.of(true),
-          annotations: Transaction.addToHistory.of(false)
-        });
+        if (view.state.field(liveInputDerivedWorkPhaseField, false)?.phase === 'committed-refresh') {
+          view.dispatch({
+            effects: settleLiveInputDerivedWorkEffect.of(true),
+            annotations: Transaction.addToHistory.of(false)
+          });
+        }
         scheduleOutstandingFrameConsumers();
       } catch (error) {
         reportError(closeConsumerGenerationAfterTransactionFailure(error));
       }
-    });
+    };
+    if (afterPaint) {
+      // A single RAF still runs before layout/paint. A second RAF gives the
+      // accepted text or previous batch an actual presentation opportunity.
+      consumerFrameId = window.requestAnimationFrame(() => {
+        if (settleToken !== settleGenerationToken || disposed) return;
+        consumerFrameId = window.requestAnimationFrame(() => {
+          consumerFrameId = null;
+          checkpoint();
+        });
+      });
+    } else queueMicrotask(checkpoint);
   };
   const flushConsumers = (): void => {
     if (disposed || isLiveInputDerivedWorkPending(view.state)) return;
     const generation = currentConsumerGeneration();
+    if (largeDocument) {
+      scheduleConsumerCheckpoint(generation, false, true);
+      return;
+    }
     const ran = drainConsumerGeneration(generation);
     scheduleConsumerCheckpoint(generation, ran === 0);
   };
@@ -539,7 +617,10 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
   function scheduleOutstandingFrameConsumers(): void {
     if (disposed || isLiveInputDerivedWorkPending(view.state)
       || view.state.field(liveInputDerivedWorkPhaseField, false)?.phase === 'committed-refresh') return;
-    for (const [key, record] of frameConsumers) scheduleFrameConsumer(key, record);
+    for (const [key, record] of frameConsumers) {
+      if (largeDocument) requestConsumerOnFrame(key, record.operation);
+      else scheduleFrameConsumer(key, record);
+    }
   }
   const requestConsumerOnFrame = (key: object, operation: () => void): void => {
     if (disposed || immediateConsumers.has(key) || runningFrameConsumers.has(key)) return;
@@ -547,6 +628,12 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
     const phase = view.state.field(liveInputDerivedWorkPhaseField, false)?.phase;
     if (isLiveInputDerivedWorkPending(view.state) || phase === 'committed-refresh') {
       queueFrameConsumer(currentConsumerGeneration(), key, record);
+      return;
+    }
+    if (largeDocument) {
+      const generation = currentConsumerGeneration();
+      queueFrameConsumer(generation, key, record);
+      if (consumerFrameId === null) scheduleConsumerCheckpoint(generation, false, true);
       return;
     }
     scheduleFrameConsumer(key, record);
@@ -559,8 +646,8 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
   const hasAcceptedFrameDesired = (): boolean => (
     [...frameConsumers.values()].some((record) => record.state === 'accepted-generation')
   );
-  const largeDocument = view.state.facet(liveInputDerivedWorkLargeDocumentFacet);
-  const canRequestIdle = largeDocument && typeof window.requestIdleCallback === 'function';
+  let largeDocument = view.state.facet(liveInputDerivedWorkLargeDocumentFacet);
+  const canRequestIdle = typeof window.requestIdleCallback === 'function';
   let nextDeferredTaskId = 1;
   const deferredTasks = new Map<number, {
     idleId: number | null;
@@ -601,9 +688,11 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
     cancelFrame: (frameId: number) => window.cancelAnimationFrame(frameId),
     // Mermaid yields internally while measuring SVG labels. A full-document
     // rebuild in those gaps can turn a tiny split edit into a second-long wait.
-    shouldWaitForPresentation: () => activePointers.size > 0 || Boolean(view.dom.querySelector(
-      '.meo-mermaid-editing-block[data-meo-mermaid-rendering="true"], '
-        + '.meo-mermaid-editing-block [data-meo-mermaid-rendering="true"]'
+    shouldWaitForPresentation: () => activePointers.size > 0
+      || !isLiveInputDerivedWorkReady(view.state)
+      || Boolean(view.dom.querySelector(
+      '.meo-mermaid-editing-preview[data-meo-mermaid-rendering="true"], '
+        + '.meo-mermaid-editing-preview [data-meo-mermaid-rendering="true"]'
     )),
     apply() {
       try {
@@ -614,13 +703,14 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
     },
     reportError
   };
-  const scheduler = largeDocument
+  const createScheduler = () => largeDocument
     ? createLiveInputDerivedWorkScheduler({
       ...schedulerOptions,
       requestDeferred: requestLargeDocumentDeferred,
       cancelDeferred: cancelLargeDocumentDeferred
     })
     : createLiveInputDerivedWorkScheduler(schedulerOptions);
+  let scheduler = createScheduler();
   return {
     request(key: object, operation: () => void) {
       requestConsumer(key, operation);
@@ -643,6 +733,12 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
       });
     },
     update(update: { transactions: readonly Transaction[] }) {
+      const nextLargeDocument = view.state.facet(liveInputDerivedWorkLargeDocumentFacet);
+      if (nextLargeDocument !== largeDocument) {
+        scheduler.dispose();
+        largeDocument = nextLargeDocument;
+        scheduler = createScheduler();
+      }
       for (const transaction of update.transactions) {
         const beginsComposition = transaction.effects.some((effect) => effect.is(beginLiveInputCompositionEffect));
         const changesComposition = transaction.effects.some((effect) => effect.is(changeLiveInputCompositionEffect));
@@ -749,6 +845,13 @@ export function liveInputDerivedWorkExtensions(options: { readonly largeDocument
       const provenance = transaction.annotation(liveInputDerivedWorkProvenance);
       if (transaction.effects.some((effect) => effect.is(supersedeLiveInputDerivedWorkEffect))) {
         return null;
+      }
+      // Deletion and history accept text immediately, just like insertion. The
+      // replacement revision's background facts must arrive before rebuilding
+      // Live; an empty pending parse must never become a source-only frame.
+      if ((isHistoryTransaction(transaction) || transaction.isUserEvent('delete'))
+        && usesLargeDocumentDerivedWorkBudget(transaction.startState)) {
+        return { effects: deferLiveInputDerivedWorkEffect.of(true) };
       }
       if (isHistoryTransaction(transaction) && phase !== 'idle') {
         return { effects: supersedeLiveInputDerivedWorkEffect.of(true) };
