@@ -815,6 +815,8 @@ export function createOutlineController({
   return {
     sidebar: outlineSidebar,
     setVisible,
+    showPane,
+    getActivePane: () => activePaneId,
     refresh,
     refreshAppearance,
     refreshViewport: scheduleActiveRefresh,
@@ -825,6 +827,7 @@ export function createOutlineController({
     setWidth,
     setUiLanguage: (language) => {
       uiStrings = getUiStrings(language);
+      uiLanguage = language;
       outlineSidebar.setAttribute('aria-label', uiStrings.documentOutline);
       outlineLabel.textContent = uiStrings.outline;
       collapseButton.dataset.tooltip = uiStrings.outlineCollapseTopTwo;
@@ -836,6 +839,7 @@ export function createOutlineController({
       updateModeButton();
       updatePositionButton();
       renderTree();
+      renderTabs();
     },
     isVisible: () => visible
   };
