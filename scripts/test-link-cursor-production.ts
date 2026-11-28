@@ -55,6 +55,50 @@ async function linkPoint(page: import('puppeteer-core').Page): Promise<{ x: numb
   });
 }
 
+async function checkInlineLinkHitArea(page: import('puppeteer-core').Page): Promise<void> {
+  const href = 'https://example.com/hit-area';
+  const fragment = '#jump-target';
+  const sample = `[External](${href}) [Internal](${fragment}) tail\n\n# Jump target`;
+  for (const large of [false, true]) {
+    const source = sample + (large ? '\n\n' + 'Padding paragraph.\n\n'.repeat(5000) : '');
+    await mount(page, source);
+    const context = large ? 'optimized document' : 'ordinary document';
+    assert.equal(await page.evaluate(() => {
+      const { HtmlContentHarness, __linkEditor } = window as any;
+      return HtmlContentHarness.usesLargeDocumentDerivedWorkBudget(__linkEditor.view.state);
+    }), large);
+
+    const hitAreas = [];
+    for (const destination of [href, fragment]) {
+      const selector = `.meo-md-link-open-btn[data-tooltip="${destination}"]`;
+      await page.waitForSelector(selector, { visible: true });
+      const hits = await page.$eval(selector, (button) => {
+        const icon = button.querySelector('svg')!.getBoundingClientRect();
+        const buttonBox = button.getBoundingClientRect();
+        const points = [
+          { x: Math.floor(icon.left) - 2, y: Math.floor(icon.top) - 1 },
+          { x: Math.ceil(icon.right) + 2, y: Math.ceil(icon.bottom) + 1 }
+        ];
+        return {
+          size: [buttonBox.width, buttonBox.height], points,
+          targetButton: points.map(({ x, y }) => document.elementFromPoint(x, y)?.closest('button') === button)
+        };
+      });
+      assert.deepEqual(hits.targetButton, [true, true], `${context}: ${destination} accepts clicks on both sides of the icon`);
+      hitAreas.push(hits);
+    }
+    assert.deepEqual(hitAreas[0].size, hitAreas[1].size, `${context}: both link buttons have the same hit area`);
+
+    await page.mouse.click(hitAreas[0].points[0].x, hitAreas[0].points[0].y);
+    assert.deepEqual(await page.evaluate(() => (window as any).__openedLinks), [href], `${context}: padding opens the external link`);
+    await page.mouse.click(hitAreas[1].points[1].x, hitAreas[1].points[1].y);
+    assert.equal(await page.evaluate(() => (window as any).__linkEditor.view.state.selection.main.head),
+      'caret\n\n'.length + sample.indexOf('# Jump target'), `${context}: padding jumps to the heading`);
+    assert.equal(await page.evaluate(() => (window as any).__linkEditor.getText()), `caret\n\n${source}\n\n# target`);
+  }
+  console.log('Inline external and internal link buttons accept clicks outside their SVG in ordinary and optimized documents');
+}
+
 async function checkInlineActionAlignment(page: import('puppeteer-core').Page): Promise<void> {
   const href = 'https://example.com/alignment';
   const clear = '.meo-md-link-clear-btn';
@@ -352,7 +396,10 @@ try {
   await page.addStyleTag({ path: path.join(repoRoot, 'webview/src/styles.css') });
   await page.addStyleTag({ content: ':root{--meo-background:#fff;--meo-foreground:#222;--meo-font-live:Arial;--meo-font-live-size:16px;--meo-font-live-weight:400;--meo-font-source:monospace;--meo-font-source-size:14px;--vscode-editor-font-family:monospace;--vscode-editor-font-size:14px;--vscode-editor-line-height:20px}' });
   await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
-  if (!process.argv.includes('--destination-only')) await checkInlineActionAlignment(page);
+  if (!process.argv.includes('--destination-only')) {
+    await checkInlineLinkHitArea(page);
+    await checkInlineActionAlignment(page);
+  }
   if (!process.argv.includes('--alignment-only')) {
     await checkLinkDestinations(page);
     if (!process.argv.includes('--destination-only')) await checkLinkCursor(page);

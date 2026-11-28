@@ -3385,8 +3385,12 @@ html[data-editor-appearance='dark'] .meo-tooltip-shortcut { background: rgba(255
 }
 
 .cm-editor .meo-md-link-open-btn {
-  margin-left: 6px;
-  margin-right: 6px;
+  --meo-link-hit-padding-block: clamp(0px, (1lh - 16px) / 2, 3px);
+  width: auto;
+  height: auto;
+  margin-inline: 0;
+  padding: var(--meo-link-hit-padding-block) 6px;
+  line-height: inherit;
 }
 
 .cm-editor .meo-md-wiki-missing-icon {
@@ -3644,8 +3648,9 @@ html[data-editor-appearance='dark'] .meo-tooltip-shortcut { background: rgba(255
 .cm-editor :is(.meo-md-link-open-btn, .meo-md-link-clear-btn),
 .cm-editor.meo-mode-live .meo-md-color-swatch {
   vertical-align: middle;
-  /* Center on the glyphs using the surrounding font without growing the line box. */
-  margin-block: calc((1ex - 1cap) / 2) calc((1cap - 1ex) / 2);
+  /* Center on the glyphs without growing the line box when padding expands the link target. */
+  margin-block: calc((1ex - 1cap) / 2 - var(--meo-link-hit-padding-block, 0px))
+    calc((1cap - 1ex) / 2 - var(--meo-link-hit-padding-block, 0px));
 }
 
 .cm-editor.meo-mode-live button.meo-md-color-swatch-interactive {
@@ -8228,7 +8233,7 @@ html[data-meo-ui-contrast='high'] .cm-editor :is(.meo-md-html-table-context-trig
 }
 
 .cm-editor.meo-mode-live .cm-line.meo-md-frontmatter-content .meo-md-link-open-btn {
-  margin-right: 0;
+  padding-right: 0;
 }
 
 .cm-editor.meo-mode-live .cm-line.meo-md-frontmatter-content .meo-md-frontmatter-block-value {
