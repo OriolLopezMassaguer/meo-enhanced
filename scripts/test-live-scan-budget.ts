@@ -154,8 +154,12 @@ import { detailsBlockStateExtensions } from '../webview/src/helpers/detailsBlock
 
 {
   let state = EditorState.create({ doc: 'Ordinary line.\n'.repeat(30_000), extensions: mergeConflictSourceExtensions() });
-  const empty = parseMergeConflicts(state), iterLines = Text.prototype.iterLines;
+  const empty = parseMergeConflicts(state), iterLines = Text.prototype.iterLines, lineAt = Text.prototype.lineAt;
   let requestedLines = 0;
+  Text.prototype.lineAt = function(position) {
+    requestedLines++;
+    return lineAt.call(this, position);
+  };
   Text.prototype.iterLines = function(from = 1, to = this.lines + 1) {
     requestedLines += to - from;
     return iterLines.call(this, from, to);
@@ -165,7 +169,10 @@ import { detailsBlockStateExtensions } from '../webview/src/helpers/detailsBlock
       state = state.update({ changes: [{ from: 5, insert: 'x' }, { from: state.doc.length - 5, insert: 'y' }] }).state;
       assert.equal(parseMergeConflicts(state), empty, 'ordinary disjoint edits must reuse proven empty conflict analysis');
     }
-  } finally { Text.prototype.iterLines = iterLines; }
+  } finally {
+    Text.prototype.iterLines = iterLines;
+    Text.prototype.lineAt = lineAt;
+  }
   assert.ok(requestedLines <= 100, `conflict analysis must inspect changed lines rather than the span between edits (${requestedLines} lines)`);
 
   let live = EditorState.create({ doc: 'Ordinary paragraph.\n\n'.repeat(1_000), extensions: liveModeExtensions({ largeDocument: true }) });
@@ -175,6 +182,26 @@ import { detailsBlockStateExtensions } from '../webview/src/helpers/detailsBlock
     assert.equal(parseMergeConflicts(live), liveEmpty, 'Live readers must see the proof before building or deferring presentation');
   }
   console.log(`Conflict analysis: 24 disjoint edits in 30,001 lines request ${requestedLines} changed lines`);
+}
+
+{
+  const line = 'needle '.repeat(500);
+  const state = EditorState.create({ doc: line + '\n' + line, extensions: mergeConflictSourceExtensions() });
+  const empty = parseMergeConflicts(state), lineAt = Text.prototype.lineAt;
+  let seeks = 0;
+  Text.prototype.lineAt = function(position) {
+    seeks++;
+    return lineAt.call(this, position);
+  };
+  try {
+    const changes = [0, line.length + 1].flatMap(start => Array.from({ length: 500 }, (_, index) => {
+      const from = start + index * 7;
+      return { from, to: from + 6, insert: 'other' };
+    }));
+    assert.equal(parseMergeConflicts(state.update({ changes }).state), empty);
+  } finally { Text.prototype.lineAt = lineAt; }
+  assert.ok(seeks < 40, `bulk edits must check each touched line once (${seeks} line seeks)`);
+  console.log(`Conflict analysis: 1,000 edits on two lines need ${seeks} line seeks`);
 }
 
 {

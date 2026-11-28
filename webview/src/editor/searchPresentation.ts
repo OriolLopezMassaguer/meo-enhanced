@@ -1,8 +1,8 @@
 import { EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Transaction, type Extension } from '@codemirror/state';
-import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
+import { Decoration, EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { readDocumentTextProjection } from '../application/documentTextProjection';
 import { createTextSearch } from '../application/searchCaseFolding';
-import { isLiveInputDerivedWorkRefresh, mapLiveInputDerivedDecorations, shouldDeferLiveInputDerivedWork } from './liveInputDerivedWork';
+import { isLiveInputDerivedWorkRefresh, shouldDeferLiveInputDerivedWork } from './liveInputDerivedWork';
 
 export type SearchOptions = {
   wholeWord?: boolean;
@@ -18,11 +18,6 @@ type SearchQueryState = {
 export type SearchMatchRange = {
   start: number;
   end: number;
-};
-
-type SearchMatchFieldValue = {
-  matches: SearchMatchRange[];
-  decorations: DecorationSet;
 };
 
 const setSearchQueryEffect = StateEffect.define<SearchQueryState>();
@@ -46,7 +41,19 @@ const searchAnchorField = StateField.define<SearchMatchRange | null>({
   }
 });
 
-const buildSearchDecorations = (state: EditorState, matches: SearchMatchRange[]) => {
+function firstMatchEndingAfter(matches: readonly SearchMatchRange[], position: number): number {
+  let low = 0, high = matches.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (matches[middle]!.end <= position) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+const buildSearchDecorations = (view: EditorView) => {
+  const { state } = view;
+  const matches = state.field(searchMatchField);
   if (!matches.length) {
     return Decoration.none;
   }
@@ -56,11 +63,13 @@ const buildSearchDecorations = (state: EditorState, matches: SearchMatchRange[])
   const active = state.field(searchAnchorField);
   const selectionFrom = active?.start ?? Math.min(selection.from, selection.to);
   const selectionTo = active?.end ?? Math.max(selection.from, selection.to);
-  for (const match of matches) {
-    const mark = match.start === selectionFrom && match.end === selectionTo
-      ? activeSearchMatchMark
-      : searchMatchMark;
-    builder.add(match.start, match.end, mark);
+  let index = 0;
+  for (const { from, to } of view.visibleRanges) {
+    index = Math.max(index, firstMatchEndingAfter(matches, from));
+    for (; index < matches.length && matches[index]!.start < to; index++) {
+      const { start, end } = matches[index]!;
+      builder.add(start, end, start === selectionFrom && end === selectionTo ? activeSearchMatchMark : searchMatchMark);
+    }
   }
   return builder.finish();
 };
@@ -79,10 +88,8 @@ const searchQueryField = StateField.define({
   }
 });
 
-const searchMatchField = StateField.define<SearchMatchFieldValue>({
-  create() {
-    return { matches: [], decorations: Decoration.none };
-  },
+const searchMatchField = StateField.define<SearchMatchRange[]>({
+  create: () => [],
   update(value, tr: Transaction) {
     let changedQuery: SearchQueryState | null = null;
     let calculated: SearchMatchCalculation | null = null;
@@ -97,14 +104,10 @@ const searchMatchField = StateField.define<SearchMatchFieldValue>({
     // flushed its decorations yet. Other input consumers retain their schedule.
     if (!changedQuery && !calculated && shouldDeferLiveInputDerivedWork(tr)) {
       if (!tr.docChanged) return value;
-      const matches = value.matches.map((match) => ({
+      return value.map((match) => ({
         start: tr.changes.mapPos(match.start, 1),
         end: tr.changes.mapPos(match.end, -1)
       })).filter((match) => match.end > match.start);
-      return {
-        matches,
-        decorations: mapLiveInputDerivedDecorations(value.decorations, tr)
-      };
     }
 
     if (tr.docChanged || changedQuery || isLiveInputDerivedWorkRefresh(tr)) {
@@ -114,28 +117,32 @@ const searchMatchField = StateField.define<SearchMatchFieldValue>({
         && calculated.query.wholeWord === searchQuery.wholeWord
         && calculated.query.caseSensitive === searchQuery.caseSensitive
         ? calculated.matches : null;
-      const matches = supplied ?? (searchQuery.text
+      return supplied ?? (searchQuery.text
         ? findSearchMatchRanges(readDocumentTextProjection(tr.state.doc), searchQuery.text, searchQuery)
         : []);
-      return {
-        matches,
-        decorations: buildSearchDecorations(tr.state, matches)
-      };
-    }
-
-    if (tr.selection || tr.effects.some(effect => effect.is(setSearchAnchorEffect))) {
-      return {
-        matches: value.matches,
-        decorations: buildSearchDecorations(tr.state, value.matches)
-      };
     }
 
     return value;
-  },
-  provide(field) {
-    return EditorView.decorations.from(field, (value) => value.decorations);
   }
 });
+
+// The match field owns exact document-wide ranges. The view only needs marks
+// intersecting the visible text, including after a scroll with no state change.
+const searchHighlights = ViewPlugin.fromClass(class {
+  decorations;
+
+  constructor(view: EditorView) {
+    this.decorations = buildSearchDecorations(view);
+  }
+
+  update(update: ViewUpdate) {
+    if (update.viewportChanged || update.selectionSet
+      || update.startState.field(searchMatchField) !== update.state.field(searchMatchField)
+      || update.startState.field(searchAnchorField) !== update.state.field(searchAnchorField)) {
+      this.decorations = buildSearchDecorations(update.view);
+    }
+  }
+}, { decorations: value => value.decorations });
 
 function createSearchQueryState(query: string | null | undefined, options: SearchOptions = {}): SearchQueryState {
   return {
@@ -169,21 +176,18 @@ function findSearchMatchRanges(text: string, query: string, options: SearchOptio
 }
 
 function findSelectedSearchMatchIndex(matches: SearchMatchRange[], from: number, to: number): number {
-  for (let index = 0; index < matches.length; index += 1) {
-    if (matches[index].start === from && matches[index].end === to) {
-      return index;
-    }
-  }
-  return -1;
+  const index = firstMatchEndingAfter(matches, from);
+  const match = matches[index];
+  return match?.start === from && match.end === to ? index : -1;
 }
 
 /** Search projections stay in CodeMirror state; callers do not own its fields. */
 export const editorSearch = {
   extension: [searchQueryField, searchAnchorField] as Extension,
-  highlightExtension: Prec.high(searchMatchField),
+  highlightExtension: Prec.high([searchMatchField, searchHighlights]),
   query: (state: EditorState) => state.field(searchQueryField),
   anchor: (state: EditorState) => state.field(searchAnchorField),
-  matches: (state: EditorState) => state.field(searchMatchField).matches,
+  matches: (state: EditorState) => state.field(searchMatchField),
   queryChanged: (transaction: Transaction) => transaction.effects.some(effect => effect.is(setSearchQueryEffect)),
   anchorChanged: (transaction: Transaction) => transaction.effects.some(effect => effect.is(setSearchAnchorEffect)),
   queryEffect: (query: SearchQueryState) => setSearchQueryEffect.of(query),

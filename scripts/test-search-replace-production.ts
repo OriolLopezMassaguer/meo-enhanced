@@ -47,6 +47,34 @@ async function main(): Promise<void> {
     });
     await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
 
+    const searchWork = await page.evaluate(async () => {
+      const parent = document.getElementById('search')!;
+      const line = 'needle ordinary text\n';
+      const count = 12_000;
+      const editor = (window as any).__createInputCursorEditor({
+        parent, text: line.repeat(count), initialMode: 'source', onApplyChanges() {}
+      });
+      try {
+        const measure = (window as any).__countSearchDecorations;
+        const queryWork = measure(() => editor.setSearchQuery('needle'));
+        const selectionWork = measure(() => editor.findNext('needle', { focusEditor: false }));
+        const active = editor.view.dom.querySelector('.meo-search-match-active')?.textContent;
+        const last = (count - 1) * line.length;
+        editor.revealSelection(last, last + 6, { focusEditor: false, align: 'center' });
+        for (let frame = 0; frame < 6; frame++) await new Promise(requestAnimationFrame);
+        const lastMark = editor.view.dom.querySelector('.meo-search-match-active');
+        return { queryWork, selectionWork, active, total: editor.countMatches('needle'),
+          lastActive: lastMark?.textContent, lastPosition: lastMark ? editor.view.posAtDOM(lastMark) : null, last };
+      } finally { editor.destroy(); }
+    });
+    assert.equal(searchWork.total, 12_000);
+    assert.equal(searchWork.active, 'needle');
+    assert.equal(searchWork.lastActive, 'needle');
+    assert.equal(searchWork.lastPosition, searchWork.last);
+    assert.ok(searchWork.queryWork < 500 && searchWork.selectionWork < 500,
+      `search decoration work must be bounded by the viewport: ${JSON.stringify(searchWork)}`);
+    console.log(`Viewport search: ${searchWork.queryWork} marks on query, ${searchWork.selectionWork} on selection, ${searchWork.total} matches`);
+
     const navigationText = Array.from({ length: 80 }, (_, index) => {
       if (index === 3 || index === 5 || index === 59) return `line ${index + 1} needle`;
       if (index === 69) return `line ${index + 1} solo`;

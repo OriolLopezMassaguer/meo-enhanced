@@ -1,6 +1,6 @@
 import { createEditor } from './test-editor-factory';
-import { Compartment, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { Decoration, EditorView } from '@codemirror/view';
 import { markdown } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
 import { getDetailsBlocks, toggleDetailsBlock } from '../webview/src/helpers/detailsBlocks';
@@ -36,6 +36,18 @@ import { refreshLiveDecorationsAfterSearchEffect } from '../webview/src/liveMode
 
 (window as any).__usesInputCursorLargeBudget = (editor: ReturnType<typeof createEditor>) =>
   usesLargeDocumentDerivedWorkBudget(editor.view.state);
+
+(window as any).__countSearchDecorations = (operation: () => void) => {
+  const add = RangeSetBuilder.prototype.add;
+  let count = 0;
+  RangeSetBuilder.prototype.add = function(from, to, value) {
+    if (value instanceof Decoration && value.spec.class?.startsWith('meo-search-match')) count++;
+    return add.call(this, from, to, value);
+  };
+  try { operation(); }
+  finally { RangeSetBuilder.prototype.add = add; }
+  return count;
+};
 
 (window as typeof window & {
   __getInputCursorSyntaxAncestors?: (editor: ReturnType<typeof createEditor>, position: number) => readonly string[];
