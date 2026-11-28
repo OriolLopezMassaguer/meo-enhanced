@@ -507,6 +507,13 @@ const longCodeBlockStateField = StateField.define<LongCodeBlockState>({
   }
 });
 
+export function revealFoldedCodeLine(view: EditorView, position: number): void {
+  if (!view.state.facet(longCodeBlockEnabledFacet)) return;
+  const folded = view.state.field(longCodeBlockStateField, false)?.blocks
+    .find(block => block.collapsed && position >= block.collapsedFrom && position < block.contentTo);
+  if (folded) view.dispatch({ effects: toggleLongCodeBlockEffect.of({ anchor: folded.anchor, collapsed: false }) });
+}
+
 export function codeEditingBlockAt(state: EditorState, position: number) {
   const block = state.field(longCodeBlockStateField, false)?.blocks.find(block => position >= block.start && position <= block.end);
   return block ? { kind: 'code' as const, from: block.start, to: block.end,

@@ -37,7 +37,9 @@ async function main(): Promise<void> {
       { delay: 250, restore: true, cancel: false },
       { delay: 900, restore: true, cancel: false },
       { delay: 900, restore: true, cancel: true },
-      { delay: 250, restore: false, cancel: false }
+      { delay: 250, restore: false, cancel: false },
+      { delay: 0, restore: true, cancel: false, live: 'ordinary' },
+      { delay: 0, restore: true, cancel: false, live: 'optimized' }
     ]) {
       const page = await browser.newPage();
       let releasePreviewReply: (() => void) | undefined;
@@ -75,8 +77,13 @@ async function main(): Promise<void> {
       ` });
       await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
 
-      const text = Array.from({ length: 320 }, (_, index) => `reading line ${index + 1}`).join('\n\n');
-      await page.evaluate(({ documentText, restore }) => {
+      const fence = (marker: string) => ['```txt', ...Array.from({ length: 80 }, (_, i) => `${marker}-${i + 1}`), '```', ''].join('\n');
+      const padding = scenario.live === 'optimized' ? 'More reading prose.\n\n'.repeat(4_200) : '';
+      const text = scenario.live
+        ? `${fence('first')}\n${padding}${fence('target')}\nLast paragraph.\n\n`
+        : Array.from({ length: 320 }, (_, index) => `reading line ${index + 1}`).join('\n\n');
+      const targetLine = scenario.live ? text.slice(0, text.indexOf('target-55')).split('\n').length : 279;
+      await page.evaluate(({ documentText, restore, live, line }) => {
         window.dispatchEvent(new MessageEvent('message', { data: {
           type: 'init',
           documentId: 'file:///reading-position.md',
@@ -84,7 +91,7 @@ async function main(): Promise<void> {
           version: 1,
           savedRevision: { version: 1, text: documentText },
           diagnostics: [],
-          mode: 'preview',
+          mode: live ? 'live' : 'preview',
           uiLanguage: 'zh-CN',
           uiLanguagePreference: 'zh-CN',
           automaticUiLanguage: 'en',
@@ -103,17 +110,37 @@ async function main(): Promise<void> {
           fixedBaselineActive: false,
           fixedBaselineUpdatedAt: null,
           contentMaxWidthEnabled: false,
+          largeDocumentOptimizationEnabled: true,
           tableStickyHeaderEnabled: true,
           restoreReadingPositionOnOpen: restore,
-          readingPositionRestore: { line: 279, lineOffset: 0 },
+          readingPositionRestore: { line, lineOffset: 0 },
           findOptions: { wholeWord: false, caseSensitive: false },
           outlinePosition: 'right',
           outlineVisible: false,
           outlineWidth: 260,
           vscodeTheme: null
         }}));
-      }, { documentText: text, restore: scenario.restore });
+      }, { documentText: text, restore: scenario.restore, live: !!scenario.live, line: targetLine });
       await page.waitForSelector('.editor-host > .cm-editor');
+      if (scenario.live) {
+        await page.waitForFunction(() => !document.querySelector<HTMLElement>('.editor-host')?.inert
+          && !document.querySelector('.meo-preload-editor-shell'));
+        const state = await page.evaluate(() => {
+          const view = (window as any).__viewportTestView();
+          const target = [...view.contentDOM.querySelectorAll('.cm-line')]
+            .find((line: HTMLElement) => line.textContent === 'target-55');
+          const scrollTop = view.scrollDOM.getBoundingClientRect().top;
+          return { offset: target?.getBoundingClientRect().top - scrollTop, optimized: (window as any).__viewportTestLargeBudget() };
+        });
+        assert.equal(state.optimized, scenario.live === 'optimized');
+        assert.ok(Math.abs(state.offset) <= 3, `${scenario.live}: the revealed code line must be at the restored reading position`);
+        await page.$eval('.cm-scroller', scroller => { scroller.scrollTop = 0; });
+        await page.waitForFunction(() => !!document.querySelector('.meo-md-long-code-placeholder'));
+        assert.equal(await page.$eval('.cm-content', content => content.textContent?.includes('first-55')), false,
+          'restoring the target code block must not unfold the earlier block');
+        await page.close();
+        continue;
+      }
       if (scenario.cancel) {
         await page.waitForFunction(() => (window as any).__hostMessages.some((message: any) => message.type === 'requestPreviewRender'));
         // A slow test runner can outlive any fixed delay. Hold the reply until

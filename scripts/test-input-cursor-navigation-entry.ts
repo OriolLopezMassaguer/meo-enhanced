@@ -14,7 +14,8 @@ import {
   isLiveInputDerivedWorkRefresh,
   liveInputDerivedWorkExtensions,
   requestLiveInputDerivedWork,
-  requestLiveInputDerivedWorkOnFrame
+  requestLiveInputDerivedWorkOnFrame,
+  usesLargeDocumentDerivedWorkBudget
 } from '../webview/src/editor/liveInputDerivedWork';
 import { refreshLiveDecorationsAfterSearchEffect } from '../webview/src/liveMode';
 
@@ -32,6 +33,9 @@ import { refreshLiveDecorationsAfterSearchEffect } from '../webview/src/liveMode
     destroy(): void;
   };
 }).__createInputCursorEditor = createEditor;
+
+(window as any).__usesInputCursorLargeBudget = (editor: ReturnType<typeof createEditor>) =>
+  usesLargeDocumentDerivedWorkBudget(editor.view.state);
 
 (window as typeof window & {
   __getInputCursorSyntaxAncestors?: (editor: ReturnType<typeof createEditor>, position: number) => readonly string[];

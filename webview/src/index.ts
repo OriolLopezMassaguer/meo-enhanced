@@ -2671,7 +2671,7 @@ readingPositionLifecycle = createReadingPositionLifecycle({
       return true;
     }
     if (!editor) return false;
-    editor.restoreTopLine(position.line, position.lineOffset, { syncCursor: false });
+    editor.restoreTopLine(position.line, position.lineOffset, { syncCursor: false, revealFoldedLine: true });
     return true;
   },
   post: (position) => vscode.postMessage({ type: 'readingPositionChanged', position })

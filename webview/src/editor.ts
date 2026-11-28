@@ -46,7 +46,8 @@ import { prepareSourceSyntax, sourceSyntax, sourceSyntaxPreparation } from './he
 import { prepareLiveSyntax, refreshLiveSyntax } from './editor/liveSyntaxPreparation';
 import { shikiCodeHighlight } from './helpers/shikiDecorations';
 import type { UiLanguage } from '../../src/foundation/uiLanguage';
-import { codeEditingBlockAt, longCodeBlockEnabledFacet } from './helpers/longCodeBlocks';
+import { codeEditingBlockAt, longCodeBlockEnabledFacet, revealFoldedCodeLine } from './helpers/longCodeBlocks';
+import { paragraphBoundaryInput } from './editor/paragraphBoundaryInput';
 import { blockInteractionExtensions, blockReadingFocusAt, clearBlockReadingFocus, focusBlockReading, moveAcrossBlockBoundary, retainBlockCaret } from './editor/blockInteraction';
 import type { SourceLineNumberMode } from '../../src/protocol/readyInit';
 import { formatSourceLineNumber, sourceLineNumberModeFacet } from './editor/sourceLineNumbers';
@@ -2519,6 +2520,7 @@ export function createEditor({
         (view, text) => mermaidPasteText(view, text) ?? displayMathPasteText(view, text),
         createMarkdownContentParser().set({ linkify: false }),
         () => viewportController.captureUserScrollCurrentness(),
+      Prec.highest(paragraphBoundaryInput),
         hrefFromSourceLinkNode
       )),
       Prec.highest(createInputSuggestions({ inputContext, protectedBlockRange, mathContext: getMathCompletionBody, requestLinks: requestLinkCandidates, currentHeadings: () => currentHeadingSuggestions(readDocumentTextProjection(view.state.doc)),
@@ -4977,7 +4979,11 @@ export function createEditor({
       const effectiveAlign = targetIsVisible ? 'nearest' : align;
       applyRevealSelection(line.from, line.from, { focusEditor: true, align: effectiveAlign }, true);
     },
-    restoreTopLine(lineNumber: number, lineOffset: number, { syncCursor = true, force = false }: { syncCursor?: boolean; force?: boolean } = {}) {
+    restoreTopLine(lineNumber: number, lineOffset: number, { syncCursor = true, force = false, revealFoldedLine = false }:
+      { syncCursor?: boolean; force?: boolean; revealFoldedLine?: boolean } = {}) {
+      if (revealFoldedLine && currentMode === 'live' && Number.isInteger(lineNumber) && lineNumber >= 1 && lineNumber <= view.state.doc.lines) {
+        revealFoldedCodeLine(view, view.state.doc.line(lineNumber).from);
+      }
       restoreTopVisibleLine(lineNumber, lineOffset, { syncCursor, force });
     },
     getTopVisiblePosition() {

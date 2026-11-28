@@ -15,6 +15,52 @@ async function waitForFrames(page: import('puppeteer-core').Page, count = 10): P
   }, count);
 }
 
+async function assertParagraphBoundaryInput(page: import('puppeteer-core').Page): Promise<void> {
+  for (const mode of ['live', 'source'] as const) {
+    for (const [trigger, large] of [
+      ['keydown', false], ['beforeinput', false], ['navigate', false], ['select', false],
+      ['keydown', true], ['beforeinput', true]
+    ] as const) {
+      const source = 'Opening line\n\nSecond paragraph.\n\n| name | value |\n| --- | --- |\n| end | sample |\n'
+        + (large ? '\nMore reading prose.\n\n'.repeat(4_200) : '');
+      const end = source.indexOf('\n');
+      const budgeted = await page.evaluate(({ mode, source, trigger, end }) => {
+        const scope = window as any;
+        const editor = scope.__paragraphEditor = scope.__createInputCursorEditor({
+          parent: document.getElementById('app'), text: source, initialMode: mode
+        });
+        const { view } = editor;
+        view.dispatch({ selection: { anchor: end } });
+        view.focus();
+        if (trigger === 'keydown' || trigger === 'beforeinput') view.contentDOM.addEventListener(trigger, () => {
+          // Recreate Chromium's container-offset representation before a
+          // native input event gets its own selectionchange turn.
+          const line = view.contentDOM.querySelector('.cm-line');
+          if (!line) throw new Error('missing input line');
+          getSelection()!.collapse(view.contentDOM, Array.from(view.contentDOM.childNodes).indexOf(line) + 1);
+        }, { once: true, capture: true });
+        return scope.__usesInputCursorLargeBudget(editor);
+      }, { mode, source, trigger, end });
+      assert.equal(budgeted, large);
+      if (trigger === 'navigate') await page.keyboard.press('ArrowRight');
+      if (trigger === 'select') {
+        await page.keyboard.down('Shift');
+        await page.keyboard.press('ArrowLeft');
+        await page.keyboard.up('Shift');
+      }
+      if (trigger === 'beforeinput') await page.keyboard.sendCharacter('Q');
+      else await page.keyboard.press('Q', { text: 'Q' });
+      const offset = end + (trigger === 'navigate' ? 1 : trigger === 'select' ? -1 : 0);
+      const readText = () => page.evaluate(() => (window as any).__paragraphEditor.getText());
+      assert.equal(await readText() === source.slice(0, offset) + 'Q' + source.slice(trigger === 'select' ? end : offset), true,
+        `${mode} ${trigger} large=${large}`);
+      await page.evaluate(() => (window as any).__paragraphEditor.undo());
+      assert.equal(await readText() === source, true, `${mode} ${trigger} large=${large} undo`);
+      await page.evaluate(() => (window as any).__paragraphEditor.destroy());
+    }
+  }
+}
+
 async function assertNumericFootnoteCaret(page: import('puppeteer-core').Page): Promise<void> {
   const footnote = 'Ref[^n].\n\n[^n]: note.\n\n    1. First.\n    2. Next.';
   for (const scenario of [
@@ -81,6 +127,7 @@ async function main(): Promise<void> {
     });
     await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
 
+    await assertParagraphBoundaryInput(page);
     await assertNumericFootnoteCaret(page);
 
     const text = Array.from({ length: 320 }, (_, index) => {
