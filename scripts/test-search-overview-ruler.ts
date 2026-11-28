@@ -156,7 +156,42 @@ async function main() {
           - Math.max(distantViewport.top, distantHeader?.bottom ?? distantViewport.top)
           - distantViewport.bottom) / 2) <= 24);
       distantEditor.destroy();
-      return state;
+      document.getElementById('app')!.replaceChildren();
+      const denseEditor = (window as any).TableStabilityHarness.createEditor({
+        parent: document.getElementById('app')!, text: 'needle in a paragraph\n\n'.repeat(4_000),
+        initialMode: 'source', onApplyChanges() {}
+      });
+      denseEditor.setSearchQuery('needle');
+      await waitFrames(12);
+      const denseView = denseEditor.view;
+      const denseRuler = denseView.dom.querySelector('.meo-search-overview-ruler')!;
+      const passiveMarkers = [...denseRuler.children];
+      const lineBlockAt = denseView.lineBlockAt;
+      let geometryReads = 0;
+      denseView.lineBlockAt = function(position: number) {
+        geometryReads++;
+        return lineBlockAt.call(this, position);
+      };
+      try {
+        denseEditor.findNext('needle', { focusEditor: false });
+        await waitFrames();
+        denseEditor.findNext('needle', { focusEditor: false });
+        await waitFrames();
+      } finally { denseView.lineBlockAt = lineBlockAt; }
+      const denseMatch = denseView.dom.querySelector('.meo-search-match-active');
+      const dense = {
+        geometryReads,
+        reusedMarkers: passiveMarkers.length > 10 && passiveMarkers.every(marker => marker.parentElement === denseRuler),
+        activeText: denseMatch?.textContent,
+        activeMarkers: denseRuler.querySelectorAll('.is-active').length,
+        selection: denseView.state.selection.main.from,
+        expectedSelection: 2 * 'needle in a paragraph\n\n'.length
+      };
+      denseEditor.setSearchQuery('');
+      await waitFrames();
+      const cleared = denseRuler.childElementCount === 0 && denseRuler.hasAttribute('hidden');
+      denseEditor.destroy();
+      return { ...state, dense: { ...dense, cleared } };
     });
 
     if (result.delta > 2) {
@@ -180,6 +215,12 @@ async function main() {
     if (!result.hasSearchSelection || result.selectionMenuVisible !== false) {
       throw new Error(`Active search selection was not classified without opening the selection menu: ${JSON.stringify(result)}`);
     }
+    const { dense } = result;
+    if (dense.geometryReads >= 100 || !dense.reusedMarkers || dense.activeText !== 'needle' || dense.activeMarkers !== 1
+      || dense.selection !== dense.expectedSelection || !dense.cleared) {
+      throw new Error(`Selection-only search must reuse the overview and retain the exact hit: ${JSON.stringify(dense)}`);
+    }
+    console.log(`Search overview reused its marks with ${dense.geometryReads} geometry reads for two jumps among 4,000 matches`);
     console.log('search overview ruler checks passed');
   } finally {
     await browser.close();

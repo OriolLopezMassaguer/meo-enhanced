@@ -1,20 +1,29 @@
+import type { Text } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
-import { getLineGeometry, getLiveTableRowGeometry, getTrackMetrics } from './gitDiffOverviewRuler';
-
-type SearchOverviewMatch = {
-  from: number;
-  active: boolean;
-};
+import type { SearchMatchRange } from '../editor/searchPresentation';
+import { getLineGeometry, getLiveTableRowGeometry, getTrackMetrics, type LineGeometry } from './gitDiffOverviewRuler';
 
 type SearchOverviewRulerOptions = {
   view: EditorView;
-  getMatches: () => SearchOverviewMatch[];
+  getMatches: () => readonly SearchMatchRange[];
+  getActiveMatch: () => SearchMatchRange | undefined;
   scheduleDerived?: (operation: () => void) => void;
 };
 
 type SearchOverviewRulerController = {
   refresh(options?: { positionsChanged?: boolean }): void;
   destroy(): void;
+};
+
+type MarkerBucket = { element: HTMLElement; lineCount: number };
+type MarkerProjection = {
+  doc: Text;
+  matches: readonly SearchMatchRange[];
+  trackHeight: number;
+  scrollHeight: number;
+  contentBottom: number;
+  linePixels: Map<number, number>;
+  buckets: Map<number, MarkerBucket>;
 };
 
 const minimumMarkerHeight = 2;
@@ -27,17 +36,15 @@ function clamp(value: number, minimum: number, maximum: number): number {
 export function createSearchOverviewRulerController({
   view,
   getMatches,
+  getActiveMatch,
   scheduleDerived = (operation) => operation()
 }: SearchOverviewRulerOptions): SearchOverviewRulerController {
   let host: HTMLElement | null = null;
   let destroyed = false;
   let frame = 0;
-  let lastRenderKey = '';
+  let projection: MarkerProjection | null = null;
+  let activeMarker: HTMLElement | undefined;
   let resizeObserver: ResizeObserver | null = null;
-
-  const invalidatePositions = () => {
-    lastRenderKey = '';
-  };
 
   const ensureHost = (): HTMLElement => {
     if (host) {
@@ -50,6 +57,22 @@ export function createSearchOverviewRulerController({
     return host;
   };
 
+  const addMarker = (root: HTMLElement, buckets: Map<number, MarkerBucket>, top: number) => {
+    const bucket = buckets.get(top);
+    if (bucket) {
+      bucket.lineCount++;
+      return bucket;
+    }
+    const element = document.createElement('div');
+    element.className = 'meo-search-overview-ruler-marker';
+    element.style.top = `${top}px`;
+    element.style.height = `${minimumMarkerHeight}px`;
+    const marker = { element, lineCount: 1 };
+    buckets.set(top, marker);
+    root.appendChild(element);
+    return marker;
+  };
+
   const render = () => {
     if (destroyed) {
       return;
@@ -60,51 +83,85 @@ export function createSearchOverviewRulerController({
     if (!matches.length || trackHeight <= 0) {
       root.hidden = true;
       root.textContent = '';
-      lastRenderKey = `hidden:${matches.length}:${trackHeight}`;
+      projection = null;
+      activeMarker = undefined;
       return;
     }
 
-    const trackMetrics = getTrackMetrics(view, trackHeight);
-    const tableRows = getLiveTableRowGeometry(view, new Set(matches.map(match => view.state.doc.lineAt(match.from).number)));
-    const totalLines = Math.max(1, view.state.doc.lines);
-    const activeByTop = new Map<number, boolean>();
-    for (const match of matches) {
-      const lineNumber = view.state.doc.lineAt(match.from).number;
+    const doc = view.state.doc;
+    const { scrollHeight, contentBottom } = getTrackMetrics(view, trackHeight);
+    const pixelForLine = (lineNumber: number, tableRows: Map<number, LineGeometry>) => {
       const geometry = getLineGeometry(view, lineNumber, tableRows);
-      const blockTop = geometry?.top
-        ?? ((lineNumber - 1) / totalLines) * trackMetrics.contentBottom;
-      const top = clamp(
-        Math.round((blockTop / trackMetrics.scrollHeight) * trackHeight),
+      const blockTop = geometry?.top ?? ((lineNumber - 1) / doc.lines) * contentBottom;
+      return clamp(
+        Math.round((blockTop / scrollHeight) * trackHeight),
         0,
         Math.max(0, trackHeight - activeMarkerHeight)
       );
-      activeByTop.set(top, activeByTop.get(top) === true || match.active);
-    }
-    const markers = [...activeByTop.entries()]
-      .map(([top, active]) => ({ top, active }))
-      .sort((left, right) => left.top - right.top);
-    const renderKey = `${trackHeight}|${trackMetrics.scrollHeight}|${markers.map((marker) => `${marker.top}:${marker.active ? 1 : 0}`).join(',')}`;
-    if (renderKey === lastRenderKey) {
-      return;
-    }
-    lastRenderKey = renderKey;
-
-    root.textContent = '';
-    for (const marker of markers) {
-      const element = document.createElement('div');
-      element.className = 'meo-search-overview-ruler-marker';
-      if (marker.active) {
-        element.classList.add('is-active');
+    };
+    if (!projection || projection.doc !== doc || projection.matches !== matches
+      || projection.trackHeight !== trackHeight || projection.scrollHeight !== scrollHeight
+      || projection.contentBottom !== contentBottom) {
+      const lines = new Set<number>();
+      let lineEnd = -1;
+      for (const match of matches) {
+        if (match.start <= lineEnd) continue;
+        const line = doc.lineAt(match.start);
+        lines.add(line.number);
+        lineEnd = line.to;
       }
-      element.style.top = `${marker.top}px`;
-      element.style.height = `${marker.active ? activeMarkerHeight : minimumMarkerHeight}px`;
-      root.appendChild(element);
+      const tableRows = getLiveTableRowGeometry(view, lines);
+      const linePixels = new Map<number, number>();
+      const buckets = new Map<number, MarkerBucket>();
+      root.textContent = '';
+      activeMarker = undefined;
+      for (const line of lines) {
+        const top = pixelForLine(line, tableRows);
+        linePixels.set(line, top);
+        addMarker(root, buckets, top);
+      }
+      projection = { doc, matches, trackHeight, scrollHeight, contentBottom, linePixels, buckets };
+    }
+
+    const { linePixels, buckets } = projection;
+    const active = getActiveMatch();
+    let nextMarker: HTMLElement | undefined;
+    if (active) {
+      const line = doc.lineAt(active.start).number;
+      const previousTop = linePixels.get(line)!;
+      // The revealed row can now have measured table geometry even when the
+      // overall track did not resize. Move only that line's contribution.
+      const top = pixelForLine(line, getLiveTableRowGeometry(view, new Set([line])));
+      if (top === previousTop) {
+        nextMarker = buckets.get(top)!.element;
+      } else {
+        const previousBucket = buckets.get(previousTop)!;
+        if (--previousBucket.lineCount === 0) {
+          previousBucket.element.remove();
+          buckets.delete(previousTop);
+        }
+        linePixels.set(line, top);
+        nextMarker = addMarker(root, buckets, top).element;
+      }
+    }
+    if (nextMarker !== activeMarker) {
+      if (activeMarker) {
+        activeMarker.classList.remove('is-active');
+        activeMarker.style.height = `${minimumMarkerHeight}px`;
+        activeMarker.style.zIndex = '';
+      }
+      if (nextMarker) {
+        nextMarker.classList.add('is-active');
+        nextMarker.style.height = `${activeMarkerHeight}px`;
+        nextMarker.style.zIndex = '1';
+      }
+      activeMarker = nextMarker;
     }
     root.hidden = false;
   };
 
   const refresh = ({ positionsChanged = false }: { positionsChanged?: boolean } = {}) => {
-    if (positionsChanged) invalidatePositions();
+    if (positionsChanged) projection = null;
     if (destroyed || frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
@@ -115,10 +172,7 @@ export function createSearchOverviewRulerController({
   };
 
   if (typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(() => {
-      invalidatePositions();
-      refresh();
-    });
+    resizeObserver = new ResizeObserver(() => refresh({ positionsChanged: true }));
     resizeObserver.observe(view.dom);
     resizeObserver.observe(view.scrollDOM);
     resizeObserver.observe(view.contentDOM);
@@ -141,6 +195,8 @@ export function createSearchOverviewRulerController({
       resizeObserver = null;
       host?.remove();
       host = null;
+      projection = null;
+      activeMarker = undefined;
     }
   };
 }

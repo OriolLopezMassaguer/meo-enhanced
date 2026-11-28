@@ -2960,8 +2960,11 @@ export function createEditor({
           update.transactions.some(transaction => editorSearch.anchorChanged(transaction)))) {
           requestLiveInputDerivedWork(update.view, searchDerivedConsumer, () => {
             emitSearchStateChange();
-            searchOverviewRuler?.refresh({ positionsChanged: update.docChanged || searchQueryChanged });
+            searchOverviewRuler?.refresh();
           });
+        }
+        if (update.transactions.some(transaction => transaction.reconfigured) && editorSearch.matches(update.state).length) {
+          searchOverviewRuler?.refresh({ positionsChanged: true });
         }
         if (!liveDerivedRefresh) emitHistoryAvailability();
       })
@@ -3873,16 +3876,12 @@ export function createEditor({
     scheduleDerived: (operation) => requestLiveInputDerivedWork(
       view, searchOverviewDerivedConsumer, operation
     ),
-    getMatches: () => {
+    getMatches: () => editorSearch.matches(view.state),
+    getActiveMatch: () => {
       const matches = editorSearch.matches(view.state);
       const selection = view.state.selection.main;
       const active = editorSearch.anchor(view.state);
-      const selectionFrom = active?.start ?? Math.min(selection.from, selection.to);
-      const selectionTo = active?.end ?? Math.max(selection.from, selection.to);
-      return matches.map((match) => ({
-        from: match.start,
-        active: match.start === selectionFrom && match.end === selectionTo
-      }));
+      return matches[editorSearch.selectedMatchIndex(matches, active?.start ?? selection.from, active?.end ?? selection.to)];
     }
   });
   syncModeClasses();
