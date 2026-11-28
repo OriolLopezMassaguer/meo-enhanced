@@ -2,16 +2,15 @@ import { createElement, ExternalLink, type IconNode } from 'lucide';
 import { getUiStrings, type UiLanguage } from '../application/uiLanguage';
 
 const documentJumpIcon: IconNode = [
-  ['path', { d: 'M9.375 3.886 A4.75 4.75 0 1 0 9.375 12.114' }],
-  ['line', { x1: '4.75', y1: '8', x2: '14', y2: '8' }],
-  ['path', { d: 'M11.5 5.5 L14 8 L11.5 10.5' }]
+  ['path', { d: 'M4.25 4.75 A2.25 2.25 0 0 0 4.25 9.25 L14 9.25' }],
+  ['path', { d: 'M10.75 6 L14 9.25 L10.75 12.5' }]
 ];
 
 export function createLinkOpenIcon(isDocumentFragment: boolean, size = 24): SVGElement {
   const attributes = { width: size, height: size, 'aria-hidden': 'true' };
-  // Frame the original paths more tightly and match the external icon's 2/24 stroke ratio.
+  // Center the 16-unit artwork and match Lucide's 2/24 stroke ratio.
   return isDocumentFragment
-    ? createElement(documentJumpIcon, { ...attributes, viewBox: '1 0.875 14.25 14.25', 'stroke-width': 1.1875 })
+    ? createElement(documentJumpIcon, { ...attributes, viewBox: '0 0.625 16 16', 'stroke-width': 2 * 16 / 24 })
     : createElement(ExternalLink, attributes);
 }
 
