@@ -48,6 +48,7 @@ import { shikiCodeHighlight } from './helpers/shikiDecorations';
 import type { UiLanguage } from '../../src/foundation/uiLanguage';
 import { codeEditingBlockAt, longCodeBlockEnabledFacet, revealFoldedCodeLine } from './helpers/longCodeBlocks';
 import { paragraphBoundaryInput } from './editor/paragraphBoundaryInput';
+import type { ReplaceReview } from './application/replaceReview';
 import { blockInteractionExtensions, blockReadingFocusAt, clearBlockReadingFocus, focusBlockReading, moveAcrossBlockBoundary, retainBlockCaret } from './editor/blockInteraction';
 import type { SourceLineNumberMode } from '../../src/protocol/readyInit';
 import { formatSourceLineNumber, sourceLineNumberModeFacet } from './editor/sourceLineNumbers';
@@ -2284,6 +2285,17 @@ export function createEditor({
     return matches;
   };
 
+  const applyReplacements = (matches: readonly SearchMatchRange[], replacement: string): void => {
+    // Distant Live widgets may change height. Bulk edits use the normal
+    // document-change viewport owner and form one independent undo step.
+    viewportController.runDocumentChange(() => {
+      view.dispatch({
+        changes: matches.map(match => ({ from: match.start, to: match.end, insert: replacement })),
+        annotations: isolateHistory.of('full')
+      });
+    });
+  };
+
   const findMatch = (
     query: string,
     backward = false,
@@ -2508,6 +2520,7 @@ export function createEditor({
     doc: initialDocument,
     selection: { anchor: initialCursorPos },
     extensions: [
+      Prec.highest(paragraphBoundaryInput),
       mathBackgroundCompartment.of(backgroundSyntax()),
       mathPreferenceCompartment.of(latexDelimitersFacet.of(latexDelimiters)),
       markdownSyntaxPublication,
@@ -2520,7 +2533,6 @@ export function createEditor({
         (view, text) => mermaidPasteText(view, text) ?? displayMathPasteText(view, text),
         createMarkdownContentParser().set({ linkify: false }),
         () => viewportController.captureUserScrollCurrentness(),
-      Prec.highest(paragraphBoundaryInput),
         hrefFromSourceLinkNode
       )),
       Prec.highest(createInputSuggestions({ inputContext, protectedBlockRange, mathContext: getMathCompletionBody, requestLinks: requestLinkCandidates, currentHeadings: () => currentHeadingSuggestions(readDocumentTextProjection(view.state.doc)),
@@ -4093,18 +4105,35 @@ export function createEditor({
         return { replaced: 0, total: 0 };
       }
 
-      // A bulk edit rebuilds distant Live widgets and their estimated heights.
-      // Preserve the reading anchor through the same owner as layout changes.
-      viewportController.runDocumentChange(() => {
-        view.dispatch({
-          changes: matches.map((match) => ({
-            from: match.start,
-            to: match.end,
-            insert: replacement
-          }))
-        });
-      });
+      applyReplacements(matches, replacement);
       return { replaced, total: getSearchMatches(query, options).length };
+    },
+    reviewReplacements(query: string, replacement: string, options: SearchOptions = {}): ReplaceReview {
+      const doc = view.state.doc;
+      const matches = getSearchMatches(query, options);
+      return {
+        count: matches.length,
+        match(index) {
+          const { start, end } = matches[index]!;
+          const firstLine = doc.lineAt(start), lastLine = doc.lineAt(end);
+          const from = Math.max(firstLine.from, start - 42), to = Math.min(lastLine.to, end + 42);
+          const abbreviated = (text: string) => text.length <= 120 ? text : text.slice(0, 119) + '…';
+          return {
+            line: firstLine.number,
+            before: (from > firstLine.from ? '…' : '') + doc.sliceString(from, start),
+            original: abbreviated(doc.sliceString(start, Math.min(end, start + 121))),
+            replacement: abbreviated(replacement),
+            after: doc.sliceString(end, to) + (to < lastLine.to ? '…' : '')
+          };
+        },
+        apply(excluded) {
+          const host = view.dom.closest<HTMLElement>('.editor-host');
+          if (editorDestroyed || view.state.doc !== doc || host?.hidden || host?.inert) return null;
+          const selected = matches.filter((_match, index) => !excluded.has(index));
+          if (selected.length) applyReplacements(selected, replacement);
+          return { replaced: selected.length };
+        }
+      };
     },
     countMatches(query: string, options: SearchOptions = {}) {
       if (!query) {

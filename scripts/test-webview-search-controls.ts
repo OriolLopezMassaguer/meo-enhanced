@@ -1,12 +1,96 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import assert from 'node:assert/strict';
+import type { Page } from 'puppeteer-core';
 import { darkBuiltInVisuals } from '../src/shared/builtInVisualBaseline';
 import { launchTestBrowser } from './browser-test-helpers';
 import { checkSearchPanelEntry } from './search-panel-entry-checks';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meo-webview-search-'));
+
+async function checkReplacementReview(page: Page): Promise<void> {
+  const button = '.find-review-replacements';
+  const dialog = '.replace-review-dialog';
+  await page.click('button[data-mode="source"]');
+  await page.waitForFunction(() => document.querySelector('.cm-editor.meo-mode-source')
+    && !document.querySelector<HTMLElement>('.editor-host')!.inert);
+  await page.evaluate(() => {
+    const view = (window as any).__viewportTestView();
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'First needle\n\nSecond needle.\n' }, selection: { anchor: 0 } });
+    if (!document.querySelector('.find-panel.is-visible')) document.querySelector<HTMLButtonElement>('[data-action="find"]')!.click();
+    for (const [selector, text] of [['.find-row:first-child input', 'needle'], ['.find-replace-row input', 'thread']]) {
+      const input = document.querySelector<HTMLInputElement>(selector!)!;
+      input.value = text!;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+  const read = () => page.evaluate(() => (window as any).__viewportTestText() as string);
+  const undo = async (text: string) => {
+    await page.focus('.cm-content');
+    await page.keyboard.down('Control');
+    try { await page.keyboard.press('KeyZ'); } finally { await page.keyboard.up('Control'); }
+    await page.waitForFunction(text => (window as any).__viewportTestText() === text, {}, text);
+  };
+  const original = await read();
+  await page.click(button);
+  await page.waitForSelector(`${dialog}[open]`);
+  assert.equal(await read(), original);
+  assert.equal(await page.$eval(`${dialog} h2`, node => node.textContent), '审阅替换');
+  assert.equal(await page.$eval(`${dialog} del`, node => node.textContent), 'needle');
+  assert.equal(await page.$eval(`${dialog} ins`, node => node.textContent), 'thread');
+  if (process.env.MEO_TEST_SCREENSHOTS) {
+    fs.mkdirSync(process.env.MEO_TEST_SCREENSHOTS, { recursive: true });
+    await page.screenshot({ path: path.join(process.env.MEO_TEST_SCREENSHOTS, 'replacement-review.png') });
+  }
+  await page.keyboard.press('Escape');
+  assert.equal(await page.$(dialog), null);
+  assert.equal(await read(), original);
+  await page.click(button);
+  await page.click(`${dialog} li:nth-child(2) input`);
+  await page.click(`${dialog} .settings-primary`);
+  const first = original.indexOf('needle');
+  assert.equal(await read(), original.slice(0, first) + 'thread' + original.slice(first + 'needle'.length));
+  await undo(original);
+  await page.click(button);
+  await page.evaluate(() => (window as any).__viewportTestView().dispatch({ changes: { from: 0, insert: 'Changed ' } }));
+  await page.click(`${dialog} .settings-primary`);
+  assert.equal(await read(), 'Changed ' + original, 'stale offsets must not apply');
+  assert.match(await page.$eval('.find-status', node => node.textContent ?? ''), /文档已更改/);
+
+  const long = 'needle\n\n'.repeat(75) + 'ordinary prose with a longer reading line\n\n'.repeat(4_200);
+  await page.evaluate(text => {
+    const view = (window as any).__viewportTestView();
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 } });
+  }, long);
+  await page.waitForFunction(() => (window as any).__viewportTestLargeBudget());
+  await page.click(button);
+  assert.equal((await page.$$(`${dialog} li`)).length, 32);
+  await page.click(`${dialog} .replace-review-paging button:last-child`);
+  await page.click(`${dialog} li:first-child input`);
+  await page.click(`${dialog} .settings-primary`);
+  assert.equal(await read() === 'thread\n\n'.repeat(32) + 'needle\n\n' + 'thread\n\n'.repeat(42) + long.slice('needle\n\n'.length * 75), true);
+  await undo(long);
+
+  await page.setViewport({ width: 620, height: 460 });
+  await page.evaluate(() => {
+    document.querySelector<HTMLButtonElement>('[data-editor-appearance="light"]')!.click();
+    window.dispatchEvent(new MessageEvent('message', { data: {
+      type: 'uiLanguageChanged', uiLanguage: 'en', uiLanguagePreference: 'en', automaticUiLanguage: 'en'
+    } }));
+  });
+  await page.click(button);
+  assert.equal(await page.$eval(`${dialog} h2`, node => node.textContent), 'Review replacements');
+  assert.equal(await page.$eval(dialog, node => {
+    const bounds = node.getBoundingClientRect();
+    return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
+  }), true);
+  if (process.env.MEO_TEST_SCREENSHOTS) {
+    await page.screenshot({ path: path.join(process.env.MEO_TEST_SCREENSHOTS, 'replacement-review-light.png') });
+  }
+  await page.keyboard.press('Escape');
+}
 
 async function main() {
   const build = await Bun.build({
@@ -327,6 +411,7 @@ async function main() {
     }
     if (failures.length) throw new Error(failures.join('\n'));
     await checkSearchPanelEntry(page);
+    await checkReplacementReview(page);
     console.log('webview search and control checks passed');
   } finally {
     await browser.close();

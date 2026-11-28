@@ -3525,11 +3525,13 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
     sidebarOutline?.schedule();
   },
   setReplaceEnabled(enabled) {
+    if (!enabled) findPanelController.closeReplacementReview();
     for (const control of [
       findPanelElements.replaceInput,
       findPanelElements.replaceClearBtn,
       findPanelElements.replaceBtn,
-      findPanelElements.replaceAllBtn
+      findPanelElements.replaceAllBtn,
+      findPanelElements.replaceReviewBtn
     ]) control.disabled = !enabled;
   },
   hideSelectionMenu: () => selectionMenuController.hide(),

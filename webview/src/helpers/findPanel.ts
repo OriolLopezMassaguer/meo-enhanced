@@ -1,6 +1,8 @@
-import { createElement, CaseSensitive, ChevronUp, ChevronDown, Replace, ReplaceAll, WholeWord, X } from 'lucide';
+import { createElement, CaseSensitive, ChevronUp, ChevronDown, ListChecks, Replace, ReplaceAll, WholeWord, X } from 'lucide';
 import type { SearchMatchAnchor } from '../application/searchMatchAnchor';
+import type { ReplaceReview } from '../application/replaceReview';
 import { getUiStrings, type UiLanguage, type UiStrings } from '../application/uiLanguage';
+import { createReplaceReviewDialog } from './replaceReviewDialog';
 
 export interface FindPanelElements {
   panel: HTMLDivElement;
@@ -16,6 +18,7 @@ export interface FindPanelElements {
   closeBtn: HTMLButtonElement;
   replaceBtn: HTMLButtonElement;
   replaceAllBtn: HTMLButtonElement;
+  replaceReviewBtn: HTMLButtonElement;
   toggleBtn: HTMLButtonElement;
   applyUiStrings: (strings: UiStrings) => void;
 }
@@ -122,11 +125,15 @@ export const createFindPanel = (toggleBtn: HTMLButtonElement, uiLanguage: UiLang
   replaceAllBtn.dataset.tooltip = uiStrings.replaceAllMatches;
   replaceAllBtn.appendChild(createElement(ReplaceAll, { width: 16, height: 16 }));
 
-  const closeSpacer = document.createElement('span');
-  closeSpacer.className = 'find-button-spacer';
-  closeSpacer.setAttribute('aria-hidden', 'true');
+  const replaceReviewBtn = document.createElement('button');
+  replaceReviewBtn.type = 'button';
+  replaceReviewBtn.className = 'format-button find-review-replacements';
+  replaceReviewBtn.dataset.tooltip = uiStrings.reviewReplacements;
+  replaceReviewBtn.setAttribute('aria-label', uiStrings.reviewReplacements);
+  replaceReviewBtn.setAttribute('aria-haspopup', 'dialog');
+  replaceReviewBtn.append(createElement(ListChecks, { width: 16, height: 16, 'aria-hidden': 'true' }));
 
-  replaceRow.append(replaceInputWrap, replaceBtn, replaceAllBtn, closeSpacer, closeBtn);
+  replaceRow.append(replaceInputWrap, replaceBtn, replaceAllBtn, replaceReviewBtn, closeBtn);
   panel.append(findRow, replaceRow);
 
   const applyUiStrings = (strings: UiStrings): void => {
@@ -146,6 +153,8 @@ export const createFindPanel = (toggleBtn: HTMLButtonElement, uiLanguage: UiLang
     replaceClearBtn.setAttribute('aria-label', strings.clearReplace);
     replaceBtn.dataset.tooltip = strings.replaceCurrentMatch;
     replaceAllBtn.dataset.tooltip = strings.replaceAllMatches;
+    replaceReviewBtn.dataset.tooltip = strings.reviewReplacements;
+    replaceReviewBtn.setAttribute('aria-label', strings.reviewReplacements);
   };
 
   return {
@@ -162,6 +171,7 @@ export const createFindPanel = (toggleBtn: HTMLButtonElement, uiLanguage: UiLang
     closeBtn,
     replaceBtn,
     replaceAllBtn,
+    replaceReviewBtn,
     toggleBtn,
     applyUiStrings
   };
@@ -182,6 +192,9 @@ export const createFindPanelController = (
   let surfaceRefreshTimer: number | null = null;
   let activeSearchAnchor: SearchMatchAnchor | null = null;
   let searchSignature = '';
+  const replacementReview = createReplaceReviewDialog(() => uiStrings, replaced => {
+    setFindStatus(replaced === null ? uiStrings.replacementReviewStale : uiStrings.replacedMatches(replaced), replaced === null);
+  });
 
   const cancelSurfaceRefresh = (): void => {
     if (surfaceRefreshFrame !== null) window.cancelAnimationFrame(surfaceRefreshFrame);
@@ -286,6 +299,7 @@ export const createFindPanelController = (
   };
 
   const close = (): void => {
+    replacementReview.close();
     cancelSurfaceRefresh();
     activeSearchAnchor = null;
     visible = false;
@@ -400,6 +414,16 @@ export const createFindPanelController = (
     return true;
   };
 
+  elements.replaceReviewBtn.addEventListener('click', () => {
+    const query = elements.findInput.value;
+    if (!query) { setFindStatus(uiStrings.enterText, true); return; }
+    const editor = getEditor();
+    if (editor?.isSearchReady?.() === false) return;
+    const review: ReplaceReview | undefined = editor?.reviewReplacements?.(query, elements.replaceInput.value, getSearchOptions());
+    if (!review?.count) { setFindStatus(uiStrings.noMatches, true); return; }
+    replacementReview.open(review);
+  });
+
   const clearFind = (): void => {
     elements.findInput.value = '';
     updateFindStatusSummary();
@@ -442,6 +466,7 @@ export const createFindPanelController = (
     updateAnchor,
     updateFindStatusSummary,
     refreshForModeChange,
+    closeReplacementReview: replacementReview.close,
     setUiLanguage(language: UiLanguage) {
       uiStrings = getUiStrings(language);
       elements.applyUiStrings(uiStrings);
