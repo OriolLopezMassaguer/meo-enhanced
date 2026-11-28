@@ -3,6 +3,12 @@
 This changelog retains the release history of the original Markdown Editor
 Optimized project. New MEO Enhanced releases start from version 0.1.0.
 ---
+## 0.4.7
+- Review matches before replacing them, choose which occurrences to change, and scroll through large result sets. Keep search highlights visible in the document while reviewing replacements.
+- Keep search highlights and overview markers responsive when large documents contain many matches. Apply replacements at the correct offsets in CRLF files and preserve undo and redo.
+- Keep the caret and reading position steady during paragraph-boundary edits and when restoring Preview. Reuse confirmed document revisions when rendering large previews.
+- Update the inline link jump icon and make its full padded area clickable in body text and table cells.
+
 ## 0.4.6
 - Kept nested ordered lists numbered correctly while editing large documents and preserved numbering inside code blocks. Added a default-on option to turn off automatic renumbering and keep existing Markdown numbers. Pasting HTML retains nested lists, code whitespace, and inline text styles.
 - Preserved punctuation in explicit Markdown links and kept pasted URLs literal inside existing links. Corrected case-insensitive search and replace ranges for Unicode text and preserved selections when opening CRLF documents in MEO. Kept the visible reading position stable when switching back to an editor tab.
