@@ -118,8 +118,8 @@ export type UiStrings = Readonly<{
   replaceAllMatches: string;
   reviewReplacements: string;
   closeReplacementReview: string;
-  previousReplacementPage: string;
-  nextReplacementPage: string;
+  selectAllReplacements: string;
+  clearAllReplacements: string;
   replacementReviewSelection: (selected: number, total: number) => string;
   replacementReviewLine: (line: number) => string;
   replacementReviewStale: string;
@@ -485,7 +485,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     closeFind: 'Close Find', replaceCurrentMatch: 'Replace current match',
     replaceAllMatches: 'Replace all matches', noMatches: 'No matches', enterText: 'Enter text',
     reviewReplacements: 'Review replacements', closeReplacementReview: 'Close review',
-    previousReplacementPage: 'Previous page', nextReplacementPage: 'Next page',
+    selectAllReplacements: 'Select all', clearAllReplacements: 'Deselect all',
     replacementReviewSelection: (selected: number, total: number) => `${selected} of ${total} selected`,
     replacementReviewLine: (line: number) => `Line ${line}`, replacementReviewStale: 'The document changed. Review the matches again.',
     replaced: 'Replaced', findMatches: (count: number) => `${count} matches`,
@@ -747,7 +747,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     nextMatch: '下一个匹配项', closeFind: '关闭查找', replaceCurrentMatch: '替换当前匹配项',
     replaceAllMatches: '替换全部匹配项', noMatches: '无匹配项', enterText: '请输入文本',
     reviewReplacements: '审阅替换', closeReplacementReview: '关闭审阅',
-    previousReplacementPage: '上一页', nextReplacementPage: '下一页',
+    selectAllReplacements: '全选', clearAllReplacements: '全部取消',
     replacementReviewSelection: (selected: number, total: number) => `已选 ${selected} 项，共 ${total} 项`,
     replacementReviewLine: (line: number) => `第 ${line} 行`, replacementReviewStale: '文档已更改，请重新审阅匹配项。',
     replaced: '已替换', findMatches: (count: number) => `${count} 个匹配项`,

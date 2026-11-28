@@ -1,8 +1,12 @@
-import { createElement, ChevronLeft, ChevronRight, X } from 'lucide';
+import { createElement, X } from 'lucide';
 import type { ReplaceReview } from '../application/replaceReview';
 import type { UiStrings } from '../application/uiLanguage';
 
-const pageSize = 32;
+const rowHeight = 40;
+const overscan = 4;
+const maximumUnvirtualizedRows = 32;
+// A longer virtual list still needs a scroll range Chromium can lay out.
+const maximumScrollHeight = 10_000_000;
 
 export function createReplaceReviewDialog(getStrings: () => UiStrings, onApply: (replaced: number | null) => void) {
   const dialog = document.createElement('dialog');
@@ -18,96 +22,160 @@ export function createReplaceReviewDialog(getStrings: () => UiStrings, onApply: 
   close.append(createElement(X, { width: 16, height: 16, 'aria-hidden': 'true' }));
   header.append(title, close);
 
+  const viewport = document.createElement('div');
+  viewport.className = 'replace-review-viewport';
+  viewport.tabIndex = 0;
+  viewport.setAttribute('role', 'region');
+  viewport.setAttribute('aria-labelledby', title.id);
   const list = document.createElement('ul');
+  list.style.setProperty('--replace-review-row-height', `${rowHeight}px`);
+  viewport.append(list);
   const footer = document.createElement('footer');
   const status = document.createElement('span');
   status.setAttribute('role', 'status');
-  const paging = document.createElement('div');
-  paging.className = 'replace-review-paging';
-  const previous = document.createElement('button');
-  previous.type = 'button';
-  previous.className = 'format-button';
-  previous.append(createElement(ChevronLeft, { width: 16, height: 16, 'aria-hidden': 'true' }));
-  const pageLabel = document.createElement('span');
-  const next = document.createElement('button');
-  next.type = 'button';
-  next.className = 'format-button';
-  next.append(createElement(ChevronRight, { width: 16, height: 16, 'aria-hidden': 'true' }));
-  paging.append(previous, pageLabel, next);
+  const actions = document.createElement('div');
+  actions.className = 'replace-review-actions';
+  const selectAll = document.createElement('button');
+  selectAll.type = 'button';
+  selectAll.className = 'settings-button replace-review-select-all';
+  const clearAll = document.createElement('button');
+  clearAll.type = 'button';
+  clearAll.className = 'settings-button replace-review-clear-all';
+  actions.append(selectAll, clearAll);
   const apply = document.createElement('button');
   apply.type = 'button';
   apply.className = 'settings-button settings-primary';
-  footer.append(status, paging, apply);
-  dialog.append(header, list, footer);
+  footer.append(status, actions, apply);
+  dialog.append(header, viewport, footer);
 
   let review: ReplaceReview | null = null;
-  let page = 0;
-  const excluded = new Set<number>();
+  let virtual = false;
+  let allSelected = true;
+  const exceptions = new Set<number>();
+  const rows = new Map<number, { row: HTMLLIElement; checkbox: HTMLInputElement }>();
+  const isSelected = (index: number) => allSelected !== exceptions.has(index);
 
   const updateStatus = () => {
     if (!review) return;
-    status.textContent = getStrings().replacementReviewSelection(review.count - excluded.size, review.count);
-    apply.disabled = excluded.size === review.count;
+    const selected = allSelected ? review.count - exceptions.size : exceptions.size;
+    status.textContent = getStrings().replacementReviewSelection(selected, review.count);
+    apply.disabled = selected === 0;
   };
-  const renderPage = () => {
+  const setSelection = (selected: boolean) => {
+    allSelected = selected;
+    exceptions.clear();
+    for (const { checkbox } of rows.values()) checkbox.checked = selected;
+    updateStatus();
+  };
+
+  const scrollScale = (count: number) => {
+    const height = count * rowHeight;
+    const visible = viewport.clientHeight;
+    return height > maximumScrollHeight ? (height - visible) / (maximumScrollHeight - visible) : 1;
+  };
+
+  const renderWindow = () => {
     if (!review) return;
-    const strings = getStrings();
-    const start = page * pageSize;
-    const end = Math.min(start + pageSize, review.count);
-    const rows = document.createDocumentFragment();
+    const { count } = review;
+    if (!virtual && rows.size === count) return;
+    const top = viewport.scrollTop * scrollScale(count);
+    const start = virtual ? Math.max(0, Math.floor(top / rowHeight) - overscan) : 0;
+    const end = virtual ? Math.min(count, Math.ceil((top + viewport.clientHeight) / rowHeight) + overscan) : count;
+    list.style.setProperty('--replace-review-scroll-offset', `${viewport.scrollTop - top}px`);
+    for (const [index, { row }] of rows) {
+      if ((index < start || index >= end) && !row.contains(document.activeElement)) {
+        row.remove();
+        rows.delete(index);
+      }
+    }
+    let next = list.firstElementChild;
     for (let index = start; index < end; index++) {
+      while (next && Number((next as HTMLElement).dataset.matchIndex) < index) next = next.nextElementSibling;
+      if (rows.has(index)) continue;
       const match = review.match(index);
       const row = document.createElement('li');
+      row.dataset.matchIndex = String(index);
+      row.style.setProperty('--replace-review-row-position', `${index * rowHeight}px`);
+      row.setAttribute('aria-posinset', String(index + 1));
+      row.setAttribute('aria-setsize', String(count));
       const label = document.createElement('label');
-      const selected = document.createElement('input');
-      selected.type = 'checkbox';
-      selected.checked = !excluded.has(index);
-      selected.addEventListener('change', () => {
-        if (selected.checked) excluded.delete(index); else excluded.add(index);
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = isSelected(index);
+      checkbox.addEventListener('change', () => {
+        if (checkbox.checked === allSelected) exceptions.delete(index); else exceptions.add(index);
         updateStatus();
       });
       const line = document.createElement('span');
       line.className = 'replace-review-line';
-      line.textContent = strings.replacementReviewLine(match.line);
+      line.textContent = getStrings().replacementReviewLine(match.line);
       const text = document.createElement('span');
       text.className = 'replace-review-text';
+      // Keep each side of the change visible even when its context is clipped.
+      const before = document.createElement('span');
+      before.textContent = match.before;
       const oldText = document.createElement('del');
       oldText.textContent = match.original;
       const newText = document.createElement('ins');
       newText.textContent = match.replacement;
-      text.append(match.before, oldText, newText, match.after);
-      label.append(selected, line, text);
+      const after = document.createElement('span');
+      after.textContent = match.after;
+      text.append(before, oldText, newText, after);
+      const revealClippedExcerpt = (anchor: HTMLElement) => {
+        if (!virtual) return;
+        const clipped = [before, oldText, newText, after].some(part => part.scrollWidth > part.clientWidth + 1);
+        if (clipped) {
+          anchor.dataset.tooltipKind = 'description';
+          anchor.dataset.tooltip = `${match.before}${match.original}${match.after}\n→ ${match.before}${match.replacement}${match.after}`;
+        } else delete anchor.dataset.tooltip;
+      };
+      text.addEventListener('pointerover', () => revealClippedExcerpt(text));
+      checkbox.addEventListener('focus', () => revealClippedExcerpt(checkbox));
+      label.append(checkbox, line, text);
       row.append(label);
-      rows.append(row);
+      rows.set(index, { row, checkbox });
+      list.insertBefore(row, next);
     }
-    list.replaceChildren(rows);
-    list.scrollTop = 0;
-    paging.hidden = review.count <= pageSize;
-    previous.disabled = start === 0;
-    next.disabled = end === review.count;
-    pageLabel.textContent = `${page + 1} / ${Math.ceil(review.count / pageSize)}`;
-    updateStatus();
   };
+  const resize = new ResizeObserver(renderWindow);
+  viewport.addEventListener('scroll', renderWindow, { passive: true });
+  viewport.addEventListener('keydown', event => {
+    const focused = (event.target as Element).closest<HTMLElement>('li[data-match-index]');
+    if (!review || !focused || event.altKey || event.ctrlKey || event.metaKey) return;
+    let index = Number(focused.dataset.matchIndex);
+    if (event.key === 'ArrowUp') index--;
+    else if (event.key === 'ArrowDown') index++;
+    else if (event.key === 'Home') index = 0;
+    else if (event.key === 'End') index = review.count - 1;
+    else return;
+    event.preventDefault();
+    index = Math.max(0, Math.min(review.count - 1, index));
+    if (!virtual) { rows.get(index)?.checkbox.focus(); return; }
+    const scale = scrollScale(review.count), top = viewport.scrollTop * scale;
+    const rowTop = index * rowHeight, bottom = rowTop + rowHeight;
+    if (rowTop < top) viewport.scrollTop = Math.floor(rowTop / scale);
+    else if (bottom > top + viewport.clientHeight) viewport.scrollTop = Math.ceil((bottom - viewport.clientHeight) / scale);
+    renderWindow();
+    rows.get(index)?.checkbox.focus({ preventScroll: true });
+  });
+
   const closeReview = () => {
     if (dialog.open) dialog.close();
     dialog.remove();
+    resize.disconnect();
     list.replaceChildren();
+    rows.clear();
     review = null;
-    excluded.clear();
+    exceptions.clear();
   };
 
   close.addEventListener('click', closeReview);
   dialog.addEventListener('cancel', event => { event.preventDefault(); closeReview(); });
-  const changePage = (offset: number, button: HTMLButtonElement, other: HTMLButtonElement) => {
-    page += offset;
-    renderPage();
-    if (button.disabled) other.focus();
-  };
-  previous.addEventListener('click', () => changePage(-1, previous, next));
-  next.addEventListener('click', () => changePage(1, next, previous));
+  selectAll.addEventListener('click', () => setSelection(true));
+  clearAll.addEventListener('click', () => setSelection(false));
   apply.addEventListener('click', () => {
     if (!review) return;
-    const result = review.apply(excluded);
+    const result = review.apply(isSelected);
     closeReview();
     onApply(result?.replaced ?? null);
   });
@@ -116,16 +184,22 @@ export function createReplaceReviewDialog(getStrings: () => UiStrings, onApply: 
     open(nextReview: ReplaceReview) {
       if (dialog.open) return;
       review = nextReview;
-      page = 0;
+      virtual = review.count > maximumUnvirtualizedRows;
+      list.toggleAttribute('data-virtual', virtual);
+      allSelected = true;
       const strings = getStrings();
       title.textContent = strings.reviewReplacements;
       close.setAttribute('aria-label', strings.closeReplacementReview);
-      previous.setAttribute('aria-label', strings.previousReplacementPage);
-      next.setAttribute('aria-label', strings.nextReplacementPage);
+      selectAll.textContent = strings.selectAllReplacements;
+      clearAll.textContent = strings.clearAllReplacements;
       apply.textContent = strings.replace;
-      renderPage();
+      list.style.height = virtual ? `${Math.min(review.count * rowHeight, maximumScrollHeight)}px` : '';
+      updateStatus();
       document.body.append(dialog);
       dialog.showModal();
+      viewport.scrollTop = 0;
+      renderWindow();
+      resize.observe(viewport);
     },
     close: closeReview
   };

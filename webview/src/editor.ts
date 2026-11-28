@@ -4126,10 +4126,10 @@ export function createEditor({
             after: doc.sliceString(end, to) + (to < lastLine.to ? '…' : '')
           };
         },
-        apply(excluded) {
+        apply(isSelected) {
           const host = view.dom.closest<HTMLElement>('.editor-host');
           if (editorDestroyed || view.state.doc !== doc || host?.hidden || host?.inert) return null;
-          const selected = matches.filter((_match, index) => !excluded.has(index));
+          const selected = matches.filter((_match, index) => isSelected(index));
           if (selected.length) applyReplacements(selected, replacement);
           return { replaced: selected.length };
         }

@@ -13,6 +13,11 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meo-webview-search-'));
 async function checkReplacementReview(page: Page): Promise<void> {
   const button = '.find-review-replacements';
   const dialog = '.replace-review-dialog';
+  const viewport = `${dialog} .replace-review-viewport`;
+  const checkbox = (index: number) => `${dialog} li[data-match-index="${index}"] input`;
+  const clearAll = `${dialog} .replace-review-clear-all`;
+  const selectAll = `${dialog} .replace-review-select-all`;
+  const apply = `${dialog} .settings-primary`;
   await page.click('button[data-mode="source"]');
   await page.waitForFunction(() => document.querySelector('.cm-editor.meo-mode-source')
     && !document.querySelector<HTMLElement>('.editor-host')!.inert);
@@ -40,6 +45,10 @@ async function checkReplacementReview(page: Page): Promise<void> {
   assert.equal(await page.$eval(`${dialog} h2`, node => node.textContent), '审阅替换');
   assert.equal(await page.$eval(`${dialog} del`, node => node.textContent), 'needle');
   assert.equal(await page.$eval(`${dialog} ins`, node => node.textContent), 'thread');
+  assert.equal(await page.$eval(`${dialog} .replace-review-text > span`, node => node.scrollWidth <= node.clientWidth), true);
+  assert.equal(await page.$eval(viewport, node => node.scrollHeight === node.clientHeight), true);
+  assert.equal(await page.$eval(selectAll, node => node.textContent), '全选');
+  assert.equal(await page.$eval(clearAll, node => node.textContent), '全部取消');
   if (process.env.MEO_TEST_SCREENSHOTS) {
     fs.mkdirSync(process.env.MEO_TEST_SCREENSHOTS, { recursive: true });
     await page.screenshot({ path: path.join(process.env.MEO_TEST_SCREENSHOTS, 'replacement-review.png') });
@@ -66,11 +75,29 @@ async function checkReplacementReview(page: Page): Promise<void> {
   }, long);
   await page.waitForFunction(() => (window as any).__viewportTestLargeBudget());
   await page.click(button);
-  assert.equal((await page.$$(`${dialog} li`)).length, 32);
-  await page.click(`${dialog} .replace-review-paging button:last-child`);
-  await page.click(`${dialog} li:first-child input`);
-  await page.click(`${dialog} .settings-primary`);
-  assert.equal(await read() === 'thread\n\n'.repeat(32) + 'needle\n\n' + 'thread\n\n'.repeat(42) + long.slice('needle\n\n'.length * 75), true);
+  assert.ok((await page.$$(`${dialog} li`)).length < 25, 'mount only the visible rows and their overscan');
+  assert.equal(await page.$(checkbox(74)), null);
+  assert.equal(await page.$eval(viewport, node => node.clientHeight > innerHeight * 0.48), true);
+  await page.click(clearAll);
+  assert.equal(await page.$eval(apply, node => (node as HTMLButtonElement).disabled), true);
+  await page.hover(viewport);
+  await page.mouse.wheel({ deltaY: 10_000 });
+  await page.waitForFunction(selector => {
+    const list = document.querySelector(selector)!;
+    return list.scrollHeight - list.clientHeight - list.scrollTop <= 1 && !!list.querySelector('[data-match-index="74"]');
+  }, {}, viewport);
+  assert.ok((await page.$$(`${dialog} li`)).length < 25, 'scrolling to the end keeps the list bounded');
+  assert.equal(await page.$eval(checkbox(74), node => (node as HTMLInputElement).checked), false);
+  await page.click(selectAll);
+  assert.equal(await page.$eval(checkbox(74), node => (node as HTMLInputElement).checked), true);
+  await page.click(clearAll);
+  await page.click(checkbox(74));
+  await page.keyboard.press('Home');
+  assert.equal(await page.$eval(checkbox(0), node => document.activeElement === node && !(node as HTMLInputElement).checked), true);
+  await page.keyboard.press('Space');
+  assert.equal(await page.$eval(`${dialog} [role="status"]`, node => node.textContent), '已选 2 项，共 75 项');
+  await page.click(apply);
+  assert.equal(await read() === 'thread\n\n' + 'needle\n\n'.repeat(73) + 'thread\n\n' + long.slice('needle\n\n'.length * 75), true);
   await undo(long);
 
   await page.setViewport({ width: 620, height: 460 });
@@ -82,6 +109,8 @@ async function checkReplacementReview(page: Page): Promise<void> {
   });
   await page.click(button);
   assert.equal(await page.$eval(`${dialog} h2`, node => node.textContent), 'Review replacements');
+  assert.equal(await page.$eval(clearAll, node => node.textContent), 'Deselect all');
+  assert.equal(await page.$eval(selectAll, node => node.textContent), 'Select all');
   assert.equal(await page.$eval(dialog, node => {
     const bounds = node.getBoundingClientRect();
     return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
@@ -89,6 +118,16 @@ async function checkReplacementReview(page: Page): Promise<void> {
   if (process.env.MEO_TEST_SCREENSHOTS) {
     await page.screenshot({ path: path.join(process.env.MEO_TEST_SCREENSHOTS, 'replacement-review-light.png') });
   }
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => {
+    const view = (window as any).__viewportTestView();
+    const context = 'W'.repeat(50);
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: `${context} needle ${context}\n\n`.repeat(75) } });
+  });
+  await page.click(button);
+  await page.hover(`${dialog} [data-match-index="4"] .replace-review-text`);
+  const excerpt = await page.waitForSelector(`${dialog} .meo-tooltip.is-visible`);
+  assert.match(await excerpt?.evaluate(node => node.textContent ?? '') ?? '', /needle.*\s+→ .*thread/s);
   await page.keyboard.press('Escape');
 }
 

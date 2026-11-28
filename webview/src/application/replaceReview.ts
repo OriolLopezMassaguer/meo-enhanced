@@ -9,5 +9,5 @@ export type ReplaceReviewMatch = Readonly<{
 export type ReplaceReview = Readonly<{
   count: number;
   match(index: number): ReplaceReviewMatch;
-  apply(excluded: ReadonlySet<number>): { replaced: number } | null;
+  apply(isSelected: (index: number) => boolean): { replaced: number } | null;
 }>;
