@@ -14,7 +14,9 @@ async function checkReplacementReview(page: Page): Promise<void> {
   const button = '.find-review-replacements';
   const dialog = '.replace-review-dialog';
   const viewport = `${dialog} .replace-review-viewport`;
-  const checkbox = (index: number) => `${dialog} li[data-match-index="${index}"] input`;
+  const row = (index: number) => `${dialog} li[data-match-index="${index}"]`;
+  const checkbox = (index: number) => `${row(index)} input`;
+  const rowBackground = (index: number) => page.$eval(row(index), node => getComputedStyle(node).backgroundColor);
   const clearAll = `${dialog} .replace-review-clear-all`;
   const selectAll = `${dialog} .replace-review-select-all`;
   const apply = `${dialog} .settings-primary`;
@@ -53,6 +55,9 @@ async function checkReplacementReview(page: Page): Promise<void> {
   }), true);
   assert.equal(await page.$eval(`${dialog} .replace-review-text > span`, node => node.scrollWidth <= node.clientWidth), true);
   assert.equal(await page.$eval(viewport, node => node.scrollHeight === node.clientHeight), true);
+  const firstRowBackground = await rowBackground(0);
+  const secondRowBackground = await rowBackground(1);
+  assert.notEqual(firstRowBackground, secondRowBackground);
   assert.equal(await page.$eval(selectAll, node => node.textContent), '全选');
   assert.equal(await page.$eval(clearAll, node => node.textContent), '全部取消');
   if (process.env.MEO_TEST_SCREENSHOTS) {
@@ -93,6 +98,8 @@ async function checkReplacementReview(page: Page): Promise<void> {
     return list.scrollHeight - list.clientHeight - list.scrollTop <= 1 && !!list.querySelector('[data-match-index="74"]');
   }, {}, viewport);
   assert.ok((await page.$$(`${dialog} li`)).length < 25, 'scrolling to the end keeps the list bounded');
+  assert.equal(await rowBackground(73), secondRowBackground, 'even results keep the stripe after scrolling');
+  assert.equal(await rowBackground(74), firstRowBackground, 'odd results keep the base surface after scrolling');
   assert.equal(await page.$eval(checkbox(74), node => (node as HTMLInputElement).checked), false);
   await page.click(selectAll);
   assert.equal(await page.$eval(checkbox(74), node => (node as HTMLInputElement).checked), true);
@@ -117,6 +124,7 @@ async function checkReplacementReview(page: Page): Promise<void> {
   assert.equal(await page.$eval(`${dialog} h2`, node => node.textContent), 'Review replacements');
   assert.equal(await page.$eval(clearAll, node => node.textContent), 'Deselect all');
   assert.equal(await page.$eval(selectAll, node => node.textContent), 'Select all');
+  assert.notEqual(await rowBackground(0), await rowBackground(1));
   assert.equal(await page.$eval(dialog, node => {
     const bounds = node.getBoundingClientRect();
     return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;

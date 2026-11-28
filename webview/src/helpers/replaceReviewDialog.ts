@@ -95,6 +95,7 @@ export function createReplaceReviewDialog(getStrings: () => UiStrings, onApply: 
       const match = review.match(index);
       const row = document.createElement('li');
       row.dataset.matchIndex = String(index);
+      row.classList.toggle('is-striped', index % 2 === 1);
       row.style.setProperty('--replace-review-row-position', `${index * rowHeight}px`);
       row.setAttribute('aria-posinset', String(index + 1));
       row.setAttribute('aria-setsize', String(count));
