@@ -1201,10 +1201,15 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         return;
       }
       case 'requestPreviewRender': {
+        if (raw.revision && (raw.revision.documentId !== documentKey || raw.revision.version !== document.version)) {
+          await postToWebview({ type: 'previewRenderResult', requestId: raw.requestId,
+            result: { ok: false, error: { code: 'stale-revision', message: 'Preview document revision is unavailable' } } } satisfies PreviewRenderResponse);
+          return;
+        }
         let response: PreviewRenderResponse;
         try {
           const rendered = await renderPreview({
-            markdownText: raw.text,
+            markdownText: raw.text ?? normalizeDocumentText(document.getText()),
             sourceDocumentPath: documentUri.fsPath,
             uiLanguage: raw.uiLanguage,
             styleEnvironment: raw.environment,

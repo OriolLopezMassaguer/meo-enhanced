@@ -34,7 +34,7 @@ import { renderDeferredPreviewMath } from './previewMath';
 import { createDocumentScrollToTopController } from './scrollToTop';
 import type { OutlineHeading } from './outline';
 import type { EditorAppearance as PreviewAppearance } from '../../../src/protocol/editorCommands';
-import type { PreviewRenderResponse, PreviewRenderValue } from '../../../src/protocol/previewRender';
+import type { PreviewRenderOptions, PreviewRenderResponse, PreviewRenderValue, PreviewRevision } from '../../../src/protocol/previewRender';
 import { createPreviewRenderTransport } from '../adapters/previewRenderTransport';
 import { attachLatexMathViewport, type LatexMathViewportController } from './latexMathViewport';
 import type { MermaidDiagramRenderResources } from '../application/mermaidDiagramRenderResources';
@@ -79,6 +79,7 @@ type PreviewControllerOptions = {
   getEditorAppearance: () => 'light' | 'dark';
   /** Compares LF-normalized presentation text with the current Draft. */
   isCurrentText?: (text: string) => boolean;
+  confirmedRevisionFor?: (text: string) => PreviewRevision | undefined;
   getImageIntrinsicSize?: (src: string) => { width: number; height: number } | null;
   getCodePalette: (appearance: 'light' | 'dark') => PreviewCodePalette;
   applyCodeTheme: (appearance: 'light' | 'dark') => void;
@@ -475,6 +476,7 @@ export function createPreviewController({
   uiLanguage: initialUiLanguage,
   getEditorAppearance,
   isCurrentText,
+  confirmedRevisionFor,
   getImageIntrinsicSize,
   getCodePalette,
   applyCodeTheme,
@@ -2737,8 +2739,7 @@ export function createPreviewController({
     // while the Host renders; waiting for its first code chunk loses this lead.
     // Other code forms retain the confirmed-payload path below.
     if (isSourceColoringEnabled() && (text.includes('```') || text.includes('~~~'))) prepareShikiCodeHighlighting();
-    return previewRenderTransport.render({
-      text,
+    const options: PreviewRenderOptions = {
       uiLanguage,
       environment: getStyleEnvironment(),
       latexDelimiters: getLatexDelimiters?.() === true,
@@ -2749,7 +2750,16 @@ export function createPreviewController({
       ...(!document.body.classList.contains('vscode-using-screen-reader') && assessLargeDocument(text).windowedPreview
         ? { window: { anchorLine: getCurrentPendingExternalViewportRestore()?.line
           ?? getTopVisiblePosition()?.topLine ?? sourcePositionMarkerState.line } } : {})
-    }).then(async (result) => {
+    };
+    // Small strings are cheap to send. For large text use an acknowledged
+    // snapshot only, and retry with the exact input if the Host has moved on.
+    const revision = text.length >= 1024 * 1024 ? confirmedRevisionFor?.(text) : undefined;
+    const request = revision ? previewRenderTransport.render({ ...options, revision }).then(result => (
+      !result.ok && result.error.code === 'stale-revision' && !disposed
+        && generation === requestGeneration && isCurrentText?.(requestText) !== false
+        ? previewRenderTransport.render({ ...options, text }) : result
+    )) : previewRenderTransport.render({ ...options, text });
+    return request.then(async (result) => {
       if (generation !== requestGeneration) return;
       hasPendingRequest = false;
       // A render may finish after typing or an external update has already

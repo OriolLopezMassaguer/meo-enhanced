@@ -1,8 +1,10 @@
 import {
   PREVIEW_RENDER_TIMEOUT_MS,
+  type PreviewRenderOptions,
   type PreviewRenderRequest,
   type PreviewRenderResolution,
-  type PreviewRenderResponse
+  type PreviewRenderResponse,
+  type PreviewRenderSource
 } from '../../../src/protocol/previewRender';
 
 type PendingRequest = {
@@ -17,7 +19,7 @@ export type PreviewRenderTransportOptions = {
 };
 
 export type PreviewRenderTransport = {
-  render(request: Omit<PreviewRenderRequest, 'type' | 'requestId'>): Promise<PreviewRenderResolution>;
+  render(request: PreviewRenderOptions & PreviewRenderSource): Promise<PreviewRenderResolution>;
   accept(response: PreviewRenderResponse): boolean;
   cancelAll(message?: string): void;
 };

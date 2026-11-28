@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock } from 'bun:test';
 import { decodeInitMessage } from '../src/protocol/readyInit';
+import { decodePreviewRenderRequest } from '../src/protocol/previewRender';
 import type { UiColors } from '../src/foundation/uiColors';
 import {
   createPanelSessionControllerParams,
@@ -20,6 +21,7 @@ let emitSave: () => void = () => undefined;
 let latexSetting = false, failLatexWrite = false, folderLatexOverride = false;
 const latexWrites: unknown[] = [];
 const workbenchCommands: string[] = [];
+const previewSources: string[] = [];
 mock.module('vscode', () => {
 const mocked = createPanelSessionVscodeMock(document, {
   async executeCommand(command) {
@@ -89,6 +91,10 @@ const controller = createPanelSessionController(createPanelSessionControllerPara
   }),
   readDiskText: () => document.text,
   overrides: {
+    renderPreview: async ({ markdownText }: { markdownText: string }) => {
+      previewSources.push(markdownText);
+      return { html: '<p>Preview</p>', hasMermaid: false, styles: { light: '', dark: '' } };
+    },
     sidebarOutline: {
       setReady: (ready: boolean) => { messages.push({ type: 'sidebarReadiness', ready }); },
       update() {},
@@ -175,6 +181,20 @@ for (const message of initMessages) {
   assert.notEqual(decoded, null, 'the first and retried CRLF init must cross the actual Protocol decoder');
   assert.deepEqual(decoded?.savedRevision, { version: document.version, text: '# Preview startup\n\nBody' });
 }
+const previewRequest = { type: 'requestPreviewRender', requestId: 'preview-revision', uiLanguage: 'en', environment: { previewFontFamily: '' } };
+const revision = { documentId: document.uri.toString(), version: document.version };
+for (const source of [{}, { revision, text: '' }, { revision: { ...revision, version: -1 } }]) {
+  assert.equal(decodePreviewRenderRequest({ ...previewRequest, ...source }), null, 'exactly one valid Preview source is required');
+}
+await controller.handleMessage(decodePreviewRenderRequest({ ...previewRequest, revision })!);
+assert.deepEqual(previewSources, ['# Preview startup\n\nBody'], 'the accepted Host revision uses the same LF source as Init');
+for (const stale of [{ ...revision, version: revision.version + 1 }, { ...revision, documentId: 'file:///other.md' }]) {
+  await controller.handleMessage(decodePreviewRenderRequest({ ...previewRequest, revision: stale })!);
+  assert.equal((messages.at(-1)?.result as any)?.error?.code, 'stale-revision');
+}
+assert.equal(previewSources.length, 1, 'unavailable revisions never reach the renderer');
+await controller.handleMessage(decodePreviewRenderRequest({ ...previewRequest, text: '# Unsaved' })!);
+assert.deepEqual(previewSources, ['# Preview startup\n\nBody', '# Unsaved'], 'fallback renders the exact requested Draft');
 const requestedColors: UiColors = { light: { surface: '#F8F8F8' }, dark: { textEmphasis: '#99CCAA' } };
 assert.equal(decodeInitMessage(initMessages[0])?.latexDelimiters, false, 'new profiles preserve Markdown escapes');
 await controller.handleMessage({ type: 'setLatexDelimiters', enabled: true });

@@ -1850,6 +1850,7 @@ const previewController = createPreviewController({
   getLatexDelimiters: () => latexDelimiters,
   getEditorAppearance: () => resolveEditorAppearanceForPreview(),
   isCurrentText: (text) => normalizeDocumentText(getCurrentEditorText()) === text,
+  confirmedRevisionFor: text => documentSessionAdapter.confirmedRevisionFor(text),
   getCodePalette: (appearance) => resolveCodePaletteForPreview(appearance),
   applyCodeTheme: (appearance) => applyCodeThemeForPreview(appearance),
   onManagePresets: () => { setMoreToolsVisible(false); getSettingsWindow().open('presets'); },

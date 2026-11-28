@@ -16,19 +16,28 @@ try {
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.setViewport({ width: 1200, height: 760 });
+    const padding = windowed ? ' More text with the same reading structure.'.repeat(6) : '';
     const text = Array.from({ length: windowed ? 4_200 : 60 }, (_, i) =>
-      `${i % 100 === 0 ? `## Section ${i}\n\n` : ''}Paragraph ${i} with **bold** and a long reading line.\n`).join('\n');
+      `${i % 100 === 0 ? `## Section ${i}\n\n` : ''}Paragraph ${i} with **bold** and a long reading line.${padding}\n`).join('\n');
     assert.equal(assessLargeDocument(text).windowedPreview, windowed);
     const documents = new Map<string, ReturnType<typeof createPreviewDocument>>();
     let sequence = 0;
     let windowRequests = 0;
+    let rejectNextRevision = windowed;
+    const renderInputs: Array<{ revision?: { documentId: string; version: number }; text?: string }> = [];
     await page.exposeFunction('__transitionHost', async (message: any) => {
       if (message.type === 'requestPreviewDocument') return {
         type: 'previewDocumentResult', requestId: message.requestId, documentId: message.documentId,
         result: { ok: true, value: await documents.get(message.documentId)!.run(message.operation) }
       };
       if (message.type !== 'requestPreviewRender') return null;
-      const options = { markdownText: message.text, sourceDocumentPath: 'C:/tmp/source-preview-transition.md',
+      renderInputs.push({ revision: message.revision, text: message.text });
+      if (message.revision && rejectNextRevision) {
+        rejectNextRevision = false;
+        return { type: 'previewRenderResult', requestId: message.requestId,
+          result: { ok: false, error: { code: 'stale-revision', message: 'Host changed before the request arrived' } } };
+      }
+      const options = { markdownText: message.revision ? text : message.text, sourceDocumentPath: 'C:/tmp/source-preview-transition.md',
         uiLanguage: message.uiLanguage, styleEnvironment: message.environment, layout: message.layout };
       let value;
       if (message.window) {
@@ -81,6 +90,12 @@ try {
       throw new Error(`Transition readiness (${windowed}/${mode}): ${JSON.stringify({ state, errors })}`, { cause: error });
     });
     await ready('source');
+    if (windowed) {
+      const stale = renderInputs.findIndex(input => input.revision !== undefined);
+      assert.ok(stale >= 0, 'send only the acknowledged revision for large Preview');
+      assert.deepEqual(renderInputs[stale], { revision: { documentId: 'file:///source-preview-transition.md', version: 1 }, text: undefined });
+      assert.equal(renderInputs[stale + 1]?.text === text, true, 'retry an unavailable revision with the same text');
+    } else assert.ok(renderInputs.every(input => !input.revision), 'small documents keep the simple source path');
     assert.equal(windowRequests > 0, windowed, 'exercise the production windowed transport when policy selects it');
     if (windowed) assert.ok(await page.$eval('.preview-frame', (frame: HTMLIFrameElement) =>
       frame.contentDocument!.querySelectorAll('[data-meo-preview-block]').length < 150), 'large Preview keeps a bounded DOM');
@@ -126,6 +141,32 @@ try {
     await ready('source');
     assert.equal(await page.$eval('.cm-content', element => (element as any).cmTile.root.view.state.doc.toString()), text,
       'both transitions retain the complete source document');
+
+    await page.$eval('.cm-content', element => {
+      const view = (element as any).cmTile.root.view;
+      view.dispatch({ selection: { anchor: 4 } });
+      view.focus();
+    });
+    await page.$eval('button[data-mode="live"]', button => (button as HTMLButtonElement).click());
+    await page.waitForFunction(() => document.querySelector('.cm-editor.meo-mode-live')
+      && !document.querySelector<HTMLElement>('.editor-host')!.inert
+      && document.activeElement === document.querySelector('.cm-content'));
+    await page.keyboard.press('Z', { text: 'Z' });
+    const readEditor = () => page.$eval('.cm-content', element => (element as any).cmTile.root.view.state.doc.toString());
+    assert.equal(await readEditor(), text.slice(0, 4) + 'Z' + text.slice(4), 'Live accepts the first key at the retained selection');
+    // Let the real delayed loading deadline pass before the next key.
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 260)));
+    await page.keyboard.press('Backspace');
+    assert.equal(await readEditor(), text, 'the loading presentation must not steal focus after the first key');
+    if (windowed) {
+      await page.keyboard.sendCharacter('新');
+      const draft = text.slice(0, 4) + '新' + text.slice(4);
+      assert.equal(await readEditor() === draft, true);
+      await page.click('button[data-mode="preview"]');
+      await ready('preview');
+      assert.equal(renderInputs.at(-1)?.text === draft, true, 'an unacknowledged edit reaches Preview as exact text');
+      assert.equal(renderInputs.at(-1)?.revision, undefined);
+    }
     assert.deepEqual(errors, []);
     console.log(`Source split → full Preview transition (${windowed ? 'windowed' : 'ordinary'}): passed delayed rendering, cancellation and completion`);
     await page.close();

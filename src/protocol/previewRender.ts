@@ -13,10 +13,13 @@ export type PreviewStyles = Record<PreviewAppearance, string>;
 
 export type PreviewStyleEnvironment = EditorStyleEnvironment;
 
-export type PreviewRenderRequest = {
-  readonly type: 'requestPreviewRender';
-  readonly requestId: string;
-  readonly text: string;
+export type PreviewRevision = { readonly documentId: string; readonly version: number };
+
+export type PreviewRenderSource =
+  | { readonly text: string; readonly revision?: never }
+  | { readonly text?: never; readonly revision: PreviewRevision };
+
+export type PreviewRenderOptions = {
   readonly latexDelimiters?: boolean;
   readonly uiLanguage: UiLanguage;
   readonly environment: PreviewStyleEnvironment;
@@ -25,6 +28,11 @@ export type PreviewRenderRequest = {
   readonly contentWidth?: PreviewContentWidth;
   readonly layout?: 'side' | 'full';
   readonly window?: { readonly anchorLine: number };
+};
+
+export type PreviewRenderRequest = PreviewRenderOptions & PreviewRenderSource & {
+  readonly type: 'requestPreviewRender';
+  readonly requestId: string;
 };
 
 export type PreviewRenderValue = {
@@ -56,7 +64,6 @@ export function decodePreviewRenderRequest(value: unknown): PreviewRenderRequest
   if (!isRecord(value)
     || value.type !== 'requestPreviewRender'
     || !isNonEmptyString(value.requestId)
-    || typeof value.text !== 'string'
     || (value.latexDelimiters !== undefined && typeof value.latexDelimiters !== 'boolean')
     || !isUiLanguage(value.uiLanguage)
     || (value.preset !== undefined && !isPreviewPresetId(value.preset))
@@ -67,10 +74,17 @@ export function decodePreviewRenderRequest(value: unknown): PreviewRenderRequest
       || Number(value.window.anchorLine) < 1))) return null;
   const environment = decodeEditorStyleEnvironment(value.environment);
   if (environment === null) return null;
+  let source: PreviewRenderSource;
+  if (typeof value.text === 'string' && value.revision === undefined) source = { text: value.text };
+  else if (value.text === undefined && isRecord(value.revision) && isNonEmptyString(value.revision.documentId)
+    && typeof value.revision.version === 'number' && Number.isSafeInteger(value.revision.version)
+    && value.revision.version >= 0) {
+    source = { revision: { documentId: value.revision.documentId, version: value.revision.version } };
+  } else return null;
   return {
     type: 'requestPreviewRender',
     requestId: value.requestId,
-    text: value.text,
+    ...source,
     ...(value.latexDelimiters === undefined ? {} : { latexDelimiters: value.latexDelimiters }),
     uiLanguage: value.uiLanguage,
     environment,

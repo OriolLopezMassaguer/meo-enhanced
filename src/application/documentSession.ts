@@ -75,6 +75,7 @@ export type DocumentSessionAction =
 export type DocumentSessionCoordinator = {
   readonly handle: (input: DocumentSessionInput) => readonly DocumentSessionAction[];
   readonly currentText: () => DocumentText;
+  readonly confirmedRevisionFor: (text: string) => { readonly documentId: string; readonly version: number } | undefined;
   /** Latest recovery effect receipt emitted by this ordered Interface. */
   readonly draftRecoveryReceiptVersion: () => number;
 };
@@ -315,6 +316,12 @@ export function createDocumentSessionCoordinator(input: {
       return actions;
     },
     currentText: () => state.draft?.text ?? state.revision.text,
+    confirmedRevisionFor(text) {
+      const revision = state.revision;
+      if (revision.text.length === text.length && readDocumentText(revision.text) === text) {
+        return { documentId: input.documentId, version: revision.number };
+      }
+    },
     draftRecoveryReceiptVersion: () => latestDraftRecoveryReceiptVersion
   };
 }

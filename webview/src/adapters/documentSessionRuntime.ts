@@ -23,6 +23,7 @@ type RemoteDocumentSessionAction = Extract<
 
 export type DocumentSessionRuntime = {
   currentText(): DocumentText | null;
+  confirmedRevisionFor: DocumentSessionCoordinator['confirmedRevisionFor'];
   initialize(message: InitMessage): Promise<void>;
   handle(
     input: DocumentSessionInput,
@@ -73,6 +74,7 @@ export function createDocumentSessionRuntime(
 
   return {
     currentText: () => disposed ? null : coordinator?.currentText() ?? null,
+    confirmedRevisionFor: text => disposed ? undefined : coordinator?.confirmedRevisionFor(text),
     initialize(message) {
       if (disposed || coordinator !== null) return operation;
       coordinator = createDocumentSessionCoordinatorFromInit(message, documentSnapshotFromString);

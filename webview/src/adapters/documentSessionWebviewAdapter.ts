@@ -2,7 +2,7 @@ import type { HostToWebviewMessage, WebviewToHostMessage } from '../../../src/pr
 import type { DocumentPresentationSource, DocumentSessionInput } from '../../../src/application/documentSession';
 import type { DocumentReloadedFromDiskMessage } from '../../../src/protocol/documentSync';
 import type { InitMessage } from '../../../src/protocol/readyInit';
-import { createDocumentSessionRuntime } from './documentSessionRuntime';
+import { createDocumentSessionRuntime, type DocumentSessionRuntime } from './documentSessionRuntime';
 import { createDocumentSessionTransport } from './documentSessionTransport';
 import type { DocumentSessionNotice } from './documentSessionActions';
 import type { DocumentText, DocumentTextEdit } from '../../../src/foundation/documentSnapshot';
@@ -14,6 +14,7 @@ export type DocumentSessionViewPosition = {
 
 export type DocumentSessionWebviewAdapter = {
   readCurrentText(): DocumentText | null;
+  confirmedRevisionFor: DocumentSessionRuntime['confirmedRevisionFor'];
   start(message: InitMessage): void;
   accept(message: HostToWebviewMessage): boolean;
   localDraftChanged(change: string | DocumentTextEdit): void;
@@ -167,6 +168,7 @@ export function createDocumentSessionWebviewAdapter(
 
   return {
     readCurrentText: () => disposed ? null : runtime.currentText(),
+    confirmedRevisionFor: text => disposed ? undefined : runtime.confirmedRevisionFor(text),
     start(message) {
       if (started || disposed) return;
       if (message.pageId !== dependencies.pageId) return;
