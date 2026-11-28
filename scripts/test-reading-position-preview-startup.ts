@@ -138,6 +138,19 @@ async function main(): Promise<void> {
         await page.waitForFunction(() => !!document.querySelector('.meo-md-long-code-placeholder'));
         assert.equal(await page.$eval('.cm-content', content => content.textContent?.includes('first-55')), false,
           'restoring the target code block must not unfold the earlier block');
+
+        const targetFence = text.lastIndexOf('```txt', text.indexOf('target-1'));
+        await page.evaluate(fence => {
+          const view = (window as any).__viewportTestView();
+          const anchor = view.state.doc.toString().indexOf('first-2');
+          view.dispatch({ selection: { anchor }, userEvent: 'select.pointer' });
+          view.dispatch({ effects: view.constructor.scrollIntoView(fence, { y: 'start' }) });
+        }, targetFence);
+        await page.waitForFunction(() => [...document.querySelectorAll('.cm-line')]
+          .some(line => line.textContent === 'target-1'));
+        await page.evaluate(waitForFrames);
+        assert.ok(await page.$(`.meo-md-long-code-placeholder[data-long-code-anchor="${targetFence}"]`),
+          `${scenario.live}: a new selection must end the temporary reveal without changing the saved fold`);
         await page.close();
         continue;
       }

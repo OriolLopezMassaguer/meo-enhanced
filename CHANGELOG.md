@@ -6,7 +6,7 @@ Optimized project. New MEO Enhanced releases start from version 0.1.0.
 ## 0.4.7
 - Review matches before replacing them, choose which occurrences to change, and scroll through large result sets. Keep search highlights visible in the document while reviewing replacements.
 - Keep search highlights and overview markers responsive when large documents contain many matches. Apply replacements at the correct offsets in CRLF files and preserve undo and redo.
-- Keep the caret and reading position steady during paragraph-boundary edits and when restoring Preview. Reuse confirmed document revisions when rendering large previews.
+- Keep the caret and reading position steady during paragraph-boundary edits and when opening Live or Preview. Preserve the fold setting when restoring a position inside folded code. Reuse confirmed document revisions when rendering large previews.
 - Update the inline link jump icon and make its full padded area clickable in body text and table cells.
 
 ## 0.4.6
