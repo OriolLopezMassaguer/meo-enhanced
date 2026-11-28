@@ -7,6 +7,8 @@ import { launchTestBrowser } from './browser-test-helpers';
 import exportRuntime from '../src/export/runtime';
 import { createPreviewDocument } from '../src/export/previewDocument';
 import type { SavedImagePath } from '../src/protocol/clipboardImageSave';
+import { decodePreviewRenderRequest } from '../src/protocol/previewRender';
+import { readPreviewFixtureText } from './preview-render-fixture';
 
 // Keep production code splitting and Workers: an IIFE mounts the editor before
 // the background Preview captures its typography and cannot expose this race.
@@ -153,6 +155,7 @@ async function open(page: Page, text: string, coldPreview = false, initialMode: 
     resolveImageSrc?: (url: string) => string | Promise<string>;
     saveClipboardImage?: () => SavedImagePath } = {}) {
   let hostText = text, version = 1, ready = false, firstRender = false;
+  const documentId = 'file:///presentation.md';
   let renderedText = '', renderedDocumentId: string | undefined;
   const documents = new Map<string, ReturnType<typeof createPreviewDocument>>();
   const renders: Array<{ fontSize: number }> = [];
@@ -173,7 +176,7 @@ async function open(page: Page, text: string, coldPreview = false, initialMode: 
   await page.exposeFunction('__presentationHost', async (message: any) => {
     if (message.type === 'ready') {
       ready = true;
-      return { type: 'init', pageId: message.pageId, documentId: 'file:///presentation.md', text, version, savedRevision: { version, text },
+      return { type: 'init', pageId: message.pageId, documentId, text, version, savedRevision: { version, text },
         diagnostics: [], mode: initialMode, uiLanguage: testOptions.uiLanguage ?? 'en', sourceLineNumbers: 'on', previewAppearance: 'dark',
         previewFontFamily: '', previewSourceColoring: true, editorAppearance: 'dark', editorFontSizeMode: 'auto', editorFontSize: 14,
         gitChangesGutter: false, gitDiffLineHighlights: false, gitDiffDetailsVisible: false, diffBaselineMode: 'current-edit',
@@ -191,17 +194,21 @@ async function open(page: Page, text: string, coldPreview = false, initialMode: 
       return { type: 'applied', version: ++version };
     }
     if (message.type === 'requestPreviewRender') {
+      const request = decodePreviewRenderRequest(message);
+      assert.ok(request, 'Invalid Preview render request from the production Webview');
+      const source = readPreviewFixtureText(request, { documentId, version, text: hostText });
+      if (!source.ok) return { type: 'previewRenderResult', requestId: request.requestId, result: source };
       renders.push({ fontSize: message.environment.editorFontSizePx }); firstRender = true;
       if (testOptions.beforePreviewRender) await testOptions.beforePreviewRender();
       await Promise.all(held.splice(0).map(release => release()));
-      const options = { markdownText: message.text, sourceDocumentPath: '/fixture/presentation.md', uiLanguage: 'en' as const, layout: message.layout,
+      const options = { markdownText: source.value, sourceDocumentPath: '/fixture/presentation.md', uiLanguage: 'en' as const, layout: message.layout,
         preset: message.preset, styleEnvironment: message.environment };
       let value;
       if (message.window) {
         const parsed = createPreviewDocument(message.requestId, options); documents.set(message.requestId, parsed);
         value = parsed.open(message.window.anchorLine);
       } else value = exportRuntime.renderPreviewDocument(options);
-      renderedText = message.text; renderedDocumentId = value.document?.id;
+      renderedText = source.value; renderedDocumentId = value.document?.id;
       return { type: 'previewRenderResult', requestId: message.requestId, result: { ok: true, value } };
     }
     if (message.type === 'resolveImageSrc' && testOptions.resolveImageSrc) {

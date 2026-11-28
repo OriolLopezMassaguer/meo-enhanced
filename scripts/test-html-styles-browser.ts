@@ -6,7 +6,9 @@ import { createPreviewDocument } from '../src/export/previewDocument';
 import exportRuntime from '../src/export/runtime';
 import { renderMarkdownToHtml } from '../src/export/renderMarkdown';
 import { decodeInitMessage } from '../src/protocol/readyInit';
+import { decodePreviewRenderRequest } from '../src/protocol/previewRender';
 import { assessLargeDocument } from '../src/foundation/largeDocument';
+import { readPreviewFixtureText } from './preview-render-fixture';
 import { htmlCompatibilityFixture, htmlCompatibilityImage, htmlCompatibilityDoubleImage, checkHtmlCompatibilityExport } from './html-compatibility-fixture';
 import { htmlStyleResourceFixture, checkHtmlStyleResources, resolveFixtureHtmlStyles } from './html-style-resources';
 
@@ -110,6 +112,7 @@ export async function checkHtmlStyleRendering(): Promise<void> {
               }
             };
           },workerBundle);
+          const documentId = 'file:///html-styles.md', version = 1;
           await page.exposeFunction('__htmlStyleHost', async (message: any) => {
             if (message.type === 'ready') {
               if (typeof message.pageId !== 'string') throw new Error('HTML style Webview ready message omitted pageId');
@@ -131,8 +134,12 @@ export async function checkHtmlStyleRendering(): Promise<void> {
             if (message.type === 'requestPreviewDocument') return {type:'previewDocumentResult',requestId:message.requestId,documentId:message.documentId,
               result:{ok:true,value:await documents.get(message.documentId)!.run(message.operation)}};
             if (message.type !== 'requestPreviewRender') return null;
-            previewSource = message.text;
-            const options = {markdownText:message.text,sourceDocumentPath:'/fixture/html-styles.md',uiLanguage:message.uiLanguage,styleEnvironment:message.environment,preset:message.preset};
+            const request = decodePreviewRenderRequest(message);
+            assert.ok(request, 'Invalid Preview render request from the production Webview');
+            const source = readPreviewFixtureText(request, { documentId, version, text });
+            if (!source.ok) return { type: 'previewRenderResult', requestId: request.requestId, result: source };
+            previewSource = source.value;
+            const options = {markdownText:source.value,sourceDocumentPath:'/fixture/html-styles.md',uiLanguage:message.uiLanguage,styleEnvironment:message.environment,preset:message.preset};
             const parsed = message.window ? createPreviewDocument(message.requestId, options) : undefined;
             if (parsed) documents.set(message.requestId, parsed);
             return {type:'previewRenderResult',requestId:message.requestId,result:{ok:true,value:parsed ? parsed.open(message.window.anchorLine) : exportRuntime.renderPreviewDocument(options)}};
@@ -147,7 +154,7 @@ export async function checkHtmlStyleRendering(): Promise<void> {
           assert.equal(assessLargeDocument(text).windowedPreview, large,
             'The paired fixtures must straddle the real Preview policy boundary');
           const init = {
-            type:'init',pageId,documentId:'file:///html-styles.md',text,version:1,savedRevision:{version:1,text},diagnostics:[],
+            type:'init',pageId,documentId,text,version,savedRevision:{version,text},diagnostics:[],
             mode:surface === 'source-preview' ? 'source' : surface,uiLanguage:appearance === 'dark' ? 'zh-CN' : 'en',
             editorAppearance:appearance,previewAppearance:appearance,sourceLineNumbers:'on',previewSourceColoring:false,previewFontFamily:'',previewShowComments:false,
             gitChangesGutter:false,gitDiffLineHighlights:false,gitDiffDetailsVisible:false,diffBaselineMode:'current-edit',
