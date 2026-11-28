@@ -157,35 +157,59 @@ async function main() {
           - distantViewport.bottom) / 2) <= 24);
       distantEditor.destroy();
       document.getElementById('app')!.replaceChildren();
+      const hit = 'needle in a paragraph\n\n';
+      const gap = 'An unmarked line.\n'.repeat(700) + '\n';
+      const matchesPerSection = 6_000;
       const denseEditor = (window as any).TableStabilityHarness.createEditor({
-        parent: document.getElementById('app')!, text: 'needle in a paragraph\n\n'.repeat(4_000),
+        parent: document.getElementById('app')!, text: hit.repeat(matchesPerSection) + gap + hit.repeat(matchesPerSection),
         initialMode: 'source', onApplyChanges() {}
       });
-      denseEditor.setSearchQuery('needle');
       await waitFrames(12);
       const denseView = denseEditor.view;
       const denseRuler = denseView.dom.querySelector('.meo-search-overview-ruler')!;
-      const passiveMarkers = [...denseRuler.children];
       const lineBlockAt = denseView.lineBlockAt;
+      const lineBlockAtHeight = denseView.lineBlockAtHeight;
       let geometryReads = 0;
       denseView.lineBlockAt = function(position: number) {
         geometryReads++;
         return lineBlockAt.call(this, position);
       };
+      denseView.lineBlockAtHeight = function(height: number) {
+        geometryReads++;
+        return lineBlockAtHeight.call(this, height);
+      };
+      denseEditor.setSearchQuery('needle');
+      await waitFrames(12);
+      const initialReads = geometryReads;
+      const passiveMarkers = [...denseRuler.children] as HTMLElement[];
+      const track = denseRuler.clientHeight;
+      const scrollHeight = Math.max(track, denseView.scrollDOM.scrollHeight);
+      const expectedTops = new Set<number>();
+      for (let index = 0; index < 2 * matchesPerSection; index++) {
+        const position = index * hit.length + (index < matchesPerSection ? 0 : gap.length);
+        const block = lineBlockAt.call(denseView, position);
+        expectedTops.add(Math.min(track - 3, Math.round(block.top * track / scrollHeight)));
+      }
+      const actualTops = new Set(passiveMarkers.map(marker => Number.parseFloat(marker.style.top)));
+      const exactTops = actualTops.size === expectedTops.size && [...expectedTops].every(top => actualTops.has(top));
+      geometryReads = 0;
       try {
         denseEditor.findNext('needle', { focusEditor: false });
         await waitFrames();
         denseEditor.findNext('needle', { focusEditor: false });
         await waitFrames();
-      } finally { denseView.lineBlockAt = lineBlockAt; }
+      } finally {
+        denseView.lineBlockAt = lineBlockAt;
+        denseView.lineBlockAtHeight = lineBlockAtHeight;
+      }
       const denseMatch = denseView.dom.querySelector('.meo-search-match-active');
       const dense = {
-        geometryReads,
+        geometryReads, initialReads, exactTops, track,
         reusedMarkers: passiveMarkers.length > 10 && passiveMarkers.every(marker => marker.parentElement === denseRuler),
         activeText: denseMatch?.textContent,
         activeMarkers: denseRuler.querySelectorAll('.is-active').length,
         selection: denseView.state.selection.main.from,
-        expectedSelection: 2 * 'needle in a paragraph\n\n'.length
+        expectedSelection: 2 * hit.length
       };
       denseEditor.setSearchQuery('');
       await waitFrames();
@@ -220,7 +244,10 @@ async function main() {
       || dense.selection !== dense.expectedSelection || !dense.cleared) {
       throw new Error(`Selection-only search must reuse the overview and retain the exact hit: ${JSON.stringify(dense)}`);
     }
-    console.log(`Search overview reused its marks with ${dense.geometryReads} geometry reads for two jumps among 4,000 matches`);
+    if (dense.initialReads > dense.track * 12 || !dense.exactTops) {
+      throw new Error(`Dense query must project the exact occupied pixels without measuring every hit: ${JSON.stringify(dense)}`);
+    }
+    console.log(`Search overview used ${dense.initialReads} geometry reads for a query with 12,000 matches and ${dense.geometryReads} for two jumps`);
     console.log('search overview ruler checks passed');
   } finally {
     await browser.close();

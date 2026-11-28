@@ -1,7 +1,7 @@
-import type { Text } from '@codemirror/state';
+import type { Line, Text } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import type { SearchMatchRange } from '../editor/searchPresentation';
-import { getLineGeometry, getLiveTableRowGeometry, getTrackMetrics, type LineGeometry } from './gitDiffOverviewRuler';
+import { getLiveTableRowGeometry, getTrackMetrics } from './gitDiffOverviewRuler';
 
 type SearchOverviewRulerOptions = {
   view: EditorView;
@@ -90,35 +90,56 @@ export function createSearchOverviewRulerController({
 
     const doc = view.state.doc;
     const { scrollHeight, contentBottom } = getTrackMetrics(view, trackHeight);
-    const pixelForLine = (lineNumber: number, tableRows: Map<number, LineGeometry>) => {
-      const geometry = getLineGeometry(view, lineNumber, tableRows);
-      const blockTop = geometry?.top ?? ((lineNumber - 1) / doc.lines) * contentBottom;
-      return clamp(
-        Math.round((blockTop / scrollHeight) * trackHeight),
-        0,
-        Math.max(0, trackHeight - activeMarkerHeight)
-      );
+    const lastPixel = Math.max(0, trackHeight - activeMarkerHeight);
+    const pixelForTop = (top: number) => clamp(Math.round((top / scrollHeight) * trackHeight), 0, lastPixel);
+    const pixelForLine = (line: Line) => {
+      const { top } = view.lineBlockAt(line.from);
+      return pixelForTop(Number.isFinite(top) ? top : ((line.number - 1) / doc.lines) * contentBottom);
     };
     if (!projection || projection.doc !== doc || projection.matches !== matches
       || projection.trackHeight !== trackHeight || projection.scrollHeight !== scrollHeight
       || projection.contentBottom !== contentBottom) {
-      const lines = new Set<number>();
+      const lines: Line[] = [];
+      const lineNumbers = new Set<number>();
       let lineEnd = -1;
       for (const match of matches) {
         if (match.start <= lineEnd) continue;
         const line = doc.lineAt(match.start);
-        lines.add(line.number);
+        lines.push(line);
+        lineNumbers.add(line.number);
         lineEnd = line.to;
       }
-      const tableRows = getLiveTableRowGeometry(view, lines);
+      const tableRows = getLiveTableRowGeometry(view, lineNumbers);
       const linePixels = new Map<number, number>();
       const buckets = new Map<number, MarkerBucket>();
       root.textContent = '';
       activeMarker = undefined;
-      for (const line of lines) {
-        const top = pixelForLine(line, tableRows);
-        linePixels.set(line, top);
+      const addLine = (line: Line, pixel?: number) => {
+        const row = tableRows.get(line.number);
+        const top = row ? pixelForTop(row.top) : (pixel ?? pixelForLine(line));
+        linePixels.set(line.number, top);
         addMarker(root, buckets, top);
+      };
+      // CodeMirror block tops are ordered by source position, so equal endpoint
+      // pixels also cover every line between them. Table row overrides still
+      // apply individually inside each band.
+      const addLineRange = (from: number, to: number, fromPixel: number, toPixel: number) => {
+        if (fromPixel === toPixel || to - from === 1) {
+          for (let index = from; index < to; index++) addLine(lines[index]!, fromPixel);
+          return;
+        }
+        const middle = (from + to) >>> 1;
+        const middlePixel = pixelForLine(lines[middle]!);
+        addLineRange(from, middle, fromPixel, middlePixel);
+        addLineRange(middle, to, middlePixel, toPixel);
+      };
+      if (lines.length > trackHeight * 2) {
+        const last = lines.length - 1;
+        const lastTop = pixelForLine(lines[last]!);
+        addLineRange(0, last, pixelForLine(lines[0]!), lastTop);
+        addLine(lines[last]!, lastTop);
+      } else {
+        for (const line of lines) addLine(line);
       }
       projection = { doc, matches, trackHeight, scrollHeight, contentBottom, linePixels, buckets };
     }
@@ -127,11 +148,12 @@ export function createSearchOverviewRulerController({
     const active = getActiveMatch();
     let nextMarker: HTMLElement | undefined;
     if (active) {
-      const line = doc.lineAt(active.start).number;
-      const previousTop = linePixels.get(line)!;
+      const line = doc.lineAt(active.start);
+      const previousTop = linePixels.get(line.number)!;
       // The revealed row can now have measured table geometry even when the
       // overall track did not resize. Move only that line's contribution.
-      const top = pixelForLine(line, getLiveTableRowGeometry(view, new Set([line])));
+      const row = getLiveTableRowGeometry(view, new Set([line.number])).get(line.number);
+      const top = row ? pixelForTop(row.top) : pixelForLine(line);
       if (top === previousTop) {
         nextMarker = buckets.get(top)!.element;
       } else {
@@ -140,7 +162,7 @@ export function createSearchOverviewRulerController({
           previousBucket.element.remove();
           buckets.delete(previousTop);
         }
-        linePixels.set(line, top);
+        linePixels.set(line.number, top);
         nextMarker = addMarker(root, buckets, top).element;
       }
     }
