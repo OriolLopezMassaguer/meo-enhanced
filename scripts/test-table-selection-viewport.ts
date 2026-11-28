@@ -62,6 +62,21 @@ async function main(): Promise<void> {
     await page.waitForFunction(() => document.querySelectorAll('.meo-md-html-table tbody tr').length === 9);
     const looseStartSelector = '.meo-md-html-table tbody tr:first-child td:nth-child(4) .meo-md-html-table-cell-preview';
     const looseEndSelector = '.meo-md-html-table tbody tr:nth-child(2) td:nth-child(5) .meo-md-html-table-cell-preview';
+    // The initial table can mount with estimated row heights. Both points must
+    // come from the same measured layout before the trusted drag starts.
+    await page.evaluate(async selectors => {
+      const measure = () => JSON.stringify(selectors.map(selector =>
+        document.querySelector(selector)?.getBoundingClientRect().toJSON()));
+      let previous = measure(), stable = 0;
+      for (let frame = 0; frame < 60; frame++) {
+        await new Promise(requestAnimationFrame);
+        const current = measure();
+        stable = current === previous ? stable + 1 : 0;
+        if (stable >= 4) return;
+        previous = current;
+      }
+      throw new Error('The loose table drag target did not settle');
+    }, [looseStartSelector, looseEndSelector]);
     const looseExpectedTarget = await page.$eval(looseStartSelector, (preview) => {
       const input = preview.closest('td')?.querySelector<HTMLTextAreaElement>('textarea');
       return { row: input?.dataset.tableRow ?? null, col: input?.dataset.tableCol ?? null };

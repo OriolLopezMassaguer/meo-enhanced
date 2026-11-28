@@ -60,6 +60,8 @@ try {
       }
       // One bounded synchronous probe reproduces the inline style mutation made
       // by the production virtual scroller, without parser/worker timing noise.
+      await page.waitForFunction(() => (document.querySelector('.editor-host .cm-content')
+        ?.querySelectorAll('*').length ?? 0) > 100);
       await page.tracing.start({ categories: ['devtools.timeline', 'blink.user_timing'] });
       const contentElements = await page.evaluate(() => {
         const content = document.querySelector<HTMLElement>('.editor-host .cm-content')!;

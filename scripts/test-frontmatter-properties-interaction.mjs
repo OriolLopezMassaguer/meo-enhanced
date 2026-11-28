@@ -199,8 +199,8 @@ try {
     }
     const homepageLine = lineElement(8);
     const homepageLink = homepageLine?.querySelector('.meo-md-link');
-    const homepageIcon = homepageLine?.querySelector('.meo-md-link-open-btn');
-    if (homepageLink instanceof HTMLElement && homepageIcon instanceof HTMLElement) {
+    const homepageIcon = homepageLine?.querySelector('.meo-md-link-open-btn svg');
+    if (homepageLink instanceof HTMLElement && homepageIcon instanceof SVGElement) {
       const range = document.createRange();
       range.selectNodeContents(homepageLink);
       const textRects = Array.from(range.getClientRects());

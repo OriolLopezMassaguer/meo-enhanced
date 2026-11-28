@@ -80,7 +80,14 @@ async function assertRichInput(page: Page, mode: 'source' | 'live', text: string
     view.focus(); view.scrollDOM.scrollTop = 0;
   });
   await page.evaluate(() => document.fonts.ready.then(() => {}));
-  await new Promise(resolve => setTimeout(resolve, 500));
+  if (mode === 'source' && !split) {
+    // Compare input against an already painted syntax baseline. Source cold
+    // admission is exercised by its own first-paint contract.
+    await page.waitForFunction(() => [...document.querySelectorAll('.editor-host .cm-line')]
+      .some(line => line.textContent === 'const stable = 123;' && line.querySelector('.meo-source-token')));
+  } else {
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
   const baseline = await page.evaluate(() => {
     const scope = window as any;
     scope.__readRichPresentation = () => {
