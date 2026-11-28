@@ -8,7 +8,7 @@ import { onDidChangeWikiResources } from '../host/wikiResources';
 import { collectWikiReferences } from '../foundation/wikiReference';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { normalizeDocumentText } from '../foundation/documentText';
+import { createDocumentOffsetMapper, normalizeDocumentText } from '../foundation/documentText';
 import type { AgentReviewHandoffController } from '../agents/reviewHandoff';
 import type { DraftRecoveryCandidate, PendingDraftRecovery } from '../application/pendingDraftRecovery';
 import { createDraftRecoveryReceiver } from '../host/draftRecoveryReceiver';
@@ -1558,18 +1558,8 @@ async function applyDocumentChanges(
 
   const edit = new vscode.WorkspaceEdit();
   const sortedChanges = [...message.changes].sort((a, b) => b.from - a.from);
-  const documentText = document.getText();
-  const mappedOffsetCache = new Map<number, number>();
+  const mapOffset = createDocumentOffsetMapper(document.getText());
   const expectedChanges: Array<{ rangeOffset: number; rangeLength: number; text: string }> = [];
-  const mapOffset = (offset: number): number => {
-    const cached = mappedOffsetCache.get(offset);
-    if (typeof cached === 'number') {
-      return cached;
-    }
-    const mapped = mapNormalizedOffsetToDocumentOffset(documentText, offset);
-    mappedOffsetCache.set(offset, mapped);
-    return mapped;
-  };
 
   for (const change of sortedChanges) {
     // Webview offsets are LF-normalized; remap to real document offsets before applying edits.
@@ -1600,33 +1590,6 @@ async function applyDocumentChanges(
   }
 
   await sendApplied(acceptedVersion ?? document.version);
-}
-
-function mapNormalizedOffsetToDocumentOffset(documentText: string, normalizedOffset: number): number {
-  const target = Number.isFinite(normalizedOffset) ? Math.max(0, normalizedOffset) : documentText.length;
-  if (target === 0) {
-    return 0;
-  }
-
-  let normalizedIndex = 0;
-  let documentIndex = 0;
-
-  while (documentIndex < documentText.length && normalizedIndex < target) {
-    if (documentText.charCodeAt(documentIndex) === 13) {
-      if (documentText.charCodeAt(documentIndex + 1) === 10) {
-        documentIndex += 2;
-      } else {
-        documentIndex += 1;
-      }
-      normalizedIndex += 1;
-      continue;
-    }
-
-    documentIndex += 1;
-    normalizedIndex += 1;
-  }
-
-  return documentIndex;
 }
 
 async function handleSaveImageFromClipboard(
