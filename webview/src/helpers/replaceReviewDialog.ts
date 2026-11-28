@@ -41,11 +41,11 @@ export function createReplaceReviewDialog(getStrings: () => UiStrings, onApply: 
   const clearAll = document.createElement('button');
   clearAll.type = 'button';
   clearAll.className = 'settings-button replace-review-clear-all';
-  actions.append(selectAll, clearAll);
+  actions.append(selectAll, clearAll, status);
   const apply = document.createElement('button');
   apply.type = 'button';
   apply.className = 'settings-button settings-primary';
-  footer.append(status, actions, apply);
+  footer.append(actions, apply);
   dialog.append(header, viewport, footer);
 
   let review: ReplaceReview | null = null;

@@ -8500,7 +8500,7 @@ html[data-meo-ui-contrast='high'] .cm-editor :is(.meo-md-html-table-context-trig
 .replace-review-text del { color: var(--meo-ui-danger); }
 .replace-review-text ins { color: var(--meo-ui-success); }
 .replace-review-text ins:not(:empty) { margin-inline-start: 3px; }
-.replace-review-actions { display: flex; gap: 6px; }
+.replace-review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .replace-review-dialog button:disabled { opacity: .55; }
 
 .settings-window { box-sizing: border-box; width: min(840px, calc(100vw - 40px)); height: min(680px, calc(100dvh - 40px)); max-width: none; max-height: none; padding: 0; border: 1px solid var(--meo-ui-border-control); border-radius: 12px; background: var(--meo-ui-surface); color: var(--meo-ui-text); box-shadow: var(--meo-ui-shadow); overflow: hidden; font-size: 13px; }
