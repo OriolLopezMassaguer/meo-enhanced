@@ -8488,9 +8488,8 @@ html[data-meo-ui-contrast='high'] .cm-editor :is(.meo-md-html-table-context-trig
 .replace-review-viewport { min-height: 0; max-height: min(60dvh, 540px); overflow: auto; overscroll-behavior: contain; border-block: 1px solid var(--meo-ui-border-float); }
 .replace-review-viewport:focus-visible { outline: 1px solid var(--meo-ui-focus); outline-offset: -1px; }
 .replace-review-viewport ul { position: relative; overflow: clip; margin: 0; padding: 0; list-style: none; }
-.replace-review-viewport li { box-sizing: border-box; border-bottom: 1px solid var(--meo-ui-border-float); }
 .replace-review-viewport ul[data-virtual] li { position: absolute; inset-inline: 0; top: calc(var(--replace-review-row-position) + var(--replace-review-scroll-offset)); height: var(--replace-review-row-height); }
-.replace-review-dialog label { box-sizing: border-box; min-height: calc(var(--replace-review-row-height) - 1px); display: flex; gap: 8px; align-items: center; padding: 6px 14px; cursor: pointer; }
+.replace-review-dialog label { box-sizing: border-box; min-height: var(--replace-review-row-height); display: flex; gap: 8px; align-items: center; padding: 6px 14px; cursor: pointer; }
 .replace-review-dialog input { flex: none; margin: 0; accent-color: var(--meo-ui-accent); }
 .replace-review-dialog :is(button, input):focus-visible { outline: 1px solid var(--meo-ui-focus); outline-offset: 2px; }
 .replace-review-line { flex: none; color: var(--meo-ui-text-muted-on-raised); font-size: 12px; }

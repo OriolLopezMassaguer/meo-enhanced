@@ -1,4 +1,4 @@
-import { createElement, CaseSensitive, ChevronUp, ChevronDown, FileDiff, Replace, ReplaceAll, WholeWord, X } from 'lucide';
+import { createElement, CaseSensitive, ChevronUp, ChevronDown, ListFilter, Replace, ReplaceAll, WholeWord, X } from 'lucide';
 import type { SearchMatchAnchor } from '../application/searchMatchAnchor';
 import type { ReplaceReview } from '../application/replaceReview';
 import { getUiStrings, type UiLanguage, type UiStrings } from '../application/uiLanguage';
@@ -131,7 +131,7 @@ export const createFindPanel = (toggleBtn: HTMLButtonElement, uiLanguage: UiLang
   replaceReviewBtn.dataset.tooltip = uiStrings.reviewReplacements;
   replaceReviewBtn.setAttribute('aria-label', uiStrings.reviewReplacements);
   replaceReviewBtn.setAttribute('aria-haspopup', 'dialog');
-  replaceReviewBtn.append(createElement(FileDiff, { width: 16, height: 16, 'aria-hidden': 'true' }));
+  replaceReviewBtn.append(createElement(ListFilter, { width: 16, height: 16, 'aria-hidden': 'true' }));
 
   replaceRow.append(replaceInputWrap, replaceBtn, replaceAllBtn, replaceReviewBtn, closeBtn);
   panel.append(findRow, replaceRow);
