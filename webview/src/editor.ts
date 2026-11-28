@@ -4116,13 +4116,15 @@ export function createEditor({
         match(index) {
           const { start, end } = matches[index]!;
           const firstLine = doc.lineAt(start), lastLine = doc.lineAt(end);
-          const from = Math.max(firstLine.from, start - 42), to = Math.min(lastLine.to, end + 42);
-          const abbreviated = (text: string) => text.length <= 120 ? text : text.slice(0, 119) + '…';
+          // Keep ordinary lines intact while bounding the work for very long lines.
+          const showWholeLine = lastLine.to - firstLine.from <= 204;
+          const from = showWholeLine ? firstLine.from : Math.max(firstLine.from, start - 42);
+          const to = showWholeLine ? lastLine.to : Math.min(lastLine.to, end + 42);
+          const matched = end - start <= 120 ? doc.sliceString(start, end) : doc.sliceString(start, start + 119) + '…';
           return {
             line: firstLine.number,
             before: (from > firstLine.from ? '…' : '') + doc.sliceString(from, start),
-            original: abbreviated(doc.sliceString(start, Math.min(end, start + 121))),
-            replacement: abbreviated(replacement),
+            matched,
             after: doc.sliceString(end, to) + (to < lastLine.to ? '…' : '')
           };
         },

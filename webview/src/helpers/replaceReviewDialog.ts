@@ -111,22 +111,23 @@ export function createReplaceReviewDialog(getStrings: () => UiStrings, onApply: 
       line.textContent = getStrings().replacementReviewLine(match.line);
       const text = document.createElement('span');
       text.className = 'replace-review-text';
-      // Keep each side of the change visible even when its context is clipped.
       const before = document.createElement('span');
       before.textContent = match.before;
-      const oldText = document.createElement('del');
-      oldText.textContent = match.original;
-      const newText = document.createElement('ins');
-      newText.textContent = match.replacement;
+      const matchText = document.createElement('span');
+      matchText.className = 'replace-review-match';
+      const highlighted = document.createElement('mark');
+      highlighted.className = 'meo-search-match';
+      highlighted.textContent = match.matched;
+      matchText.append(highlighted);
       const after = document.createElement('span');
       after.textContent = match.after;
-      text.append(before, oldText, newText, after);
+      text.append(before, matchText, after);
       const revealClippedExcerpt = (anchor: HTMLElement) => {
         if (!virtual) return;
-        const clipped = [before, oldText, newText, after].some(part => part.scrollWidth > part.clientWidth + 1);
+        const clipped = [before, matchText, after].some(part => part.scrollWidth > part.clientWidth + 1);
         if (clipped) {
           anchor.dataset.tooltipKind = 'description';
-          anchor.dataset.tooltip = `${match.before}${match.original}${match.after}\n→ ${match.before}${match.replacement}${match.after}`;
+          anchor.dataset.tooltip = `${match.before}${match.matched}${match.after}`;
         } else delete anchor.dataset.tooltip;
       };
       text.addEventListener('pointerover', () => revealClippedExcerpt(text));

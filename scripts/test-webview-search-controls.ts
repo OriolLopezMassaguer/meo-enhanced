@@ -43,8 +43,14 @@ async function checkReplacementReview(page: Page): Promise<void> {
   await page.waitForSelector(`${dialog}[open]`);
   assert.equal(await read(), original);
   assert.equal(await page.$eval(`${dialog} h2`, node => node.textContent), '审阅替换');
-  assert.equal(await page.$eval(`${dialog} del`, node => node.textContent), 'needle');
-  assert.equal(await page.$eval(`${dialog} ins`, node => node.textContent), 'thread');
+  assert.equal(await page.$eval(`${dialog} .replace-review-text`, node => node.textContent), 'First needle');
+  assert.equal(await page.$eval(`${dialog} mark.meo-search-match`, node => node.textContent), 'needle');
+  assert.equal(await page.$eval(`${dialog} .replace-review-text`, node => {
+    const editorMatch = document.querySelector('.cm-editor .meo-search-match:not(.meo-search-match-active)')!;
+    const mark = node.querySelector('mark')!;
+    const actual = getComputedStyle(mark).backgroundColor;
+    return actual !== 'rgba(0, 0, 0, 0)' && actual === getComputedStyle(editorMatch).backgroundColor;
+  }), true);
   assert.equal(await page.$eval(`${dialog} .replace-review-text > span`, node => node.scrollWidth <= node.clientWidth), true);
   assert.equal(await page.$eval(viewport, node => node.scrollHeight === node.clientHeight), true);
   assert.equal(await page.$eval(selectAll, node => node.textContent), '全选');
@@ -127,7 +133,7 @@ async function checkReplacementReview(page: Page): Promise<void> {
   await page.click(button);
   await page.hover(`${dialog} [data-match-index="4"] .replace-review-text`);
   const excerpt = await page.waitForSelector(`${dialog} .meo-tooltip.is-visible`);
-  assert.match(await excerpt?.evaluate(node => node.textContent ?? '') ?? '', /needle.*\s+→ .*thread/s);
+  assert.equal(await excerpt?.evaluate(node => node.textContent?.trim()), `${'W'.repeat(50)} needle ${'W'.repeat(50)}`);
   await page.keyboard.press('Escape');
 }
 
