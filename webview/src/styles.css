@@ -8489,7 +8489,7 @@ html[data-meo-ui-contrast='high'] .cm-editor :is(.meo-md-html-table-context-trig
 .replace-review-viewport:focus-visible { outline: 1px solid var(--meo-ui-focus); outline-offset: -1px; }
 .replace-review-viewport ul { position: relative; overflow: clip; margin: 0; padding: 0; list-style: none; }
 .replace-review-viewport li.is-striped {
-  background-color: color-mix(in srgb, var(--meo-ui-surface-hover) 70%, var(--meo-ui-surface-raised));
+  background-color: color-mix(in srgb, var(--meo-ui-surface-hover) 35%, var(--meo-ui-surface-raised));
 }
 .replace-review-viewport ul[data-virtual] li { position: absolute; inset-inline: 0; top: calc(var(--replace-review-row-position) + var(--replace-review-scroll-offset)); height: var(--replace-review-row-height); }
 .replace-review-dialog label { box-sizing: border-box; min-height: var(--replace-review-row-height); display: flex; gap: 8px; align-items: center; padding: 6px 14px; cursor: pointer; }
