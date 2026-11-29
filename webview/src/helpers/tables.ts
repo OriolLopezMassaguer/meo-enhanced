@@ -3135,6 +3135,12 @@ export function restoreTablePointerSelection(view: EditorView, includeCompletedR
   for (const widget of mountedTableWidgets.get(view) ?? []) {
     const { phase } = widget.cellSelection.snapshot();
     if (phase === 'text-candidate') {
+      const active = view.dom.ownerDocument.activeElement;
+      if (active instanceof HTMLTextAreaElement && view.contentDOM.contains(active)) {
+        // A collapsed DOM range can leave a restored textarea focused. Keep
+        // the held press on the table until it accepts a new editing target.
+        widget.domRefs?.table.focus({ preventScroll: true });
+      }
       widget.projectPointerTextSelection(widget.selectionDomHead);
       return;
     }
