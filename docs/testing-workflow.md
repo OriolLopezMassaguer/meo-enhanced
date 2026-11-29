@@ -143,12 +143,21 @@ affected scenarios when they have different outcomes.
   candidate satisfies its fixed baseline and required behavior.
 - **未解决，建议作为已知缺陷保留** — State the proposed scope and the evidence
   still needed for registration and acceptance.
-- **无法解决** — State the concrete blocker for this acceptance, the repair
-  already attempted or prerequisite still missing, and when work can resume.
+- **无法解决** — State why further work within the investigation budget lacks a
+  verifiable short-term repair, or identify the unmet prerequisite. Explain what
+  was tried, why work should stop, and what would justify resuming it.
+
+For registered and proposed known defects, give the affected scenario, sample
+count, failure count, threshold, worst result and amount over the threshold
+where measured. Include the applicable fixed reference, likely user impact and
+remaining uncertainty. Treat the observed counts as sample results and identify
+missing comparisons or behavior evidence explicitly.
 
 For every issue record its evidence and whether it blocks the release. Give
-each remaining issue an owner and a clear next action or prerequisite. Keep the
-original check results and apply the existing release gates to the disposition.
+the handoff a recommendation and the first concrete next action or a reason to
+stop, with an owner for each remaining issue. The executor completes authorized
+actions within scope and hands back only decisions, permissions or operations
+that require the user. Keep original results and apply the existing gates.
 
 ### Continue until acceptance is complete
 
