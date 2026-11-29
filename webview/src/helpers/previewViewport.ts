@@ -173,10 +173,19 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
       cacheBytes -= cache.get(oldest)!.html.length * 2; cache.delete(oldest);
     }
   };
-  const desired = (): number[] => {
-    const band = layout.window(Math.max(0, scroll.scrollTop - origin()), window.innerHeight);
+  const desired = (retainMounted = false): number[] => {
+    const offset = Math.max(0, scroll.scrollTop - origin());
+    const height = window.innerHeight;
+    const band = layout.window(offset, height);
     const indices = new Set(forced.keys());
     for (let index = band.from; index < band.to; index += 1) indices.add(index);
+    if (retainMounted) {
+      // Measuring new blocks can move the overscan edge back during a forward
+      // scroll. Keep a few nearby roots connected so media can finish loading.
+      const from = Math.max(band.from - 4, layout.at(Math.max(0, offset - height * 1.5)));
+      const to = Math.min(band.to + 4, layout.at(offset + height * 2.5) + 1);
+      for (const index of mounted.keys()) if (index >= from && index < to) indices.add(index);
+    }
     const selected = selection();
     if (selected && !logicalAll) { indices.add(selected.from.block); indices.add(selected.to.block); }
     return [...indices].filter(index => index >= 0 && index < manifest.blocks.length).sort((left, right) => left - right);
@@ -232,7 +241,7 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
   };
   const commit = () => {
     if (disposed || !active) return;
-    const indices = desired();
+    const indices = desired(true);
     const wanted = new Set(indices);
     const structureChanged = [...mounted.keys()].some(index => !wanted.has(index))
       || indices.some(index => !mounted.has(index) && cache.has(index));

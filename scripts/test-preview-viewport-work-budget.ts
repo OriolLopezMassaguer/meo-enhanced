@@ -94,6 +94,37 @@ try {
     scope.__approachObserver.unobserve(scope.__approachFrame.contentDocument.querySelector('#near'));
     scope.__approachFrame.remove();
   });
+  stage = 'measured reading window retains nearby mounted resources';
+  const retainedMedia = await page.evaluate(async () => {
+    const frame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;width:800px;height:400px;border:0';
+    document.body.append(frame);
+    const doc = frame.contentDocument!;
+    doc.open(); doc.write('<!doctype html><style>body{margin:0;font:16px/24px sans-serif}</style><main></main>'); doc.close();
+    const root = doc.querySelector('main')!;
+    const blocks = Array.from({ length: 120 }, (_, index) => ({
+      index, sourceLine: index + 1, sourceEndLine: index + 1, kind: 'paragraph_open', sourceCharacters: 1
+    }));
+    const chunks = blocks.map(({ index }) => ({ index, hasMermaid: false,
+      html: index === 20 ? '<video style="display:block;height:40px"></video>'
+        : `<div style="height:${index === 0 ? 100 : 40}px">Block ${index}</div>` }));
+    const viewport = (window as any).__createPreviewViewport(root, { id: 'media', anchorLine: 1, blocks, headings: [], chunks: chunks.slice(0, 21) }, {
+      request: async (_id: string, operation: { indices: number[] }) => ({ kind: 'blocks', chunks: operation.indices.map(index => chunks[index]) }),
+      mutate: (run: () => void) => run(), changed: () => {}, error: (error: unknown) => { throw error; },
+      reveal: (element: HTMLElement, block: ScrollLogicalPosition) => element.scrollIntoView({ block }), writeClipboard: async () => {}
+    });
+    try {
+      const original = root.querySelector('video')!;
+      const pastMountBand = original.getBoundingClientRect().top > frame.clientHeight * 2;
+      await viewport.whenReady();
+      const retained = root.querySelector('video') === original;
+      await viewport.ensure({ block: 80 });
+      await viewport.whenReady();
+      return { pastMountBand, retained, released: !original.isConnected };
+    } finally { viewport.dispose(); frame.remove(); }
+  });
+  assert.deepEqual(retainedMedia, { pastMountBand: true, retained: true, released: true },
+    'Measured heights can shrink the mount band without discarding nearby media. Distant media must still be released.');
   stage = 'collapsed source geometry';
   const disclosure = exportRuntime.renderPreviewDocument({ sourceDocumentPath: '/fixture/disclosure.md', uiLanguage: 'en',
     markdownText: '<details open>\n<summary>Outer</summary>\n<details>\n<summary>Inner</summary>\n\n'
