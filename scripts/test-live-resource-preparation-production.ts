@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { assessLargeDocument } from '../src/foundation/largeDocument';
-import { browser, server, open } from './input-presentation-test-helpers';
-import { closeTestBrowser } from './browser-test-helpers';
+import { browser as initialBrowser, server, open } from './input-presentation-test-helpers';
+import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
 
 const assets = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch() {
   await new Promise(resolve => setTimeout(resolve, 180));
@@ -25,8 +25,12 @@ type Target = { kind: string; id: string; position: number };
 type Sample = { time: number; scrolling: boolean; visible: (Target & { ready: boolean })[] };
 const reports: unknown[] = [];
 let primary: unknown;
+let browser: typeof initialBrowser | undefined = initialBrowser;
 try {
   for (const large of [false, true]) {
+    // A new tab still shares Chromium's caches and retiring worker processes
+    // with the previous case. Measure each cold reading path independently.
+    browser ??= await launchTestBrowser();
     const text = fixture(large);
     assert.equal(assessLargeDocument(text).boundedEditorWork, large);
     const targets: Target[] = [...text.matchAll(/LIVE_(CODE|IMAGE|TABLE|HTML)_(\d+)|LIVEMATH(\d+)/g)].map(match => ({
@@ -114,6 +118,14 @@ try {
       await page.screenshot({ path: `.local/test-artifacts/live-resource-preparation/${large ? 'large' : 'ordinary'}.png` });
       console.log(JSON.stringify({ large, crossings: entries.length, maximumDelay: Math.max(...entries.map(entry => entry.delay!)) }));
     } finally { host.dispose(); await page.close(); }
+    const completed = browser;
+    browser = undefined;
+    await closeTestBrowser(completed);
   }
 } catch (error) { primary = error; throw error; }
-finally { assets.stop(true); server.stop(true); if (primary === undefined) await closeTestBrowser(browser); else await closeTestBrowser(browser, primary); }
+finally {
+  assets.stop(true); server.stop(true);
+  if (browser) {
+    if (primary === undefined) await closeTestBrowser(browser); else await closeTestBrowser(browser, primary);
+  }
+}
