@@ -19,12 +19,14 @@ try {
     ].join('\n')).join('\n');
     assert.equal(assessLargeDocument(text).boundedEditorWork, large);
     const page = await browser.newPage();
-    await page.evaluateOnNewDocument(() => {
+    await page.evaluateOnNewDocument(documentSource => {
       const scope = window as any, NativeWorker = Worker;
       scope.__codeReading = { active: false, wheels: [], requests: [], samples: [], lastWheel: -Infinity };
       scope.Worker = class extends NativeWorker {
         postMessage(data: any, ...args: any[]) {
-          if (scope.__codeReading.active && typeof data?.code === 'string') {
+          // Source may warm the entire Markdown document while Live is open.
+          // Its text contains every fence marker without requesting a Live fence.
+          if (scope.__codeReading.active && typeof data?.code === 'string' && data.code !== documentSource) {
             const time = performance.now();
             scope.__codeReading.requests.push({ code: data.code, time,
               scrolling: time - scope.__codeReading.lastWheel < 250 });
@@ -32,7 +34,7 @@ try {
           return (NativeWorker.prototype.postMessage as any).call(this, data, ...args);
         }
       };
-    });
+    }, text);
     const host = await open(page, text, false, 'live');
     try {
       await page.waitForFunction(() => [...document.querySelectorAll<HTMLElement>('.editor-host .cm-line')]
