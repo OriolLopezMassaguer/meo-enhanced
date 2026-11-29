@@ -135,6 +135,21 @@ disposition. Bind the verdict to the exact candidate and verified VSIX.
   and Ubuntu CI result for the exact release commit and any pending publication
   authorization separately from the local acceptance verdict.
 
+Close each acceptance issue with one disposition. Split a check into its
+affected scenarios when they have different outcomes.
+
+- **已解决** — Applicable passing evidence closes the issue.
+- **未解决，已知缺陷** — Cite the register entry and say whether the current
+  candidate satisfies its fixed baseline and required behavior.
+- **未解决，建议作为已知缺陷保留** — State the proposed scope and the evidence
+  still needed for registration and acceptance.
+- **无法解决** — State the concrete blocker for this acceptance, the repair
+  already attempted or prerequisite still missing, and when work can resume.
+
+For every issue record its evidence and whether it blocks the release. Give
+each remaining issue an owner and a clear next action or prerequisite. Keep the
+original check results and apply the existing release gates to the disposition.
+
 ### Continue until acceptance is complete
 
 For unattended acceptance, authorization covers continuous execution to the final
