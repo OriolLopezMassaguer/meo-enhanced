@@ -2041,8 +2041,10 @@ contract includes this slice.
 local source in ordinary and actually optimized Live prose and table cells.
 Caret interiors, endpoints and shared boundaries reveal the active fragment and
 its enclosing formatting and link syntax, while siblings remain rendered. It
-also checks mouse-to-source mapping, reference target updates and the table row
-height minimum. `test-html-break-rendering.ts` and `test-table-cell-editing-production.ts`
+also checks directed selection across fragments and lines, narrow-window drags
+before and after release, exact source offsets, mouse-to-source mapping,
+reference target updates and the table row height minimum.
+`test-html-break-rendering.ts` and `test-table-cell-editing-production.ts`
 check that the active logical line displays its terminating tag and retains the break.
 The default inline syntax suite includes the local source check.
 

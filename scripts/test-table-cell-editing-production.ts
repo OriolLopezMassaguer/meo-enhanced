@@ -702,7 +702,16 @@ async function checkCellLinePresentation(page: import('puppeteer-core').Page) {
   const extended = await activeInput();
   assert.equal(extended.start, middleCaret, 'Shift-click keeps the existing anchor');
   assert.equal(extended.end, extended.value.indexOf('Omega') + 3);
-  assert.equal(await activeLine(), 'Omega', 'a selection crossing fragments keeps their formatting');
+  assert.equal(await activeLine(), '**Omega**', 'Shift-click reveals the focused endpoint');
+  assert.ok(await page.$(`${previewSelector} .meo-md-html-table-cell-line .meo-md-table-inline-source .meo-md-link`),
+    'Shift-click also reveals the anchor link');
+  const omegaCaret = await point('.meo-md-table-active-source-line strong', 2);
+  await page.mouse.click(omegaCaret.x, omegaCaret.y);
+  const collapsed = await activeInput();
+  assert.equal(collapsed.start, collapsed.value.indexOf('Omega') + 2, 'collapsing the selection keeps the clicked word offset');
+  assert.equal(collapsed.end, collapsed.start);
+  assert.equal(await page.$(`${previewSelector} .meo-md-html-table-cell-line .meo-md-table-inline-source`), null,
+    'the preceding link returns to its rendered height');
   const omegaWord = await point('.meo-md-table-active-source-line strong', 2);
   await page.mouse.click(omegaWord.x, omegaWord.y, { count: 2 });
   const word = await activeInput();
@@ -731,7 +740,9 @@ async function checkCellLinePresentation(page: import('puppeteer-core').Page) {
     assert.deepEqual(selection, {
       active: true, value, start: 3, end: value.indexOf('Omega') + 3, direction: backwards ? 'backward' : 'forward'
     });
-    assert.equal(await activeLine(), backwards ? 'Alpha<br>' : 'Omega', 'a drag selection keeps each fragment rendered');
+    assert.equal(await activeLine(), backwards ? '**Alpha**<br>' : '**Omega**', 'drag release reveals the focused endpoint');
+    assert.deepEqual(await page.$$eval(`${previewSelector} .meo-md-table-inline-source`, elements => elements.map(element => element.textContent)),
+      ['**Alpha**', '**Omega**'], 'drag release reveals both ends and keeps the covered link rendered');
     const copied = await page.$eval(inputSelector, input => {
       const clipboard = new DataTransfer();
       input.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: clipboard }));

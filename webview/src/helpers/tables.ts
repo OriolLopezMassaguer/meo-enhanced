@@ -74,7 +74,7 @@ import {
   type InlineDomCaret
 } from './inlinePresentation';
 import { TableTextSelectionPaint } from './tableTextSelectionPaint';
-import { inlineSourceContains, inlineSourceTarget, type InlineEditRange } from './inlineSourceEditing';
+import { inlineSourceContains, inlineSourceEndpoints, inlineSourceTarget, type InlineEditRange } from './inlineSourceEditing';
 import { updateGitDiffMarkerElement } from './gitDiffMarkerDom';
 import { gitDiffLineFlagsFacet } from './gitDiffPresentation';
 import { UiLanguageSensitiveWidget, uiLanguageFacet } from '../editor/uiLanguage';
@@ -959,7 +959,7 @@ interface TableCellLinePresentation {
   bodyElement: HTMLElement;
   bodyRuns: ReturnType<typeof inlineSourceRuns>;
   inlineRanges: InlineEditRange[];
-  editingInline?: InlineEditRange;
+  editingInline: readonly (InlineEditRange | undefined)[];
   breakElement: HTMLElement | null;
   scrollTop: number;
   measurementKey: string;
@@ -7209,11 +7209,15 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     let index = lines.length - 1;
     while (index > 0 && lines[index]!.from + index > nativeHead) index--;
     const line = lines[index]!;
-    const previousTarget = cached?.editingInline;
+    const previousSelection = cached?.selection;
+    const previousTarget = previousSelection && previousSelection.from === previousSelection.to ? cached.editingInline[0] : undefined;
     const side = previousTarget?.to === from ? -1 : previousTarget?.from === from ? 1
       : cached?.selection && cached.selection.from > from ? 1 : -1;
-    const editingInline = cached && inlineSourceTarget(cached.inlineRanges, { from, to }, side);
-    if (cached && !force && cached.line === line && cached.editingInline === editingInline) {
+    const endpoints = inlineSourceEndpoints({ from, to });
+    const targets = (ranges: readonly InlineEditRange[]) => endpoints.map(point => inlineSourceTarget(ranges, point, side, from !== to));
+    const editingInline = cached && targets(cached.inlineRanges);
+    if (cached && editingInline && !force && cached.line === line && cached.editingInline.length === editingInline.length
+      && editingInline.every((target, index) => target === cached.editingInline[index])) {
       const prefixVisible = cached.sourceElement.classList.contains('is-prefix-source');
       this.paintCellLineSelection(cached, preview, from, to);
       if (prefixVisible !== cached.sourceElement.classList.contains('is-prefix-source')) resize();
@@ -7228,13 +7232,13 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     const textElement = sourceElement?.querySelector<HTMLElement>('.meo-md-table-source-text');
     const bodyElement = textElement?.querySelector<HTMLElement>('.meo-md-table-source-body');
     if (!sourceElement || !textElement || !bodyElement) return false;
-    const candidates = Array.from(bodyElement.querySelectorAll<HTMLElement>('[data-meo-edit-inline]'));
+    const candidates = Array.from(preview.querySelectorAll<HTMLElement>('[data-meo-edit-inline]'));
     const inlineRanges = candidates.map(element => readInlineSourceRange(element)!);
-    const revealed = inlineSourceTarget(inlineRanges, { from, to }, side);
-    if (revealed) {
-      for (let index = inlineRanges.length - 1; index >= 0; index--) {
-        const range = inlineRanges[index]!;
-        if (inlineSourceContains(range, revealed)) revealTableInlineSource(candidates[index]!, range, source);
+    const revealed = targets(inlineRanges);
+    for (let index = inlineRanges.length - 1; index >= 0; index--) {
+      const range = inlineRanges[index]!;
+      if (revealed.some(target => target && inlineSourceContains(range, target))) {
+        revealTableInlineSource(candidates[index]!, range, source);
       }
     }
     content.classList.add('is-editing-line');

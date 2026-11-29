@@ -78,9 +78,9 @@ async function checkLocalSource(page: Page) {
     LinkedBold: ['.meo-md-link strong', 'fontWeight'], PathCode: ['strong code', 'fontFamily'], Padded: ['code', 'fontFamily']
   };
   const text = fragments.map(([raw, , markup]) => markup ?? raw).join(' and ')
-    + ' then **LeftEdge**`RightEdge` afterward<br>Break witness<BR />Last witness';
+    + ' then **LeftEdge**`RightEdge` afterward<br>Break witness<BR />Last witness **CellEnd**';
   for (const large of [false, true]) for (const table of [false, true]) {
-    const suffix = '\n\n[ref]: https://example.test/reference\n\n[^note]: Footnote body.\n\nAfter.'
+    const suffix = '\n\n[ref]: https://example.test/reference\n\n[^note]: Footnote body.\n\nAfter. **ProseEnd**'
       + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
     const source = (table ? `| Header |\n| --- |\n| ${text} |` : `> ## ${text}`) + suffix;
     const root = table ? 'tbody .meo-md-html-table-cell-preview' : '.cm-content';
@@ -164,6 +164,90 @@ async function checkLocalSource(page: Page) {
       }
       return result;
     });
+    const selectText = (start: string, startOffset: number, end: string, endOffset: number, backward = false) => page.evaluate(
+      ({ start, startOffset, end, endOffset, backward, table }) => {
+        if (table) {
+          const input = document.querySelector<HTMLTextAreaElement>('tbody textarea')!;
+          input.setSelectionRange(input.value.indexOf(start) + startOffset, input.value.indexOf(end) + endOffset,
+            backward ? 'backward' : 'forward');
+          input.dispatchEvent(new Event('selectionchange'));
+        } else {
+          const view = (window as any).boundaryEditor.view;
+          const source = view.state.doc.toString();
+          const from = source.indexOf(start) + startOffset, to = source.indexOf(end) + endOffset;
+          view.dispatch({ selection: backward ? { anchor: to, head: from } : { anchor: from, head: to } });
+        }
+      }, { start, startOffset, end, endOffset, backward, table });
+    const selectionOffsets = () => page.evaluate(table => {
+      if (!table) {
+        const { anchor, head } = (window as any).boundaryEditor.view.state.selection.main;
+        return { anchor, head };
+      }
+      const { selectionStart, selectionEnd, selectionDirection } = document.querySelector<HTMLTextAreaElement>('tbody textarea')!;
+      return selectionDirection === 'backward' ? { anchor: selectionEnd, head: selectionStart }
+        : { anchor: selectionStart, head: selectionEnd };
+    }, table);
+    for (const backward of [false, true]) {
+      await selectText('Alpha', 2, 'Epsilon', 3, backward);
+      await settle(page);
+      const visible = await visibleText();
+      assert.ok(visible.includes('**Alpha**') && visible.includes('`Epsilon`') && !visible.includes('_Beta_'),
+        `${table ? 'table' : 'prose'} ${backward ? 'backward' : 'forward'} selection reveals its two ends: ${visible}`);
+    }
+    await selectText('**Alpha**', 0, '`Epsilon`', '`Epsilon`'.length);
+    await settle(page);
+    const covered = await visibleText();
+    assert.ok(!covered.includes('**Alpha**') && !covered.includes('`Epsilon`'), 'whole fragments at the range edges stay rendered');
+    await placeCaret('`Epsilon`', 4);
+    await settle(page);
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('Home');
+    await page.keyboard.up('Shift');
+    await settle(page);
+    const keyboardSelection = await selectionOffsets();
+    const codeStart = (table ? text : source).indexOf('`Epsilon`');
+    assert.equal(keyboardSelection.anchor, codeStart + 4, 'keyboard extension preserves the anchor inside code');
+    assert.ok(keyboardSelection.head < codeStart, 'the keyboard selection extends beyond the code fragment');
+    const keyboard = await visibleText();
+    assert.ok(keyboard.includes('`Epsilon`') && !keyboard.includes('**Alpha**'), 'keyboard extension into plain text reveals the inline endpoint');
+    const otherLine = table ? 'CellEnd' : 'ProseEnd';
+    for (const backward of [false, true]) {
+      await selectText('Alpha', 2, otherLine, 2, backward);
+      await settle(page);
+      const visible = await visibleText();
+      assert.ok(visible.includes('**Alpha**') && visible.includes(`**${otherLine}**`) && !visible.includes('`Epsilon`'),
+        `${table ? 'table' : 'prose'} reveals only the ends of a selection across lines: ${visible}`);
+    }
+    await page.setViewport({ width: 390, height: 800 });
+    for (const backward of [false, true]) {
+      await placeCaret('**Alpha**', '**Alpha**'.length + 2);
+      await settle(page);
+      const bold = await pointIn(root, 'Alpha', 2);
+      const code = await pointIn(root, 'Epsilon', 3);
+      assert.notEqual(Math.round(bold.y), Math.round(code.y), 'the narrow fixture wraps between the endpoints');
+      const [start, end] = backward ? [code, bold] : [bold, code];
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(end.x, end.y, { steps: 10 });
+      const held = await visibleText();
+      assert.ok(!held.includes('**Alpha**') && !held.includes('`Epsilon`'), 'holding the pointer preserves the reading layout');
+      const heldSelection = table ? null : await selectionOffsets();
+      await page.mouse.up();
+      await settle(page);
+      const visible = await visibleText();
+      assert.ok(visible.includes('**Alpha**') && visible.includes('`Epsilon`') && !visible.includes('_Beta_'),
+        `${table ? 'table' : 'prose'} updates both endpoints after releasing its drag: ${visible}`);
+      const first = (table ? text : source).indexOf('Alpha') + 2;
+      const last = (table ? text : source).indexOf('Epsilon') + 3;
+      const expected = backward ? { anchor: last, head: first } : { anchor: first, head: last };
+      if (heldSelection) assert.deepEqual(heldSelection, expected, 'dragging selects the intended source offsets');
+      assert.deepEqual(await selectionOffsets(), expected, 'reflow preserves the directed source selection');
+      if (!large && !backward && process.env.MEO_TEST_SCREENSHOTS) {
+        fs.mkdirSync(process.env.MEO_TEST_SCREENSHOTS, { recursive: true });
+        await page.screenshot({ path: path.join(process.env.MEO_TEST_SCREENSHOTS, `selection-ends-${table ? 'table' : 'prose'}.png`) });
+      }
+    }
+    await page.setViewport({ width: 1250, height: 800 });
     for (const [raw, word] of fragments) {
       await placeCaret(raw, raw.indexOf(word) + 1);
       await settle(page);

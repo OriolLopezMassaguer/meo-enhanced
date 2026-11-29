@@ -51,7 +51,7 @@ import { ImageGroupWidget, ImageWidget, getImageData, isImageUrl, type ImageGrou
 import { getImagePresentationFactory } from './editor/imagePresentation';
 import { liveHighlightStyle, sourceMarkdownHighlightProps } from './theme';
 import { getInlineMarkdownExtensions } from './helpers/inlineMarkdownParser';
-import { inlineSourceContains, inlineSourceTarget, type InlineEditRange } from './helpers/inlineSourceEditing';
+import { inlineSourceContains, inlineSourceEndpoints, inlineSourceTarget, type InlineEditRange } from './helpers/inlineSourceEditing';
 import { latexDelimitersFacet } from './editor/mathSyntaxPreference';
 import { mathDelimiterLength } from './helpers/math';
 import { collectKbdTagRangesFromText, hasKbdTagMarker } from './helpers/kbd';
@@ -1653,10 +1653,11 @@ function liveInlineSource(state: EditorState, tree: Tree, math: readonly Documen
     if (list) list.push(selection);
     else breakSelections.set(line, [selection]);
   }
-  const active = selections.map(selection => {
+  const endpoints = selections.flatMap(selection => inlineSourceEndpoints(selection).map(point => ({ selection, point })));
+  const active = endpoints.map(({ selection, point }) => {
     const candidates: InlineEditRange[] = [];
-    const { from } = selection;
-    for (const side of selection.empty ? [-1, 1] as const : [1] as const) {
+    const { from } = point;
+    for (const side of [-1, 1] as const) {
       for (let node: SyntaxNode | null = tree.resolve(from, side); node; node = node.parent) {
         if (!markdownInlineSourceNodeNames.has(node.name)) continue;
         if (node.name === 'Link') {
@@ -1678,17 +1679,17 @@ function liveInlineSource(state: EditorState, tree: Tree, math: readonly Documen
       }
     };
     if (state.sliceDoc(from, Math.min(from + 2, state.doc.length)) === '[[') addWikiAtEdge(from + 1, 1);
-    if (selection.empty && from >= 2 && state.sliceDoc(from - 2, from) === ']]') addWikiAtEdge(from - 1, -1);
+    if (from >= 2 && state.sliceDoc(from - 2, from) === ']]') addWikiAtEdge(from - 1, -1);
     const opaque = [
-      ...inlineRangesAt(math, selection).filter(range => !range.fencedDisplay),
-      ...inlineRangesAt(footnotes.references, selection).filter(reference => reference.definition)
+      ...inlineRangesAt(math, point).filter(range => !range.fencedDisplay),
+      ...inlineRangesAt(footnotes.references, point).filter(reference => reference.definition)
     ];
-    const line = state.doc.lineAt(selection.from);
+    const line = state.doc.lineAt(from);
     if (hasKbdTagMarker(line.text)) candidates.push(...collectKbdTagRangesFromText(line.text, line.from));
     return inlineSourceTarget([
       ...opaque,
       ...candidates.filter(candidate => !opaque.some(range => inlineSourceContains(range, candidate)))
-    ], selection, selection.assoc || -1);
+    ], point, selection.assoc || -1, !selection.empty);
   });
   return {
     editing(from: number, to: number) {
@@ -1699,7 +1700,7 @@ function liveInlineSource(state: EditorState, tree: Tree, math: readonly Documen
     },
     objects(candidates: readonly InlineEditRange[]) {
       const editing = new Set<InlineEditRange>();
-      selections.forEach((selection, index) => {
+      endpoints.forEach(({ selection }, index) => {
         const current = active[index];
         const target = inlineSourceTarget(current && !candidates.some(candidate => inlineSourceContains(candidate, current))
           ? [...candidates, current] : candidates, selection, selection.assoc || -1);
