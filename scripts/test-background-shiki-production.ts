@@ -52,12 +52,26 @@ let runner = createRunner();
 };
 (window as any).slowAssetSyntax = async () => {
   const nativeTimeout = AbortSignal.timeout;
+  const nativeFetch = window.fetch;
+  let workerSourceReady = false, grammarStartedBeforeWorkerSource = false;
   AbortSignal.timeout = milliseconds => nativeTimeout(milliseconds === 5_000 ? 50 : milliseconds === 20_000 ? 500 : milliseconds);
+  window.fetch = async (input, init) => {
+    const response = await nativeFetch(input, init);
+    if (input === '/slow-worker.js') workerSourceReady = true;
+    return response;
+  };
   document.body.dataset.meoShikiWasmSrc = '/slow-onig.wasm';
-  const slow = createBackgroundShiki('/slow-worker.js', {name:'test',type:'dark',colors:theme.colors ?? {},tokenColors:theme.tokenColors ?? theme.settings ?? []}, async () => [javascript]);
+  const slow = createBackgroundShiki('/slow-worker.js', {name:'test',type:'dark',colors:theme.colors ?? {},tokenColors:theme.tokenColors ?? theme.settings ?? []}, async () => {
+    grammarStartedBeforeWorkerSource = !workerSourceReady;
+    return [javascript];
+  });
   const code = 'const slowAsset = "ready";';
-  try {const rows = await slow.request('javascript',code,()=>true);return rows?.flat().map(syntaxToken=>syntaxToken.content).join('')===code;}
-  finally {slow.dispose();AbortSignal.timeout = nativeTimeout;delete document.body.dataset.meoShikiWasmSrc;}
+  try {
+    const rows = await slow.request('javascript', code, () => true);
+    return { exact: rows?.flat().map(syntaxToken => syntaxToken.content).join('') === code, grammarStartedBeforeWorkerSource };
+  } finally {
+    slow.dispose(); AbortSignal.timeout = nativeTimeout; window.fetch = nativeFetch; delete document.body.dataset.meoShikiWasmSrc;
+  }
 };
 `);
 const build = await Bun.build({ entrypoints: [entry], target: 'browser', format: 'iife' });
@@ -162,8 +176,11 @@ try {
     const stalled = await page.evaluate(mode => (window as any).controlledSyntax(mode), mode);
     assert.ok(stalled.cancelled, `${mode} work must not keep the inactivity watchdog alive`);
   }
-  assert.equal(await page.evaluate(() => (window as any).slowAssetSyntax()),true,
+  const slowAssets = await page.evaluate(() => (window as any).slowAssetSyntax());
+  assert.equal(slowAssets.exact, true,
     'Worker source and WASM assets may use the existing startup budget rather than aborting a valid slow resource response');
+  assert.equal(slowAssets.grammarStartedBeforeWorkerSource, true,
+    'Preparing the grammar for a requested fence must overlap fetching its cold Worker source');
   console.log(JSON.stringify({ cold, warm, obsolete, latest }));
   await page.close();
 } catch (error) { primary = error; throw error; }

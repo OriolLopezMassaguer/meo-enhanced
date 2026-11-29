@@ -82,6 +82,11 @@ export function createBackgroundShiki(uri: string, theme: RawVscodeTheme,
     if (!job) return;
     armTimeout();
     try {
+      const nextLoaded = new Set(loaded);
+      // The first requested grammar can load while the Worker source and WASM
+      // are in flight. Register it only once the job is sent to the Worker.
+      const pendingGrammars = loadGrammars(job.lang, job.code, nextLoaded);
+      void pendingGrammars.catch(() => undefined);
       if (!worker) {
         const [text, bytes] = await prepareBackgroundShiki(uri);
         if (disposed || running !== job) return;
@@ -120,8 +125,7 @@ export function createBackgroundShiki(uri: string, theme: RawVscodeTheme,
         worker.onerror = event => { event.preventDefault(); finish(null, true); };
         worker.onmessageerror = () => finish(null, true);
       }
-      const nextLoaded = new Set(loaded);
-      const grammars = await loadGrammars(job.lang, job.code, nextLoaded);
+      const grammars = await pendingGrammars;
       if (disposed || running !== job) return;
       if (!job.isNeeded()) { finish(null); return; }
       const wasm = workerWasm;

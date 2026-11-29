@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { assessLargeDocument } from '../src/foundation/largeDocument';
-import { browser, server, open } from './input-presentation-test-helpers';
-import { closeTestBrowser } from './browser-test-helpers';
+import { browser as initialBrowser, server, open } from './input-presentation-test-helpers';
+import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
 
 const requests: string[] = [], resolutions: string[] = [];
 const network: { source: string; phase: string; time: number }[] = [];
@@ -33,8 +33,12 @@ const fixture = (large: boolean) => Array.from({ length: 24 }, (_, index) => par
 type Sample = { time: number; scrolling: boolean; targets: { kind: string; id: string; ready: boolean; rows?: number; colored?: number }[] };
 const reports: unknown[] = [];
 let primaryError: unknown;
+let browser: typeof initialBrowser | undefined = initialBrowser;
 try {
   for (const { large, coldWorker } of [{ large: false, coldWorker: false }, { large: true, coldWorker: false }, { large: true, coldWorker: true }]) {
+    // A cold document must start without workers from the previous case
+    // retiring in the same browser process.
+    browser ??= await launchTestBrowser();
     requests.length = resolutions.length = network.length = 0;
     const text = fixture(large);
     assert.equal(assessLargeDocument(text).windowedPreview, large);
@@ -51,7 +55,8 @@ try {
         return nativeFetch(input, init);
       };
     });
-    const host = await open(page, text, false, 'preview', { ...(coldWorker ? { beforePreviewRender: async () => { renderRequestedAt ||= Date.now(); } } : {}), resolveImageSrc: async source => {
+    const host = await open(page, text, false, 'preview', { productionResourceLoading: true,
+      ...(coldWorker ? { beforePreviewRender: async () => { renderRequestedAt ||= Date.now(); } } : {}), resolveImageSrc: async source => {
       resolutions.push(source);
       if (!source.startsWith('poster-')) return source;
       await new Promise(resolve => setTimeout(resolve, 180));
@@ -141,9 +146,13 @@ try {
       fs.mkdirSync('.local/probes', { recursive: true });
       await page.screenshot({ path: screenshot });
     } finally { host.dispose(); await page.close(); }
+    const completed = browser;
+    browser = undefined;
+    await closeTestBrowser(completed);
   }
   // A cold frame starts its nearby cache before the first scroll/IO crossing.
   // This separate idle case does not add a readiness wait to the cold wheels.
+  browser = await launchTestBrowser();
   requests.length = 0;
   const idlePage = await browser.newPage();
   const idleText = fixture(true);
@@ -182,5 +191,7 @@ try {
 finally {
   releaseHeldImage();
   assets.stop(true); server.stop(true);
-  if (primaryError === undefined) await closeTestBrowser(browser); else await closeTestBrowser(browser, primaryError);
+  if (browser) {
+    if (primaryError === undefined) await closeTestBrowser(browser); else await closeTestBrowser(browser, primaryError);
+  }
 }

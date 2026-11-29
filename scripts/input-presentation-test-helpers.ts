@@ -8,15 +8,25 @@ import exportRuntime from '../src/export/runtime';
 import { createPreviewDocument } from '../src/export/previewDocument';
 import type { SavedImagePath } from '../src/protocol/clipboardImageSave';
 import { decodePreviewRenderRequest } from '../src/protocol/previewRender';
+import { shouldPreloadMermaid, webviewPreloadModules } from '../src/extension/webviewResourceHints';
 import { readPreviewFixtureText } from './preview-render-fixture';
 
 // Keep production code splitting and Workers: an IIFE mounts the editor before
 // the background Preview captures its typography and cannot expose this race.
 const dist = process.env.MEO_INPUT_TEST_DIST ? path.resolve(process.env.MEO_INPUT_TEST_DIST) : path.resolve(import.meta.dir, '../webview/dist');
 assert.ok(fs.existsSync(path.join(dist, 'index.js')), 'Build the production Webview first');
+const resourceHints = (url: URL): string => {
+  if (!url.searchParams.has('productionResources')) return '';
+  const mermaid = url.searchParams.get('productionResources') === 'mermaid';
+  const modules = webviewPreloadModules(mermaid).map(file => `<link rel="modulepreload" href="/${file}">`);
+  const mermaidScripts: string[] = mermaid ? JSON.parse(fs.readFileSync(path.join(dist, 'mermaid/preload.json'), 'utf8')) : [];
+  const scripts = mermaidScripts.map(file => `<link rel="preload" as="script" crossorigin="anonymous" href="/mermaid/${file}">`);
+  return [...modules, ...scripts].join('');
+};
 const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
-  const pathname = decodeURIComponent(new URL(request.url).pathname);
-  if (pathname === '/') return new Response(`<!doctype html><link rel="stylesheet" href="/index.css"><link rel="stylesheet" href="/katex/katex-embedded.css">
+  const url = new URL(request.url);
+  const pathname = decodeURIComponent(url.pathname);
+  if (pathname === '/') return new Response(`<!doctype html>${resourceHints(url)}<link rel="stylesheet" href="/index.css"><link rel="stylesheet" href="/katex/katex-embedded.css">
     <style>html,body,#app{height:100%;margin:0}</style><body class="vscode-dark"
     data-meo-katex-src="/katex/katex-embedded.css" data-meo-mermaid-module-src="/mermaid/mermaidRuntime.js"
     data-meo-shiki-worker-src="/shiki-highlight-worker.js" data-meo-markdown-worker-src="/markdown-parse-worker.js"
@@ -151,6 +161,7 @@ async function assertStablePaint(page: Page, clip: PaintClip | readonly PaintCli
 async function open(page: Page, text: string, coldPreview = false, initialMode: 'source' | 'live' | 'preview' = 'source',
   testOptions: { uiLanguage?: 'en' | 'zh-CN'; beforePreviewRender?: () => Promise<void>; outlineVisible?: boolean; latexDelimiters?: boolean;
     scrollBeyondLastLine?: boolean;
+    productionResourceLoading?: boolean;
     beforeMermaidLoad?: () => Promise<void>;
     resolveImageSrc?: (url: string) => string | Promise<string>;
     saveClipboardImage?: () => SavedImagePath } = {}) {
@@ -165,14 +176,18 @@ async function open(page: Page, text: string, coldPreview = false, initialMode: 
   await page.setViewport({ width: 1280, height: 900 });
   page.setDefaultTimeout(10_000);
   await page.setCacheEnabled(false);
-  await page.setRequestInterception(true);
-  page.on('request', request => {
-    if (testOptions.beforeMermaidLoad && new URL(request.url()).pathname === '/mermaid/mermaidRuntime.js') {
-      void testOptions.beforeMermaidLoad().then(() => request.continue()).catch(error => errors.push(String(error)));
-    } else if (coldPreview && ready && !firstRender && request.resourceType() === 'script' && /\/index-[^/]+\.js$/.test(request.url())) {
-      held.push(() => request.continue());
-    } else void request.continue();
-  });
+  // Timing cases without an explicit held request use Chromium's normal
+  // resource loading instead of pausing every request in the test process.
+  if (!testOptions.productionResourceLoading || coldPreview || testOptions.beforeMermaidLoad) {
+    await page.setRequestInterception(true);
+    page.on('request', request => {
+      if (testOptions.beforeMermaidLoad && new URL(request.url()).pathname === '/mermaid/mermaidRuntime.js') {
+        void testOptions.beforeMermaidLoad().then(() => request.continue()).catch(error => errors.push(String(error)));
+      } else if (coldPreview && ready && !firstRender && request.resourceType() === 'script' && /\/index-[^/]+\.js$/.test(request.url())) {
+        held.push(() => request.continue());
+      } else void request.continue();
+    });
+  }
   await page.exposeFunction('__presentationHost', async (message: any) => {
     if (message.type === 'ready') {
       ready = true;
@@ -234,7 +249,9 @@ async function open(page: Page, text: string, coldPreview = false, initialMode: 
     scope.acquireVsCodeApi = () => ({ getState() { return scope.__presentationState; }, setState(value: unknown) { scope.__presentationState = value; },
       postMessage(message: unknown) { scope.__presentationHost(message).then((data: unknown) => { if (data) window.dispatchEvent(new MessageEvent('message', { data })); }); } });
   });
-  await page.goto(server.url.href, { waitUntil: 'domcontentloaded' });
+  const url = new URL(server.url);
+  if (testOptions.productionResourceLoading) url.searchParams.set('productionResources', shouldPreloadMermaid(text) ? 'mermaid' : 'editor');
+  await page.goto(url.href, { waitUntil: 'domcontentloaded' });
   await page.bringToFront();
   await page.waitForFunction(() => document.visibilityState === 'visible');
   await page.waitForFunction(mode => !document.querySelector('.meo-preload-toolbar, .meo-startup-loading') && !document.querySelector('.mode-group [aria-busy="true"]')

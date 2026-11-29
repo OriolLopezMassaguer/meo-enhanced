@@ -10,6 +10,7 @@ Optimized project. New MEO Enhanced releases start from version 0.1.0.
 - Update the inline link jump icon and make its full padded area clickable in body text and table cells.
 - Keep the active table gesture in control when the editor regains focus during a click or drag.
 - Avoid reloading nearby video posters when a large Preview remeasures its content during scrolling.
+- Start loading code syntax definitions alongside the highlighting worker on first use.
 
 ## 0.4.6
 - Kept nested ordered lists numbered correctly while editing large documents and preserved numbering inside code blocks. Added a default-on option to turn off automatic renumbering and keep existing Markdown numbers. Pasting HTML retains nested lists, code whitespace, and inline text styles.
