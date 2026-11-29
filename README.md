@@ -111,6 +111,8 @@ code --install-extension huangko555.meo-enhanced
 
 Open a Markdown file to start, or right-click it and choose **Open With MEO Enhanced**. Switch to Preview, choose a style, and use **Export as…** to share your document.
 
+If VS Code reopens a Markdown file in the text editor, right-click the file and choose **Open With MEO Enhanced** to continue editing it in MEO.
+
 - Requires **VS Code 1.94.0 or newer**.
 - Supports `.md`, `.markdown`, `.mdx`, and `.mdc` files.
 - Can be installed alongside the original MEO, with independent editors, commands, and settings.

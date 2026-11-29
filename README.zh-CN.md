@@ -111,6 +111,8 @@ code --install-extension huangko555.meo-enhanced
 
 安装后打开 Markdown 文件即可开始，也可以右键选择 **使用 MEO Enhanced 打开**。切换到预览模式，选择风格，再通过 **导出为…** 分享文档。
 
+如果 VS Code 重开 Markdown 文件时显示文本编辑器，右键文件并选择 **使用 MEO Enhanced 打开**，即可在 MEO 中继续编辑。
+
 - 需要 **VS Code 1.94.0 或更高版本**。
 - 支持 `.md`、`.markdown`、`.mdx` 和 `.mdc` 文件。
 - 可与原版 MEO 同时安装，编辑器、命令和设置相互独立。

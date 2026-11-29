@@ -1036,6 +1036,12 @@ check its actual ID, CSS visibility and nonzero size. Older supported VS Code
 versions can omit `window.frameElement` inside an otherwise interactive Webview. A missing
 content-world accessor does not establish that the editor failed to load.
 
+If VS Code reopens the disposable Markdown file in the text editor, use
+**Open With MEO Enhanced** and verify the saved document in the resulting Webview.
+During cold startup, reopen the editor picker to check that the MEO editor is
+registered before sending the command. A picker opened earlier can still show
+only the text editor. Verify the saved content in MEO and edit and save again.
+
 Workbench tabs and unrelated views may retain several iframe rectangles. Native
 clipboard/menu probes use the shared `readWebviewPoint` owner-id mapping and hit
 test; they must not require one iframe in the whole Workbench or choose the first
