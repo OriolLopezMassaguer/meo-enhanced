@@ -119,6 +119,16 @@ const scannerContractCases: ReadonlyArray<Readonly<{
     expected: [{ from: 34, to: 39, mode: 'inline', content: 'x^2', raw: '$x^2$' }]
   },
   {
+    label: 'adjacent square and round brackets are valid TeX without commands',
+    text: '$[x](y)$',
+    expected: [{ from: 0, to: 8, mode: 'inline', content: '[x](y)', raw: '$[x](y)$' }]
+  },
+  {
+    label: 'currency beside a Markdown link does not consume the next formula',
+    text: 'Pay $5 [details](https://example.com) then $x$',
+    expected: [{ from: 43, to: 46, mode: 'inline', content: 'x', raw: '$x$' }]
+  },
+  {
     label: 'escaped dollars and an unclosed line do not consume later content',
     text: 'literal \\$not-math\\$ and $unfinished\nthen $z_3$ tail',
     expected: [{ from: 42, to: 47, mode: 'inline', content: 'z_3', raw: '$z_3$' }]

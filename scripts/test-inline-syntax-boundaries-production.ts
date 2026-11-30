@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Page } from 'puppeteer-core';
 import { launchTestBrowser } from './browser-test-helpers';
-import exportRuntime from '../src/export/runtime';
+import { preparePreviewDocument } from '../src/export/runtime';
+import { assessLargeDocument } from '../src/foundation/largeDocument';
 import { inlineSyntaxBoundaryFixtures } from './inline-syntax-boundary-fixtures';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
@@ -421,18 +422,32 @@ async function main(): Promise<void> {
     await live.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
     await checkLocalSource(live);
     if (process.argv.includes('--local-source-only')) return;
+    const documents = [
+      ...inlineSyntaxBoundaryFixtures.map(fixture => ({ fixture, optimized: false })),
+      ...inlineSyntaxBoundaryFixtures.filter(fixture => fixture.name.endsWith('math-link-shaped-delimiters'))
+        .map(fixture => ({ fixture, optimized: true }))
+    ];
     for (const theme of ['dark', 'light'] as const) {
-      for (const fixture of inlineSyntaxBoundaryFixtures) {
-        const doc = `${fixture.markdown}\n\nCaret sentinel.`;
-        const rendered = exportRuntime.renderPreviewDocument({ markdownText: fixture.markdown, sourceDocumentPath: path.join(repoRoot, 'inline-boundaries.md'), uiLanguage: 'en', styleEnvironment: { previewFontFamily: '', previewShowComments: true } });
-        await preview.setContent(`<!doctype html><style>${rendered.styles[theme]}</style><main class="meo-export-content">${rendered.html}</main>`);
-        await live.evaluate(({ doc, theme }) => {
+      for (const { fixture, optimized } of documents) {
+        const base = `${fixture.markdown}\n\nCaret sentinel.`;
+        const doc = optimized ? base + '\n\n' + 'Padding paragraph.\n\n'.repeat(4_100) : base;
+        const markdownText = optimized ? doc : fixture.markdown;
+        assert.equal(assessLargeDocument(markdownText).windowedPreview, optimized);
+        const rendered = preparePreviewDocument({ markdownText, sourceDocumentPath: path.join(repoRoot, 'inline-boundaries.md'), uiLanguage: 'en', styleEnvironment: { previewFontFamily: '', previewShowComments: true } }, optimized);
+        const html = (optimized ? rendered.renderBlock(0) : rendered.renderAll()).html;
+        await preview.setContent(`<!doctype html><style>${rendered.styles[theme]}</style><main class="meo-export-content">${html}</main>`);
+        await live.evaluate(({ doc, caret, theme }) => {
           const w = window as any;
           w.boundaryEditor?.destroy();
           w.InlineCodeLayoutHarness.applyBuiltInVisualBaseline(theme);
           w.boundaryEditor = w.InlineCodeLayoutHarness.createEditor({ parent: document.getElementById('app'), text: doc, initialMode: 'live', uiLanguage: 'en', onApplyChanges() {} });
-          w.boundaryEditor.view.dispatch({ selection: { anchor: doc.length } });
-        }, { doc, theme });
+          w.boundaryEditor.view.dispatch({ selection: { anchor: caret } });
+        }, { doc, caret: base.length, theme });
+        if (optimized) await live.waitForFunction(() => {
+          const w = window as any;
+          return w.InlineCodeLayoutHarness.usesLargeDocumentDerivedWorkBudget(w.boundaryEditor.view.state)
+            && !!document.querySelector('.cm-content .meo-md-math');
+        });
         await settle(live);
         for (const mode of ['live', 'preview', 'live-active'] as const) {
           if (mode === 'live-active') {
@@ -466,7 +481,7 @@ async function main(): Promise<void> {
               assert.equal(await live.evaluate(() => (window as any).boundaryEditor.view.state.doc.toString()), doc, 'rendering must preserve the document');
               if (fixture.name === 'code-*') assert.equal(sample.visibleMarkers > 0, mode === 'live-active', 'code marker reveal follows selection');
             }
-          } catch (error) { failures.push(`${theme}/${fixture.name}/${mode}: ${String(error)}`); }
+          } catch (error) { failures.push(`${theme}/${fixture.name}/${optimized ? 'optimized' : 'ordinary'}/${mode}: ${String(error)}`); }
         }
         if (fixture.name.startsWith('table-style-')) {
           const cell = 'tbody td:first-child .meo-md-html-table-cell-preview';
@@ -501,7 +516,7 @@ async function main(): Promise<void> {
           assert.deepEqual((await snapshot(live, '.cm-content')).targets, [[...fixture.styles].sort()], 'undo restores nested styles');
         }
       }
-      console.log(`Inline boundaries: ${theme}, ${inlineSyntaxBoundaryFixtures.length} fixtures checked.`);
+      console.log(`Inline boundaries: ${theme}, ${documents.length} fixtures checked.`);
     }
   } finally { await browser.close(); }
   if (failures.length) throw new Error(failures.join('\n'));

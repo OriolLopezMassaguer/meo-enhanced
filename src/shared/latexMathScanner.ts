@@ -30,7 +30,8 @@ function isWhitespace(character: string | undefined): boolean {
   return character === ' ' || character === '\t' || character === '\n' || character === '\r';
 }
 
-const INLINE_MATH_MARKDOWN_STRUCTURE_MARKERS = Object.freeze(['**', '__', '~~', '`', '](', '![']);
+// Adjacent square and round groups are valid TeX even when they look like a link.
+const INLINE_MATH_MARKDOWN_STRUCTURE_MARKERS = Object.freeze(['**', '__', '~~', '`', '![']);
 const INLINE_MATH_PROSE_LENGTH_LIMIT = 120;
 const INLINE_MATH_TEX_COMMAND_RE = /\\[A-Za-z]+/;
 const INLINE_MATH_TEX_SYMBOL_RE = /[_^{}]/;
