@@ -27,6 +27,15 @@ const luminance = (color: string) => channels(color).reduce((total, value, index
   return total + linear * [0.2126, 0.7152, 0.0722][index];
 }, 0);
 const contrast = (a: string, b: string) => (Math.max(luminance(a), luminance(b)) + 0.05) / (Math.min(luminance(a), luminance(b)) + 0.05);
+async function assertOpenLink(action: () => Promise<void>, href: string, message?: string) {
+  const start = await page.evaluate(() => (window as any).__messages.length);
+  await action();
+  const links = await page.evaluate(start => {
+    const messages: { type: string }[] = (window as any).__messages;
+    return messages.slice(start).filter(message => message.type === 'openLink');
+  }, start);
+  assert.deepEqual(links, [{ type: 'openLink', href }], message);
+}
 
 async function clickImageMode(mode: string) {
   const selector = '.image-location-modes input[value="' + mode + '"]';
@@ -2082,8 +2091,7 @@ try {
   assert.equal(await page.$eval('.more-tools-panel', element => (element as HTMLElement).hidden), true);
   assert.equal(await page.$eval('.settings-tab:last-child .settings-tab-label', element => element.textContent), '关于');
   for (const href of ['https://github.com/huangko555/meo-enhanced', 'https://github.com/huangko555/meo-enhanced/issues/new', 'https://afdian.com/a/meoenhanced', 'https://ko-fi.com/meoenhanced']) {
-    await page.locator(`.settings-about-link[href="${href}"]`).click();
-    assert.deepEqual(await page.evaluate(() => (window as any).__messages.at(-1)), { type: 'openLink', href });
+    await assertOpenLink(() => page.locator(`.settings-about-link[href="${href}"]`).click(), href);
     assert.equal(await page.$eval('.settings-window', element => (element as HTMLDialogElement).open), true, 'External links retain the About page');
   }
   await page.evaluate(() => { (window as any).__failNextClipboardWrite = true; });
@@ -2658,9 +2666,9 @@ try {
     await page.focus('.more-tools-settings-button'); await page.keyboard.press('Tab');
     assert.equal(await page.$eval('.more-tools-feedback-link', element => element === document.activeElement && getComputedStyle(element).outlineStyle === 'solid'), true,
       'Tab reaches the feedback row with a visible keyboard focus outline');
-    await page.keyboard.press(language === 'en' ? 'Enter' : 'Space');
+    await assertOpenLink(() => page.keyboard.press(language === 'en' ? 'Enter' : 'Space'),
+      'https://github.com/huangko555/meo-enhanced/issues/new');
     assert.equal(await page.$eval('.more-tools-panel', element => (element as HTMLElement).hidden), true);
-    assert.deepEqual(await page.evaluate(() => (window as any).__messages.at(-1)), { type: 'openLink', href: 'https://github.com/huangko555/meo-enhanced/issues/new' });
     await page.locator('.more-tools-wrapper > .format-button').click(); await page.locator('.more-tools-settings-button').click();
     await page.waitForSelector('.settings-window[open]');
   }
@@ -3154,10 +3162,10 @@ try {
     const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.cm-editor'));
     return { text: view.state.doc.toString(), focus: view.hasFocus };
   }), { text: largeText, focus: true }, 'The arrow opens settings and returns to the unchanged optimized document');
-  await page.click('.more-tools-wrapper > .format-button'); await page.click('.more-tools-feedback-prompt');
-  assert.equal(await page.$eval('.more-tools-panel', element => (element as HTMLElement).hidden), true);
-  assert.deepEqual(await page.evaluate(() => (window as any).__messages.at(-1)), { type: 'openLink', href: 'https://github.com/huangko555/meo-enhanced/issues/new' },
+  await page.click('.more-tools-wrapper > .format-button');
+  await assertOpenLink(() => page.click('.more-tools-feedback-prompt'), 'https://github.com/huangko555/meo-enhanced/issues/new',
     'The feedback description activates its whole row in the optimized document');
+  assert.equal(await page.$eval('.more-tools-panel', element => (element as HTMLElement).hidden), true);
   await page.click('.more-tools-wrapper > .format-button');
   await page.locator('.more-tools-sponsor-button').click();
   await page.waitForSelector('.settings-window[open][data-tab="about"]');
