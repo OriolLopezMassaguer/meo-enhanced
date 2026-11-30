@@ -7,7 +7,8 @@ import { mermaidLabelPlugin } from './mermaid-label-runtime.mjs';
 /** One lazy module graph works in Webviews and in directly opened HTML files. */
 export async function buildMermaidRuntime(root, dist) {
   const directory = path.join(dist, 'mermaid');
-  const cooperative = cooperativeMermaidPlugin(path.join(root, 'webview/src/adapters/mermaidRenderTask.ts'));
+  const elkModule = path.join(root, 'webview/src/adapters/mermaidElkLayout.ts');
+  const cooperative = cooperativeMermaidPlugin(path.join(root, 'webview/src/adapters/mermaidRenderTask.ts'), elkModule);
   const labels = mermaidLabelPlugin(
     path.join(root, 'webview/src/adapters/mermaidLabelLayout.ts'),
     path.join(root, 'src/shared/mermaidLabelStyles.ts')
@@ -20,7 +21,7 @@ export async function buildMermaidRuntime(root, dist) {
     modulePreload: false, outdir: directory,
     plugins: [cooperative.plugin, labels.plugin, { name: 'mermaid-off-thread-elk', setup(builder) {
       builder.onResolve({ filter: /^elkjs\/lib\/elk\.bundled\.js$/ }, () => ({
-        path: path.join(root, 'webview/src/adapters/mermaidElkLayout.ts')
+        path: elkModule
       }));
     } }]
   });
@@ -46,14 +47,23 @@ export async function buildMermaidRuntime(root, dist) {
       code.replace('System.register(', 'globalThis.__meoMermaidSystem.register(')
     ));
   }
-  const preloads = new Set();
-  const collect = name => {
-    if (preloads.has(name)) return;
-    preloads.add(name);
-    for (const dependency of imports.get(name) ?? []) collect(dependency);
+  const collect = rootName => {
+    const preloads = new Set();
+    const visit = name => {
+      if (preloads.has(name)) return;
+      preloads.add(name);
+      for (const dependency of imports.get(name) ?? []) visit(dependency);
+    };
+    visit(rootName);
+    return preloads;
   };
-  collect('core.js');
+  const preloads = collect('core.js');
   await Bun.write(path.join(directory, 'preload.json'), JSON.stringify([...preloads]));
+  const dependencyPreloads = Object.fromEntries([...imports.keys()].flatMap(name => {
+    const dependencies = collect(name);
+    dependencies.delete(name);
+    return dependencies.size ? [[name, [...dependencies]]] : [];
+  }));
 
   // A module exports the unchanged worker source as text. Classic script
   // loading also works under file://, where fetching a worker file is blocked.
@@ -98,10 +108,30 @@ export async function buildMermaidRuntime(root, dist) {
     // property. Apply nonce/CORS policy there so preloads are also reusable.
     const prototype = Object.getPrototypeOf(loader);
     const createScript = prototype.createScript;
+    const dependencyPreloads = ${JSON.stringify(dependencyPreloads)};
+    const requested = new Set(Array.from(document.querySelectorAll('link[rel="preload"][as="script"]'), link => link.href));
     prototype.createScript = function(url) {
       const script = createScript.call(this, url);
       if (url.startsWith('file:')) script.removeAttribute('crossorigin');
-      else script.crossOrigin = 'anonymous';
+      else {
+        script.crossOrigin = 'anonymous';
+        requested.add(url);
+        const name = new URL(url).pathname.split('/').pop();
+        // Fetch the static descendants of the requested branch together.
+        // SystemJS still owns script execution, and unused diagram branches stay cold.
+        for (const dependency of dependencyPreloads[name] ?? []) {
+          const href = new URL(dependency, url).href;
+          if (requested.has(href)) continue;
+          requested.add(href);
+          const link = document.createElement('link');
+          link.rel = 'preload';
+          link.as = 'script';
+          link.crossOrigin = 'anonymous';
+          link.href = href;
+          link.addEventListener('error', () => { requested.delete(href); link.remove(); }, { once: true });
+          document.head.appendChild(link);
+        }
+      }
       script.nonce = document.body?.dataset.meoScriptNonce ?? '';
       if (url.endsWith('/elk-worker-source.js')) {
         let timedOut = false;

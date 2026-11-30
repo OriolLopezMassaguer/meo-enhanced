@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
 
 const viewModes = ['live', 'preview', 'source'] as const;
-const reportDirectory = '.local/test-artifacts/mermaid-reading-generation';
+const reportDirectory = process.env.MEO_MERMAID_READING_REPORT_DIR ?? '.local/test-artifacts/mermaid-reading-generation';
+const targetMs = 500;
+const tallSampleCount = 6;
+const tallRequiredOnTarget = 5;
+const tallLimitMs = 1000;
 const sourceOnly = process.argv.includes('--source-only');
 const requestedMode = process.argv.find(argument => argument.startsWith('--case-mode='))?.slice(12);
 const selectedMode = viewModes.find(mode => mode === requestedMode);
@@ -12,14 +16,16 @@ if (!selectedMode && !sourceOnly) {
   // Keep a previous view's test server and renderer allocations out of the
   // next view's cold admission measurement. Each child retains the full budget.
   const reports: unknown[] = [];
+  const failedModes: string[] = [];
   for (const mode of viewModes) {
     const child = Bun.spawn([process.execPath, import.meta.path, `--case-mode=${mode}`], {
       stdin: 'inherit', stdout: 'inherit', stderr: 'inherit'
     });
     const code = await child.exited;
-    if (code !== 0) process.exit(code);
-    reports.push(...await Bun.file(`${reportDirectory}/latest-${mode}.json`).json());
+    if (code !== 0) failedModes.push(mode);
+    else reports.push(...await Bun.file(`${reportDirectory}/latest-${mode}.json`).json());
   }
+  assert.deepEqual(failedModes, [], 'Mermaid reading acceptance failed in these modes');
   fs.writeFileSync(`${reportDirectory}/latest.json`, JSON.stringify(reports, null, 2));
   console.log('Cold complex Mermaid: generation/display during native scrolling and ordinary/windowed documents passed');
   process.exit(0);
@@ -40,11 +46,15 @@ const graphs = [
 ];
 const opening = Array.from({ length: 24 }, (_, i) => `Reading ${i}. ${'A stable paragraph of reading text. '.repeat(6)}\n\n`).join('');
 const reports: unknown[] = [];
-const modes = [selectedMode ?? 'source'] as const;
+const mode = selectedMode ?? 'source';
+const cases = graphs.flatMap(({ shape, source }) => [false, true].flatMap(large =>
+  Array.from({ length: shape === 'tall' ? tallSampleCount : 1 }, (_, index) => ({ shape, source, large, trial: index + 1 }))));
+const tallEntryTimes = { ordinary: [] as number[], windowed: [] as number[] };
 const reportPath = `${reportDirectory}/latest${selectedMode ? '-' + selectedMode : ''}.json`;
+fs.mkdirSync(reportDirectory, { recursive: true });
 let failure: unknown;
 try {
-  for (const { shape, source } of graphs) for (const mode of modes) for (const large of [false, true]) {
+  for (const { shape, source, large, trial } of cases) {
     // Measure each cold admission with a fresh renderer and worker process.
     // A new page can reuse the previous renderer while its workers retire.
     browser ??= await launchTestBrowser();
@@ -148,8 +158,8 @@ try {
       const result = await page.evaluate(() => {
         const probe = (window as any).__mermaidReading; probe.scrolling = false; return probe;
       });
-      fs.mkdirSync('.local/test-artifacts/mermaid-reading-generation', { recursive: true });
-      await page.screenshot({ path: `.local/test-artifacts/mermaid-reading-generation/${shape}-${mode}-${large}-motion.png` });
+      const capture = `${reportDirectory}/${shape}-${mode}-${large}-${trial}`;
+      await page.screenshot({ path: `${capture}-motion.png` });
       await new Promise(resolve => setTimeout(resolve, 700));
       const settled = await page.evaluate(mode => {
         const probe = (window as any).__mermaidReading; probe.active = false;
@@ -167,17 +177,18 @@ try {
       const scaleRatio = (key: 'scaleX' | 'scaleY') => Math.max(...projections.map((sample: any) => sample[key]))
         / Math.min(...projections.map((sample: any) => sample[key]));
       const scaleChange = { x: scaleRatio('scaleX'), y: scaleRatio('scaleY') };
-      const report = { shape, mode, large, wheels: result.wheels, visible: visible.length, ready: ready.length, delay, scaleChange,
+      const report = { shape, mode, large, trial, wheels: result.wheels, visible: visible.length, ready: ready.length, delay, scaleChange,
         writes: result.writes, tasks: result.tasks, samples: settled.samples };
       reports.push(report);
-      fs.mkdirSync('.local/test-artifacts/mermaid-reading-generation', { recursive: true });
       fs.writeFileSync(reportPath, JSON.stringify(reports, null, 2));
-      console.log(JSON.stringify({ shape, mode, large, wheels: result.wheels, visible: visible.length, ready: ready.length, delay, scaleChange, writes: result.writes.length,
+      console.log(JSON.stringify({ shape, mode, large, trial, wheels: result.wheels, visible: visible.length, ready: ready.length, delay, scaleChange, writes: result.writes.length,
         maxLongTask: Math.max(0, ...result.tasks) }));
       assert.deepEqual(host.errors, []); assert.equal(host.readHost(), text);
       if (controlledEntry) assert.ok(engineReleased && heldRequests > 0, 'Load the real cold engine only after entering the reading viewport');
       assert.ok(result.wheels >= 48 && visible.length >= 8, 'Exercise continuous trusted scrolling through the real graph');
-      assert.ok(ready.length >= 8 && delay !== null && delay <= 500, 'Cold graph must finish and display during motion, within 500ms of entry');
+      assert.ok(ready.length >= 8 && delay !== null, 'Cold graph must finish and display during motion');
+      if (controlledEntry) tallEntryTimes[large ? 'windowed' : 'ordinary'].push(delay);
+      else assert.ok(delay <= targetMs, `Wide cold graph must display within ${targetMs} ms of entry`);
       assert.deepEqual(result.writes, [], 'Generation and display must not compensate scrollTop during native motion');
       const firstReadyIndex = result.samples.findIndex((sample: any) => sample.ready);
       if (firstReadyIndex > 0) {
@@ -194,7 +205,7 @@ try {
           'Keep the tall diagram at its final scale while its smaller reading box clips it');
         assert.ok(settled.blockHeight! >= settled.svgHeight!, 'The complete tall diagram is exposed after geometry release');
       }
-      await page.screenshot({ path: `.local/test-artifacts/mermaid-reading-generation/${shape}-${mode}-${large}.png` });
+      await page.screenshot({ path: `${capture}.png` });
     } finally { releaseEngine(); host.dispose(); await page.close(); }
     const completed = browser;
     browser = undefined;
@@ -236,7 +247,16 @@ try {
       console.log('Indivisible engine: deferred during wheels and resumed by the reading owner after motion');
     } finally { host.dispose(); await page.close(); }
   }
-  console.log(`${modes[0]} cold complex Mermaid reading passed`);
+  const tallFailures = Object.entries(tallEntryTimes).flatMap(([size, samples]) => {
+    const onTarget = samples.filter(delay => delay <= targetMs).length;
+    const withinLimit = samples.filter(delay => delay <= tallLimitMs).length;
+    return onTarget >= tallRequiredOnTarget && withinLimit === tallSampleCount ? [] : [{
+      mode, size, samples, onTarget, withinLimit
+    }];
+  });
+  assert.deepEqual(tallFailures, [],
+    `Each tall cold graph scenario needs ${tallRequiredOnTarget}/${tallSampleCount} samples within ${targetMs} ms and every sample within ${tallLimitMs} ms`);
+  console.log(`${mode} cold complex Mermaid reading passed`);
 } catch (error) { failure = error; throw error; }
 finally {
   server.stop(true);

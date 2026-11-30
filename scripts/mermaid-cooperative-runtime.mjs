@@ -21,18 +21,28 @@ function cooperativeMermaidRenderer(source, taskModule) {
   return `import { forEachMermaidRenderItem, checkpointMermaidRender, yieldMermaidRenderTask } from ${JSON.stringify(taskModule)};\n${source}`;
 }
 
-export function cooperativeMermaidPlugin(taskModule) {
-  let patched = false;
+export function cooperativeMermaidPlugin(taskModule, elkModule) {
+  let patchedRenderer = false, patchedLayoutLoader = false;
   return {
     plugin: { name: 'mermaid-cooperative-dom', setup(builder) {
       builder.onLoad({ filter: /mermaid[\\/]dist[\\/]chunks[\\/].*\.mjs$/ }, args => {
         const source = readFileSync(args.path, 'utf8');
-        if (!source.includes('function createCommonLayoutRenderer(')) return;
-        if (patched) throw new Error('Multiple Mermaid common DOM renderers');
-        patched = true;
-        return { contents: cooperativeMermaidRenderer(source, taskModule), loader: 'js' };
+        if (source.includes('function createCommonLayoutRenderer(')) {
+          if (patchedRenderer) throw new Error('Multiple Mermaid common DOM renderers');
+          patchedRenderer = true;
+          return { contents: cooperativeMermaidRenderer(source, taskModule), loader: 'js' };
+        }
+        const layoutLoad = '  const layoutRenderer = await layoutDefinition.loader();';
+        if (!source.includes(layoutLoad)) return;
+        if (patchedLayoutLoader || source.split(layoutLoad).length !== 2) throw new Error('Multiple Mermaid layout load boundaries');
+        patchedLayoutLoader = true;
+        return { loader: 'js', contents:
+          `import { prepareMermaidElkLayoutWorker } from ${JSON.stringify(elkModule)};\n` +
+          source.replace(layoutLoad, `  if (layoutDefinition.algorithm?.startsWith("elk.")) prepareMermaidElkLayoutWorker();\n${layoutLoad}`) };
       });
     } },
-    verify() { if (!patched) throw new Error('Mermaid common DOM renderer was not found'); }
+    verify() {
+      if (!patchedRenderer || !patchedLayoutLoader) throw new Error('Mermaid cooperative render or layout load boundary was not found');
+    }
   };
 }

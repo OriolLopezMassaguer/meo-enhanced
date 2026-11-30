@@ -133,6 +133,9 @@ try {
     jobs: (window as any).__layoutJobs, fetched: performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/elk-worker-source.js')) }));
   assert.equal(layoutWork.workers, 1, 'Live/Preview diagram layouts share one real worker instead of creating one engine per graph');
   assert.ok(layoutWork.jobs >= 8 && layoutWork.fetched, 'the default ELK paths must execute through the packaged worker under the production CSP');
+  for (const [name, count] of moduleRequests) {
+    assert.equal(count, 1, `Static dependency preloads must share the script download for ${name}`);
+  }
   assert.equal(await page.evaluate(async () => (await (window as any).__meoMermaidSystem.import(
     new URL('/module/elk-worker-source.js', location.href).href)).default),
     fs.readFileSync('node_modules/elkjs/lib/elk-worker.min.js', 'utf8'),
@@ -261,15 +264,20 @@ try {
   await classicRetry.close();
   const workerRetry = await browser.newPage();
   await workerRetry.goto(server.url.href);
+  const workerSource = '/module/elk-worker-source.js';
+  const requestsBeforeFailure = moduleRequests.get(workerSource) ?? 0;
   failElkOnce = true;
   const recovered = await workerRetry.evaluate(async () => {
     const runtime = await (window as any).__loadMermaidRuntime();
     runtime.initialize({ startOnLoad: false, securityLevel: 'strict' });
-    let failed = false;
-    try { await runtime.render('unavailable', 'flowchart LR; A-->B'); } catch { failed = true; }
+    // A preparation failure may be retried by the first layout if no graph
+    // was waiting when the worker source failed.
+    try { await runtime.render('unavailable', 'flowchart LR; A-->B'); } catch {}
     const retry = await runtime.render('recovered', 'flowchart LR; A-->B');
-    return failed && retry.svg.includes('<svg');
+    return retry.svg.includes('<svg');
   });
+  assert.equal(failElkOnce, false, 'Exercise the actual packaged worker source failure');
+  assert.equal(moduleRequests.get(workerSource), requestsBeforeFailure + 2, 'Retry the failed source and reuse the recovered worker');
   assert.ok(recovered, 'A failed worker module must be evicted so a later request can recover');
   await workerRetry.close();
   const workerTimeout = await browser.newPage();

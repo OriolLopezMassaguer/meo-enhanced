@@ -50,6 +50,26 @@ const graph = (id: string) => ({ id, children: [{ id: 'a', width: 40, height: 20
   client.dispose(); assert.ok(fake.channels[0]!.closed);
 }
 
+{
+  const fake = transports(), client = createMermaidElkLayoutClient('/worker', { createTransport: fake.create, idleMs: 10 });
+  client.prepare();
+  client.prepare();
+  await turn();
+  assert.equal(fake.channels.length, 1, 'preparation starts just one worker without layout data');
+  const worker = fake.channels[0]!;
+  assert.equal(worker.sent.length, 0, 'the renderer must still measure the graph before layout');
+  const result = client.layout(graph('measured'));
+  const request = worker.sent[0]!;
+  worker.receive({ id: request.id, graph: request.graph });
+  assert.equal((await result).id, 'measured');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.ok(worker.closed, 'the prepared worker uses the same idle retirement');
+  client.prepare();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.ok(fake.channels[1]!.closed, 'a worker also retires when measurement never queues a graph');
+  client.dispose();
+}
+
 for (const reason of ['worker error', 'revision mismatch'] as const) {
   const fake = transports(), client = createMermaidElkLayoutClient('/worker', { createTransport: fake.create });
   const outcomes = Promise.allSettled([client.layout(graph('first')), client.layout(graph('queued'))]);

@@ -6,6 +6,7 @@ Optimized project. New MEO Enhanced releases start from version 0.1.0.
 ## 0.4.8
 - Fixed dollar-delimited inline formulas that contain adjacent square brackets and parentheses, factorials before brackets, or multi-letter operands in equations. (#58)
 - Preserved Markdown-like punctuation within TeX groups and literal characters within `\verb` and `\verb*` when rendering Live, Preview, and exports.
+- Reduced first-render Mermaid delays during scrolling by reusing the Webview font in Preview and starting ELK layout resources while the diagram is measured.
 
 ## 0.4.7
 - Review matches before replacing them, choose which occurrences to change, and scroll through large result sets. Keep search highlights visible in the document while reviewing replacements.

@@ -60,6 +60,13 @@ async function assertReadingMermaidLabels(browser: Awaited<ReturnType<typeof lau
         return doc?.documentElement.dataset.meoPreviewLayout === layout
           && doc.querySelectorAll('.meo-export-mermaid.is-rendered').length === count;
       }, {}, { layout, count: mermaidLabelSamples.length });
+      await page.evaluate(() => {
+        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+        const label = doc.querySelector('.meo-export-mermaid svg .nodeLabel')!;
+        if (doc.defaultView!.getComputedStyle(label).fontFamily !== getComputedStyle(document.body).fontFamily) {
+          throw new Error('Default Preview Mermaid labels must reuse the Webview font used to measure them');
+        }
+      });
       await assertMermaidLabelLayout((await frame.contentFrame())!, '.meo-export-mermaid.is-rendered', mermaidLabelSamples, `Preview ${layout}`);
     }
     const liveSamples = [mermaidLabelSamples[0], mermaidLabelSamples[3], mermaidLabelSamples[5], mermaidLabelSamples[6]];

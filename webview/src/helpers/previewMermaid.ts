@@ -36,7 +36,7 @@ function isNearPreviewViewport(block: HTMLElement, frameDocument: Document): boo
 type PreviewMermaidPalette = ReturnType<typeof getMermaidPalette> & { background: string };
 type PreviewMermaidContext = {
   appearance: PreviewAppearance; preset: string; revision: string;
-  palette: PreviewMermaidPalette; themeKey: string;
+  palette: PreviewMermaidPalette; fontFamily?: string; themeKey: string;
 };
 type PreparedDiagram = { block: HTMLElement; source: string; svg: string };
 type PreviewMermaidCommit = (mutate: () => void, elements?: readonly HTMLElement[]) => void | Promise<void>;
@@ -73,10 +73,15 @@ export function readPreviewMermaidWarmupSources(document: Document, chunks: read
   return [...sources.values()];
 }
 
-function previewMermaidContext(document: Document, appearance: PreviewAppearance): PreviewMermaidContext {
-  const palette = readPreviewMermaidPalette(document, appearance);
-  return { appearance, preset: document.documentElement.dataset.meoPreviewPreset ?? 'default',
-    revision: document.documentElement.dataset.meoPreviewPresetRevision ?? '', palette, themeKey: JSON.stringify(palette) };
+function previewMermaidContext(frameDocument: Document, appearance: PreviewAppearance): PreviewMermaidContext {
+  const { meoPreviewPreset: preset = 'default', meoPreviewPresetRevision: revision = '',
+    meoPreviewRenderer: renderer } = frameDocument.documentElement.dataset;
+  const palette = readPreviewMermaidPalette(frameDocument, appearance);
+  // Measure with the font already used in the Webview, where Mermaid lays
+  // out its SVG. A first system-font lookup here can block native scrolling.
+  const fontFamily = renderer === 'github-readme' || preset === 'github-readme'
+    ? undefined : getComputedStyle(document.body).fontFamily || undefined;
+  return { appearance, preset, revision, palette, fontFamily, themeKey: JSON.stringify([palette, fontFamily]) };
 }
 
 function pendingNearbyMermaidBlocks(document: Document, context: PreviewMermaidContext) {
@@ -95,10 +100,7 @@ function pendingNearbyMermaidBlocks(document: Document, context: PreviewMermaidC
 }
 
 function previewMermaidCacheKey(context: PreviewMermaidContext, index: number, source: string): string {
-  const { palette } = context;
-  return [context.preset, context.revision, context.appearance, palette.background, palette.nodeBackground,
-    palette.secondaryBackground, palette.tertiaryBackground, palette.clusterBackground, palette.foreground,
-    palette.border, palette.line, ...palette.chartColors, palette.chartTextColor, `block:${index}`, source].join('\n');
+  return [context.preset, context.revision, context.appearance, context.themeKey, `block:${index}`, source].join('\n');
 }
 
 async function commitPreviewMermaidResults(document: Document, context: PreviewMermaidContext,
@@ -192,7 +194,7 @@ export function createPreviewMermaidRenderer(
       || block.dataset.meoPreviewMermaidAppearance !== appearance
       || (block.dataset.meoPreviewMermaidPreset ?? 'default') !== preset
       || (block.dataset.meoPreviewMermaidPresetRevision ?? '') !== revision
-      || block.dataset.meoPreviewMermaidTheme !== (themeKey ??= JSON.stringify(readPreviewMermaidPalette(frameDocument, appearance)))
+      || block.dataset.meoPreviewMermaidTheme !== (themeKey ??= previewMermaidContext(frameDocument, appearance).themeKey)
     ));
     if (!hasPendingBlocks && !(reading && hasBoundedPreviewResources(frameDocument))) return Promise.resolve();
     const requestIsCurrent = () => renderGeneration === latestRenderGeneration && isCurrent();
@@ -302,7 +304,7 @@ async function renderMermaidBlocks(
 ): Promise<void> {
   if (!isCurrent()) return;
   syncPreviewRenderedActions(frameDocument);
-  const context = previewMermaidContext(frameDocument, appearance), { preset, palette } = context;
+  const context = previewMermaidContext(frameDocument, appearance);
   const blocks = pendingNearbyMermaidBlocks(frameDocument, context).filter(({ block }) => !isInteracting()
     || canPrepareMermaidWhileScrolling(decodeBase64Utf8(block.dataset.sourceB64 ?? '')));
   if (blocks.length === 0) return;
@@ -361,14 +363,14 @@ async function renderMermaidBlocks(
 }
 
 function initializePreviewMermaid(mermaid: Awaited<ReturnType<typeof loadMermaidRuntime>>, document: Document,
-  { appearance, preset, palette }: PreviewMermaidContext): void {
+  { appearance, preset, palette, fontFamily }: PreviewMermaidContext): void {
   const github = document.documentElement.dataset.meoPreviewRenderer === 'github-readme' || preset === 'github-readme';
   mermaid.initialize(github ? getGithubMermaidConfig(appearance === 'dark') : {
-    startOnLoad: false, securityLevel: 'strict', theme: 'base', look: 'classic',
+    startOnLoad: false, securityLevel: 'strict', theme: 'base', look: 'classic', fontFamily,
     themeVariables: { ...getMermaidColorVariables(palette),
       sequenceNumberColor: appearance === 'dark' ? palette.chartTextColor : '#ffffff',
       ...Object.fromEntries(palette.chartColors.map((color, index) => [`pie${index + 1}`, color])),
-      pieOpacity: 1, darkMode: appearance === 'dark' },
+      pieOpacity: 1, fontFamily, darkMode: appearance === 'dark' },
     htmlLabels: true, markdownAutoWrap: true, flowchart: { htmlLabels: true },
     themeCSS: mermaidLabelThemeCss,
     legacyMathML: true, forceLegacyMathML: true

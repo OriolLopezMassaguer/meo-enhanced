@@ -176,13 +176,22 @@ async function open(page: Page, text: string, coldPreview = false, initialMode: 
   await page.setViewport({ width: 1280, height: 900 });
   page.setDefaultTimeout(10_000);
   await page.setCacheEnabled(false);
-  // Timing cases without an explicit held request use Chromium's normal
-  // resource loading instead of pausing every request in the test process.
-  if (!testOptions.productionResourceLoading || coldPreview || testOptions.beforeMermaidLoad) {
+  const holdMermaid = testOptions.beforeMermaidLoad;
+  if (holdMermaid && !coldPreview) {
+    // Hold the entry without sending every dependent chunk through the test
+    // process. Those pauses are not part of the production loading path.
+    const session = await page.createCDPSession();
+    const entry = new URL('/mermaid/mermaidRuntime.js', server.url).href;
+    await session.send('Fetch.enable', { patterns: [{ urlPattern: `${entry}*`, requestStage: 'Request' }] });
+    session.on('Fetch.requestPaused', request => {
+      void holdMermaid().then(() => session.send('Fetch.continueRequest', { requestId: request.requestId }))
+        .catch(error => errors.push(String(error)));
+    });
+  } else if (!testOptions.productionResourceLoading || coldPreview) {
     await page.setRequestInterception(true);
     page.on('request', request => {
-      if (testOptions.beforeMermaidLoad && new URL(request.url()).pathname === '/mermaid/mermaidRuntime.js') {
-        void testOptions.beforeMermaidLoad().then(() => request.continue()).catch(error => errors.push(String(error)));
+      if (holdMermaid && new URL(request.url()).pathname === '/mermaid/mermaidRuntime.js') {
+        void holdMermaid().then(() => request.continue()).catch(error => errors.push(String(error)));
       } else if (coldPreview && ready && !firstRender && request.resourceType() === 'script' && /\/index-[^/]+\.js$/.test(request.url())) {
         held.push(() => request.continue());
       } else void request.continue();

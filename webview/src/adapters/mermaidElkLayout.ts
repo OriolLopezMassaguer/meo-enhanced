@@ -94,32 +94,38 @@ export function createMermaidElkLayoutClient(uri: string, options: ClientOptions
     if (flight || queue.length || disposed) return;
     clearIdle(); idle = setTimeout(() => stop(new Error('ELK worker retired while idle')), options.idleMs ?? 30_000);
   };
-  const flush = async (): Promise<void> => {
+  const prepare = async (): Promise<void> => {
+    if (disposed || worker || loading) return;
+    loading = true;
+    const current = ++generation;
+    try {
+      const loaded = await (options.createTransport ?? createElkTransport)(uri, value => {
+        if (disposed || current !== generation) return;
+        const job = flight;
+        if (!job || value.id !== job.id) { stop(new Error('ELK layout response revision mismatch')); return; }
+        if (deadline !== undefined) clearTimeout(deadline);
+        deadline = undefined; flight = undefined;
+        if (value.error !== undefined) job.reject(new Error(value.error));
+        else if (!value.graph || value.graph.id !== job.graph.id) { job.reject(new Error('Invalid ELK layout graph')); }
+        else {
+          try { job.resolve(adoptLayout(job.original, value.graph) as ElkNode); }
+          catch (error) { job.reject(error instanceof Error ? error : new Error(String(error))); }
+        }
+        scheduleIdle(); flush();
+      }, error => { if (current === generation) stop(error); });
+      if (disposed || current !== generation) loaded.dispose(); else worker = loaded;
+    } catch (error) { if (current === generation) stop(error instanceof Error ? error : new Error(String(error))); }
+    finally {
+      if (current === generation) {
+        loading = false;
+        scheduleIdle(); flush();
+      }
+    }
+  };
+  const flush = (): void => {
     if (disposed || flight || loading || !queue.length) return;
     clearIdle();
-    if (!worker) {
-      loading = true;
-      const current = ++generation;
-      try {
-        const loaded = await (options.createTransport ?? createElkTransport)(uri, value => {
-          if (disposed || current !== generation) return;
-          const job = flight;
-          if (!job || value.id !== job.id) { stop(new Error('ELK layout response revision mismatch')); return; }
-          if (deadline !== undefined) clearTimeout(deadline);
-          deadline = undefined; flight = undefined;
-          if (value.error !== undefined) job.reject(new Error(value.error));
-          else if (!value.graph || value.graph.id !== job.graph.id) { job.reject(new Error('Invalid ELK layout graph')); }
-          else {
-            try { job.resolve(adoptLayout(job.original, value.graph) as ElkNode); }
-            catch (error) { job.reject(error instanceof Error ? error : new Error(String(error))); }
-          }
-          scheduleIdle(); void flush();
-        }, error => { if (current === generation) stop(error); });
-        if (disposed || current !== generation) loaded.dispose(); else worker = loaded;
-      } catch (error) { if (current === generation) stop(error instanceof Error ? error : new Error(String(error))); }
-      finally { if (current === generation) { loading = false; void flush(); } }
-      return;
-    }
+    if (!worker) { void prepare(); return; }
     const job = queue.shift()!;
     flight = job;
     deadline = setTimeout(() => stop(new Error('ELK layout worker timed out')), options.timeoutMs ?? 15_000);
@@ -127,6 +133,7 @@ export function createMermaidElkLayoutClient(uri: string, options: ClientOptions
     catch (error) { stop(error instanceof Error ? error : new Error(String(error))); }
   };
   return {
+    prepare() { void prepare(); },
     layout(graph: ElkNode, arguments_?: ElkLayoutArguments): Promise<ElkNode> {
       if (disposed) return Promise.reject(new Error('ELK layout client is closed'));
       if (queue.length >= (options.maxQueued ?? 8)) return Promise.reject(new Error('ELK layout queue is full'));
@@ -135,7 +142,7 @@ export function createMermaidElkLayoutClient(uri: string, options: ClientOptions
       catch (error) { return Promise.reject(error instanceof Error ? error : new Error(String(error))); }
       return new Promise((resolve, reject) => {
         queue.push({ id: ++sequence, original: graph, graph: data, options: arguments_, resolve, reject });
-        void flush();
+        flush();
       });
     },
     dispose() { disposed = true; stop(new Error('ELK layout client is closed')); }
@@ -145,12 +152,17 @@ export function createMermaidElkLayoutClient(uri: string, options: ClientOptions
 let shared: ReturnType<typeof createMermaidElkLayoutClient> | undefined;
 export function disposeMermaidElkLayoutWorker(): void { shared?.dispose(); shared = undefined; }
 
+function sharedLayoutClient() {
+  return shared ??= createMermaidElkLayoutClient(new URL('./elk-worker-source.js', import.meta.url).href);
+}
+
+export function prepareMermaidElkLayoutWorker(): void { sharedLayoutClient().prepare(); }
+
 /** Build-time replacement for the ELK constructor used by Mermaid's layout
  * plugin. Labels and SVG painting retain Mermaid's original implementation. */
 export default class MermaidElkLayout {
   layout(graph: ElkNode, options?: ElkLayoutArguments): Promise<ElkNode> {
-    shared ??= createMermaidElkLayoutClient(new URL('./elk-worker-source.js', import.meta.url).href);
-    return shared.layout(graph, options);
+    return sharedLayoutClient().layout(graph, options);
   }
   terminateWorker(): void { disposeMermaidElkLayoutWorker(); }
 }
