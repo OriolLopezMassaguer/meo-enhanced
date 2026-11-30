@@ -1710,8 +1710,9 @@ async function checkCellEditingAudit(page: import('puppeteer-core').Page) {
       await press('Escape');
       assert.equal(await page.evaluate(() => (window as any).__tableCellEditor.getText()), source.replace('XY', 'ZXY'));
 
-      await open('Lead<br>$a+b+c+d$', '---', large);
-      await select(1, 'Lead<br>\n$a'.length, 'backward');
+      const mathEnd = 'Lead<br>\n$a+b+c+d$'.length;
+      await open('Lead<br>$a+b+c+d$ Tail', '---', large);
+      await select(1, mathEnd + 1, 'backward');
       assert.equal(await lineText(), 'Lead<br>');
       const coveredMath = await page.$eval(`${preview} .katex-html`, math => {
         const documentRange = document.createRange();
@@ -1721,7 +1722,15 @@ async function checkCellEditingAudit(page: import('puppeteer-core').Page) {
           .map(range => range.compareBoundaryPoints(Range.START_TO_START, documentRange) <= 0
             && range.compareBoundaryPoints(Range.END_TO_END, documentRange) >= 0);
       });
-      assert.deepEqual(coveredMath, [true], `optimized=${large}: a selection overlapping rendered math highlights the whole formula exactly once`);
+      assert.deepEqual(coveredMath, [true], `optimized=${large}: a selection crossing rendered math highlights the whole formula exactly once`);
+
+      const insideMath = 'Lead<br>\n$a'.length;
+      await select(1, insideMath, 'backward');
+      assert.equal(await lineText(), 'Lead<br>');
+      assert.equal(await page.$eval(`${preview} .meo-md-table-inline-source`, element => element.textContent), '$a+b+c+d$',
+        `optimized=${large}: the selection endpoint reveals the formula source`);
+      assert.deepEqual(await selection(), { from: 1, to: insideMath });
+      assert.equal(await page.$eval(input, textarea => textarea.selectionDirection), 'backward');
     }
   } finally {
     await fixedWidth.evaluate(style => style.remove());

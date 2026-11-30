@@ -600,7 +600,17 @@ async function main() {
     await page.addStyleTag({ path: path.join(repoRoot, 'webview', 'src', 'styles.css') });
     await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
     if (!process.argv.some(argument => ['--single-cell-only', '--cross-table-only', '--outline-only'].includes(argument))) {
-      await checkTextSelectionPaint(page);
+      // The formatted sample needs room for the endpoint markers revealed on
+      // release. The separate wrapped sample still spans multiple visual lines.
+      const selectionLayout = await page.addStyleTag({ content: `
+        .cm-editor .meo-md-html-table { width: 440px !important; table-layout: fixed !important; }
+        .cm-editor .meo-md-html-table :is(th, td) { width: 220px !important; }
+      ` });
+      try {
+        await checkTextSelectionPaint(page);
+      } finally {
+        await selectionLayout.evaluate(style => style.remove());
+      }
       if (process.argv.includes('--paint-only')) return;
     }
     if (!process.argv.includes('--single-cell-only') && !process.argv.includes('--cross-table-only')) {
