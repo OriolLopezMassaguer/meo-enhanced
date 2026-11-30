@@ -3,6 +3,10 @@
 This changelog retains the release history of the original Markdown Editor
 Optimized project. New MEO Enhanced releases start from version 0.1.0.
 ---
+## 0.4.8
+- Fixed dollar-delimited inline formulas that contain adjacent square brackets and parentheses, factorials before brackets, or multi-letter operands in equations. (#58)
+- Preserved Markdown-like punctuation within TeX groups and literal characters within `\verb` and `\verb*` when rendering Live, Preview, and exports.
+
 ## 0.4.7
 - Review matches before replacing them, choose which occurrences to change, and scroll through large result sets. Keep search highlights visible in the document while reviewing replacements.
 - Keep search highlights and overview markers responsive when large documents contain many matches. Apply replacements at the correct offsets in CRLF files and preserve undo and redo.
