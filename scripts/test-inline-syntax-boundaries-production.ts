@@ -424,7 +424,7 @@ async function main(): Promise<void> {
     if (process.argv.includes('--local-source-only')) return;
     const documents = [
       ...inlineSyntaxBoundaryFixtures.map(fixture => ({ fixture, optimized: false })),
-      ...inlineSyntaxBoundaryFixtures.filter(fixture => fixture.name.endsWith('math-link-shaped-delimiters'))
+      ...inlineSyntaxBoundaryFixtures.filter(fixture => fixture.checkOptimized)
         .map(fixture => ({ fixture, optimized: true }))
     ];
     for (const theme of ['dark', 'light'] as const) {

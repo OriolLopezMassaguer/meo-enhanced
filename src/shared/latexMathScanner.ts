@@ -30,28 +30,52 @@ function isWhitespace(character: string | undefined): boolean {
   return character === ' ' || character === '\t' || character === '\n' || character === '\r';
 }
 
-// Adjacent square and round groups are valid TeX even when they look like a link.
-const INLINE_MATH_MARKDOWN_STRUCTURE_MARKERS = Object.freeze(['**', '__', '~~', '`', '![']);
+const INLINE_MATH_MARKDOWN_STRUCTURE_RE = /\*\*|__|~~|`|!\[[^[\]\r\n]*\](?:\(|\[)/;
+const INLINE_MATH_MARKDOWN_STRUCTURE_AT = new RegExp(INLINE_MATH_MARKDOWN_STRUCTURE_RE.source, 'y');
 const INLINE_MATH_PROSE_LENGTH_LIMIT = 120;
 const INLINE_MATH_TEX_COMMAND_RE = /\\[A-Za-z]+/;
 const INLINE_MATH_TEX_SYMBOL_RE = /[_^{}]/;
+const INLINE_MATH_WORD_RE = /\b[A-Za-z]{3,}\b/g;
+const INLINE_MATH_PROSE_RE = /\b[A-Za-z]{3,}[ \t]+[A-Za-z]{3,}\b/;
+const INLINE_MATH_INFIX_RE = /[A-Za-z0-9)\]][ \t]*[=+*<>×÷±≤≥≠][ \t]*[A-Za-z0-9([]/;
+const INLINE_MATH_HTML_TAG_RE = /<\/?[A-Za-z][^<>]*>/;
+const TEX_VERB_RE = /\\verb(?:\*([^\r\n])[^\r\n]*?\1|([^*A-Za-z\r\n])[^\r\n]*?\2)/y;
+
+function texEscapeEnd(text: string, index: number): number {
+  if (!text.startsWith('\\verb', index)) return index + 2;
+  // A complete \verb or \verb* token owns every character up to its matching delimiter.
+  TEX_VERB_RE.lastIndex = index;
+  return TEX_VERB_RE.test(text) ? TEX_VERB_RE.lastIndex : index + 2;
+}
+
+function hasTopLevelMarkdownStructure(content: string): boolean {
+  if (!INLINE_MATH_MARKDOWN_STRUCTURE_RE.test(content)) return false;
+  let braceLevel = 0;
+  for (let index = 0; index < content.length; index += 1) {
+    const character = content[index];
+    if (character === '\\') {
+      index = texEscapeEnd(content, index) - 1;
+    } else if (character === '{') {
+      braceLevel += 1;
+    } else if (character === '}' && braceLevel > 0) {
+      braceLevel -= 1;
+    } else if (braceLevel === 0) {
+      INLINE_MATH_MARKDOWN_STRUCTURE_AT.lastIndex = index;
+      if (INLINE_MATH_MARKDOWN_STRUCTURE_AT.test(content)) return true;
+    }
+  }
+  return false;
+}
 
 function shouldRejectInlineMathCandidate(content: string): boolean {
   const trimmed = content.trim();
-  if (!trimmed) {
-    return true;
-  }
-  if (INLINE_MATH_MARKDOWN_STRUCTURE_MARKERS.some((marker) => content.includes(marker))) {
-    return true;
-  }
-  const hasTexCue = INLINE_MATH_TEX_COMMAND_RE.test(content) || INLINE_MATH_TEX_SYMBOL_RE.test(content);
-  if (!hasTexCue && trimmed.length > INLINE_MATH_PROSE_LENGTH_LIMIT) {
-    return true;
-  }
-  if (!hasTexCue && (content.match(/\b[A-Za-z]{3,}\b/g)?.length ?? 0) >= 2) {
-    return true;
-  }
-  return false;
+  if (!trimmed || hasTopLevelMarkdownStructure(content)) return true;
+  if (INLINE_MATH_TEX_COMMAND_RE.test(content) || INLINE_MATH_TEX_SYMBOL_RE.test(content)) return false;
+  if (trimmed.length > INLINE_MATH_PROSE_LENGTH_LIMIT) return true;
+  // Infix operators can connect multi-letter operands. HTML tags also contain
+  // angle brackets and cannot supply that evidence for otherwise ambiguous prose.
+  return (content.match(INLINE_MATH_WORD_RE)?.length ?? 0) >= 2
+    && (INLINE_MATH_PROSE_RE.test(content) || INLINE_MATH_HTML_TAG_RE.test(content) || !INLINE_MATH_INFIX_RE.test(content));
 }
 
 type SourceRange = { from: number; to: number };
@@ -92,9 +116,18 @@ function excludedRangeAt(ranges: ReadonlyArray<SourceRange>, index: number): Sou
   return null;
 }
 
-function findInlineMathClose(text: string, start: number, excludedRanges: ReadonlyArray<SourceRange>, closer = '$'): number {
+type SameLineMathCloser = '$' | '$$' | '\\)' | '\\]';
+
+function findSameLineMathClose(
+  text: string,
+  start: number,
+  excludedRanges: ReadonlyArray<SourceRange>,
+  closer: SameLineMathCloser
+): number {
+  const dollar = closer[0] === '$';
   let braceLevel = 0;
-  for (let index = start; index < text.length; index += 1) {
+  let escapeEnd = -1;
+  for (let index = start; index <= text.length - closer.length; index += 1) {
     const excluded = excludedRangeAt(excludedRanges, index);
     if (excluded) {
       index = excluded.to - 1;
@@ -104,43 +137,16 @@ function findInlineMathClose(text: string, start: number, excludedRanges: Readon
     if (character === '\n' || character === '\r') {
       return -1;
     }
-    // Escape pairs are advanced together below, so this is an unescaped slash.
-    if (closer !== '$' && character === '\\') {
-      if (text.startsWith(closer, index) && braceLevel === 0) return index;
-      if (text.startsWith('\\(', index) || text.startsWith('\\[', index)) return -1;
-    }
-    if (closer === '$' && character === '$' && !isEscaped(text, index) && braceLevel === 0) {
-      if (text[index - 1] === '$' || text[index + 1] === '$') return -1;
-      return index;
-    }
-    if (character === '\\') {
-      index += 1;
-    } else if (character === '{') {
-      braceLevel += 1;
-    } else if (character === '}' && braceLevel > 0) {
-      braceLevel -= 1;
-    }
-  }
-  return -1;
-}
-
-function findDisplayMathClose(text: string, start: number, excludedRanges: ReadonlyArray<SourceRange>, closer = '$$'): number {
-  let braceLevel = 0;
-  for (let index = start; index < text.length - 1; index += 1) {
-    const excluded = excludedRangeAt(excludedRanges, index);
-    if (excluded) {
-      index = excluded.to - 1;
-      continue;
-    }
-    const character = text[index];
-    if (character === '\n' || character === '\r') return -1;
-    if (text.startsWith(closer, index) && !isEscaped(text, index)) {
-      if (closer === '$$' && (text[index - 1] === '$' || text[index + 2] === '$')) return -1;
+    if (text.startsWith(closer, index) && (index === escapeEnd || !isEscaped(text, index))) {
+      // A literal ending in a dollar can sit immediately before the actual closer.
+      if (dollar && (closer === '$$' || braceLevel === 0) &&
+        ((text[index - 1] === '$' && index !== escapeEnd) || text[index + closer.length] === '$')) return -1;
       if (braceLevel === 0) return index;
     }
-    if (closer !== '$$' && text.startsWith('\\[', index) && !isEscaped(text, index)) return -1;
     if (character === '\\') {
-      index += 1;
+      if (!dollar && (text.startsWith('\\[', index) || closer === '\\)' && text.startsWith('\\(', index))) return -1;
+      escapeEnd = texEscapeEnd(text, index);
+      index = escapeEnd - 1;
     } else if (character === '{') {
       braceLevel += 1;
     } else if (character === '}' && braceLevel > 0) {
@@ -219,7 +225,7 @@ function scanLatexMathCandidateAt(
     const standaloneOpen = /^[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?$/.test(openingPrefix)
       && openLineEnd >= 0 && !text.slice(open + 2, openLineEnd).trim();
     const end = standaloneOpen ? findFencedDisplayMathEnd(text, openLineEnd + 1, openingPrefix, closer) : null;
-    const close = end ? (end.closed ? end.to : -1) : findDisplayMathClose(text, open + 2, excludedRanges, closer);
+    const close = end ? (end.closed ? end.to : -1) : findSameLineMathClose(text, open + 2, excludedRanges, closer);
     if (close <= open + 2) {
       return { range: null, nextOpen: open + 2 };
     }
@@ -262,7 +268,7 @@ function scanLatexMathCandidateAt(
     };
   }
   if (bracket) {
-    const close = findInlineMathClose(text, open + 2, excludedRanges, '\\)');
+    const close = findSameLineMathClose(text, open + 2, excludedRanges, '\\)');
     if (close < 0) return { range: null, nextOpen: open + 2 };
     const content = text.slice(open + 2, close).trim();
     return { range: content ? { from: open, to: close + 2, mode: 'inline', content,
@@ -271,7 +277,7 @@ function scanLatexMathCandidateAt(
   if (!text[open + 1] || isWhitespace(text[open + 1])) {
     return { range: null, nextOpen: open + 1 };
   }
-  const close = findInlineMathClose(text, open + 1, excludedRanges);
+  const close = findSameLineMathClose(text, open + 1, excludedRanges, '$');
   if (close <= open + 1 || isWhitespace(text[close - 1]) || /[0-9]/.test(text[close + 1] ?? '')) {
     return { range: null, nextOpen: open + 1 };
   }
