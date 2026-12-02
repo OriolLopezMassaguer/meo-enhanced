@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { Page } from 'puppeteer-core';
 import exportRuntime from '../src/export/runtime';
 import type { CodeThemeDto } from '../src/protocol/hostConfigurationEvents';
 import { getBuiltInVisuals } from '../src/shared/builtInVisualBaseline';
@@ -119,6 +120,40 @@ const toRgb = (value: string | undefined): string => {
   const hex = match[1]!;
   return `rgb(${Number.parseInt(hex.slice(0, 2), 16)}, ${Number.parseInt(hex.slice(2, 4), 16)}, ${Number.parseInt(hex.slice(4, 6), 16)})`;
 };
+
+async function checkContentsContrast(page: Page, appearance: 'light' | 'dark'): Promise<void> {
+  await page.waitForSelector('.meo-export-toc-link[aria-current="location"]');
+  const palette = await page.evaluate(() => {
+    const context = document.createElement('canvas').getContext('2d')!;
+    const luminance = (color: string) => {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data, value => {
+        const channel = value / 255;
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return r! * 0.2126 + g! * 0.7152 + b! * 0.0722;
+    };
+    const nav = document.querySelector('.meo-export-toc')!;
+    const surface = luminance(getComputedStyle(nav).backgroundColor);
+    const ratio = (selector: string, background = surface) => {
+      const foreground = luminance(getComputedStyle(document.querySelector(selector)!).color);
+      return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+    };
+    const button = '.meo-export-contents-toggle';
+    return {
+      surface,
+      normal: ratio('.meo-export-toc-link:not([aria-current])'),
+      current: ratio('.meo-export-toc-link[aria-current]'),
+      toggle: ratio(button, luminance(getComputedStyle(document.querySelector(button)!).backgroundColor))
+    };
+  });
+  assert.equal(palette.surface < 0.5, appearance === 'dark');
+  for (const ratio of [palette.normal, palette.current, palette.toggle]) assert.ok(ratio >= 4.5, JSON.stringify(palette));
+  console.log(`HTML contents ${appearance} contrast (normal, current, button): ${[palette.normal, palette.current, palette.toggle].map(ratio => ratio.toFixed(2)).join(', ')}`);
+}
+
 const expectedTokens = await codeToTokens(code, { lang: 'ts', theme: lightPlus });
 const expectedLines = expectedTokens.tokens.map((line) => line.flatMap((token) => (
   [...token.content].map((char) => ({ char, color: toRgb(token.color) }))
@@ -304,14 +339,37 @@ try {
 
   const toggle = '.meo-export-contents-toggle';
   const toc = '.meo-export-toc';
+  const contentsScrollport = `${toc} > .meo-export-toc-list`;
   const grip = '.meo-export-contents-resizer';
   const targetLink = `.meo-export-toc-link[href="#${encodeURIComponent('目标标题')}"]`;
   const assertCurrent = async (selector: string) => {
     await page.waitForSelector(`${selector}[aria-current="location"]`);
     assert.equal(await page.$$eval('[aria-current="location"]', nodes => nodes.length), 1);
   };
-  assert.equal(await page.$eval(toggle, node => node.textContent), '收起目录');
+  assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-label')), '收起目录');
   assert.equal(await page.$eval(toc, node => getComputedStyle(node).position), 'fixed');
+  assert.equal(await page.$eval('.meo-export-toc-title', node => getComputedStyle(node).display), 'none');
+  assert.deepEqual(await page.$eval(toggle, node => {
+    const button = node.getBoundingClientRect();
+    const icon = node.querySelector('.meo-export-contents-close-icon')!.getBoundingClientRect();
+    const hiddenIcon = node.querySelector('.meo-export-contents-open-icon')!.getBoundingClientRect();
+    return [button.width, button.height, icon.width, icon.height, hiddenIcon.width];
+  }), [24, 24, 16, 16, 0]);
+  await page.mouse.move(900, 200);
+  await checkContentsContrast(page, 'light');
+  const divider = () => page.$eval(grip, node => {
+    const line = getComputedStyle(node, '::after');
+    return [line.opacity, line.backgroundColor, line.width];
+  });
+  const scrollbarThumb = () => page.$eval(contentsScrollport, node => getComputedStyle(node, '::-webkit-scrollbar-thumb').backgroundColor);
+  assert.equal(await scrollbarThumb(), 'rgba(0, 0, 0, 0)');
+  await page.mouse.move(90, 200);
+  assert.equal((await divider())[0], '0', 'the directory rows leave the resize line hidden');
+  assert.notEqual(await scrollbarThumb(), 'rgba(0, 0, 0, 0)');
+  assert.equal(await page.$eval(contentsScrollport, node => getComputedStyle(node, '::-webkit-scrollbar').width), '5px');
+  assert.equal(await page.$eval(contentsScrollport, node => getComputedStyle(node, '::-webkit-scrollbar-button').display), 'none');
+  await page.mouse.move(900, 200);
+  assert.equal(await scrollbarThumb(), 'rgba(0, 0, 0, 0)');
   const beforeWidth = await page.$eval(toc, node => node.getBoundingClientRect().width);
   await page.click(targetLink);
   await assertCurrent(targetLink);
@@ -321,8 +379,10 @@ try {
   const handle = await page.$(grip);
   const box = (await handle?.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, 250);
+  assert.deepEqual(await divider(), ['1', 'rgb(49, 109, 202)', '4px']);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + 110, 250, { steps: 5 });
+  assert.deepEqual(await divider(), ['1', 'rgb(49, 109, 202)', '4px']);
   await page.mouse.up();
   await page.waitForFunction((selector, width) => document.querySelector(selector)!.getBoundingClientRect().width > width, {}, toc, beforeWidth + 100);
   assert.ok(Math.abs(await targetTop() - beforeResizeTop) <= 2, 'resizing keeps the reading position');
@@ -333,6 +393,9 @@ try {
   await page.click(toggle);
   await page.waitForSelector(toc, { hidden: true });
   assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-expanded')), 'false');
+  assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-label')), '展开目录');
+  assert.equal(await page.$eval(`${toggle} .meo-export-contents-open-icon`, node => node.getBoundingClientRect().width), 16);
+  assert.equal(await page.$eval(`${toggle} .meo-export-contents-close-icon`, node => node.getBoundingClientRect().width), 0);
   await page.click(toggle);
   await assertCurrent(targetLink);
   await page.evaluate(() => document.querySelector('#section-45')!.scrollIntoView());
@@ -340,6 +403,11 @@ try {
   assert.equal(page.url(), `${recipientUrl}#${encodeURIComponent('目标标题')}`, 'reading does not write browser history');
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await assertCurrent('.meo-export-toc-link[href="#last-section"]');
+  assert.ok(await page.$eval('.meo-export-toc-link[aria-current]', node => {
+    const item = node.getBoundingClientRect();
+    const scrollport = node.closest('nav')!.querySelector(':scope > .meo-export-toc-list')!.getBoundingClientRect();
+    return item.top >= scrollport.top && item.bottom <= scrollport.bottom + 1;
+  }), 'the new active item is revealed in the directory scrollport');
   await page.click('.meo-export-toc-link[href="#closing-notes"]');
   await assertCurrent('.meo-export-toc-link[href="#closing-notes"]');
 
@@ -350,6 +418,11 @@ try {
   await page.click(toggle);
   await page.waitForSelector(toc, { visible: true });
   assert.equal(await mainWidth(), compactWidth, 'the narrow directory overlays the reading area');
+  assert.equal(await page.$eval(toc, node => getComputedStyle(node).borderRightWidth), '0px');
+  assert.notEqual(await page.$eval(toc, node => getComputedStyle(node).boxShadow), 'none');
+  await page.mouse.click(360, 190);
+  await page.waitForSelector(toc, { hidden: true });
+  await page.click(toggle);
   await page.click('.meo-export-toc-link[href="#section-2"]');
   await page.waitForSelector(toc, { hidden: true });
   assert.equal(page.url(), `${recipientUrl}#section-2`);
@@ -360,6 +433,7 @@ try {
   await page.emulateMediaType('print');
   assert.equal(await page.$eval(toc, node => getComputedStyle(node).position), 'static');
   assert.equal(await page.$eval(toggle, node => getComputedStyle(node).display), 'none');
+  assert.notEqual(await page.$eval('.meo-export-toc-title', node => getComputedStyle(node).display), 'none');
 
   const staticPage = await browser.newPage();
   await staticPage.setJavaScriptEnabled(false);
@@ -375,6 +449,37 @@ try {
     assert.equal(staticPage.url(), `${recipientUrl}#${encodeURIComponent(id)}`);
   }
   await staticPage.close();
+
+  const dark = await exportRuntime.renderExportHtmlDocument({
+    readingSnapshot: {
+      ...lightRenderedSnapshot,
+      appearance: 'dark',
+      text: '# Intro\n\n## Setup\n\n### Details\n\n## Reference',
+      environment: { ...lightRenderedSnapshot.environment, previewSourceColoring: false }
+    },
+    sourceDocumentPath: path.join(exportDirectory, 'dark.md'),
+    outputFilePath: path.join(exportDirectory, 'dark.html'),
+    target: 'html',
+    mermaidRuntimeSrc: '',
+    baseHref: pathToFileURL(`${exportDirectory}${path.sep}`).href,
+    title: 'Dark directory',
+    includeTableOfContents: true
+  });
+  const darkPage = await browser.newPage();
+  await darkPage.setViewport({ width: 728, height: 720 });
+  await darkPage.setContent(dark.htmlDocument);
+  await darkPage.waitForSelector(toc, { visible: true });
+  assert.equal(await darkPage.$eval(toggle, node => node.getAttribute('aria-label')), 'Hide contents');
+  await checkContentsContrast(darkPage, 'dark');
+  await darkPage.setViewport({ width: 414, height: 720 });
+  await darkPage.waitForSelector(toc, { hidden: true });
+  await darkPage.click(toggle);
+  await checkContentsContrast(darkPage, 'dark');
+  assert.ok(await darkPage.$eval(toc, node => {
+    const style = getComputedStyle(node);
+    return style.backgroundColor !== getComputedStyle(document.body).backgroundColor && style.boxShadow !== 'none';
+  }), 'the dark overlay has a raised surface and a shadow');
+  await darkPage.close();
 
   console.log('Export theme fidelity checks passed');
 } finally {
