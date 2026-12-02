@@ -219,8 +219,16 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       && contrast(codeComment, carrier) >= Math.min(3, contrast(codeComment, codeCarrier));
     let pairedCodeSurface = false;
     if (!highContrast) {
-      for (let step = 0; step < 8 && !codeReadable(blockSurface); step += 1) blockSurface = mix(blockSurface, contentSurface, 0.5);
-      if (!codeReadable(blockSurface)) { blockSurface = codeCarrier; pairedCodeSurface = true; }
+      for (let step = 0; step < 8 && !codeReadable(blockSurface); step += 1) {
+        const closer = mix(blockSurface, contentSurface, 0.5);
+        if (closer.every((channel, index) => channel === blockSurface[index])) break;
+        blockSurface = closer;
+      }
+      if (!codeReadable(blockSurface)) {
+        // Rounding can stop the mix just short of the readable document color.
+        pairedCodeSurface = !codeReadable(contentSurface);
+        blockSurface = pairedCodeSurface ? codeCarrier : contentSurface;
+      }
     }
     document.documentElement.dataset.meoDocumentCodeSurface = pairedCodeSurface ? 'paired' : 'derived';
     // Legacy header/stripe fills were ~1.09/1.05 against the document. Derive
@@ -298,7 +306,8 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
           if (minimumContrast(shift(middle), carriers) >= 4.55) upper = middle;
           else lower = middle;
         }
-        return shift(upper);
+        // A saturated hue can still miss the target at the lightness limit.
+        return fit(shift(upper), carriers, 4.55);
       };
       const roles: Record<string, string> = Object.fromEntries(Object.entries({
         surface, 'document-background': documentSurface, 'surface-raised': raised, 'surface-field': field, 'surface-hover': hover,

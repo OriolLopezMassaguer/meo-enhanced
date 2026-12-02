@@ -1,9 +1,9 @@
-export type RawVscodeTheme = {
+export type RawVscodeTheme = Readonly<{
   name: string;
   type: 'light' | 'dark';
-  colors: Record<string, string>;
-  tokenColors: unknown[];
-};
+  colors: Readonly<Record<string, string>>;
+  tokenColors: readonly unknown[];
+}>;
 
 export type ShikiToken = {
   readonly offset: number;

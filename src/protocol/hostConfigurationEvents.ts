@@ -5,10 +5,10 @@ import { isUiLanguage, isUiLanguagePreference, type UiLanguage, type UiLanguageP
 export type CodeThemeDto = {
   readonly name: string;
   readonly type: 'light' | 'dark';
-  readonly colors: Record<string, string>;
-  readonly tokenColors: unknown[];
-  readonly sourceColors?: Record<string, string>;
-  readonly sourceTokenColors?: unknown[];
+  readonly colors: Readonly<Record<string, string>>;
+  readonly tokenColors: readonly unknown[];
+  readonly sourceColors?: Readonly<Record<string, string>>;
+  readonly sourceTokenColors?: readonly unknown[];
 };
 
 export type HostConfigurationEvent =

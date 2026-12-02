@@ -1,10 +1,10 @@
 export type RawCodeTheme = Readonly<{
   name: string;
   type: 'light' | 'dark';
-  colors: Record<string, string>;
-  tokenColors: unknown[];
-  sourceColors?: Record<string, string>;
-  sourceTokenColors?: unknown[];
+  colors: Readonly<Record<string, string>>;
+  tokenColors: readonly unknown[];
+  sourceColors?: Readonly<Record<string, string>>;
+  sourceTokenColors?: readonly unknown[];
 }>;
 
 export type PreviewCodePalette = Readonly<{
@@ -137,12 +137,12 @@ function matchesScope(ruleScope: string, requestedScope: string): boolean {
 }
 
 function resolveTokenColor(
-  theme: RawCodeTheme | null | undefined,
+  theme: RawCodeTheme,
   requestedScopes: readonly string[],
   fallback: string
 ): string {
   let resolved = fallback;
-  for (const rule of parseRules(theme?.tokenColors ?? [])) {
+  for (const rule of parseRules(theme.tokenColors)) {
     if (rule.scopes.some((scope) => requestedScopes.some((requested) => matchesScope(scope, requested)))) {
       resolved = rule.settings.foreground ?? resolved;
     }
@@ -223,9 +223,8 @@ function hasUsableTokenPalette(
   return theme?.type === appearance && theme.tokenColors.length > 0;
 }
 
-type PaletteMemo = { fallbackTheme: RawCodeTheme; appearance: 'light' | 'dark'; sourceFallbackTheme: RawCodeTheme; palette: FinalCodePalette };
-const paletteMemos = new WeakMap<object, PaletteMemo[]>();
-const withoutCurrentTheme = {};
+// Keep at most one projection per appearance while its Preview theme lives.
+const paletteMemos = new WeakMap<RawCodeTheme, Partial<Record<RawCodeTheme['type'], FinalCodePalette>>>();
 
 /** The palette is a frozen projection of immutable themes, so repeated
  * startup and Preview requests for the same inputs share one result. */
@@ -235,33 +234,27 @@ export function resolveFinalCodePalette(
   appearance: 'light' | 'dark',
   sourceFallbackTheme: RawCodeTheme = fallbackTheme
 ): FinalCodePalette {
-  const owner = currentVscodeTheme ?? withoutCurrentTheme;
-  const memos = paletteMemos.get(owner) ?? [];
-  const known = memos.find(memo => memo.fallbackTheme === fallbackTheme && memo.appearance === appearance
-    && memo.sourceFallbackTheme === sourceFallbackTheme);
-  if (known) return known.palette;
-  const palette = computeFinalCodePalette(currentVscodeTheme, fallbackTheme, appearance, sourceFallbackTheme);
-  paletteMemos.set(owner, [...memos, { fallbackTheme, appearance, sourceFallbackTheme, palette }]);
+  // The host sends an empty theme when the active VS Code theme is unavailable.
+  // Use the bundled color rules for that case and when the appearance differs.
+  const vscodeTheme = hasUsableTokenPalette(currentVscodeTheme, appearance) ? currentVscodeTheme : undefined;
+  const theme = vscodeTheme ?? fallbackTheme;
+  const sourceTheme = vscodeTheme ?? sourceFallbackTheme;
+  const memos = paletteMemos.get(theme) ?? {};
+  const known = memos[appearance];
+  if (known?.sourceTheme === sourceTheme) return known;
+  const palette = computeFinalCodePalette(theme, sourceTheme, appearance);
+  memos[appearance] = palette;
+  paletteMemos.set(theme, memos);
   return palette;
 }
 
 function computeFinalCodePalette(
-  currentVscodeTheme: RawCodeTheme | null | undefined,
-  fallbackTheme: RawCodeTheme,
-  appearance: 'light' | 'dark',
-  sourceFallbackTheme: RawCodeTheme
+  theme: RawCodeTheme,
+  sourceTheme: RawCodeTheme,
+  appearance: 'light' | 'dark'
 ): FinalCodePalette {
-  // The host deliberately sends an empty theme when the active VS Code theme
-  // cannot be resolved. Treating that shell as a real palette flattens every
-  // code token to editor.foreground, so use the native bundled fallback instead.
-  const theme = hasUsableTokenPalette(currentVscodeTheme, appearance)
-    ? currentVscodeTheme
-    : fallbackTheme;
-  const sourceTheme = hasUsableTokenPalette(currentVscodeTheme, appearance)
-    ? currentVscodeTheme
-    : sourceFallbackTheme;
-  const foreground = theme?.colors['editor.foreground'] ?? (appearance === 'light' ? '#24292f' : '#d4d4d4');
-  const sourceForeground = sourceTheme?.colors['editor.foreground']
+  const foreground = theme.colors['editor.foreground'] ?? (appearance === 'light' ? '#24292f' : '#d4d4d4');
+  const sourceForeground = sourceTheme.colors['editor.foreground']
     ?? (appearance === 'light' ? '#24292f' : '#d4d4d4');
   const sourceHeading = resolveMarkdownTokenStyle(sourceTheme, headingScopes(1), sourceForeground);
   const sourceTokens = {
@@ -274,7 +267,7 @@ function computeFinalCodePalette(
   const previewBracketFallbacks = appearance === 'light'
     ? ['#0431fa', '#319331', '#7b3814']
     : ['#ffd700', '#da70d6', '#179fff'];
-  const previewThemeColors = theme?.colors ?? {};
+  const previewThemeColors = theme.colors;
   return Object.freeze({
     theme,
     sourceTheme,

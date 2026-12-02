@@ -170,6 +170,60 @@ try {
     }, { appearance, background });
   };
   assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--vscode-editor-background')), '#1b2430', 'Theme initialization must preserve the native inline background variable');
+  await page.evaluate(() => {
+    document.body.className = 'vscode-light';
+    const style = document.documentElement.style;
+    style.setProperty('--vscode-editor-background', '#29F803');
+    style.setProperty('--vscode-editor-foreground', '#59245D');
+    window.dispatchEvent(new MessageEvent('message', { data: {
+      type: 'vscodeCodeThemeChanged', appearance: 'light', vscodeTheme: {
+        name: 'Code contrast threshold', type: 'light',
+        colors: { 'editor.background': '#29F803', 'editor.foreground': '#59245D' },
+        tokenColors: [{ scope: 'comment', settings: { foreground: '#5A6500' } }]
+      }
+    } }));
+  });
+  const setLightDocumentColor = (documentBackground: string) => page.evaluate(documentBackground => {
+    window.dispatchEvent(new MessageEvent('message', { data: {
+      type: 'uiColorsChanged', colors: { light: { documentBackground }, dark: {} }
+    } }));
+  }, documentBackground);
+  const readCodeSurface = () => page.evaluate(() => ({
+    mode: document.documentElement.dataset.meoDocumentCodeSurface,
+    fill: document.documentElement.style.getPropertyValue('--meo-document-block').trim()
+  }));
+  // The code comment barely clears 3:1 on the document carrier. Repeated
+  // mixing can round to the same unreadable shade just short of that carrier.
+  await setLightDocumentColor('#78C71B');
+  await waitBackground('rgb(120, 199, 27)');
+  const readableSurface = await readCodeSurface();
+  assert.equal(readableSurface.mode, 'derived', `Keep a readable document-derived code surface (${readableSurface.fill})`);
+  assert.ok(contrastRatio('rgb(90, 101, 0)', readableSurface.fill) >= 3, 'Code comments remain readable');
+  assert.ok(contrastRatio('rgb(89, 36, 93)', readableSurface.fill) >= 4.5, 'Code text remains readable');
+  await setLightDocumentColor('#5A6500');
+  await waitBackground('rgb(90, 101, 0)');
+  assert.deepEqual(await readCodeSurface(), { mode: 'paired', fill: 'rgb(41 248 3)' },
+    'Fall back to the theme carrier when the document carrier cannot keep code comments readable');
+  await page.evaluate(() => {
+    const style = document.documentElement.style;
+    style.removeProperty('--vscode-editor-foreground');
+    style.setProperty('--vscode-editorWidget-background', '#737373');
+    style.setProperty('--vscode-testing-iconPassed', '#FF00FF');
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'uiColorsChanged', colors: { light: {}, dark: {} } } }));
+  });
+  await changeHost('dark', '#1b2430');
+  const statusColors = await page.evaluate(() => {
+    const color = (role: string) => document.documentElement.style.getPropertyValue('--meo-ui-' + role).trim();
+    return { success: color('success'), carriers: ['surface', 'surface-raised', 'surface-field', 'surface-hover'].map(color) };
+  });
+  assert.ok(statusColors.carriers.every(carrier => contrastRatio(statusColors.success, carrier) >= 4.5),
+    `A saturated status color must stay readable when lightness alone cannot reach the contrast target (${statusColors.success})`);
+  await page.evaluate(() => {
+    const style = document.documentElement.style;
+    style.removeProperty('--vscode-editorWidget-background');
+    style.removeProperty('--vscode-testing-iconPassed');
+  });
+  await changeHost('dark', '#1b2430');
   await waitBackground('rgb(27, 36, 48)');
   const darkChrome = await readChrome();
   await checkModes('rgb(27, 36, 48)', darkChrome);
