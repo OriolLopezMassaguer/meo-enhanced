@@ -56,7 +56,24 @@ html[data-meo-export-target='pdf'] .meo-export-doc { box-sizing: border-box; wid
 `;
   }
   if (definition.renderer === 'meo') {
-    if (preset === 'default') return `${buildPreviewStyles(environment, appearance)}\n${fontSizeStyles}\n.meo-export-doc { --meo-line-height: ${normalizeEditorLineHeight(environment.liveLineHeight)}; }`;
+    if (preset === 'default') return `${buildPreviewStyles(environment, appearance)}
+${fontSizeStyles}
+.meo-export-doc {
+  --meo-line-height: ${normalizeEditorLineHeight(environment.liveLineHeight)};
+  --meo-heading-1-size: 1.95em;
+  --meo-heading-2-size: 1.55em;
+  --meo-heading-3-size: 1.25em;
+  --meo-heading-1-weight: 700;
+  --meo-heading-2-weight: 650;
+  --meo-heading-3-weight: 650;
+  line-height: var(--meo-line-height);
+}
+:where(.meo-export-doc) :is(h1, h2, h3, h4, h5, h6) { margin-block: 1.3em 0.45em; }
+:where(.meo-export-doc) :is(h1, h2) { padding-block-end: 0; }
+/* Limit text lines while media and tables retain the available document width. */
+:where(.meo-export-doc) > p:not(:where(:has(img))) { max-inline-size: 44em; }
+:where(.meo-export-doc) table { font-size: inherit; line-height: inherit; }
+`;
     const effective = resolvePresetAppearance(definition, appearance, appearance);
     return `${buildPreviewStyles(baseEnvironment, effective)}\n${getReadingPresetStyles(preset, effective)}\n${fontOverride}\n${codeFontOverride}\n${fontSizeStyles}`;
   }

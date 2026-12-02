@@ -11,7 +11,7 @@ if (!build.success) throw new Error(build.logs.map(String).join('\n'));
 const bundle = await build.outputs[0]!.text();
 const text = [
   '---', '111: aaa', '222: bbb', '333: ccc', '444: ddd', '555: eee', '666: fff', '---', '',
-  '# Preview presets', '', 'first', 'second', '', '<!-- retained default comment -->', '',
+  '# Preview presets', '', 'first', 'second', '', '## Section heading', '', '### Detail heading', '', '<!-- retained default comment -->', '',
   '> [!NOTE]', '> A GitHub reading style.', '', '- [x] Ready', '- [ ] Pending', '',
   '```typescript', 'const answer = { value: 42 };', 'console.log(answer.value);', '```', '',
   '<kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd>', '',
@@ -75,6 +75,41 @@ try {
     return Math.abs(parseFloat(style.lineHeight) / parseFloat(style.fontSize) - 2.1) < .01;
   });
   assert.equal(await previewLineHeight(), 2.1, 'Default preview follows editor line spacing');
+  for (const width of [1400, 480]) {
+    await page.setViewport({ width, height: 760 });
+    const typography = await page.evaluate(() => {
+      const frame = document.querySelector<HTMLIFrameElement>('.preview-frame')!;
+      const doc = frame.contentDocument!;
+      const style = (element: Element) => frame.contentWindow!.getComputedStyle(element);
+      const paragraph = style(doc.querySelector('main > p')!);
+      const table = doc.querySelector<HTMLTableElement>('.meo-table-scroll > table')!;
+      return {
+        bodySize: parseFloat(paragraph.fontSize),
+        bodyLineHeight: paragraph.lineHeight,
+        paragraphWidth: parseFloat(paragraph.maxInlineSize),
+        headingSizes: ['h1', 'h2', 'h3'].map(selector => parseFloat(style(doc.querySelector(selector)!).fontSize)),
+        cells: Array.from(table.querySelectorAll('th, td'), cell => {
+          const computed = style(cell);
+          return {
+            fontSize: parseFloat(computed.fontSize),
+            lineHeight: computed.lineHeight,
+            borderWidths: [computed.borderTopWidth, computed.borderRightWidth, computed.borderBottomWidth, computed.borderLeftWidth],
+            borderStyles: [computed.borderTopStyle, computed.borderRightStyle, computed.borderBottomStyle, computed.borderLeftStyle]
+          };
+        })
+      };
+    });
+    assert.deepEqual(typography.headingSizes, [1.95, 1.55, 1.25].map(scale => Number((typography.bodySize * scale).toFixed(4))));
+    assert.equal(typography.paragraphWidth, 44 * typography.bodySize);
+    assert.ok(typography.cells.length > 0);
+    for (const cell of typography.cells) {
+      assert.equal(cell.fontSize, typography.bodySize);
+      assert.equal(cell.lineHeight, typography.bodyLineHeight);
+      assert.deepEqual(cell.borderWidths, ['1px', '1px', '1px', '1px']);
+      assert.deepEqual(cell.borderStyles, ['solid', 'solid', 'solid', 'solid']);
+    }
+  }
+  await page.setViewport({ width: 1400, height: 760 });
   await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {data: {type: 'editorLineHeightChanged', value: 1.5}})));
   await page.evaluate(() => {
     (window as any).__sharedPreviewMenu = {
