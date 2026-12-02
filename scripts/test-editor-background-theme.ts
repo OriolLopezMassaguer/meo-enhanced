@@ -49,7 +49,7 @@ try {
     '# 文档表面配色', '', '代码、表格与边线从同一文档背景派生。`inline code` 使用独立底色，<kbd>Ctrl</kbd> 保持轮廓。', '',
     '> 引用边线与下方表格网格、分割线共用正文边线。', '',
     '```typescript', 'const background = "document";', 'const shared = ["code", "formula", "frontmatter"];', 'console.log(shared);', '```', '',
-    '| 项目 `header code` | 背景来源 |', '| --- | --- |', '| 代码块 | 块表面 |', '| 表头与隔行 `stripe code` | 同一个弱表面 |', '| 分割线 | 文档边线 |', '',
+    '| 项目 `header code` | 背景来源 |', '| --- | --- |', '| 代码块 | 块表面 |', '| 隔行 `stripe code` | 表格表面派生 |', '| 分割线 | 文档边线 |', '',
     '---', '', '```mermaid', 'flowchart LR', 'A[文档背景] -->|派生| B[块表面]', '```', '',
     '行内公式 $a^2+b^2=c^2$ 的阅读状态保持透明。', '', '$$', 'E = mc^2', '$$', '',
     '- 列表强调保留内容强调色', '- 脚注淡底也保留内容强调来源[^note]', '', '[^note]: 这是脚注内容。', '',
@@ -78,6 +78,29 @@ try {
       return Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3);
     });
     return {indicator, toolbar: await page.$eval('.mode-toolbar', element => getComputedStyle(element).backgroundColor)};
+  };
+  const checkPreviewStripe = async () => {
+    const colors = await page.$eval('.preview-frame', frame => {
+      const doc = (frame as HTMLIFrameElement).contentDocument!;
+      const canvas = doc.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext('2d')!;
+      const background = (selector: string) => doc.defaultView!.getComputedStyle(doc.querySelector(selector)!).backgroundColor;
+      const sample = (selector: string) => {
+        context.clearRect(0, 0, 1, 1);
+        context.fillStyle = background(selector);
+        context.fillRect(0, 0, 1, 1);
+        return Array.from(context.getImageData(0, 0, 1, 1).data);
+      };
+      return { page: sample('body'), header: sample('th'), stripe: sample('tbody tr:nth-child(2) td'),
+        odd: background('tbody tr:first-child td') };
+    });
+    const rgb = (color: number[]) => color.slice(0, 3).join(', ');
+    const headerContrast = contrastRatio(rgb(colors.header), rgb(colors.page));
+    const stripeContrast = contrastRatio(rgb(colors.stripe), rgb(colors.page));
+    assert.equal(colors.stripe[3], 255, 'Even rows keep their fill');
+    assert.ok(stripeContrast > 1 && stripeContrast < headerContrast, 'Preview stripes are visible and softer than the header');
+    assert.equal(colors.odd, 'rgba(0, 0, 0, 0)', 'Odd rows show the document background');
   };
   const checkModes = async (expected: string, chrome: Awaited<ReturnType<typeof readChrome>>) => {
     await waitBackground(expected);
@@ -139,11 +162,12 @@ try {
         const probe = document.createElement('span'); probe.style.color = `var(--meo-document-${name})`; document.body.append(probe);
         const value = getComputedStyle(probe).color; probe.remove(); return value;
       };
-      const read = (selector: string, property: 'backgroundColor' | 'borderLeftColor' | 'borderTopColor' | 'borderRightColor') => doc.defaultView!.getComputedStyle(doc.querySelector(selector)!)[property];
+      const read = (selector: string, property: 'backgroundColor' | 'borderLeftColor' | 'borderTopColor' | 'borderRightColor' | 'boxShadow') => doc.defaultView!.getComputedStyle(doc.querySelector(selector)!)[property];
       return { block: read('pre', 'backgroundColor'), code: role('block'),
-        header: read('th', 'backgroundColor'), stripe: read('tbody tr:nth-child(2) td', 'backgroundColor'),
+        header: read('th', 'backgroundColor'),
         table: role('table'), border: read('td', 'borderLeftColor'), line: role('separator'),
         inline: role('inline'), inlineCode: read('th code', 'backgroundColor'),
+        inlineBorder: role('inline-border'), inlineCodeShadow: read('th code', 'boxShadow'),
         kbd: read('kbd', 'backgroundColor'), frontmatter: read('.meo-export-frontmatter', 'backgroundColor'),
         frontmatterBorder: read('.meo-export-frontmatter', 'borderLeftColor'),
         frontmatterRowBorder: read('.meo-export-frontmatter-line', 'borderTopColor'),
@@ -151,15 +175,40 @@ try {
     });
     assert.equal(previewSurfaces.block, previewSurfaces.code, 'Default Preview shares Live block surfaces');
     assert.equal(previewSurfaces.header, previewSurfaces.table);
-    assert.equal(previewSurfaces.stripe, previewSurfaces.header, 'header and alternate rows share one final color');
+    await checkPreviewStripe();
     assert.equal(previewSurfaces.border, previewSurfaces.line, 'table grid uses the opaque document separator');
     assert.equal(previewSurfaces.inlineCode, previewSurfaces.inline, 'Preview header code shares the independent inline surface');
+    assert.ok(previewSurfaces.inlineCodeShadow.includes(previewSurfaces.inlineBorder), 'Preview inherits the matching editor inline code outline');
     assert.equal(previewSurfaces.frontmatter, previewSurfaces.code, 'frontmatter shares the block fill');
     assert.equal(previewSurfaces.kbd, 'rgba(0, 0, 0, 0)', 'Preview keyboard labels have no fill');
     for (const border of [previewSurfaces.frontmatterBorder, previewSurfaces.frontmatterRowBorder, previewSurfaces.frontmatterKeyBorder]) {
       assert.equal(border, previewSurfaces.blockBorder, 'frontmatter outer and inner boundaries share their separate role');
       assert.notEqual(border, previewSurfaces.line, 'strengthening frontmatter must not strengthen table grid lines');
     }
+  };
+  const checkOppositePreview = async (appearance: 'light' | 'dark', editorBackground: string) => {
+    const setPreviewAppearance = (value: 'auto' | 'light' | 'dark') => page.click(`[data-preview-appearance-choice="${value}"]`);
+    await setPreviewAppearance(appearance);
+    await page.waitForFunction(appearance => {
+      const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
+      return doc?.defaultView?.getComputedStyle(doc.documentElement).colorScheme === appearance;
+    }, {}, appearance);
+    const surfaces = await page.$eval('.preview-frame', frame => {
+      const doc = (frame as HTMLIFrameElement).contentDocument!;
+      const style = (selector: string) => doc.defaultView!.getComputedStyle(doc.querySelector(selector)!);
+      return {
+        document: style('body').backgroundColor,
+        header: style('th').backgroundColor,
+        codeOutline: style('tbody tr:nth-child(2) code').boxShadow
+      };
+    });
+    const transparent = 'rgba(0, 0, 0, 0)';
+    assert.notEqual(surfaces.document, editorBackground, 'Opposite Preview uses its own document palette');
+    assert.ok(surfaces.header !== transparent && surfaces.header !== surfaces.document, 'Table fill stands out against the document');
+    await checkPreviewStripe();
+    assert.ok(surfaces.codeOutline.includes('inset') && !surfaces.codeOutline.startsWith(transparent), 'Inline code keeps a visible outline on filled rows');
+    await setPreviewAppearance('auto');
+    await waitBackground(editorBackground);
   };
   const changeHost = async (appearance: 'light' | 'dark', background: string) => {
     await page.evaluate(({ appearance, background }) => {
@@ -173,6 +222,7 @@ try {
   await waitBackground('rgb(27, 36, 48)');
   const darkChrome = await readChrome();
   await checkModes('rgb(27, 36, 48)', darkChrome);
+  await checkOppositePreview('light', 'rgb(27, 36, 48)');
   const requestsBeforeColor = renderRequests;
   await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {data: {type: 'uiColorsChanged', colors: {light: {}, dark: {documentBackground: '#182C38'}}}})));
   await checkModes('rgb(24, 44, 56)', darkChrome);
@@ -185,6 +235,7 @@ try {
   await waitBackground('rgb(248, 241, 229)');
   const lightChrome = await readChrome();
   await checkModes('rgb(248, 241, 229)', lightChrome);
+  await checkOppositePreview('dark', 'rgb(248, 241, 229)');
   await page.click('.more-tools-wrapper > .format-button');
   await page.click('.editor-appearance-button[data-editor-appearance="dark"]');
   await waitBackground('rgb(18, 19, 20)');

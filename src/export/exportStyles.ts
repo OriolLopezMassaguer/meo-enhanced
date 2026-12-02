@@ -1001,7 +1001,7 @@ th {
 }
 
 tbody tr:nth-child(even) td {
-  background: var(--meo-table-row-bg, transparent);
+  background: var(--meo-table-stripe-bg, var(--meo-table-row-bg, transparent));
 }
 
 .meo-table-scroll {
