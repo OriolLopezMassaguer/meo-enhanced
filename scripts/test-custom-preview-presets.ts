@@ -280,5 +280,15 @@ for (const id of ['default', 'github-readme', 'newsprint', 'whitey', 'obsidian-m
   assert.equal(example.id, `user:${id}`, 'Standard examples import as custom copies without replacing built-ins');
   assert.deepEqual(example.controls.appearance.options, id === 'newsprint' ? ['light'] : ['auto', 'light', 'dark']);
   assert.ok(!example.description.en.includes('MEO Markdown rendering'));
+  if (id === 'default') {
+    const stored = saved.get(id) as StoredPreviewPreset;
+    assert.equal(stored.manifest.version, getPreviewPreset('default').version);
+    const common = example.custom?.css.common?.trim();
+    assert.ok(common, 'The importable Default example defines shared document surfaces');
+    for (const appearance of ['light', 'dark'] as const) {
+      assert.ok(buildPresetPreviewStyles('default', environment, appearance).includes(common.replaceAll('\r\n', '\n')), `Default example matches the built-in ${appearance} surfaces`);
+      assert.ok(buildPresetPreviewStyles(example.id, environment, appearance, 'responsive', example).includes(common), `Default example applies its shared CSS in ${appearance}`);
+    }
+  }
 }
 console.log('Custom preset import, persistence, recovery, CSS scope, theme support and frozen export checks passed.');

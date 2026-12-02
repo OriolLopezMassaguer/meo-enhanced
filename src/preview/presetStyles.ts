@@ -13,6 +13,25 @@ export function buildPresetPreviewStyles(
   _contentWidth: PreviewContentWidth = 'responsive',
   definition: PreviewPresetDefinition = getPreviewPreset(preset)
 ): string {
+  const styles = buildPresetStyles(preset, environment, appearance, definition);
+  if (preset !== 'default') return styles;
+
+  // The html selector lets captured :root roles and inline palette updates take precedence.
+  return `${styles}
+html {
+  --meo-table-row-bg: var(--meo-table-header-bg);
+  --meo-table-stripe-bg: color-mix(in srgb, var(--meo-table-row-bg), var(--meo-bg) 25%);
+  --meo-inline-code-border: color-mix(in srgb, var(--meo-inline-code-bg), var(--meo-fg) 15%);
+}
+`;
+}
+
+function buildPresetStyles(
+  preset: PreviewPresetId,
+  environment: ExportStyleEnvironment,
+  appearance: 'light' | 'dark',
+  definition: PreviewPresetDefinition = getPreviewPreset(preset)
+): string {
   // A shared pixel basis keeps all presets readable at the user's editor size.
   const bodyFontSize = Number.isFinite(environment.editorFontSizePx) ? Math.min(32, Math.max(8, environment.editorFontSizePx!)) : 14;
   const fontSizeStyles = `:root { --meo-font-size-body: ${bodyFontSize}px; --meo-font-size-code: calc(var(--meo-font-size-body) * 0.88); }
@@ -41,7 +60,7 @@ export function buildPresetPreviewStyles(
   if (definition.custom) {
     const custom = definition.custom;
     const effective = resolvePresetAppearance(definition, appearance, appearance);
-    return `${buildPresetPreviewStyles(custom.base, baseEnvironment, effective, _contentWidth)}
+    return `${buildPresetStyles(custom.base, baseEnvironment, effective)}
 .meo-export-mermaid:not(.is-math), .meo-export-graph { background: transparent; border: 0; }
 body, .meo-export-page, .meo-export-doc { background: var(--meo-bg); }
 .meo-export-doc { color: var(--meo-fg); }

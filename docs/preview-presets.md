@@ -6,7 +6,7 @@ Preview 的“预设”入口依次提供 **默认**、**GitHub README**、**Typ
 
 预设选择保存在扩展的 globalState 中，重启或打开新文档时使用上次选择；文档已有的字体与主题偏好继续恢复。被移除或禁用的自定义预设回退到默认。所有预设的正文字号统一跟随软件现有基础字号（未提供时为 14px），标题、代码正文和语言标签按比例派生，覆盖自定义 CSS 的正文字号。
 
-默认预设使用更鲜明的三级标题比例，宽屏正文段落最多占约 44 个全角字宽，表格和图片可使用整列宽度。表格保留外框与行列分隔线，表头和单元格的字号、行高跟随正文，包括在窄分栏中折行的文字。
+默认预设使用更鲜明的三级标题比例，宽屏正文段落最多占约 44 个全角字宽，表格和图片可使用整列宽度。表格保留外框与行列分隔线，表头和单元格的字号、行高跟随正文，包括在窄分栏中折行的文字。深浅色都保留隔行底色和行内代码细描边，偶数行的底色由表格色混入 25% 的文档底色得到。
 
 Preview 与 Source 分栏的正文滚动条和回到顶部按钮使用预览文档的配色，随预设和预览主题更新。Source 分栏的光标对应位置标记也从预览实际正文与背景色派生，不受编辑器主题影响；左上角两个按钮、选项面板和下拉菜单同样随预览配色更新。分割线上的手动对齐胶囊使用外观设置的 UI 配色，与两侧文档配色独立。独立 Preview 的工具栏与菜单继续使用编辑器主题，气泡提示在所有位置保持统一样式。代码行不再依赖零字号容器；若第三方 CSS 仍使代码字号或行高变成零或无效值，Preview 恢复可读字号与行高，并在预设说明气泡提示。此保护针对字号与行高，不替代任意 CSS 的视觉验证。
 
@@ -101,6 +101,6 @@ CSS 通过 `github-readme/styles.js` 和 `reading/styles.js` 的 Bun 文本导�
 
 指南与示例集中在仓库根目录 `preview-presets/`，排除在 VSIX 之外。制作指南使用面板的实际语言打开 GitHub；配置 Schema 保留在包内，已有预设可离线使用。
 
-`preview-presets/examples/` 提供五套内置风格的标准文件夹：`default`、`github-readme`、`newsprint`、`whitey`、`obsidian-minimal`，以及原有的教学示例。每个文件夹包含可直接导入的 `preset.jsonc` 与全部引用 CSS；默认和 GitHub 使用相应的 `base`，三个阅读预设包含独立的公共 CSS 与主题 CSS。内置配置含 renderer 等专用字段，示例按自定义 Schema 编写；导入后是自定义副本，基础配色与 Markdown 支持遵循自定义预设规则。
+`preview-presets/examples/` 提供五套内置风格的标准文件夹：`default`、`github-readme`、`newsprint`、`whitey`、`obsidian-minimal`，以及原有的教学示例。每个文件夹包含可直接导入的 `preset.jsonc` 与全部引用 CSS。默认和 GitHub 使用相应的 `base`，默认示例的 `common.css` 同步两种主题的隔行底色和行内代码描边。三个阅读预设包含独立的公共 CSS 与主题 CSS。内置配置含 renderer 等专用字段，示例按自定义 Schema 编写。导入后是自定义副本，基础配色与 Markdown 支持遵循自定义预设规则。
 
 `preview-presets/preset.schema.json` 为独立 GitHub 目录中的制作辅助文件，与包内 `schemas/custom-preview-preset.schema.json` 保持一致；配置测试校验两者内容，修改字段时同步更新。

@@ -1,0 +1,5 @@
+html {
+  --meo-table-row-bg: var(--meo-table-header-bg);
+  --meo-table-stripe-bg: color-mix(in srgb, var(--meo-table-row-bg), var(--meo-bg) 25%);
+  --meo-inline-code-border: color-mix(in srgb, var(--meo-inline-code-bg), var(--meo-fg) 15%);
+}
