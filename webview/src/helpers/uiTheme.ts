@@ -26,6 +26,82 @@ const neutral = (value: Rgb): Rgb => {
   return [channel, channel, channel];
 };
 
+// CSS Color 4 conversion matrices (sRGB D65 <-> OKLab via XYZ), as used by
+// Chromium for color-mix(in oklab) and oklch(); derived colors are computed
+// here instead of round-tripping hundreds of strings through style and canvas.
+type Vector = readonly [number, number, number];
+type Matrix = readonly [Vector, Vector, Vector];
+const multiply = (m: Matrix, v: Vector): Vector => [
+  m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+  m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+  m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]
+];
+const linearSrgbToXyz: Matrix = [
+  [506752 / 1228815, 87881 / 245763, 12673 / 70218],
+  [87098 / 409605, 175762 / 245763, 12673 / 175545],
+  [7918 / 409605, 87881 / 737289, 1001167 / 1053270]
+];
+const xyzToLinearSrgb: Matrix = [
+  [12831 / 3959, -329 / 214, -1974 / 3959],
+  [-851781 / 878810, 1648619 / 878810, 36519 / 878810],
+  [705 / 12673, -2585 / 12673, 705 / 667]
+];
+const xyzToLms: Matrix = [
+  [0.8190224379967030, 0.3619062600528904, -0.1288737815209879],
+  [0.0329836539323885, 0.9292868615863434, 0.0361446663506424],
+  [0.0481771893596242, 0.2642395317527308, 0.6335478284694309]
+];
+const lmsToOklab: Matrix = [
+  [0.2104542683093140, 0.7936177747023054, -0.0040720430116193],
+  [1.9779985324311684, -2.4285922420485799, 0.4505937095649109],
+  [0.0259040424655478, 0.7827717124575296, -0.8086757549230774]
+];
+const oklabToLms: Matrix = [
+  [1, 0.3963377773761749, 0.2158037573099136],
+  [1, -0.1055613458156586, -0.0638541728258133],
+  [1, -0.0894841775298119, -1.2914855480194092]
+];
+const lmsToXyz: Matrix = [
+  [1.2268798758459243, -0.5578149944602171, 0.2813910456659647],
+  [-0.0405757452148008, 1.1122868032803170, -0.0717110580655164],
+  [-0.0763729366746601, -0.4214933324022432, 1.5869240198367816]
+];
+const toOklab = (value: Rgb): Vector => {
+  const lms = multiply(xyzToLms, multiply(linearSrgbToXyz, [linear(value[0]), linear(value[1]), linear(value[2])]));
+  return multiply(lmsToOklab, [Math.cbrt(lms[0]), Math.cbrt(lms[1]), Math.cbrt(lms[2])]);
+};
+const gamma = (channel: number): number => {
+  const magnitude = Math.abs(channel);
+  return Math.sign(channel) * (magnitude <= 0.0031308 ? magnitude * 12.92 : 1.055 * magnitude ** (1 / 2.4) - 0.055);
+};
+// Painting an out-of-gamut color clips each sRGB channel, which is what the
+// canvas readback this replaces observed.
+const quantize = (channel: number): number => Math.round(Math.min(1, Math.max(0, gamma(channel))) * 255);
+const fromOklab = (lab: Vector): Rgb => {
+  const lms = multiply(oklabToLms, lab);
+  const srgb = multiply(xyzToLinearSrgb, multiply(lmsToXyz, [lms[0] ** 3, lms[1] ** 3, lms[2] ** 3]));
+  return [quantize(srgb[0]), quantize(srgb[1]), quantize(srgb[2])];
+};
+const mixOklab = (first: Rgb, second: Rgb, amount: number): Rgb => {
+  const from = toOklab(first), to = toOklab(second), keep = 1 - amount;
+  return fromOklab([from[0] * keep + to[0] * amount, from[1] * keep + to[1] * amount, from[2] * keep + to[2] * amount]);
+};
+const mixSrgb = (first: Rgb, second: Rgb, amount: number): Rgb => {
+  const keep = 1 - amount;
+  return [Math.round(first[0] * keep + second[0] * amount), Math.round(first[1] * keep + second[1] * amount), Math.round(first[2] * keep + second[2] * amount)];
+};
+/** oklch(from <value> calc(l + lightness) calc(c * chroma) h) with the lightness clamp of oklch().
+ * Returns null for near-gray origins: Chromium 150 keeps their hue while Chromium 158 treats it as
+ * powerless below 0.02 chroma, so only the running engine can resolve them consistently. */
+const shiftOklch = (value: Rgb, lightness: number, chroma: number): Rgb | null => {
+  const [l, a, b] = toOklab(value);
+  const originChroma = Math.hypot(a, b);
+  if (originChroma < 0.025) return null;
+  const hue = Math.atan2(b, a);
+  return fromOklab([Math.min(1, Math.max(0, l + lightness)), originChroma * chroma * Math.cos(hue), originChroma * chroma * Math.sin(hue)]);
+};
+const opaqueRgbPattern = /^rgb\((\d+), (\d+), (\d+)\)$/;
+
 // The cache is only a projection of resolved inputs, never theme state. Theme
 // events invalidate it by changing the key; mode switches reuse the same roles.
 let paletteCache: { key: string; roles: Record<string, string>; documentRoles: Record<string, string> } | undefined;
@@ -34,23 +110,32 @@ function createColorTools(appearance: 'light' | 'dark') {
   const probe = document.createElement('span');
   probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none';
   document.body.appendChild(probe);
-  // Let the browser resolve native CSS values and perform gamut mapping. A
-  // one-pixel canvas also handles alpha and OKLab without another color library.
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 1;
-  const context = canvas.getContext('2d', { willReadFrequently: true })!;
+  // Let the browser resolve native CSS values (variables, keywords, other color
+  // spaces). Opaque legacy results are exact integers; anything else is painted
+  // into a one-pixel canvas so alpha and gamut mapping stay the browser's.
+  let context: CanvasRenderingContext2D | undefined;
+  const paint = (computed: string): Uint8ClampedArray => {
+    if (!context) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      context = canvas.getContext('2d', { willReadFrequently: true })!;
+    }
+    context.clearRect(0, 0, 1, 1);
+    context.fillStyle = computed;
+    context.fillRect(0, 0, 1, 1);
+    return context.getImageData(0, 0, 1, 1).data;
+  };
   const sample = (value: string, underlay: Rgb = appearance === 'light' ? white : black): Rgb => {
     probe.style.color = value;
-    context.clearRect(0, 0, 1, 1);
-    context.fillStyle = getComputedStyle(probe).color;
-    context.fillRect(0, 0, 1, 1);
-    const pixel = context.getImageData(0, 0, 1, 1).data;
+    const computed = getComputedStyle(probe).color;
+    const opaque = opaqueRgbPattern.exec(computed);
+    if (opaque) return [Number(opaque[1]), Number(opaque[2]), Number(opaque[3])];
+    const pixel = paint(computed);
     const alpha = pixel[3]! / 255;
     const channel = (index: number): number => Math.round(pixel[index]! * alpha + underlay[index]! * (1 - alpha));
     return [channel(0), channel(1), channel(2)];
   };
-  const mixSpace = CSS.supports('color', 'color-mix(in oklab, black, white)') ? 'oklab' : 'srgb';
-  const mix = (first: Rgb, second: Rgb, amount: number): Rgb => sample(`color-mix(in ${mixSpace}, ${rgb(first)} ${(1 - amount) * 100}%, ${rgb(second)} ${amount * 100}%)`);
+  const mix = CSS.supports('color', 'color-mix(in oklab, black, white)') ? mixOklab : mixSrgb;
   const minimumContrast = (value: Rgb, surfaces: readonly Rgb[]): number => Math.min(...surfaces.map(surface => contrast(value, surface)));
   const endpoint = (surfaces: readonly Rgb[]): Rgb => minimumContrast(black, surfaces) >= minimumContrast(white, surfaces) ? black : white;
   const fit = (value: Rgb, surfaces: readonly Rgb[], target: number): Rgb => {
@@ -201,11 +286,12 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       const semanticSurfaces = [surface, raised, field, hover];
       const semanticColor = (value: Rgb, overridden?: string, carriers: readonly Rgb[] = semanticSurfaces): Rgb => {
         if (!vividSemantics || overridden) return fit(value, surfaces, 4.55);
-        const vivid = sample(`oklch(from ${rgb(value)} l calc(c * 1.4) h)`);
+        const vivid = shiftOklch(value, 0, 1.4) ?? sample(`oklch(from ${rgb(value)} l calc(c * 1.4) h)`);
         if (minimumContrast(vivid, carriers) >= 4.55) return vivid;
         const end = endpoint(carriers);
         if (minimumContrast(end, carriers) < 4.55) return end;
-        const shift = (amount: number) => sample(`oklch(from ${rgb(value)} calc(l + ${end === white ? amount : -amount}) calc(c * 1.4) h)`);
+        const shift = (amount: number) => shiftOklch(value, end === white ? amount : -amount, 1.4)
+          ?? sample(`oklch(from ${rgb(value)} calc(l + ${end === white ? amount : -amount}) calc(c * 1.4) h)`);
         let lower = 0, upper = 1;
         for (let step = 0; step < 12; step += 1) {
           const middle = (lower + upper) / 2;

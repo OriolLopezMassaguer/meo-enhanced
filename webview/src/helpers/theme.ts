@@ -134,12 +134,14 @@ export const applyBuiltInVisualBaseline = (appearance: Exclude<EditorAppearance,
   };
 
   const rootStyle = document.documentElement.style;
-  const insetBackground = getInsetBackground(resolvedTheme.backgroundColor, resolvedTheme.colors.base03);
   const fallbackBackground = (appearance === 'light' ? lightCssVariableOverrides : darkCssVariableOverrides)['--vscode-editor-background'];
   rootStyle.setProperty('--meo-background', matchesHostAppearance(appearance)
     ? `var(--vscode-editor-background, ${fallbackBackground})`
     : fallbackBackground);
-  rootStyle.setProperty('--meo-inset-background', resolvedTheme.semanticColors.insetBackground || insetBackground);
+  // The probe behind the derived fallback forces a style recalculation; only
+  // pay for it when the baseline has no inset color of its own.
+  rootStyle.setProperty('--meo-inset-background', resolvedTheme.semanticColors.insetBackground
+    || getInsetBackground(resolvedTheme.backgroundColor, resolvedTheme.colors.base03));
   rootStyle.setProperty('--meo-foreground', resolvedTheme.semanticColors.foreground);
   rootStyle.setProperty('--meo-muted-foreground', resolvedTheme.semanticColors.mutedForeground);
   rootStyle.setProperty('--meo-code-background', resolvedTheme.semanticColors.codeBlockBackground);
