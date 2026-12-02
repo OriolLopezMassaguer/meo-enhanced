@@ -2313,7 +2313,13 @@ function appendTableCellRenderedPreview(
   sourceLine: TableCellLogicalLine | null = null,
   reusableImages?: ReusableTablePreviewImages
 ) {
-  type ListEntry = { indentColumns: number; marker: string; list: HTMLUListElement | HTMLOListElement; lastItem: HTMLLIElement | null };
+  type ListEntry = {
+    indentColumns: number;
+    contentColumn: number;
+    marker: string;
+    list: HTMLUListElement | HTMLOListElement;
+    lastItem: HTMLLIElement | null;
+  };
   const listsByParent = new WeakMap<HTMLElement, ListEntry[]>();
   const quoteStack: HTMLElement[] = [];
   const state = view.state;
@@ -2432,7 +2438,8 @@ function appendTableCellRenderedPreview(
     appendListItem(list, child);
     quoteParent.appendChild(list);
     const entry: ListEntry = {
-      indentColumns: column + nestedItem.indentColumns, marker: nestedItem.marker, list, lastItem: child
+      indentColumns: column + nestedItem.indentColumns, contentColumn: nextContentColumn,
+      marker: nestedItem.marker, list, lastItem: child
     };
     if (nestedQuote.indents.length) {
       listStackFor(quoteParent).push(entry, ...descendants);
@@ -2450,10 +2457,15 @@ function appendTableCellRenderedPreview(
     const quoted = parseTableCellQuotePrefix(logicalLine, hasContainingList ? Infinity : 3);
     let parent: HTMLElement = previewEl;
     for (let depth = 0; depth < quoted.indents.length; depth += 1) {
-      const previousList = listStackFor(parent).at(-1);
-      const quoteParent = previousList?.lastItem && quoted.indents[depth] > previousList.indentColumns
-        ? previousList.lastItem : parent;
-      if (quoteParent === parent) listStackFor(parent).length = 0;
+      const stack = listStackFor(parent);
+      // A quote may end an inner list while remaining inside its parent item.
+      // Compare payload columns so list markers with different widths work too.
+      let owner = stack.at(-1);
+      while (owner && quoted.indents[depth]! < owner.contentColumn) {
+        stack.pop();
+        owner = stack.at(-1);
+      }
+      const quoteParent = owner?.lastItem ?? parent;
       let quote = quoteStack[depth];
       if (!quote || quote.parentElement !== quoteParent) {
         quoteStack.length = depth;
@@ -2522,6 +2534,7 @@ function appendTableCellRenderedPreview(
       level = listStack.length;
     }
 
+    const contentColumn = countColumn(line.text.slice(0, item.contentFrom - line.from), 4);
     let entry = listStack[level];
     if (!entry || entry.indentColumns !== item.indentColumns || entry.marker !== item.marker) {
       listStack.length = level;
@@ -2540,15 +2553,15 @@ function appendTableCellRenderedPreview(
         list.style.setProperty('--meo-table-list-indent', `${Math.max(2, item.indentColumns - parentIndent)}ch`);
       }
       (level > 0 ? listStack[level - 1].lastItem! : parent).appendChild(list);
-      entry = { indentColumns: item.indentColumns, marker: item.marker, list, lastItem: null };
+      entry = { indentColumns: item.indentColumns, contentColumn, marker: item.marker, list, lastItem: null };
       listStack[level] = entry;
     }
 
     const listItem = document.createElement('li');
-    const contentColumn = countColumn(line.text.slice(0, item.contentFrom - line.from), 4);
     const descendants = appendItemContent(listItem, item.content, item.contentFrom,
       quoted.indents.length, contentColumn, activeLine);
     appendListItem(entry.list, listItem);
+    entry.contentColumn = contentColumn;
     entry.lastItem = listItem;
     listStack.length = level + 1;
     listStack.push(...descendants);

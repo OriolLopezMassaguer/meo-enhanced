@@ -986,7 +986,12 @@ async function checkCellTypography(page: import('puppeteer-core').Page) {
     + '| - 1. - [X] 多种标记与折行。Task text wraps across several visual lines. |\n'
     + '| > 7. - [ ] 引用任务 |\n| 第一行<br>第二行 |\n| - [ ] 单独任务 |\n| - [~] 普通条目<br>- [x] 混合任务 |'
     + '\n| 1. First<br>2. Second<br>7) Restart |\n| - Minus<br>+ Plus<br>* Star |'
-    + '\n| > - [x] Quoted task<br>> - [-] Quoted plain |\n| - [ ] Parent<br>  - [x] Child<br>  - [~] Nested plain |';
+    + '\n| > - [x] Quoted task<br>> - [-] Quoted plain |\n| - [ ] Parent<br>  - [x] Child<br>  - [~] Nested plain |'
+    + '\n| - [ ] 待办 **重点**<br>  1. 子项 `code`<br>  > 引用文字<br>> 顶格引用 |'
+    + '\n| > - [ ] Quoted parent<br>>   1. Child<br>>   > Sibling quote |'
+    + '\n| 12. [x] Ordered task<br>    > Direct quote<br> > Shallow quote |'
+    + '\n| - Plain parent<br>  1. Child<br>     > Deeper quote<br>  > Sibling quote |'
+    + '\n| - > Inline quote<br>  > Continuation |';
   const read = (selector: string) => page.$eval(selector, row => {
     const checkbox = row.querySelector('input')!;
     const body = row.lastElementChild!;
@@ -1077,6 +1082,20 @@ async function checkCellTypography(page: import('puppeteer-core').Page) {
           [[null, 2], ['7', 1]], `${context}: preserve the start after changing ordered delimiters`);
         assert.deepEqual(await page.$$eval(bulletGroups, lists => lists.map(list => list.children.length)), [1, 1, 1],
           `${context}: a different bullet starts a separate list`);
+        const quotes = await page.$$eval('tbody tr:nth-child(n+10) td blockquote', groups => groups.map(quote => {
+          const item = quote.parentElement?.closest('li');
+          const taskText = item?.querySelector(':scope > .meo-md-table-task-content > div');
+          const list = item?.querySelector(':scope > ol');
+          const left = quote.getBoundingClientRect().left;
+          return { text: quote.textContent, owner: item?.parentElement?.tagName ?? null,
+            taskAligned: !taskText || Math.abs(left - taskText.getBoundingClientRect().left) < .5,
+            listAligned: !list || Math.abs(left - list.getBoundingClientRect().left) < .5 };
+        }));
+        assert.deepEqual(quotes.map(({ owner }) => owner), ['UL', null, null, 'UL', 'OL', null, 'OL', 'UL', 'UL'],
+          `${context}: quotes attach to the list item whose content contains their indentation`);
+        assert.ok(quotes.every(quote => quote.taskAligned && quote.listAligned),
+          `${context}: nested quote bars align with the parent content column ${JSON.stringify(quotes)}`);
+        assert.equal(quotes.at(-1)?.text, 'Inline quoteContinuation', `${context}: same-line quote keeps its continued line`);
         for (const marker of [wrapped, await read(smallTask), standalone]) {
           assert.equal(marker.lineHeight, expected);
           assert.ok(marker.insideCell && Math.abs(marker.centerDelta) < .5, `${context}: checkbox centers on the first line`);

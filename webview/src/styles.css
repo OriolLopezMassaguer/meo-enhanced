@@ -7432,8 +7432,8 @@ html[data-editor-appearance='dark'] body.vscode-dark
   --meo-table-list-digits: 0;
 }
 
-/* A child list starts in its parent task's text column. */
-.cm-editor .meo-md-html-table-cell-task > .meo-md-html-table-cell-list {
+/* Child lists and quote bars start in the parent task's text column. */
+.cm-editor .meo-md-html-table-cell-task > :is(.meo-md-html-table-cell-list, .meo-md-html-table-cell-quote) {
   margin-inline-start: var(--meo-content-task-inset);
 }
 
