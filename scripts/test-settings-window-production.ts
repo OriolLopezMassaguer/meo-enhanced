@@ -1501,15 +1501,19 @@ try {
           && label.left > parentLabel.left;
       }), 'the numeric row sits below the switch row with an indented label');
       assert.ok(await page.$eval(quick, row => {
-        const icon = row.previousElementSibling!.querySelector('.more-tools-option-icon')!.getBoundingClientRect();
+        const toggle = row.previousElementSibling!;
+        const icon = toggle.querySelector('.more-tools-option-icon')!.getBoundingClientRect();
+        const parentLabel = toggle.querySelector('.more-tools-option-label')!.getBoundingClientRect();
         const label = row.querySelector('.more-tools-control-label')!.getBoundingClientRect();
         const line = getComputedStyle(row, '::before');
-        const left = row.getBoundingClientRect().left + parseFloat(line.left);
+        const bounds = row.getBoundingClientRect();
+        const left = bounds.left + parseFloat(line.left);
+        const top = bounds.top + parseFloat(line.top);
         const width = parseFloat(line.width);
-        return left > icon.right && left - icon.right <= 4 && Math.abs(width - icon.width) < 2
-          && left + width < label.left
-          && parseFloat(line.top) === 0;
-      }), 'the icon-width connector starts at the child row top just past the parent icon and leaves space before the label');
+        const height = parseFloat(line.height);
+        return Math.abs(left - parentLabel.left) < 1 && top > parentLabel.bottom
+          && Math.abs(height - width) <= 1 && width < icon.width && left + width < label.left;
+      }), 'the balanced connector points toward the parent label’s left edge and leaves space before the indented label');
       assert.equal(await width(), '1200px');
       await fill(field, '850');
       assert.equal(await width(), '1200px', 'typing a draft does not reflow the document');
