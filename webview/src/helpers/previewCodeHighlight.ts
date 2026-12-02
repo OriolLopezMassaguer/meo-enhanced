@@ -88,11 +88,17 @@ export function hasAppliedPreviewCodeHighlight(root: ParentNode): boolean {
   return requests.every(request => request.sources.some(source => source.dataset.meoShiki === request.version));
 }
 
-/** Projects exact Shiki tokens and reports whether it replaced reading-row DOM. */
-export function applyPreviewCodeHighlight(frameDocument: Document, nearViewportOnly = false, isCurrent: () => boolean = () => true,
-  budget?: { readonly maxBlocks: number; readonly onPending: (codes: readonly HTMLElement[]) => void; readonly canUpdate?: (code: HTMLElement) => boolean }): boolean {
-  if (!isCurrent()) return false;
-  let changed = false;
+type PreviewCodeHighlightBudget = {
+  readonly maxBlocks: number;
+  readonly onPending: (codes: readonly HTMLElement[]) => void;
+  readonly canUpdate?: (code: HTMLElement) => boolean;
+};
+
+/** Read the candidate band and start token requests before admitting a viewport mutation. */
+export function preparePreviewCodeHighlight(frameDocument: Document, nearViewportOnly = false, isCurrent: () => boolean = () => true,
+  budget?: PreviewCodeHighlightBudget) {
+  if (!isCurrent()) return null;
+  const theme = getShikiThemeVersion('preview');
   const nearby = nearViewportOnly ? getPreviewViewportResources(frameDocument, 'code') : undefined;
   const codes = nearby ?? Array.from(frameDocument.querySelectorAll<HTMLElement>('code.hljs'));
   const height = nearViewportOnly ? frameDocument.documentElement.clientHeight : 0;
@@ -108,42 +114,61 @@ export function applyPreviewCodeHighlight(frameDocument: Document, nearViewportO
     const [from, to] = nearViewportOnly ? previewCodeReadingBand(request.sources, height) : [0, request.sources.length];
     return [{ ...request, code, from, to }];
   });
-  let projected = 0;
+  const prepared: Array<(typeof requests)[number] & { lines: NonNullable<ReturnType<typeof getShikiTokens>> }> = [];
   const pending: HTMLElement[] = [];
-  for (const { language, source, sources, from, to, offset, version: themeVersion, code } of requests) {
-    if (sources.slice(from, to).every((sourceElement) => sourceElement.dataset.meoShiki === themeVersion)) continue;
+  for (const request of requests) {
+    const { language, source, sources, from, to, offset, version, code } = request;
+    if (sources.slice(from, to).every((sourceElement) => sourceElement.dataset.meoShiki === version)) continue;
     const lines = getShikiTokens(language, source, 'preview', offset + to);
     if (!lines) {
       requestShikiTokens(language, source, 'preview', isCurrent);
       continue;
     }
-    if (budget && (projected >= budget.maxBlocks || budget.canUpdate?.(code) === false)) { pending.push(code); continue; }
-    projected++;
-
-    // Retain the preceding bracket context, but allocate presentation runs only
-    // for the reading band. A cached full-fence projection duplicates large
-    // token arrays and erases much of the DOM reduction's memory benefit.
-    const projectedLines = frameDocument.documentElement.dataset.meoPreviewBracketColoring === 'false'
-      ? lines.slice(from + offset, to + offset) : projectShikiTokenLines(lines, getShikiThemeMeta('preview'), { from: from + offset, to: to + offset });
-    for (let lineIndex = from; lineIndex < to; lineIndex++) {
-      const sourceElement = sources[lineIndex]!;
-      if (sourceElement.dataset.meoShiki === themeVersion) continue;
-      const fragment = frameDocument.createDocumentFragment();
-      for (const run of projectedLines[lineIndex - from] ?? []) {
-        const span = frameDocument.createElement('span');
-        applyTokenStyle(span, run);
-        span.textContent = run.content;
-        fragment.append(span);
-      }
-      // Keep blank rows selectable after replacing the server-rendered tokens.
-      if (fragment.textContent === '' && (source.length > 0 || sourceElement.querySelector('br'))) {
-        fragment.append(frameDocument.createElement('br'));
-      }
-      sourceElement.replaceChildren(fragment);
-      sourceElement.dataset.meoShiki = themeVersion;
-      changed = true;
-    }
+    if (budget && (prepared.length >= budget.maxBlocks || budget.canUpdate?.(code) === false)) { pending.push(code); continue; }
+    prepared.push({ ...request, lines });
   }
   if (pending.length) budget?.onPending(pending);
-  return changed;
+  if (!prepared.length) return null;
+
+  const current = () => isCurrent() && getShikiThemeVersion('preview') === theme;
+  return {
+    ready: () => !current() || prepared.some(({ code }) => !code.isConnected || budget?.canUpdate?.(code) !== false),
+    apply(): boolean {
+      if (!current()) return false;
+      let changed = false;
+      const deferred: HTMLElement[] = [];
+      for (const { code, source, sources, from, to, offset, version, lines } of prepared) {
+        if (!code.isConnected) continue;
+        if (budget?.canUpdate?.(code) === false) { deferred.push(code); continue; }
+        // Retain the preceding bracket context and allocate runs only for the
+        // reading band. A cached full-fence projection duplicates token arrays.
+        const projectedLines = frameDocument.documentElement.dataset.meoPreviewBracketColoring === 'false'
+          ? lines.slice(from + offset, to + offset) : projectShikiTokenLines(lines, getShikiThemeMeta('preview'), { from: from + offset, to: to + offset });
+        for (let lineIndex = from; lineIndex < to; lineIndex++) {
+          const sourceElement = sources[lineIndex]!;
+          if (!sourceElement.isConnected || sourceElement.dataset.meoShiki === version) continue;
+          const fragment = frameDocument.createDocumentFragment();
+          for (const run of projectedLines[lineIndex - from] ?? []) {
+            const span = frameDocument.createElement('span');
+            applyTokenStyle(span, run);
+            span.textContent = run.content;
+            fragment.append(span);
+          }
+          // Keep blank rows selectable when replacing server-rendered tokens.
+          if (fragment.textContent === '' && (source.length > 0 || sourceElement.querySelector('br'))) fragment.append(frameDocument.createElement('br'));
+          sourceElement.replaceChildren(fragment);
+          sourceElement.dataset.meoShiki = version;
+          changed = true;
+        }
+      }
+      if (deferred.length) budget?.onPending(deferred);
+      return changed;
+    }
+  };
+}
+
+/** Projects exact Shiki tokens and reports whether it replaced reading-row DOM. */
+export function applyPreviewCodeHighlight(frameDocument: Document, nearViewportOnly = false, isCurrent?: () => boolean,
+  budget?: PreviewCodeHighlightBudget): boolean {
+  return preparePreviewCodeHighlight(frameDocument, nearViewportOnly, isCurrent, budget)?.apply() ?? false;
 }

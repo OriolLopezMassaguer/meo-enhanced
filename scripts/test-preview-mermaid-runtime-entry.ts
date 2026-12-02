@@ -135,6 +135,19 @@ const mermaidResources = createMermaidDiagramRenderPool({
       await frames();
     }
     const accepted = { batches: [...batches], painted: painted() };
+    let colorProbes = 0;
+    const observer = new MutationObserver(records => {
+      for (const record of records) for (const added of record.addedNodes) {
+        if ((added as HTMLElement).style?.position === 'fixed'
+          && (added as HTMLElement).style.visibility === 'hidden') colorProbes++;
+      }
+    });
+    observer.observe(doc.body, { childList: true, subtree: true });
+    let unchangedColorProbes: number;
+    try {
+      for (let repeat = 0; repeat < 4; repeat++) await renderer.render(doc, 'dark');
+      unchangedColorProbes = colorProbes;
+    } finally { observer.disconnect(); }
     reset(); doc.documentElement.style.setProperty('--meo-mermaid-node-background', '#123456');
     const beforeMiss = groups, beforeRender = renders;
     await renderer.render(doc, 'dark');
@@ -147,7 +160,7 @@ const mermaidResources = createMermaidDiagramRenderPool({
     await frames(); renderer.dispose();
     for (const release of releases.splice(0)) release();
     await operation;
-    return { held, prepared, resumedGesture, accepted, changedTheme, retiredPainted: painted() };
+    return { held, prepared, resumedGesture, accepted, unchangedColorProbes, changedTheme, retiredPainted: painted() };
   } finally {
     interacting = false; renderer.dispose(); for (const release of releases) release();
     await operation?.catch(() => {});

@@ -34,6 +34,12 @@ function isNearPreviewViewport(block: HTMLElement, frameDocument: Document): boo
 }
 
 type PreviewMermaidPalette = ReturnType<typeof getMermaidPalette> & { background: string };
+type PreviewMermaidPaletteSnapshot = {
+  document: Document;
+  styles: ChildNode | null;
+  colors: string;
+  palette: PreviewMermaidPalette;
+};
 type PreviewMermaidContext = {
   appearance: PreviewAppearance; preset: string; revision: string;
   palette: PreviewMermaidPalette; fontFamily?: string; themeKey: string;
@@ -73,10 +79,9 @@ export function readPreviewMermaidWarmupSources(document: Document, chunks: read
   return [...sources.values()];
 }
 
-function previewMermaidContext(frameDocument: Document, appearance: PreviewAppearance): PreviewMermaidContext {
+function previewMermaidContext(frameDocument: Document, appearance: PreviewAppearance, palette: PreviewMermaidPalette): PreviewMermaidContext {
   const { meoPreviewPreset: preset = 'default', meoPreviewPresetRevision: revision = '',
     meoPreviewRenderer: renderer } = frameDocument.documentElement.dataset;
-  const palette = readPreviewMermaidPalette(frameDocument, appearance);
   // Measure with the font already used in the Webview, where Mermaid lays
   // out its SVG. A first system-font lookup here can block native scrolling.
   const fontFamily = renderer === 'github-readme' || preset === 'github-readme'
@@ -131,10 +136,9 @@ async function commitPreviewMermaidResults(document: Document, context: PreviewM
 
 /** Cached SVGs use no mutable Mermaid engine state. Their existing reading
  * owner still admits every bounded DOM batch and retires stale completions. */
-async function tryRenderCachedMermaidBlocks(document: Document, appearance: PreviewAppearance,
+async function tryRenderCachedMermaidBlocks(document: Document, context: PreviewMermaidContext,
   onRendered: (() => void) | undefined, isCurrent: () => boolean, commit: PreviewMermaidCommit, isInteracting: () => boolean
 ): Promise<boolean> {
-  const context = previewMermaidContext(document, appearance);
   const blocks = pendingNearbyMermaidBlocks(document, context), ready: PreparedDiagram[] = [];
   let allCached = true;
   for (const { block, documentIndex } of blocks) {
@@ -163,6 +167,7 @@ export function createPreviewMermaidRenderer(
   let activeGroup: ReturnType<MermaidDiagramRenderResources['acquireGroup']> | null = null;
   let latestRenderGeneration = 0;
   let renderTail: Promise<void> = Promise.resolve();
+  let paletteSnapshot: PreviewMermaidPaletteSnapshot | null = null;
   let active: { document: Document; key: string; styles: ChildNode | null; current(): boolean;
     promise: Promise<void>; followup?: () => Promise<void> } | null = null;
 
@@ -184,6 +189,11 @@ export function createPreviewMermaidRenderer(
     const renderGeneration = latestRenderGeneration + 1;
     latestRenderGeneration = renderGeneration;
     activeGroup?.end();
+    const readContext = () => {
+      const snapshot = readPreviewMermaidPalette(frameDocument, appearance, styles, paletteSnapshot);
+      paletteSnapshot = snapshot;
+      return previewMermaidContext(frameDocument, appearance, snapshot.palette);
+    };
     // Keep this preflight lazy: a cold block needs no palette/style probes.
     // A preserved SVG can outlive a theme change with the same appearance.
     let themeKey: string | undefined;
@@ -194,7 +204,7 @@ export function createPreviewMermaidRenderer(
       || block.dataset.meoPreviewMermaidAppearance !== appearance
       || (block.dataset.meoPreviewMermaidPreset ?? 'default') !== preset
       || (block.dataset.meoPreviewMermaidPresetRevision ?? '') !== revision
-      || block.dataset.meoPreviewMermaidTheme !== (themeKey ??= previewMermaidContext(frameDocument, appearance).themeKey)
+      || block.dataset.meoPreviewMermaidTheme !== (themeKey ??= readContext().themeKey)
     ));
     if (!hasPendingBlocks && !(reading && hasBoundedPreviewResources(frameDocument))) return Promise.resolve();
     const requestIsCurrent = () => renderGeneration === latestRenderGeneration && isCurrent();
@@ -203,7 +213,7 @@ export function createPreviewMermaidRenderer(
       const cachedBlocked = reading?.isPointerActive ?? isInteracting;
       if (!await waitForPreviewGesture(frameDocument, requestIsCurrent, cachedBlocked)) return;
       const cachedOnly = !hasPendingBlocks || previewMermaidSvgCache.size > 0 && await tryRenderCachedMermaidBlocks(
-        frameDocument, appearance, onDiagramRendered, requestIsCurrent, commit, cachedBlocked
+        frameDocument, readContext(), onDiagramRendered, requestIsCurrent, commit, cachedBlocked
       );
       if (cachedOnly && !reading) return;
       // Recheck the request and gesture before acquiring the cold engine.
@@ -224,10 +234,10 @@ export function createPreviewMermaidRenderer(
       };
       // Visible demand finishes before speculative chunk reads, and never
       // holds the shared Mermaid engine while waiting for the data window.
-      if (!cachedOnly) await withThemeLease(() => renderMermaidBlocks(frameDocument, appearance,
+      if (!cachedOnly) await withThemeLease(() => renderMermaidBlocks(frameDocument, readContext(),
         onDiagramRendered, requestIsCurrent, commit, isInteracting, cachedBlocked), 'high');
       if (!reading || !hasBoundedPreviewResources(frameDocument) || !requestIsCurrent() || cachedBlocked()) return;
-      const context = previewMermaidContext(frameDocument, appearance);
+      const context = readContext();
       const warmup = (await reading.readWarmupSources(frameDocument, () => requestIsCurrent() && !cachedBlocked()))
         .filter(({ documentIndex, source }) => source.length <= 32_768
           && (!isInteracting() || canPrepareMermaidWhileScrolling(source))
@@ -261,7 +271,7 @@ export function createPreviewMermaidRenderer(
       // Unsupported engines remain pending without occupying the engine lease
       // or a scroll polling loop. New nearby safe work may still join.
       if (isInteracting() && reading && pendingNearbyMermaidBlocks(frameDocument,
-        previewMermaidContext(frameDocument, appearance)).some(({ block }) =>
+        readContext()).some(({ block }) =>
         !canPrepareMermaidWhileScrolling(decodeBase64Utf8(block.dataset.sourceB64 ?? '')))) {
         reading.afterGesture(frameDocument, () => {
           if (requestIsCurrent()) void render(frameDocument, appearance, onDiagramRendered, isCurrent, commit);
@@ -281,6 +291,7 @@ export function createPreviewMermaidRenderer(
       activeGroup?.end();
       activeGroup = null;
       active = null;
+      paletteSnapshot = null;
     }
   };
 }
@@ -295,7 +306,7 @@ async function waitForPreviewGesture(document: Document, isCurrent: () => boolea
 
 async function renderMermaidBlocks(
   frameDocument: Document,
-  appearance: PreviewAppearance,
+  context: PreviewMermaidContext,
   onDiagramRendered: (() => void) | undefined,
   isCurrent: () => boolean,
   commit: PreviewMermaidCommit,
@@ -304,7 +315,6 @@ async function renderMermaidBlocks(
 ): Promise<void> {
   if (!isCurrent()) return;
   syncPreviewRenderedActions(frameDocument);
-  const context = previewMermaidContext(frameDocument, appearance);
   const blocks = pendingNearbyMermaidBlocks(frameDocument, context).filter(({ block }) => !isInteracting()
     || canPrepareMermaidWhileScrolling(decodeBase64Utf8(block.dataset.sourceB64 ?? '')));
   if (blocks.length === 0) return;
@@ -379,24 +389,53 @@ function initializePreviewMermaid(mermaid: Awaited<ReturnType<typeof loadMermaid
 
 function readPreviewMermaidPalette(
   frameDocument: Document,
-  appearance: PreviewAppearance
-): PreviewMermaidPalette {
+  appearance: PreviewAppearance,
+  styles: ChildNode | null,
+  previous: PreviewMermaidPaletteSnapshot | null
+): PreviewMermaidPaletteSnapshot {
   const palette = getMermaidPalette(appearance === 'dark');
-  const rootStyles = frameDocument.defaultView?.getComputedStyle(frameDocument.documentElement);
-  const readColor = (name: string, fallback: string) => {
+  const view = frameDocument.defaultView;
+  const rootStyles = view?.getComputedStyle(frameDocument.documentElement);
+  const bodyStyles = view?.getComputedStyle(frameDocument.body);
+  const values = new Map<string, string>();
+  const readInputs = (name: string, fallback: string) => {
     const value = rootStyles?.getPropertyValue(name).trim() || fallback;
+    values.set(name, value);
+    return value;
+  };
+  const background = appearance === 'dark' ? '#20252b' : '#ffffff';
+  const inputs = mapPreviewMermaidColors(palette, background, readInputs);
+  // Read current values so media rules and live custom-property changes
+  // invalidate the cache even when the accepted stylesheet node is retained.
+  const colors = JSON.stringify([appearance, bodyStyles?.color, bodyStyles?.colorScheme,
+    view?.matchMedia('(forced-colors: active)').matches, inputs]);
+  if (previous?.document === frameDocument && previous.styles === styles && previous.colors === colors) return previous;
+
+  const probes = new Map<string, HTMLSpanElement>();
+  const fragment = frameDocument.createDocumentFragment();
+  for (const [name, value] of values) {
     const probe = frameDocument.createElement('span');
     probe.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden;pointer-events:none';
     probe.style.color = value;
-    frameDocument.body.appendChild(probe);
-    const resolved = frameDocument.defaultView?.getComputedStyle(probe).color || fallback;
-    probe.remove();
-    return normalizeMermaidColor(resolved, fallback);
-  };
+    fragment.append(probe);
+    probes.set(name, probe);
+  }
+  // Resolve all browser-dependent colors in the same style/layout pass.
+  frameDocument.body.append(fragment);
+  try {
+    const resolved = mapPreviewMermaidColors(palette, background, (name, fallback) =>
+      normalizeMermaidColor(view?.getComputedStyle(probes.get(name)!).color || fallback, fallback));
+    return { document: frameDocument, styles, colors, palette: resolved };
+  } finally {
+    for (const probe of probes.values()) probe.remove();
+  }
+}
 
+function mapPreviewMermaidColors(palette: ReturnType<typeof getMermaidPalette>, background: string,
+  readColor: (name: string, fallback: string) => string): PreviewMermaidPalette {
   return {
     ...palette,
-    background: readColor('--meo-mermaid-background', appearance === 'dark' ? '#20252b' : '#ffffff'),
+    background: readColor('--meo-mermaid-background', background),
     nodeBackground: readColor('--meo-mermaid-node-background', palette.nodeBackground),
     secondaryBackground: readColor('--meo-mermaid-secondary-background', palette.secondaryBackground),
     tertiaryBackground: readColor('--meo-mermaid-tertiary-background', palette.tertiaryBackground),

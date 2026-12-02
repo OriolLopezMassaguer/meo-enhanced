@@ -1287,7 +1287,11 @@ export class ViewportController {
           preview: this.previewSurface.readScrollTop() };
         this.rebaseLinkedSemanticOrigin(this.view.scrollDOM.scrollTop);
       }
-      this.rebuildLinkedViewportMap(true);
+      // Preview keeps its accepted projection through native motion. Reading
+      // resources can publish several geometry updates before the gesture ends.
+      if (!previewGestureActive || documentChange || !this.linkedViewportMap || this.linkedProjectionPending) {
+        this.rebuildLinkedViewportMap(true);
+      }
       this.scheduleLinkedViewportMapRefresh();
       return;
     }

@@ -9,6 +9,7 @@ const { browser, server, open, frames, captureResult } = await import('./input-p
 const prose = (count: number) => Array.from({ length: count }, (_, index) =>
   `Paragraph ${index}: ${'A stable reading witness. '.repeat(8)}\n`).join('\n');
 const ordinary = prose(120), large = prose(4000);
+const boundedStable = prose(650);
 const code = '```js\n' + Array.from({ length: 18000 }, (_, index) => `const row${index} = "value ${index}";`).join('\n') + '\n```';
 const list = Array.from({ length: 6000 }, (_, index) => `${index + 1}. Item ${index} with a stable reading witness.`).join('\n');
 const nearbyResources = Array.from({ length: 60 }, (_, index) => [
@@ -22,10 +23,14 @@ const nearbyResources = Array.from({ length: 60 }, (_, index) => [
     + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="120"><rect width="640" height="120" fill="#567"/></svg>').toString('base64') + ')', ''
 ].join('\n')).join('\n');
 assert.ok(assessLargeDocument(nearbyResources).boundedEditorWork, 'Resource-rich native scrolling must exercise the bounded reading queue');
+assert.ok(assessLargeDocument(boundedStable).boundedEditorWork && !assessLargeDocument(boundedStable).windowedPreview,
+  'Stable reading must exercise the bounded queue on a complete DOM');
 const cases = [
   { name: 'source-control', text: ordinary, mode: 'source' },
   { name: 'live-control', text: ordinary, mode: 'live' },
   { name: 'ordinary', text: ordinary, mode: 'preview' },
+  { name: 'bounded-stable', text: boundedStable, mode: 'preview' },
+  { name: 'bounded-stable-split', text: boundedStable, mode: 'source', split: true },
   { name: 'nearby-resources', text: nearbyResources, mode: 'preview' },
   { name: 'large-prose', text: large, mode: 'preview' },
   { name: 'long-code', text: code, mode: 'preview' },
@@ -204,6 +209,13 @@ try {
         return { x: rect.left + 200, y: rect.top + 350, windowed: doc.documentElement.dataset.meoPreviewWindowed === 'true' };
       }, preview);
       if (preview) assert.equal(point.windowed, assessLargeDocument(testCase.text).windowedPreview, `${testCase.name}: expected scale path`);
+      const stableReading = testCase.name.startsWith('bounded-stable');
+      if (stableReading) await page.evaluate(() => {
+        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+        const find = doc.caretRangeFromPoint.bind(doc);
+        (window as any).__nativeReadingAnchorSamples = 0;
+        doc.caretRangeFromPoint = (x, y) => { (window as any).__nativeReadingAnchorSamples++; return find(x, y); };
+      });
       await page.mouse.move(point.x, point.y);
       if (testCase.name === 'long-list') {
         await crossWindow(3600);
@@ -218,6 +230,8 @@ try {
           assert.ok(testCase.split ? sourceDelta * Math.sign(delta) > 0 : Math.abs(sourceDelta) <= 1, `${testCase.name}: split ownership`);
         }
       }
+      if (stableReading) assert.equal(await page.evaluate(() => (window as any).__nativeReadingAnchorSamples), 0,
+        `${testCase.name}: scrolling stable prose must not capture an anchor for an empty reading transaction`);
       // Reverse before the previous native animation ends. It must follow the
       // new direction and never resume the abandoned destination after idle.
       await record(page, true); await page.mouse.wheel({ deltaY: 600 }); await frames(page, 4);
