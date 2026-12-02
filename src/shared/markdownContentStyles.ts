@@ -45,6 +45,25 @@ export function buildMarkdownContentStyleCss(selectors: ContentStyleSelectors): 
   }).join('\n');
 }
 
+/** Place both kinds of unordered markers in the checkbox slot. The native
+ * bullet remains available as a list marker while the dot paints in that slot. */
+export function markdownUnorderedTaskListStyles(listSelector: string, taskSelector: string): Record<string, Record<string, string>> {
+  const list = `${listSelector}:has(> ${taskSelector})`;
+  const plain = `${list} > li:not(${taskSelector})`;
+  const dotSize = '0.36em';
+  return {
+    [list]: { paddingInlineStart: '0' },
+    [plain]: { position: 'relative', paddingInlineStart: 'var(--meo-content-task-inset)' },
+    [`${plain}::marker`]: { color: 'transparent' },
+    [`${plain}::before`]: {
+      content: '""', position: 'absolute', pointerEvents: 'none', borderRadius: '50%',
+      insetInlineStart: `calc((var(--meo-content-task-size) - ${dotSize}) / 2)`,
+      insetBlockStart: `calc((1lh - ${dotSize}) / 2)`, inlineSize: dotSize, blockSize: dotSize,
+      backgroundColor: 'var(--meo-content-list-marker-color, currentColor)'
+    }
+  };
+}
+
 export function markdownHeadingStyle(level: number) {
   return { fontSize: `var(--meo-heading-${level}-size)`,
     fontWeight: `var(--meo-content-heading-weight, var(--meo-heading-${level}-weight))`,

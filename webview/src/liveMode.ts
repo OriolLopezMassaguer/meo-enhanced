@@ -67,7 +67,8 @@ import {
   isOrderedParagraphContinuation,
   listMarkerData,
   detectListIndentStylesByLine,
-  nextOrderedSequenceNumber
+  nextOrderedSequenceNumber,
+  type OrderedListSequence
 } from './helpers/listMarkers';
 import { readMarkdownContainerPrefixes } from '../../src/foundation/markdownListPrefix';
 import { addTableDecorations, addTableDecorationsForLineRange, parseTableInfo, tableLineNumbers } from './helpers/tables';
@@ -2047,7 +2048,7 @@ function addListLineDecorations(
   const stylesByLine = detectListIndentStylesByLine(state, scope);
   const { markers: parsedMarkers, quoteMarks: quoteMarksByLine } = parsedContainers;
   const orderedCountsByContainer = new Map<string, number>();
-  const legacyOrderedCountsByLevel: Array<number | null> = [];
+  const legacyOrderedCountsByLevel: OrderedListSequence = [];
 
   for (const line of scopedDocumentLines(state, scope)) {
     const lineNo = line.number;
@@ -2067,7 +2068,7 @@ function addListLineDecorations(
         continue;
       }
       const { expected } = nextOrderedSequenceNumber(
-        legacyOrderedCountsByLevel, marker.indentLevel, marker.orderedNumber
+        legacyOrderedCountsByLevel, marker.indentLevel, marker
       );
       if (marker.orderedNumber && expected !== null && String(expected).length > marker.orderedNumber.length) {
         marker = listMarkerData(lineText, expected, style)!;

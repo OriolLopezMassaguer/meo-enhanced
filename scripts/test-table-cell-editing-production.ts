@@ -971,6 +971,10 @@ async function checkCellTypography(page: import('puppeteer-core').Page) {
   const preview = 'tbody tr:nth-child(3) .meo-md-html-table-cell-preview';
   const rootTask = 'tbody tr:nth-child(4) .meo-md-table-task-content';
   const mixedList = 'tbody tr:nth-child(5) .meo-md-html-table-cell-list';
+  const orderedGroups = 'tbody tr:nth-child(6) .meo-md-html-table-cell-list';
+  const bulletGroups = 'tbody tr:nth-child(7) .meo-md-html-table-cell-list';
+  const quotedMixedList = 'tbody tr:nth-child(8) blockquote > ul';
+  const nestedMixedList = 'tbody tr:nth-child(9) li > ul';
   const layout = await page.addStyleTag({ content: `
     .cm-editor .meo-md-html-table { width: 185px !important; table-layout: fixed !important; }
     .cm-editor .meo-md-html-table :is(th, td) { width: 185px !important; max-width: 185px !important; }
@@ -980,7 +984,9 @@ async function checkCellTypography(page: import('puppeteer-core').Page) {
       .map(name => [name, document.documentElement.getAttribute(name)] as const));
   const table = '正文行距\n正文第二行\n\n| 标记 |\n| --- |\n'
     + '| - 1. - [X] 多种标记与折行。Task text wraps across several visual lines. |\n'
-    + '| > 7. - [ ] 引用任务 |\n| 第一行<br>第二行 |\n| - [ ] 单独任务 |\n| - 普通条目<br>- [x] 混合任务 |';
+    + '| > 7. - [ ] 引用任务 |\n| 第一行<br>第二行 |\n| - [ ] 单独任务 |\n| - [~] 普通条目<br>- [x] 混合任务 |'
+    + '\n| 1. First<br>2. Second<br>7) Restart |\n| - Minus<br>+ Plus<br>* Star |'
+    + '\n| > - [x] Quoted task<br>> - [-] Quoted plain |\n| - [ ] Parent<br>  - [x] Child<br>  - [~] Nested plain |';
   const read = (selector: string) => page.$eval(selector, row => {
     const checkbox = row.querySelector('input')!;
     const body = row.lastElementChild!;
@@ -1000,6 +1006,17 @@ async function checkCellTypography(page: import('puppeteer-core').Page) {
     return { centerDelta: (box.top + box.bottom) / 2 - center, top: box.top, lineHeight,
       insideCell: box.top >= cell.top && box.bottom <= cell.bottom,
       rows: range.getClientRects().length, listMarkers, checkboxInset: box.left - contentLeft };
+  });
+  const readMixed = (selector: string) => page.$eval(selector, list => {
+    const item = list.querySelector(':scope > li:not(.meo-md-html-table-cell-task)')!;
+    const dot = getComputedStyle(item, '::before');
+    const box = list.querySelector('input')!.getBoundingClientRect();
+    const parentBox = list.parentElement?.querySelector(':scope > .meo-md-table-task-content > input')?.getBoundingClientRect();
+    const text = document.createRange(); text.selectNodeContents(item);
+    return { dotCenter: item.getBoundingClientRect().left + parseFloat(dot.left) + parseFloat(dot.width) / 2,
+      boxCenter: box.left + box.width / 2, itemTextInset: text.getBoundingClientRect().left - box.right,
+      parentRight: parentBox?.right ?? null,
+      markers: [...list.children].map(item => getComputedStyle(item).listStyleType), literal: item.textContent };
   });
   try {
     for (const large of [false, true]) {
@@ -1047,12 +1064,19 @@ async function checkCellTypography(page: import('puppeteer-core').Page) {
         assert.deepEqual((await read(smallTask)).listMarkers, ['none', 'decimal']);
         const standalone = await read(rootTask);
         assert.ok(Math.abs(standalone.checkboxInset) < .5, `${context}: a standalone task starts at the cell content edge`);
-        const mixed = await page.$eval(mixedList, list => ({
-          gutter: parseFloat(getComputedStyle(list).paddingInlineStart),
-          markers: [...list.children].map(item => getComputedStyle(item).listStyleType)
-        }));
-        assert.ok(mixed.gutter > 0, `${context}: a mixed list keeps room for ordinary markers`);
-        assert.deepEqual(mixed.markers, ['disc', 'none']);
+        for (const selector of [mixedList, quotedMixedList, nestedMixedList]) {
+          const mixed = await readMixed(selector);
+          assert.ok(Math.abs(mixed.dotCenter - mixed.boxCenter) < 1 && mixed.itemTextInset >= 0,
+            `${context}/${selector}: a checkbox and a sibling bullet share a marker column`);
+          assert.equal(mixed.markers.filter(marker => marker === 'none').length, 1);
+          assert.match(mixed.literal!, /^\[[~-]\]/);
+          if (selector === nestedMixedList) assert.ok(mixed.parentRight !== null && mixed.dotCenter > mixed.parentRight,
+            `${context}: the child list is inset beyond its parent task marker`);
+        }
+        assert.deepEqual(await page.$$eval(orderedGroups, lists => lists.map(list => [list.getAttribute('start'), list.children.length])),
+          [[null, 2], ['7', 1]], `${context}: preserve the start after changing ordered delimiters`);
+        assert.deepEqual(await page.$$eval(bulletGroups, lists => lists.map(list => list.children.length)), [1, 1, 1],
+          `${context}: a different bullet starts a separate list`);
         for (const marker of [wrapped, await read(smallTask), standalone]) {
           assert.equal(marker.lineHeight, expected);
           assert.ok(marker.insideCell && Math.abs(marker.centerDelta) < .5, `${context}: checkbox centers on the first line`);

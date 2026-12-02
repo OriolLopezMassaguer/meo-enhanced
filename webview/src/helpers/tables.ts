@@ -49,6 +49,7 @@ import {
   listMarkerDataInContainerLine,
   selectionEditsListMarker,
   nextOrderedSequenceNumber,
+  type OrderedListSequence,
   orderedListRenumberTransactionFilter
 } from './listMarkers';
 import { getViewportController, visualLineContextMargin } from './viewportController';
@@ -1388,7 +1389,7 @@ function insertTableCellEditorBreak(input: HTMLTextAreaElement, state?: EditorSt
 }
 
 function renumberTableCellOrderedLists(input: HTMLTextAreaElement) {
-  const orderedCountsByLevel: Array<number | null> = [];
+  const orderedCountsByLevel: OrderedListSequence = [];
   const changes: TableCellEditorChange[] = [];
   for (let lineStart = 0; lineStart <= input.value.length;) {
     const lineEnd = input.value.indexOf('\n', lineStart);
@@ -1401,7 +1402,7 @@ function renumberTableCellOrderedLists(input: HTMLTextAreaElement) {
       const { expected, isAnchor } = nextOrderedSequenceNumber(
         orderedCountsByLevel,
         marker.indentLevel,
-        marker.orderedNumber,
+        marker,
         false
       );
       if (
@@ -2235,6 +2236,7 @@ function parseTableCellListItem(line: TableCellLogicalLine) {
   return {
     indentColumns: tableCellIndentColumns(marker.leadingWhitespace),
     type: marker.bullet ? 'ul' : 'ol',
+    marker: marker.bullet ?? marker.orderedSuffix!,
     start: marker.orderedNumber ? Number.parseInt(marker.orderedNumber, 10) : 1,
     content: line.text.slice(contentOffset),
     contentFrom: line.from + contentOffset
@@ -2311,7 +2313,7 @@ function appendTableCellRenderedPreview(
   sourceLine: TableCellLogicalLine | null = null,
   reusableImages?: ReusableTablePreviewImages
 ) {
-  type ListEntry = { indentColumns: number; type: 'ul' | 'ol'; list: HTMLUListElement | HTMLOListElement; lastItem: HTMLLIElement | null };
+  type ListEntry = { indentColumns: number; marker: string; list: HTMLUListElement | HTMLOListElement; lastItem: HTMLLIElement | null };
   const listsByParent = new WeakMap<HTMLElement, ListEntry[]>();
   const quoteStack: HTMLElement[] = [];
   const state = view.state;
@@ -2430,7 +2432,7 @@ function appendTableCellRenderedPreview(
     appendListItem(list, child);
     quoteParent.appendChild(list);
     const entry: ListEntry = {
-      indentColumns: column + nestedItem.indentColumns, type: nestedItem.type, list, lastItem: child
+      indentColumns: column + nestedItem.indentColumns, marker: nestedItem.marker, list, lastItem: child
     };
     if (nestedQuote.indents.length) {
       listStackFor(quoteParent).push(entry, ...descendants);
@@ -2521,7 +2523,7 @@ function appendTableCellRenderedPreview(
     }
 
     let entry = listStack[level];
-    if (!entry || entry.indentColumns !== item.indentColumns || entry.type !== item.type) {
+    if (!entry || entry.indentColumns !== item.indentColumns || entry.marker !== item.marker) {
       listStack.length = level;
       const listParent = level > 0 ? listStack[level - 1]?.lastItem : parent;
       if (!(listParent instanceof HTMLElement)) {
@@ -2538,7 +2540,7 @@ function appendTableCellRenderedPreview(
         list.style.setProperty('--meo-table-list-indent', `${Math.max(2, item.indentColumns - parentIndent)}ch`);
       }
       (level > 0 ? listStack[level - 1].lastItem! : parent).appendChild(list);
-      entry = { indentColumns: item.indentColumns, type: item.type, list, lastItem: null };
+      entry = { indentColumns: item.indentColumns, marker: item.marker, list, lastItem: null };
       listStack[level] = entry;
     }
 

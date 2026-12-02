@@ -7388,10 +7388,9 @@ html[data-editor-appearance='dark'] body.vscode-dark
 }
 
 .cm-editor .meo-md-html-table-cell-task-checkbox {
-  --meo-table-task-checkbox-size: min(var(--meo-task-checkbox-size), 1lh);
   align-self: center;
-  inline-size: var(--meo-table-task-checkbox-size);
-  block-size: var(--meo-table-task-checkbox-size);
+  inline-size: var(--meo-content-task-size);
+  block-size: var(--meo-content-task-size);
   inset-block-start: auto;
   margin: 0;
   pointer-events: none;
@@ -7410,6 +7409,9 @@ html[data-editor-appearance='dark'] body.vscode-dark
 }
 
 .cm-editor .meo-md-html-table-cell-list {
+  --meo-content-task-size: min(var(--meo-task-checkbox-size), 1lh);
+  --meo-content-task-inset: calc(var(--meo-content-task-size) + 0.5ch);
+  --meo-content-list-marker-color: var(--meo-ui-text-emphasis-content);
   --meo-table-default-list-indent: 1.5em;
   --meo-table-list-padding: max(var(--meo-table-list-indent, var(--meo-table-default-list-indent)),
     calc((var(--meo-table-list-digits, 0) + 1) * 1ch + 0.45em));
@@ -7430,10 +7432,9 @@ html[data-editor-appearance='dark'] body.vscode-dark
   --meo-table-list-digits: 0;
 }
 
-/* A task-only list needs no marker gutter. A child list under a task starts
-   deeper than its parent's checkbox, which is inside the parent's grid. */
-.cm-editor ul.meo-md-html-table-cell-list:has(> .meo-md-html-table-cell-task):not(:has(> li:not(.meo-md-html-table-cell-task)), .meo-md-html-table-cell-task > *) {
-  padding-inline-start: 0;
+/* A child list starts in its parent task's text column. */
+.cm-editor .meo-md-html-table-cell-task > .meo-md-html-table-cell-list {
+  margin-inline-start: var(--meo-content-task-inset);
 }
 
 .cm-editor :is(.meo-md-html-table-cell-preview, .meo-md-html-table-cell-reading-preview):has(.meo-md-html-table-cell-list, .meo-md-table-active-source-line) {
@@ -7638,6 +7639,11 @@ html[data-editor-appearance='dark'] body.vscode-dark
 .cm-editor.meo-mode-live .meo-md-table-active-list-item:has(.is-prefix-source)::marker,
 .cm-editor.meo-mode-live .is-cell-composing .meo-md-table-active-list-item::marker {
   color: transparent;
+}
+
+.cm-editor.meo-mode-live .meo-md-table-active-list-item:has(.is-prefix-source)::before,
+.cm-editor.meo-mode-live .is-cell-composing .meo-md-table-active-list-item::before {
+  visibility: hidden;
 }
 
 /* The native textarea paints the active line during IME composition. */

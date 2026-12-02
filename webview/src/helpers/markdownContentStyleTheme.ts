@@ -1,8 +1,9 @@
 import { EditorView } from '@codemirror/view';
-import { darkDefaultLiveStrongForeground, markdownContentStyles, markdownHeadingStyle } from '../../../src/shared/markdownContentStyles';
+import { darkDefaultLiveStrongForeground, markdownContentStyles, markdownHeadingStyle, markdownUnorderedTaskListStyles } from '../../../src/shared/markdownContentStyles';
 import { mathReflowBaseStyle } from '../../../src/shared/mathStyles';
 
 export const markdownContentStyleTheme = EditorView.baseTheme({
+  ...markdownUnorderedTaskListStyles('& ul.meo-md-html-table-cell-list', '.meo-md-html-table-cell-task'),
   '& :where(.meo-md-html-content *, .meo-md-html-inline)': markdownContentStyles.htmlContent,
   '&.meo-mode-live': {
     '--meo-content-highlight': 'var(--meo-live-highlight-background)',

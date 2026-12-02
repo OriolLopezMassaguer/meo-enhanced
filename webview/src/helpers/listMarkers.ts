@@ -182,10 +182,12 @@ function lineIndentStyle(
   return stylesByLine?.get(lineNumber) ?? defaultListIndentStyle;
 }
 
+export type OrderedListSequence = Array<{ number: number; suffix: string | undefined } | null>;
+
 export function nextOrderedSequenceNumber(
-  orderedCountsByLevel: Array<number | null>,
+  orderedCountsByLevel: OrderedListSequence,
   level: number,
-  orderedNumber: string | null | undefined,
+  { orderedNumber, orderedSuffix }: Pick<MarkdownListPrefix, 'orderedNumber' | 'orderedSuffix'>,
   preserveNestedExplicitStart = true
 ): { expected: number | null; isAnchor: boolean } {
   orderedCountsByLevel.length = level + 1;
@@ -195,15 +197,15 @@ export function nextOrderedSequenceNumber(
   }
 
   const current = orderedCountsByLevel[level];
-  if (current === null || current === undefined) {
+  if (!current || current.suffix !== orderedSuffix) {
     const isAnchor = level === 0 || preserveNestedExplicitStart;
     const parsed = isAnchor ? Number.parseInt(orderedNumber, 10) : 1;
-    orderedCountsByLevel[level] = parsed;
+    orderedCountsByLevel[level] = { number: parsed, suffix: orderedSuffix };
     return { expected: parsed, isAnchor };
   }
 
-  const next = current + 1;
-  orderedCountsByLevel[level] = next;
+  const next = current.number + 1;
+  current.number = next;
   return { expected: next, isAnchor: false };
 }
 
@@ -970,7 +972,7 @@ function collectOrderedListRenumberChangesInLines(
 ): ListTextChange[] {
   const changes: ListTextChange[] = [];
   const style = inferListIndentStyle(lines.map(({ text, prefixOffset }) => text.slice(prefixOffset)));
-  const orderedCountsByLevel: Array<number | null> = [];
+  const orderedCountsByLevel: OrderedListSequence = [];
 
   for (const { line, text, prefixOffset } of lines) {
     const marker = listMarkerData(text, null, style, prefixOffset);
@@ -982,7 +984,7 @@ function collectOrderedListRenumberChangesInLines(
     const { expected, isAnchor } = nextOrderedSequenceNumber(
       orderedCountsByLevel,
       marker.indentLevel,
-      marker.orderedNumber,
+      marker,
       !resetNestedStartsAtLines.has(line.number)
     );
     if (expected === null || isAnchor || marker.orderedNumber === undefined) continue;

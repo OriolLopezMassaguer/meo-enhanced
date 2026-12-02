@@ -1,4 +1,4 @@
-import { buildMarkdownContentStyleCss, contentStyleDeclarations, markdownHeadingStyle, darkDefaultStrongForeground } from '../shared/markdownContentStyles';
+import { buildMarkdownContentStyleCss, contentStyleDeclarations, markdownHeadingStyle, darkDefaultStrongForeground, markdownUnorderedTaskListStyles } from '../shared/markdownContentStyles';
 import { readingMathReflowCss } from '../shared/mathStyles';
 import {
   defaultThemeColors,
@@ -601,7 +601,8 @@ p, ul, ol, blockquote, pre, table, hr {
 }
 ul { padding-inline-start: 1.5em; }
 ol { padding-inline-start: 1.8em; }
-li + li { margin-top: 0.2em; }
+li + li,
+.meo-table-scroll :is(ul, ol) + :is(ul, ol) { margin-block-start: 0.2em; }
 li > ul,
 li > ol {
   margin-top: 0.35em;
@@ -613,10 +614,14 @@ ol ol {
   margin-bottom: 0.35em;
 }
 
+.meo-export-doc {
+  --meo-content-task-size: 17px;
+  --meo-content-task-inset: calc(var(--meo-content-task-size) + 0.55em);
+}
+
 .meo-export-task-item {
-  --meo-export-task-inset: calc(17px + 0.55em);
   position: relative;
-  padding-inline-start: var(--meo-export-task-inset);
+  padding-inline-start: var(--meo-content-task-inset);
 }
 
 ul > .meo-export-task-item {
@@ -626,15 +631,15 @@ ul > .meo-export-task-item {
 .meo-export-task-checkbox {
   display: inline-block;
   box-sizing: border-box;
-  width: 17px;
-  height: 17px;
+  width: var(--meo-content-task-size);
+  height: var(--meo-content-task-size);
   margin: 0;
   border: 1px solid var(--meo-border);
   border-radius: 4px;
   background: var(--meo-sidebar-bg);
   position: absolute;
   inset-inline-start: 0;
-  top: calc((1lh - 17px) / 2);
+  top: calc((1lh - var(--meo-content-task-size)) / 2);
 }
 
 .meo-export-task-text {
@@ -1030,9 +1035,12 @@ table kbd {
   padding-inline-start: 2em;
 }
 
-.meo-table-scroll ul:has(> .meo-export-task-item):not(:has(> li:not(.meo-export-task-item))) {
-  padding-inline-start: 0;
+.meo-table-scroll :is(ul, ol):has(+ :is(ul, ol)) {
+  margin-block-end: 0;
 }
+
+${Object.entries(markdownUnorderedTaskListStyles('.meo-export-doc ul', '.meo-export-task-item'))
+    .map(([selector, style]) => `${selector} { ${contentStyleDeclarations(style)} }`).join('\n')}
 
 td:empty::before,
 th:empty::before {

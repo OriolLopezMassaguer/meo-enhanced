@@ -103,6 +103,44 @@ async function verifyPreviewTaskContainerLayouts(browser: Awaited<ReturnType<typ
       assert.ok(Math.abs(markers[1]!.left - plainTextLeft) < .5,
         `a standalone task starts at the cell content edge: ${markers[1]!.left} vs ${plainTextLeft}`);
     }
+    const mixed = '- [ ] Todo\n- [x] Done\n- [~] In progress\n- [-] Abandoned';
+    const mixedProbe = renderMarkdownToHtml({
+      markdownText: mixed + '\n\n' + mixed.replace(/^/gm, '> ') + '\n\n| Cases |\n| --- |\n'
+        + `| ${mixed.replaceAll('\n', '<br>')} |\n| 1. First<br>2. Second<br>7) Restart |\n| - Minus<br>+ Plus<br>* Star |`,
+      markdownFilePath: 'mixed-list-markers.md', target: 'html'
+    });
+    for (const styles of [buildPreviewStyles(), buildExportStyles()]) {
+      await page.setContent('<!doctype html><style>' + styles + '</style><main class="meo-export-doc">' + mixedProbe.html + '</main>');
+      const lists = await page.$$eval('main > ul, blockquote > ul, tbody tr:first-child td > ul', groups => groups.map(list => {
+        const task = list.firstElementChild!;
+        const plain = list.children[2]!;
+        const box = task.querySelector('.meo-export-task-checkbox')!.getBoundingClientRect();
+        const dot = getComputedStyle(plain, '::before');
+        const text = document.createRange(); text.selectNodeContents(plain);
+        return { dotCenter: plain.getBoundingClientRect().left + parseFloat(dot.left) + parseFloat(dot.width) / 2,
+          boxCenter: box.left + box.width / 2, textLeft: text.getBoundingClientRect().left,
+          taskLeft: task.querySelector('.meo-export-task-text')!.getBoundingClientRect().left,
+          literals: Array.from(list.children).slice(2).map(item => item.textContent?.trim().slice(0, 3)) };
+      }));
+      assert.equal(lists.length, 3);
+      for (const list of lists) {
+        assert.ok(Math.abs(list.dotCenter - list.boxCenter) < 1 && Math.abs(list.taskLeft - list.textLeft) < 1,
+          `body, quote and table list markers and text share their columns: ${JSON.stringify(list)}`);
+        assert.deepEqual(list.literals, ['[~]', '[-]']);
+      }
+      const ordered = await page.$$eval('tbody tr:nth-child(2) ol', groups => ({
+        starts: groups.map(list => list.getAttribute('start')),
+        tops: groups.flatMap(list => Array.from(list.children).map(item => item.getBoundingClientRect().top))
+      }));
+      assert.deepEqual(ordered.starts, [null, '7']);
+      assert.ok(Math.abs(ordered.tops[2]! - ordered.tops[1]! - (ordered.tops[1]! - ordered.tops[0]!)) < 1,
+        'a change of ordered delimiter preserves the restart without adding a paragraph gap');
+      const bullets = await page.$$eval('tbody tr:nth-child(3) ul', groups => groups.map(list => ({
+        count: list.children.length, margin: parseFloat(getComputedStyle(list).marginBlockEnd), font: parseFloat(getComputedStyle(list).fontSize)
+      })));
+      assert.deepEqual(bullets.map(list => list.count), [1, 1, 1]);
+      assert.ok(bullets.slice(0, 2).every(list => list.margin < .5 * list.font), 'adjacent bullet groups stay compact');
+    }
     for (const font of [{ family: 'Arial', size: 16 }, { family: 'Consolas, monospace', size: 24 }]) {
       for (const width of [620, 420]) {
         for (const appearance of ['light', 'dark'] as const) {
@@ -510,6 +548,11 @@ async function verifyCodeContainerLayouts(browser: Awaited<ReturnType<typeof lau
 }
 
 async function main() {
+  if (process.argv.includes('--preview-tasks-only')) {
+    const browser = await launchTestBrowser();
+    try { await verifyPreviewTaskContainerLayouts(browser); } finally { await closeTestBrowser(browser); }
+    return;
+  }
   for (const baseline of [2, 4]) {
     const markdownText = ["Reference[^nested]", "", "[^nested]: Opening", "",
       " ".repeat(baseline) + "- Parent", " ".repeat(baseline + 2) + "- Child"].join("\n");
