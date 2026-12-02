@@ -1437,15 +1437,31 @@ try {
   await page.click('.line-jump-input');
   await page.keyboard.type(String(compactBlockStartLine));
   await page.keyboard.press('Enter');
-  await new Promise(resolve => setTimeout(resolve, 120));
+  await page.waitForFunction(line => [...document.querySelectorAll('.cm-lineNumbers .cm-gutterElement')]
+    .some(element => Number(element.textContent) === line), {}, compactBlockStartLine);
   const compactBlockTrace = await page.evaluate(async () => {
     const scroller = document.querySelector<HTMLElement>('.cm-scroller')!;
     const frameDocument = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+    const previewScroller = frameDocument.scrollingElement!;
+    const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     const positions: number[] = [];
-    for (let frame = 0; frame < 150; frame += 1) {
+    // The line jump can still restore Source after a programmatic scroll write.
+    // Start the trace at the first step that actually moves Source.
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const sourceTop = scroller.scrollTop;
+      const previewTop = previewScroller.scrollTop;
       scroller.scrollTop += 6;
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-      positions.push(frameDocument.scrollingElement!.scrollTop);
+      await nextFrame();
+      if (scroller.scrollTop > sourceTop + 1) {
+        positions.push(previewTop, previewScroller.scrollTop);
+        break;
+      }
+    }
+    if (positions.length === 0) throw new Error('Source did not accept the first scroll step after the line jump');
+    for (let frame = 1; frame < 150; frame += 1) {
+      scroller.scrollTop += 6;
+      await nextFrame();
+      positions.push(previewScroller.scrollTop);
     }
     return positions;
   });
