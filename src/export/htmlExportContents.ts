@@ -40,10 +40,10 @@ export const htmlExportContentsCss = `
     background: var(--meo-contents-surface);
     color: var(--meo-contents-ink);
     cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
   }
   ${contentsToggle}:is(:hover, :focus-visible) {
     color: var(--meo-contents-accent);
-    background: color-mix(in srgb, var(--meo-contents-accent) 8%, var(--meo-contents-surface));
   }
   ${contentsToggle} svg {
     width: 18px;
