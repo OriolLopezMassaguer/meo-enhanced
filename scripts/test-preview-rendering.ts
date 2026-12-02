@@ -671,8 +671,15 @@ const propertiesFrontmatter = renderMarkdownToHtml({
     'homepage: https://example.com/home',
     'metadata:',
     '  owner: Example',
-    '  notes: |',
+    '  notes: &note |',
     '    Keep: this nested YAML content.',
+    '    tags: [literal, text]',
+    '  description: "Across lines',
+    '    tags: [quoted, text]',
+    '    still inside the string"',
+    '  tags: [yaml, preview]',
+    '  entries:',
+    '    - aliases: [docs, site]',
     'links:',
     '  - https://example.com/docs',
     '"a:b": quoted key',
@@ -856,6 +863,23 @@ if (
 ) {
   throw new Error('Preview Properties must preserve complex and unstructured YAML lines');
 }
+const propertyRows = DomUtils.findAll(node => node.attribs.class === 'meo-export-frontmatter-line is-property',
+  parseDocument(propertiesFrontmatter.html).children);
+const metadataRow = propertyRows.find(row => DomUtils.findOne(node =>
+  node.attribs.class === 'meo-export-frontmatter-key' && DomUtils.textContent(node) === 'metadata', row.children));
+assert.ok(metadataRow, 'Preview Properties must keep the metadata row');
+const metadataValues = DomUtils.findOne(node => node.attribs.class === 'meo-export-frontmatter-value-group', metadataRow.children);
+assert.ok(metadataValues, 'Preview Properties must keep the metadata value cell');
+const metadataPills = DomUtils.findAll(node => node.attribs.class === 'meo-export-frontmatter-pill', metadataValues.children);
+assert.deepEqual(metadataPills.map(DomUtils.textContent), ['yaml', 'preview', 'docs', 'site'],
+  'Preview Properties must render nested arrays inside the parent value cell');
+const rawMetadataLines = DomUtils.findAll(node => node.attribs.class === 'meo-export-frontmatter-value-line is-raw', metadataValues.children)
+  .map(DomUtils.textContent);
+assert.ok(rawMetadataLines.includes('    tags: [literal, text]') && rawMetadataLines.includes('    tags: [quoted, text]'),
+  'Preview Properties must keep matching lines inside YAML strings as raw text');
+const nestedArrayLines = DomUtils.findAll(node => node.attribs.class === 'meo-export-frontmatter-value-line is-array', metadataValues.children);
+assert.deepEqual(nestedArrayLines.map(line => DomUtils.textContent(line.children[0])), ['  tags: ', '    - aliases: '],
+  'Preview Properties must preserve nested array keys and indentation');
 if (!localizedReading.html.includes('>Properties<')
   || !localizedReading.html.includes('>警告<')
   || localizedReading.html.includes('meo-md-color-swatch')

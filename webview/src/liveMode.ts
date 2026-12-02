@@ -71,12 +71,12 @@ import {
   type OrderedListSequence
 } from './helpers/listMarkers';
 import { readMarkdownContainerPrefixes } from '../../src/foundation/markdownListPrefix';
+import { parseSimpleYamlFlowArrayValue } from '../../src/shared/yamlFrontmatter';
 import { addTableDecorations, addTableDecorationsForLineRange, parseTableInfo, tableLineNumbers } from './helpers/tables';
 import {
   forEachYamlFrontmatterLayoutLine,
   parseFrontmatter,
   parseFrontmatterCandidate,
-  parseSimpleYamlFlowArrayValue,
   isInsideFrontmatter,
   isInsideFrontmatterContent,
   isThematicBreakLine,

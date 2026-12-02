@@ -543,7 +543,8 @@ body[data-meo-export-target='pdf'] .meo-export-toc {
   align-items: flex-start;
 }
 
-.meo-export-frontmatter-value-line.is-raw {
+.meo-export-frontmatter-value-line.is-raw,
+.meo-export-frontmatter-value-line.is-array {
   color: var(--meo-frontmatter-value);
   font-family: var(--meo-font-body);
   font-size: var(--meo-font-size-code);
