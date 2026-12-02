@@ -29,9 +29,9 @@ import { createMarkdownContentParser } from '../../src/shared/markdownContentPar
 import { ChangeSet, EditorState, Compartment, Prec, Transaction, StateEffect, type Annotation, type ChangeDesc, type ChangeSpec, type TransactionSpec, EditorSelection, type Extension, type SelectionRange, type Text } from '@codemirror/state';
 import { documentEdit, documentSnapshot } from './adapters/documentSnapshot';
 import type { DocumentText, DocumentTextEdit } from '../../src/foundation/documentSnapshot';
-import { EditorView, keymap, highlightActiveLine, lineNumbers, highlightActiveLineGutter, scrollPastEnd, type ViewUpdate } from '@codemirror/view';
+import { EditorView, keymap, highlightActiveLine, lineNumbers, highlightActiveLineGutter, scrollPastEnd, type Command, type ViewUpdate } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
-import { defaultKeymap, deleteLine, history, historyKeymap, indentMore, indentLess, isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
+import { cursorPageDown, cursorPageUp, defaultKeymap, deleteLine, history, historyKeymap, indentMore, indentLess, isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { markdownKeymap } from '@codemirror/lang-markdown';
 import { boundedMarkdownInputPrefix, editorMarkdownLanguage, getEditorMarkdownLanguage } from './liveMode';
 import { indentUnit, syntaxTree, forceParsing, type Language } from '@codemirror/language';
@@ -405,6 +405,12 @@ export function createEditor({
   let onEditorPointerDown: ((event: PointerEvent) => void) | null = null;
   let documentReadingPreparation: DocumentReadingPreparation | null = null;
   let currentMode: EditableEditorMode = startMode;
+  let sourcePaging = false;
+  const withPageNavigation = (command: Command): Command => editorView => {
+    sourcePaging = currentMode === 'source';
+    try { return command(editorView); }
+    finally { sourcePaging = false; }
+  };
   let lastSearchStateSignature = '';
   let lastGitDiffSummarySignature = '';
   let tableInteractionActive = false;
@@ -2604,8 +2610,13 @@ export function createEditor({
           (binding.key === 'Backspace' && selectedDisplayMathBody(view.state))
           || (binding.key === 'Enter' && !view.state.facet(inputAssistanceFacet).lists)
             ? false : binding.run?.(view) ?? false })),
-        ...defaultKeymap.filter(binding => webviewShortcutPlatform !== 'windows' || binding.run !== deleteLine).map(binding => binding.key === 'Enter'
-          ? { ...binding, run: insertLiteralSourceNewline, shift: insertLiteralSourceNewline } : binding),
+        ...defaultKeymap.filter(binding => webviewShortcutPlatform !== 'windows' || binding.run !== deleteLine).map(binding => {
+          if (binding.key === 'Enter') return { ...binding, run: insertLiteralSourceNewline, shift: insertLiteralSourceNewline };
+          if (binding.run === cursorPageUp || binding.run === cursorPageDown) {
+            return { ...binding, run: withPageNavigation(binding.run), shift: binding.shift && withPageNavigation(binding.shift) };
+          }
+          return binding;
+        }),
         ...editorHistoryKeymap
       ]),
       historyCompartment.of(history()),
@@ -2910,9 +2921,9 @@ export function createEditor({
           suppressSelectionMenuForNativeHtml = false;
           syncSelectionClass();
           emitSelectionChange();
-          // Plain select is CodeMirror's caret/selection navigation. Pointer,
-          // search, history and input retain their own viewport intent.
-          const sourceKeyboardNavigation = currentMode === 'source' && update.view.hasFocus && !update.view.compositionStarted && !update.docChanged
+          // Caret navigation can reveal a marker. Page commands already
+          // navigate Source and drive Preview through its linked viewport.
+          const sourceKeyboardNavigation = currentMode === 'source' && !sourcePaging && update.view.hasFocus && !update.view.compositionStarted && !update.docChanged
             && !applyingExternal && update.state.selection.main.head !== update.startState.selection.main.head
             && update.transactions.some(transaction => transaction.annotation(Transaction.userEvent) === 'select');
           emitSourcePositionChange(update.view.hasFocus, sourceKeyboardNavigation);

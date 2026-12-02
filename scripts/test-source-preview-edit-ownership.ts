@@ -1,6 +1,36 @@
 import assert from 'node:assert/strict';
+import type { Page } from 'puppeteer-core';
 import { closeTestBrowser } from './browser-test-helpers';
 import { browser, server, open, frames } from './input-presentation-test-helpers';
+
+async function placeTargetOutsidePreview(page: Page, line: number, edge: 'above' | 'below'): Promise<void> {
+  // Establish the offset a previous minimal reveal can leave between the
+  // panes. Font metrics and rounding can otherwise place the target in view.
+  const moved = await page.evaluate(({ line, edge }) => {
+    const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+    const paragraph = doc.querySelector<HTMLElement>(`p[data-source-line="${line}"]`);
+    if (!paragraph) return false;
+    const rect = paragraph.getBoundingClientRect();
+    const distance = edge === 'above'
+      ? Math.max(0, rect.bottom + 80)
+      : Math.min(0, rect.top - doc.documentElement.clientHeight - 80);
+    if (distance === 0) return false;
+    doc.scrollingElement!.scrollTop += distance;
+    return true;
+  }, { line, edge });
+  if (moved) await frames(page, 8);
+  const position = await page.evaluate(line => {
+    const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+    const rect = doc.querySelector<HTMLElement>(`p[data-source-line="${line}"]`)?.getBoundingClientRect();
+    const first = doc.querySelector<HTMLElement>('p[data-source-line]');
+    return { top: rect?.top, bottom: rect?.bottom, height: doc.documentElement.clientHeight,
+      firstMountedLine: Number(first?.dataset.sourceLine) };
+  }, line);
+  const above = position.bottom === undefined ? position.firstMountedLine > line : position.bottom <= 0;
+  const below = position.top !== undefined && position.top >= position.height;
+  assert.ok(edge === 'above' ? above : below,
+    `The Source click target must start ${edge} the Preview viewport: ${JSON.stringify({ line, ...position })}`);
+}
 
 async function exerciseClickScrollHandoff(count: number, wrapped = false, scale = 1) {
   const page = await browser.newPage();
@@ -28,22 +58,7 @@ async function exerciseClickScrollHandoff(count: number, wrapped = false, scale 
     });
     await page.waitForFunction(line => !!document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument
       ?.querySelector(`p[data-source-line="${line}"]`), {}, target.line);
-    if (wrapped) {
-      // Wrapped Source/Preview lines can have similar density. Establish the
-      // same legitimate offset as a previous minimal reveal before clicking.
-      await page.evaluate(line => {
-        const d = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-        const r = d.querySelector<HTMLElement>(`p[data-source-line="${line}"]`)!.getBoundingClientRect();
-        d.scrollingElement!.scrollTop -= Math.max(0, d.documentElement.clientHeight + 80 - r.top);
-      }, target.line);
-      await frames(page, 8);
-    }
-    const before = await page.evaluate(line => {
-      const d = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-      const r = d.querySelector<HTMLElement>(`p[data-source-line="${line}"]`)!.getBoundingClientRect();
-      return { top: r.top, bottom: r.bottom, height: d.documentElement.clientHeight };
-    }, target.line);
-    assert.ok(before.top >= before.height, `The Source bottom click must need a real Preview reveal: ${JSON.stringify(before)}`);
+    await placeTargetOutsidePreview(page, target.line, 'below');
     await page.mouse.click(target.x, target.y);
     await page.waitForFunction(line => {
       const d = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
@@ -92,19 +107,17 @@ async function exerciseClickScrollHandoff(count: number, wrapped = false, scale 
     const returned = await page.evaluate(() => (window as any).__handoffRead());
     assert.ok(Math.abs(returned.source - initial.source) <= 2 && Math.abs(returned.y - initial.y!) <= 2,
       `Alternating owners and directions must not accumulate reading drift: ${JSON.stringify({ count, initial, returned })}`);
-    const upper = await page.evaluate(() => {
-      const v = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
-      const bounds = v.scrollDOM.getBoundingClientRect();
-      const e = [...document.querySelectorAll<HTMLElement>('.editor-host .cm-line')]
-        .filter(e => e.textContent?.startsWith('Short paragraph')).find(e => e.getBoundingClientRect().top > bounds.top + 5)!;
-      const r = e.getBoundingClientRect(), x = r.left + 24, y = r.top + 10;
-      const line = v.state.doc.lineAt(v.posAtCoords({ x, y })).number;
-      const d = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-      const p = d.querySelector<HTMLElement>(`p[data-source-line="${line}"]`);
-      return { x, y, line, hidden: !p || p.getBoundingClientRect().bottom <= 0 };
-    });
     if (count > 180) {
-      if (!wrapped) assert.ok(upper.hidden, 'The second Source click must reveal content above the current Preview');
+      const upper = await page.evaluate(() => {
+        const v = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+        const bounds = v.scrollDOM.getBoundingClientRect();
+        const element = [...document.querySelectorAll<HTMLElement>('.editor-host .cm-line')]
+          .filter(e => e.textContent?.startsWith('Short paragraph')).find(e => e.getBoundingClientRect().top > bounds.top + 5)!;
+        const rect = element.getBoundingClientRect(), x = rect.left + 24, y = rect.top + 10;
+        const line = v.state.doc.lineAt(v.posAtCoords({ x, y })).number;
+        return { x, y, line };
+      });
+      await placeTargetOutsidePreview(page, upper.line, 'above');
       await page.mouse.click(upper.x, upper.y);
       await page.waitForFunction(line => {
         const d = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
@@ -287,20 +300,22 @@ async function exercise(count: number) {
   await new Promise(resolve => setTimeout(resolve, 350));
   const positions = () => page.evaluate(() => ({ source: document.querySelector('.editor-host .cm-scroller')!.scrollTop,
     preview: document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!.scrollTop }));
+  const assertPageScroll = async (owner: 'Source' | 'Preview', key: 'PageDown' | 'PageUp') => {
+    const before = await positions();
+    await page.keyboard.press(key); await new Promise(resolve => setTimeout(resolve, 350)); await frames(page, 12);
+    const after = await positions();
+    const direction = key === 'PageDown' ? 1 : -1;
+    assert.ok(direction * (after.source - before.source) > 10 && direction * (after.preview - before.preview) > 10,
+      `${owner} ${key} must drive both panes: ${JSON.stringify({ before, after })}`);
+  };
   await page.$eval('.editor-host .cm-content', el => (el as HTMLElement).focus({ preventScroll: true }));
-  const sourcePageBefore = await positions();
-  await page.keyboard.press('PageDown'); await new Promise(resolve => setTimeout(resolve, 350)); await frames(page, 12);
-  const sourcePageAfter = await positions();
-  assert.ok(sourcePageAfter.source - sourcePageBefore.source > 10 && sourcePageAfter.preview - sourcePageBefore.preview > 10,
-    `Source PageDown must release its input hold and drive Preview: ${JSON.stringify({ sourcePageBefore, sourcePageAfter })}`);
+  await assertPageScroll('Source', 'PageDown');
+  await assertPageScroll('Source', 'PageUp');
   const previewPoint = await page.$eval('.preview-frame', el => { const r = el.getBoundingClientRect();
     return { x: r.right - 12, y: r.top + r.height / 2 }; });
   await page.mouse.click(previewPoint.x, previewPoint.y);
-  const previewPageBefore = await positions();
-  await page.keyboard.press('PageDown'); await new Promise(resolve => setTimeout(resolve, 350)); await frames(page, 12);
-  const previewPageAfter = await positions();
-  assert.ok(previewPageAfter.preview - previewPageBefore.preview > 10 && previewPageAfter.source - previewPageBefore.source > 10,
-    `Preview PageDown must take ownership without a Source echo: ${JSON.stringify({ previewPageBefore, previewPageAfter })}`);
+  await assertPageScroll('Preview', 'PageDown');
+  await assertPageScroll('Preview', 'PageUp');
 
   await page.evaluate(() => { (window as any).__ownershipGate = true; (window as any).__ownershipPending = false; });
   await host.replaceHostText('<!-- upstream revision -->\n' + host.readHost());
