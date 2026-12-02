@@ -3,6 +3,10 @@
 This changelog retains the release history of the original Markdown Editor
 Optimized project. New MEO Enhanced releases start from version 0.1.0.
 ---
+## 0.4.9
+- HTML exports with a table of contents now use a collapsible, resizable sidebar. Section and footnote links still work after the file is renamed or moved.
+- PDF exports with a table of contents now include native reader bookmarks alongside the clickable contents at the beginning of the document.
+
 ## 0.4.8
 - Fixed dollar-delimited inline formulas that contain adjacent square brackets and parentheses, factorials before brackets, or multi-letter operands in equations. (#58)
 - Preserved Markdown-like punctuation within TeX groups and literal characters within `\verb` and `\verb*` when rendering Live, Preview, and exports.
