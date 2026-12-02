@@ -354,7 +354,7 @@ try {
     const icon = node.querySelector('.meo-export-contents-close-icon')!.getBoundingClientRect();
     const hiddenIcon = node.querySelector('.meo-export-contents-open-icon')!.getBoundingClientRect();
     return [button.width, button.height, icon.width, icon.height, hiddenIcon.width];
-  }), [24, 24, 16, 16, 0]);
+  }), [24, 24, 18, 18, 0]);
   await page.mouse.move(900, 200);
   await checkContentsContrast(page, 'light');
   const divider = () => page.$eval(grip, node => {
@@ -394,7 +394,7 @@ try {
   await page.waitForSelector(toc, { hidden: true });
   assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-expanded')), 'false');
   assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-label')), '展开目录');
-  assert.equal(await page.$eval(`${toggle} .meo-export-contents-open-icon`, node => node.getBoundingClientRect().width), 16);
+  assert.equal(await page.$eval(`${toggle} .meo-export-contents-open-icon`, node => node.getBoundingClientRect().width), 18);
   assert.equal(await page.$eval(`${toggle} .meo-export-contents-close-icon`, node => node.getBoundingClientRect().width), 0);
   await page.click(toggle);
   await assertCurrent(targetLink);

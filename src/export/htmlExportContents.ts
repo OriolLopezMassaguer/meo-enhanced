@@ -46,8 +46,8 @@ export const htmlExportContentsCss = `
     background: color-mix(in srgb, var(--meo-contents-accent) 8%, var(--meo-contents-surface));
   }
   ${contentsToggle} svg {
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
   }
   .meo-export-page[data-meo-contents='open'] .meo-export-contents-open-icon,
   .meo-export-page[data-meo-contents='closed'] .meo-export-contents-close-icon { display: none; }
