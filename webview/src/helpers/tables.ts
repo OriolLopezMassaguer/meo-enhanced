@@ -8,6 +8,7 @@ import { createTableColumnResizeHandle } from '../editor/tableColumnResizeHandle
 import { createTableRowWindow, type TableRowWindow } from '../editor/tableRowWindow';
 import { mapLiveWidgetPositions } from '../editor/liveWidgetPositions';
 import { markLiveInputNestedProjection, usesLargeDocumentDerivedWorkBudget } from '../editor/liveInputDerivedWork';
+import { previousBackgroundFootnoteNumbers } from '../editor/backgroundMarkdownStructure';
 import { renderedBlockPreviewHeight, RenderedBlockPreviewHeight } from './renderedBlockPreview';
 import { matchInlineScript } from '../../../src/foundation/inlineScript';
 import { markdownTableSeparatorPipes } from '../../../src/foundation/markdownTableRow';
@@ -34,7 +35,7 @@ import {
 import { parseKbdTagAt } from './kbd';
 import { AlertIconWidget } from './alerts';
 import { readMarkdownAlertDirective } from '../../../src/foundation/markdownAlert';
-import { parseFootnotes } from './footnotes';
+import { normalizeFootnoteLabel, parseFootnotes } from './footnotes';
 import { createLatexMathElement, parseLatexMathAt } from './math';
 import { hrefFromMarkdownReference, isPrimaryModifierPointerClick, markdownReferenceTargetSignature } from './linkNavigation';
 import { wikiLinkScheme } from './wikiLinks';
@@ -1858,6 +1859,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
   imageLinkHref?: string;
   searchState?: TableSearchState | null;
   sourceRange?: TableCellRange | null;
+  localFootnoteNumbers?: ReadonlyMap<string, number>;
   presentationFactory: ImagePresentationFactory;
   uiLanguage: UiLanguage;
   view: EditorView;
@@ -2007,27 +2009,39 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
       continue;
     }
 
-    const footnoteMarker = !disableLinkParsers && text.startsWith('[^', i)
+    const footnoteMarker = !disableLinkParsers && sourceRange && text.startsWith('[^', i)
       ? /^\[\^([^\]\r\n]+)\]/.exec(text.slice(i)) : null;
-    const footnote = footnoteMarker && sourceRange
-      ? parseFootnotes(options.view.state).references.find(reference => (
-          reference.from === sourceRange.from + baseOffset + i && reference.number !== null
-        )) : null;
-    if (footnote?.definition && footnoteMarker) {
+    const footnoteLabel = footnoteMarker ? normalizeFootnoteLabel(footnoteMarker[1]) : null;
+    const footnoteFrom = baseOffset + i;
+    const footnoteTo = footnoteFrom + (footnoteMarker?.[0].length ?? 0);
+    let footnoteNumber: number | null | undefined;
+    if (footnoteLabel && sourceRange) {
+      // Native input renders ahead of the document transaction. The local
+      // syntax owns marker positions while numbering still belongs to the document.
+      if (options.localFootnoteNumbers) {
+        if (inlineSyntax.footnoteEnds?.get(footnoteFrom) === footnoteTo) {
+          footnoteNumber = options.localFootnoteNumbers.get(footnoteLabel);
+        }
+      } else {
+        footnoteNumber = parseFootnotes(options.view.state).references.find(reference => reference.from === sourceRange.from + footnoteFrom
+          && reference.to === sourceRange.from + footnoteTo && reference.normalizedLabel === footnoteLabel)?.number;
+      }
+    }
+    if (footnoteNumber != null) {
       flushBuffer();
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'meo-md-footnote-ref';
-      button.dataset.tooltip = getUiStrings(options.uiLanguage).jumpToFootnote(footnote.number!);
+      button.dataset.tooltip = getUiStrings(options.uiLanguage).jumpToFootnote(footnoteNumber);
       button.setAttribute('aria-label', button.dataset.tooltip);
       const number = document.createElement('sup');
-      number.textContent = String(footnote.number);
+      number.textContent = String(footnoteNumber);
       button.appendChild(number);
-      markTableInlineSource(button, { from: baseOffset + i, to: baseOffset + i + footnoteMarker[0].length }, true);
+      markTableInlineSource(button, { from: footnoteFrom, to: footnoteTo }, true);
       button.addEventListener('pointerdown', event => { event.preventDefault(); event.stopPropagation(); });
       button.addEventListener('click', event => {
         event.preventDefault(); event.stopPropagation();
-        const definition = parseFootnotes(options.view.state).definitions.find(candidate => candidate.isPrimary && candidate.normalizedLabel === footnote.normalizedLabel);
+        const definition = parseFootnotes(options.view.state).definitions.find(candidate => candidate.isPrimary && candidate.normalizedLabel === footnoteLabel);
         if (!definition) return;
         const viewport = getViewportController(options.view);
         const reveal = viewport?.beginNavigationReveal();
@@ -2037,7 +2051,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
         options.view.focus();
       });
       parent.appendChild(button);
-      i += footnoteMarker[0].length;
+      i = footnoteTo - baseOffset;
       continue;
     }
 
@@ -2300,6 +2314,13 @@ function appendTableCellRenderedPreview(
   type ListEntry = { indentColumns: number; type: 'ul' | 'ol'; list: HTMLUListElement | HTMLOListElement; lastItem: HTMLLIElement | null };
   const listsByParent = new WeakMap<HTMLElement, ListEntry[]>();
   const quoteStack: HTMLElement[] = [];
+  const state = view.state;
+  let localFootnoteNumbers: ReadonlyMap<string, number> | undefined;
+  if (sourceRange && text.includes('[^')) {
+    const pending = text !== state.sliceDoc(sourceRange.from, sourceRange.to);
+    if (sourceLine || pending) localFootnoteNumbers = previousBackgroundFootnoteNumbers(state);
+    if (pending) localFootnoteNumbers ??= parseFootnotes(state).numberByLabel;
+  }
   const listStackFor = (parent: HTMLElement): ListEntry[] => {
     let stack = listsByParent.get(parent);
     if (!stack) {
@@ -2321,6 +2342,7 @@ function appendTableCellRenderedPreview(
       diagnostics,
       searchState,
       sourceRange,
+      localFootnoteNumbers,
       presentationFactory,
       uiLanguage,
       view,

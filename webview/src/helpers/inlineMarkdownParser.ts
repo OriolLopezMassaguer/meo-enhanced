@@ -3,6 +3,7 @@ import { Table, type LeafBlock, type LeafBlockParser, type MarkdownConfig, type 
 import { parseMarkdownTable } from '../application/delimitedTable';
 import { isThematicBreakLine } from './frontmatter';
 import { footnoteMarkdownExtension } from './footnotes';
+import { collectInlineFootnoteMarkerRanges } from './inlineFootnotes';
 import { highlightMarkdownExtension } from './highlightSyntax';
 import { collectInlineMathExcludedRanges, createMathLiteralSyntaxExtension, htmlCodeLiteralSyntaxExtension } from './markdownLiteralSyntax';
 import { createPunctuationInlineStyleExtension } from './punctuationSyntax';
@@ -70,6 +71,7 @@ export function parseTableInlineSyntax(text: string, offset: number, latexDelimi
   const codes = new Map<number, { contentFrom: number; contentTo: number; to: number }>();
   const links = new Map<number, { image: boolean; labelFrom: number; labelTo: number; urlFrom: number; urlTo: number; to: number }>();
   const references = new Map<number, { image: boolean; labelFrom: number; labelTo: number; referenceLabel: string; to: number }>();
+  let footnoteEnds: Map<number, number> | undefined;
   (latexDelimiters ? latexInlineParser : inlineParser).parse(`x ${text}`).iterate({ enter(node) {
     if (node.name === 'InlineCode') {
       const first = node.node.firstChild, last = node.node.lastChild;
@@ -79,6 +81,12 @@ export function parseTableInlineSyntax(text: string, offset: number, latexDelimi
     if (/^(?:HTMLTag|Comment|CommentBlock)$/.test(node.name)) htmlTags.set(offset + node.from - 2, offset + node.to - 2);
     if (node.name === 'Link' || node.name === 'Image') {
       const open = node.node.firstChild, url = node.node.getChild('URL');
+      const from = node.from - 2;
+      if (node.name === 'Link' && !url && text.startsWith('[^', from)) {
+        for (const marker of collectInlineFootnoteMarkerRanges(text.slice(from, node.to - 2))) {
+          (footnoteEnds ??= new Map()).set(offset + from + marker.fromOffset, offset + from + marker.toOffset);
+        }
+      }
       let close = open?.nextSibling ?? null;
       while (close && !(close.name === 'LinkMark' && text.slice(close.from - 2, close.to - 2) === ']')) close = close.nextSibling;
       if (open && close && text[close.to - 2] === '(') links.set(offset + node.from - 2, {
@@ -100,5 +108,5 @@ export function parseTableInlineSyntax(text: string, offset: number, latexDelimi
     const first = node.node.firstChild, last = node.node.lastChild;
     if (first && last) spans.set(offset + node.from - 2, { kind, contentFrom: offset + first.to - 2, contentTo: offset + last.from - 2, to: offset + node.to - 2 });
   } });
-  return { spans, scripts, htmlTags, codes, links, references, mathExcludedRanges: text.includes('$') || latexDelimiters && text.includes('\\') ? collectInlineMathExcludedRanges(literalParser, text).map(range => ({ from: offset + range.from, to: offset + range.to })) : [] };
+  return { spans, scripts, htmlTags, codes, links, references, footnoteEnds, mathExcludedRanges: text.includes('$') || latexDelimiters && text.includes('\\') ? collectInlineMathExcludedRanges(literalParser, text).map(range => ({ from: offset + range.from, to: offset + range.to })) : [] };
 }

@@ -162,6 +162,10 @@ function createBackgroundMarkdownStructure(uri: string, nodeSet: NodeSet, contex
   };
   return {
     read,
+    previousFootnoteNumbers(doc: Text, value: number): ReadonlyMap<string, number> | undefined {
+      const accepted = sourceContext?.value;
+      if (latest === doc && accepted && accepted.doc !== doc && accepted.tabSize === value) return accepted.footnotes.numberByLabel;
+    },
     configure(value: number) { if (tabSize !== value) { tabSize = value; schedule(); } },
     presentationReady(doc: Text, value: number) {
       const result = cache.get(doc);
@@ -279,6 +283,12 @@ export function resolveMarkdownStructureAt(state: EditorState, upto: number, tim
 
 export function usesBackgroundMarkdownStructure(state: EditorState): boolean {
   return state.facet(runtime) !== null && usesLargeDocumentDerivedWorkBudget(state);
+}
+
+/** A local editing preview can retain already assigned numbers while the
+ * Worker processes the next revision. Old absolute coordinates cannot be reused. */
+export function previousBackgroundFootnoteNumbers(state: EditorState): ReadonlyMap<string, number> | undefined {
+  if (usesLargeDocumentDerivedWorkBudget(state)) return state.facet(runtime)?.previousFootnoteNumbers(state.doc, state.tabSize);
 }
 
 /** The index is accepted with the same revision and immutable outer tree. */
