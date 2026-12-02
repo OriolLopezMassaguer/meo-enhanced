@@ -23,7 +23,7 @@ try {
 
 const prepare = (markdown: string, sourcePositions = false) => prepareMarkdownWithFootnotes({ markdown,
   sourceLines: markdown.split('\n').map((_, index) => index + 1) }, {
-  sourcePositions, target: 'html', renderMarkdown: text => text, normalizeMarkdown: text => text,
+  sourcePositions, renderMarkdown: text => text, normalizeMarkdown: text => text,
   backToReference: 'Back', backToNumberedReference: number => `Back ${number}`,
   backToReferenceOccurrence: (number, occurrence) => `Back ${number}/${occurrence}`
 });

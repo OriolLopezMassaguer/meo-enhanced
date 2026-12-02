@@ -1,6 +1,8 @@
 import { getMermaidPalette, mermaidThemeColorRoles } from '../shared/mermaidPalette';
 import { mermaidLabelThemeCss } from '../shared/mermaidLabelStyles';
 import { getGithubMermaidConfig } from '../preview/githubMermaid';
+import type { UiLanguage } from '../foundation/uiLanguage';
+import { buildHtmlExportContentsScript, htmlExportContentsCss } from './htmlExportContents';
 
 export type BuildExportHtmlDocumentOptions = {
   title: string;
@@ -14,6 +16,7 @@ export type BuildExportHtmlDocumentOptions = {
   katexStylesHref?: string;
   katexStylesCss?: string;
   baseHref?: string;
+  contentsLanguage?: UiLanguage;
   githubStyle?: boolean;
   /** Only the built-in GitHub renderer fixes diagram colors; custom CSS supplies its own palette. */
   githubMermaid?: boolean;
@@ -22,8 +25,11 @@ export type BuildExportHtmlDocumentOptions = {
 export function buildExportHtmlDocument(options: BuildExportHtmlDocumentOptions): string {
   const title = escapeHtml(options.title || 'Markdown Export');
   const exportTarget = escapeHtmlAttr(options.target);
-  const stylesCss = serializeStyleElementText(options.stylesCss);
-  const baseTag = options.baseHref ? `<base href="${escapeHtmlAttr(options.baseHref)}" />` : '';
+  const contentsLanguage = options.target === 'html' ? options.contentsLanguage : undefined;
+  const stylesCss = serializeStyleElementText(contentsLanguage ? options.stylesCss + htmlExportContentsCss : options.stylesCss);
+  // Standalone files resolve resources and fragments against their actual URL.
+  // Browser-rendered print documents are staged away from the destination.
+  const baseTag = options.target !== 'html' && options.baseHref ? `<base href="${escapeHtmlAttr(options.baseHref)}" />` : '';
   const katexStylesTag = !options.hasMath ? '' : options.katexStylesCss
     ? `<style>${serializeStyleElementText(options.katexStylesCss)}</style>`
     : options.katexStylesHref ? `<link rel="stylesheet" href="${escapeHtmlAttr(options.katexStylesHref)}" />` : '';
@@ -34,6 +40,9 @@ export function buildExportHtmlDocument(options: BuildExportHtmlDocumentOptions)
       : '';
   const mathViewportScriptTag = options.hasMath
     ? `<script data-meo-export-math-runtime>\n${buildMathViewportRuntimeScript()}\n    </script>`
+    : '';
+  const contentsScriptTag = contentsLanguage
+    ? `<script data-meo-export-contents-runtime>\n${buildHtmlExportContentsScript(contentsLanguage)}\n    </script>`
     : '';
 
   return `<!DOCTYPE html>
@@ -52,6 +61,7 @@ export function buildExportHtmlDocument(options: BuildExportHtmlDocumentOptions)
 ${options.bodyHtml}
       </main>
     </div>
+    ${contentsScriptTag}
     ${mermaidScriptTag}
     ${mathViewportScriptTag}
     <script data-meo-export-runtime>

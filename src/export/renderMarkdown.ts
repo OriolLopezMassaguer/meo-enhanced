@@ -3,7 +3,6 @@ import { readMarkdownAlertDirective, type AlertType } from '../foundation/markdo
 import { markdownTaskContentPrefix } from '../foundation/markdownTaskList';
 import { normalizeLinkDestination, isLocalFileLinkDestination } from '../foundation/linkDestination';
 import { splitMarkdownTableRow } from '../foundation/markdownTableRow';
-import * as path from 'node:path';
 import type MarkdownIt from 'markdown-it';
 import sanitizeHtml from 'sanitize-html';
 import { Parser, parseDocument } from 'htmlparser2';
@@ -112,6 +111,7 @@ export type RenderMarkdownResult = {
   html: string;
   hasMermaid: boolean;
   hasMath: boolean;
+  hasTableOfContents?: true;
 };
 
 type ExportHeading = Readonly<{
@@ -303,8 +303,6 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
     onFenceInfo: info => { hasMermaid ||= (github ? info.trim().split(/\s+/)[0] : normalizeFenceLanguage(info)) === 'mermaid'; },
     onReferenceTags: (tags: readonly string[]) => tags.forEach(tag => generatedFootnoteTags.add(tag)),
     onAnchor: footnoteAnchors ? (id, sourceLine) => footnoteAnchors.push({ id, sourceLine }) : undefined,
-    target: options.target,
-    outputFilePath: options.outputFilePath,
     renderMarkdown: (markdownText) => md.render(markdownText, github ? { meoGithubFootnote: true } : undefined),
     prepareMarkdown: (markdownText, sourceLines) => {
       const context = { meoFootnote: true, meoSourceLines: sourceLines, ...(github ? { meoGithubFootnote: true } : {}) };
@@ -352,15 +350,12 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
   }) : { blocks: roots, sources: [] };
   const tokenBlocks = banded ? splitMarkdownContainerBands(bodyTokens,
     splitMarkdownTableBands(bodyTokens, codeBands.blocks, bodySourceLines), bodySourceLines) : roots;
-  const documentHref = options.target === 'html' && options.outputFilePath
-    ? `./${encodeURIComponent(path.basename(options.outputFilePath))}`
-    : '';
-  const tableOfContentsHtml = options.includeTableOfContents === true && headings.length > 0
+  const tableOfContentsHtml = !options.contentOnly && options.includeTableOfContents === true && headings.length > 0
     ? renderExportTableOfContents(
         headings,
         uiStrings.tableOfContents,
         uiStrings.untitledSection,
-        documentHref
+        options.target === 'html'
       )
     : '';
   const frontmatterHtml = github && extractedFrontmatter.frontmatterHtml && !extractedFrontmatter.frontmatterHtml.includes('meo-export-frontmatter-source')
@@ -516,9 +511,6 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
         }
         const href = `${attribs.href ?? ''}`.trim();
         const next = { ...attribs };
-        // The resource <base> points at a directory. HTML fragments must name
-        // the exported file so authored links stay in the same document too.
-        if (documentHref && href.startsWith('#')) next.href = `${documentHref}${href}`;
         if (/^https?:/i.test(href)) {
           next.target = '_blank';
           next.rel = 'noopener noreferrer';
@@ -588,6 +580,7 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
       deferredInline?.prepareAll();
       const rendered = sanitize(prefix + md.renderer.render(bodyTokens, md.options, environment)
         + (options.sourceFootnotes ? '' : preparedMarkdown.footnotesHtml));
+      if (tableOfContentsHtml) rendered.hasTableOfContents = true;
       return authorStyles && !options.contentOnly && !options.deferStyles ? { ...rendered, html: `<style>${authorStyles}</style>${rendered.html}` } : rendered;
     }
   };
@@ -1069,7 +1062,7 @@ function renderExportTableOfContents(
   headings: readonly ExportHeading[],
   title: string,
   untitledSection: string,
-  documentHref: string
+  encodeFragments: boolean
 ): string {
   type TocNode = ExportHeading & { children: TocNode[] };
   const root: TocNode = { level: 0, id: '', text: '', line: 0, children: [] };
@@ -1088,8 +1081,8 @@ function renderExportTableOfContents(
     '<ul class="meo-export-toc-list">',
     ...items.map((item) => [
       '<li class="meo-export-toc-item">',
-      `<a class="meo-export-toc-link" href="${escapeHtmlAttr(documentHref)}#${escapeHtmlAttr(
-        documentHref ? encodeURIComponent(item.id) : item.id
+      `<a class="meo-export-toc-link" href="#${escapeHtmlAttr(
+        encodeFragments ? encodeURIComponent(item.id) : item.id
       )}">${escapeHtml(item.text || untitledSection)}</a>`,
       item.children.length > 0 ? renderList(item.children) : '',
       '</li>'

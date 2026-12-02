@@ -230,6 +230,6 @@ HTML/PDF exports for Default, GitHub, and custom presets use the actual preview 
 
 PDF uses A4 with shared 20 mm page margins by default; presets need no margin configuration. Existing explicit page-margin styles take precedence. Wide tables, long code, and formulas adapt to the paper. Screen and paper widths differ, so long content may still wrap.
 
-**With table of contents** generates a table of contents inside the exported document. The editor's sidebar outline is UI and is not exported. Interactive preview features such as copy buttons and search markers are also excluded. If an HTML reader does not have the requested fonts installed, CSS fallback fonts are used.
+HTML exports **with table of contents** have a left sidebar you can collapse, resize, and use to jump between sections. It highlights the current section. On narrow screens, open it when needed. Printing or disabling scripts shows a static table of contents before the body. The contents and internal links keep working when you move or rename the file. PDF keeps its paginated contents before the body. If the reader does not have the requested fonts installed, HTML uses the CSS fallback fonts.
 
 Check light and dark themes and narrow panels. Export HTML/PDF containing headings, a table of contents, long code, wide tables, Chinese text, formulas, and Mermaid. For multipage PDFs, check margins and content completeness on each page. Also switch back to built-in Default and GitHub to verify their settings are restored.

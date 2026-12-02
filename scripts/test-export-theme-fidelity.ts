@@ -1,4 +1,5 @@
 import lightPlus from '@shikijs/themes/light-plus';
+import assert from 'node:assert/strict';
 import { codeToTokens } from 'shiki';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -246,41 +247,134 @@ try {
     throw new Error(`Light Front Matter colors are unreadable: ${JSON.stringify(lightFrontmatterContrast)}`);
   }
 
-  const tableOfContentsPath = path.join(tableOfContentsTempDir, 'with contents.html');
+  const exportDirectory = path.join(tableOfContentsTempDir, 'author');
+  const recipientDirectory = path.join(tableOfContentsTempDir, 'recipient');
+  await fs.promises.mkdir(exportDirectory);
+  await fs.promises.mkdir(recipientDirectory);
+  const tableOfContentsPath = path.join(exportDirectory, 'with contents.html');
+  const recipientPath = path.join(recipientDirectory, '收到的报告 % #1.html');
+  const sections = Array.from({ length: 60 }, (_, index) => [
+    `## Section ${index + 1}`,
+    ...Array.from({ length: 8 }, () => 'This long paragraph wraps as the reading area changes. '.repeat(6).trim())
+  ].join('\n\n'));
+  await fs.promises.writeFile(path.join(exportDirectory, 'image.svg'),
+    '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="32"><rect width="80" height="32" fill="teal"/></svg>');
   const tableOfContentsRendered = await exportRuntime.renderExportHtmlDocument({
     readingSnapshot: {
       ...lightRenderedSnapshot,
       snapshotId: 'export-table-of-contents-navigation',
-      text: '# Intro\n\n' + Array.from({ length: 80 }, (_, index) => `Paragraph ${index + 1}.`).join('\n\n') + '\n\n## Target heading'
+      uiLanguage: 'zh-CN',
+      latexDelimiters: true,
+      text: [
+        '# Intro', '![Local diagram](image.svg)', '[正文跳转](#目标标题)', 'Footnote[^note]',
+        ...sections.slice(0, 40),
+        '## 目标标题', '| Header | Content |\n| --- | --- |\n| Wide | `' + 'wide-cell-'.repeat(90) + '` |',
+        '```text\n' + 'long-line-'.repeat(150) + '\n```',
+        '$$\n\\frac{1}{2}\n$$',
+        '```mermaid\nflowchart LR\n  A --> B\n```',
+        ...sections.slice(40), '## Closing notes', '## Last section', '[^note]: Note contents.'
+      ].join('\n\n')
     },
-    sourceDocumentPath: path.join(tableOfContentsTempDir, 'source.md'),
+    sourceDocumentPath: path.join(exportDirectory, 'source.md'),
     outputFilePath: tableOfContentsPath,
     target: 'html',
     mermaidRuntimeSrc: '',
-    baseHref: pathToFileURL(`${tableOfContentsTempDir}${path.sep}`).href,
+    mermaidRuntimeDirectory: path.resolve('webview/dist/mermaid'),
+    embeddedKatexStylesPath: path.resolve('webview/dist/katex/katex-embedded.css'),
+    baseHref: pathToFileURL(`${exportDirectory}${path.sep}`).href,
     title: 'Table of contents navigation',
     includeTableOfContents: true
   });
   await fs.promises.writeFile(tableOfContentsPath, tableOfContentsRendered.htmlDocument, 'utf8');
-  await page.goto(pathToFileURL(tableOfContentsPath).href, { waitUntil: 'domcontentloaded' });
-  const initialNavigation = await page.evaluate(() => ({
-    pathname: location.pathname,
-    targetTop: document.querySelector<HTMLElement>('#target-heading')!.getBoundingClientRect().top
-  }));
-  await page.click('a[href$="#target-heading"]');
-  await page.waitForFunction(() => location.hash === '#target-heading');
-  const navigation = await page.evaluate(() => ({
-    pathname: location.pathname,
-    hash: location.hash,
-    targetTop: document.querySelector<HTMLElement>('#target-heading')!.getBoundingClientRect().top
-  }));
-  if (
-    navigation.pathname !== initialNavigation.pathname
-    || navigation.hash !== '#target-heading'
-    || navigation.targetTop >= initialNavigation.targetTop
-  ) {
-    throw new Error(`HTML contents link did not stay in-document: ${JSON.stringify({ initialNavigation, navigation })}`);
+  await fs.promises.rename(tableOfContentsPath, recipientPath);
+  assert.deepEqual(await fs.promises.readdir(recipientDirectory), [path.basename(recipientPath)]);
+  const recipientUrl = pathToFileURL(recipientPath).href;
+  const blocked: string[] = [];
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    if (request.url() === recipientUrl || /^(?:data|blob):/.test(request.url())) void request.continue();
+    else { blocked.push(request.url()); void request.abort(); }
+  });
+  await page.setViewport({ width: 1200, height: 720 });
+  await page.goto(recipientUrl);
+  await page.waitForSelector('.meo-export-mermaid.is-rendered svg');
+  assert.ok(await page.$eval('img[alt="Local diagram"]', img => (img as HTMLImageElement).naturalWidth));
+  assert.ok(await page.$('.meo-export-math-display .katex-html'));
+  assert.deepEqual(blocked, [], 'the recipient needs only the exported HTML');
+
+  const toggle = '.meo-export-contents-toggle';
+  const toc = '.meo-export-toc';
+  const grip = '.meo-export-contents-resizer';
+  const targetLink = `.meo-export-toc-link[href="#${encodeURIComponent('目标标题')}"]`;
+  const assertCurrent = async (selector: string) => {
+    await page.waitForSelector(`${selector}[aria-current="location"]`);
+    assert.equal(await page.$$eval('[aria-current="location"]', nodes => nodes.length), 1);
+  };
+  assert.equal(await page.$eval(toggle, node => node.textContent), '收起目录');
+  assert.equal(await page.$eval(toc, node => getComputedStyle(node).position), 'fixed');
+  const beforeWidth = await page.$eval(toc, node => node.getBoundingClientRect().width);
+  await page.click(targetLink);
+  await assertCurrent(targetLink);
+  assert.equal(page.url(), `${recipientUrl}#${encodeURIComponent('目标标题')}`);
+  const targetTop = () => page.$eval('#目标标题', node => node.getBoundingClientRect().top);
+  const beforeResizeTop = await targetTop();
+  const handle = await page.$(grip);
+  const box = (await handle?.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, 250);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 110, 250, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForFunction((selector, width) => document.querySelector(selector)!.getBoundingClientRect().width > width, {}, toc, beforeWidth + 100);
+  assert.ok(Math.abs(await targetTop() - beforeResizeTop) <= 2, 'resizing keeps the reading position');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 1200, 'wide content fits the reading column');
+  await page.focus(grip);
+  await page.keyboard.press('Home');
+  assert.equal(await page.$eval(grip, node => node.getAttribute('aria-valuenow')), '192');
+  await page.click(toggle);
+  await page.waitForSelector(toc, { hidden: true });
+  assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-expanded')), 'false');
+  await page.click(toggle);
+  await assertCurrent(targetLink);
+  await page.evaluate(() => document.querySelector('#section-45')!.scrollIntoView());
+  await assertCurrent('.meo-export-toc-link[href="#section-45"]');
+  assert.equal(page.url(), `${recipientUrl}#${encodeURIComponent('目标标题')}`, 'reading does not write browser history');
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await assertCurrent('.meo-export-toc-link[href="#last-section"]');
+  await page.click('.meo-export-toc-link[href="#closing-notes"]');
+  await assertCurrent('.meo-export-toc-link[href="#closing-notes"]');
+
+  await page.setViewport({ width: 414, height: 740 });
+  await page.waitForSelector(toc, { hidden: true });
+  const mainWidth = () => page.$eval('.meo-export-doc', node => node.getBoundingClientRect().width);
+  const compactWidth = await mainWidth();
+  await page.click(toggle);
+  await page.waitForSelector(toc, { visible: true });
+  assert.equal(await mainWidth(), compactWidth, 'the narrow directory overlays the reading area');
+  await page.click('.meo-export-toc-link[href="#section-2"]');
+  await page.waitForSelector(toc, { hidden: true });
+  assert.equal(page.url(), `${recipientUrl}#section-2`);
+  await assertCurrent('.meo-export-toc-link[href="#section-2"]');
+  await page.click(toggle);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector(toc, { hidden: true });
+  await page.emulateMediaType('print');
+  assert.equal(await page.$eval(toc, node => getComputedStyle(node).position), 'static');
+  assert.equal(await page.$eval(toggle, node => getComputedStyle(node).display), 'none');
+
+  const staticPage = await browser.newPage();
+  await staticPage.setJavaScriptEnabled(false);
+  await staticPage.goto(recipientUrl);
+  assert.equal(await staticPage.$eval(toc, node => getComputedStyle(node).position), 'static');
+  assert.equal(await staticPage.$(toggle), null);
+  for (const [selector, id] of [
+    [targetLink, '目标标题'], [`a:not(.meo-export-toc-link)[href="#${encodeURIComponent('目标标题')}"]`, '目标标题'],
+    ['a#fnref-1', 'fn-1'], ['.footnote-backref', 'fnref-1']
+  ] as const) {
+    await staticPage.goto(recipientUrl);
+    await Promise.all([staticPage.waitForNavigation(), staticPage.click(selector)]);
+    assert.equal(staticPage.url(), `${recipientUrl}#${encodeURIComponent(id)}`);
   }
+  await staticPage.close();
 
   console.log('Export theme fidelity checks passed');
 } finally {

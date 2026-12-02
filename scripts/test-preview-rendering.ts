@@ -330,7 +330,7 @@ for (const preset of ['default', 'github-readme'] as const) {
   const fences: string[] = [];
   const markdown = 'Reference[^note].\n\n[^note]: ## Definition\n\n    ```mermaid\n    flowchart LR; A --> B\n    ```\n';
   const prepared = prepareMarkdownWithFootnotes({ markdown, sourceLines: markdown.split('\n').map((_, index) => index + 1) }, {
-    target: 'html', deferDefinitionPreparation: true,
+    deferDefinitionPreparation: true,
     normalizeMarkdown: source => { normalizations++; return source; },
     prepareMarkdown: source => { preparations++; return () => `<p>${source}</p>`; },
     renderMarkdown: source => source, onFenceInfo: info => fences.push(info),

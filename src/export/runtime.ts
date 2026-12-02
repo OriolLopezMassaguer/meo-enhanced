@@ -114,6 +114,7 @@ async function renderExportHtmlDocument(
     portableMermaidPayload,
     katexStylesHref: options.katexStylesHref,
     katexStylesCss,
+    contentsLanguage: rendered.hasTableOfContents ? snapshot.uiLanguage : undefined,
     baseHref: options.baseHref
   });
 

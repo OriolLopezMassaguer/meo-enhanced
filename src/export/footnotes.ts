@@ -1,4 +1,3 @@
-import path from 'node:path';
 import type { SourceMappedMarkdown } from './sourceMappedMarkdown';
 import { collectMarkdownCodeLines, inspectMarkdownCodeLines, type MarkdownCodeLineInspection } from './markdownCodeLines';
 
@@ -6,8 +5,6 @@ export const sourceFootnoteMarker = '<!--meo-source-footnote-->';
 
 export type PrepareMarkdownWithFootnotesOptions = {
   sourcePositions?: boolean;
-  target: 'html' | 'pdf' | 'docx';
-  outputFilePath?: string;
   renderMarkdown: (markdownText: string) => string;
   /** Capture parsing context now, while formatting the definition only on demand. */
   prepareMarkdown?: (markdownText: string, sourceLines: readonly number[]) => () => string;
@@ -54,7 +51,6 @@ export function prepareMarkdownWithFootnotes(
   const extracted = extractExportFootnotes(source, options.sourcePositions === true);
   const numberByLabel = new Map<string, number>();
   const referenceCountsByLabel = new Map<string, number>();
-  const hrefPrefix = getInternalDocumentHrefPrefix(options);
   const pendingDefinitions: ExportFootnoteDefinition[] = [];
   const renderReference = (rawLabel: string, sourceLine: number): string | null => {
     const normalizedLabel = normalizeFootnoteLabel(rawLabel);
@@ -79,7 +75,7 @@ export function prepareMarkdownWithFootnotes(
     options.onAnchor?.(referenceId, sourceLine);
 
     const supTag = '<sup class="footnote-ref">';
-    const linkTag = `<a href="${escapeHtmlAttr(buildInternalAnchorHref(hrefPrefix, `fn-${footnoteNumber}`))}" id="${escapeHtmlAttr(referenceId)}">`;
+    const linkTag = `<a href="#fn-${footnoteNumber}" id="${escapeHtmlAttr(referenceId)}">`;
     options.onReferenceTags?.([supTag, linkTag]);
     return [
       supTag,
@@ -130,7 +126,7 @@ export function prepareMarkdownWithFootnotes(
     let render = options.deferDefinitionPreparation && !globalTargets ? undefined : prepare();
     return { sourceLine: footnote.sourceLine, sourceEndLine: footnote.sourceEndLine,
       sourceCharacters: footnote.contentMarkdown.length,
-      render: () => renderFootnoteItemHtml(footnote, hrefPrefix, options, (render ??= prepare())().trim()) };
+      render: () => renderFootnoteItemHtml(footnote, options, (render ??= prepare())().trim()) };
   });
   let sourceFootnotes: PreparedMarkdownWithFootnotes['sourceFootnotes'];
   if (options.sourcePositions) {
@@ -154,15 +150,6 @@ export function prepareMarkdownWithFootnotes(
     sourceFootnotes,
     get footnotesHtml() { return renderFootnotesHtml(prepared, options); }
   };
-}
-
-function getInternalDocumentHrefPrefix(options: PrepareMarkdownWithFootnotesOptions): string {
-  if (options.target !== 'html' || !options.outputFilePath) {
-    return '';
-  }
-
-  const fileName = path.basename(options.outputFilePath);
-  return fileName ? encodeURIComponent(fileName) : '';
 }
 
 function extractExportFootnotes(source: SourceMappedMarkdown, sourcePositions: boolean): {
@@ -357,20 +344,19 @@ function renderFootnotesHtml(
 
 function renderFootnoteItemHtml(
   footnote: ExportFootnoteDefinition,
-  hrefPrefix: string,
   options: PrepareMarkdownWithFootnotesOptions,
   contentHtml: string
 ): string {
   const number = footnote.number ?? 0;
   const firstReferenceId = footnote.referenceIds[0] ?? '';
-  const referenceHref = buildInternalAnchorHref(hrefPrefix, firstReferenceId);
+  const referenceHref = `#${firstReferenceId}`;
   const indexHtml = firstReferenceId
     ? `<a href="${escapeHtmlAttr(referenceHref)}" class="footnote-index" aria-label="${escapeHtmlAttr(options.backToNumberedReference(number))}">${number}.</a>`
     : `<span class="footnote-index">${number}.</span>`;
   const repeated = footnote.referenceIds.length > 1;
   const backlinkHtml = footnote.referenceIds.map((referenceId, index) => {
     const label = repeated ? options.backToReferenceOccurrence(number, index + 1) : options.backToReference;
-    const href = escapeHtmlAttr(buildInternalAnchorHref(hrefPrefix, referenceId));
+    const href = escapeHtmlAttr(`#${referenceId}`);
     const suffix = repeated && (!options.githubStyle || index > 0) ? '<sup>' + (index + 1) + '</sup>' : '';
     return '<a href="' + href + '" class="footnote-backref" title="' + escapeHtmlAttr(label)
       + '" aria-label="' + escapeHtmlAttr(label) + '">↩' + suffix + '</a>';
@@ -393,10 +379,6 @@ function appendFootnoteBacklink(contentHtml: string, backlinkHtml: string): stri
   }
 
   return `${contentHtml}${backlinkHtml}`;
-}
-
-function buildInternalAnchorHref(prefix: string, fragmentId: string): string {
-  return prefix ? `${prefix}#${fragmentId}` : `#${fragmentId}`;
 }
 
 function normalizeFootnoteLabel(rawLabel: string): string {
