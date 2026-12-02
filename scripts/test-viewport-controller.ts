@@ -3371,6 +3371,29 @@ for (const interpolatedWhitespace of [undefined, true]) {
 }
 
 {
+  let interacting = true, visualAvailable = true, semanticCaptures = 0, visualRestores = 0;
+  const controller = createTestViewportController(anchorView as any, { attachInteractions: false, previewSurface: {
+    isInteracting: () => interacting,
+    isScrollbarDragging: () => false,
+    readScrollTop: () => 300, writeScrollTop: () => {},
+    captureVisualReadingAnchor: () => visualAvailable ? () => { visualRestores++; return true; } : null,
+    captureTopVisiblePosition: () => { semanticCaptures++; return { line: 3, lineOffset: 0 }; },
+    restoreTopVisiblePosition: () => {}
+  } });
+  try {
+    for (let batch = 0; batch < 3; batch++) controller.runPreviewPresentationTransaction(() => {});
+    if (visualRestores !== 3 || semanticCaptures !== 0) throw new Error('Resource batches should use the painted reading point during standalone Preview scrolling');
+    visualAvailable = false;
+    controller.runPreviewPresentationTransaction(() => {});
+    if (Number(semanticCaptures) !== 1) throw new Error('Standalone Preview should capture a semantic anchor when there is no painted witness');
+    visualAvailable = true;
+    interacting = false;
+    controller.runPreviewPresentationTransaction(() => {});
+    if (Number(semanticCaptures) !== 2) throw new Error('Idle presentation updates should retain their semantic fallback');
+  } finally { controller.destroy(); }
+}
+
+{
   let current: (() => boolean) | undefined;
   const controller = createTestViewportController(anchorView as any, { attachInteractions: false, previewSurface: {
     readScrollTop: () => 300, writeScrollTop: () => {},

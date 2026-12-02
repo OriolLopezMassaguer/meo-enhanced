@@ -1202,9 +1202,13 @@ export class ViewportController {
       const restoreVisualAnchor = this.previewSurface.captureVisualReadingAnchor?.(
         documentChange || editingEnd ? 0 : readingRatio, editingEnd ? undefined : preferredSourceLine, !editingEnd
       );
+      // During native reading, nearby resource batches can retain the painted
+      // point without measuring the entire standalone Preview source map.
+      const hasNativeReadingAnchor = !documentChange && !linkedPreviewEnabled && !!restoreVisualAnchor
+        && this.previewSurface.isInteracting?.();
       let readingAnchor: ViewportDocumentAnchor | null = null;
       // Source scrolling cannot displace an independently scrolled Preview.
-      if (endEditLine === null && (!linkedPreviewEnabled || !this.isUserScrolling()) && !previewGestureActive) {
+      if (endEditLine === null && (!linkedPreviewEnabled || !this.isUserScrolling()) && !previewGestureActive && !hasNativeReadingAnchor) {
         if (documentChange) {
           const topAnchor = this.capturePreviewDocumentAnchor(0, undefined, documentChange.previousText);
           // Edits inside or below the visible surface should not turn typing into

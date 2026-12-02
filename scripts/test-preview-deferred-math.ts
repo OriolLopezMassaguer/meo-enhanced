@@ -169,21 +169,31 @@ try {
       const point = await page.$eval('.preview-frame', element => {
         const rect = element.getBoundingClientRect(); return { x: rect.x + 100, y: rect.y + 100 };
       });
+      const formulaHeight = await page.$eval('.preview-frame', (frame: HTMLIFrameElement) =>
+        frame.contentDocument!.querySelector('.meo-export-math-display')!.getBoundingClientRect().height);
       await page.mouse.move(point.x, point.y);
-      const approachSamples: Array<{ top: number; height: number; ready: boolean; interacting: boolean }> = [];
+      const approachSamples: Array<{ top: number; height: number; formulaHeight: number; ready: boolean; interacting: boolean }> = [];
       for (let index = 0; index < 24; index++) {
         await page.mouse.wheel({ deltaY: index < 3 ? 240 : index % 2 ? 8 : -8 });
         await new Promise(resolve => setTimeout(resolve, 30));
         approachSamples.push(await page.evaluate(() => {
           const controller = (window as any).__previewController, doc = controller.host.querySelector('iframe').contentDocument;
           const formula = doc.querySelector('.meo-export-math-display');
-          return { top: formula.getBoundingClientRect().top, height: doc.documentElement.clientHeight,
+          const bounds = formula.getBoundingClientRect();
+          return { top: bounds.top, height: doc.documentElement.clientHeight, formulaHeight: bounds.height,
             ready: !!formula.querySelector('.katex-display'), interacting: controller.isViewportInteracting() };
         }));
       }
       assert.ok(approachSamples.every(sample => sample.interacting), 'Every approach sample must retain the actual wheel gesture');
       assert.ok(approachSamples.some(sample => sample.ready && sample.top > sample.height + 40),
         `Nearby formulas must finish before entering view during continuous native wheels: ${JSON.stringify(approachSamples)}`);
+      assert.ok(approachSamples.every(sample => Math.abs(sample.formulaHeight - formulaHeight) < 0.5),
+        'Publishing a formula during native scroll must keep the following document at the same layout position');
+      await page.waitForFunction(() => {
+        const controller = (window as any).__previewController;
+        return !controller.isViewportInteracting() && !controller.host.querySelector('iframe').contentDocument
+          .querySelector('.meo-export-math-display.meo-reading-size-held');
+      });
 
       stage = 'bounded visible formula batches';
       const empty = 'A fresh formula surface.';

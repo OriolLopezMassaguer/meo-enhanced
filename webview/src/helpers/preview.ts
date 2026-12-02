@@ -1225,24 +1225,32 @@ export function createPreviewController({
     armViewportHighlight(frameDocument, true);
     return ready;
   };
-  const commitMermaidReading = (frameDocument: Document, mutate: () => void, elements?: readonly HTMLElement[]) =>
-    enqueueReadingCommit(frameDocument, () => {
-      const held: HTMLElement[] = [];
-      if (isViewportInteracting()) for (const element of elements ?? []) {
-        if (canCommitReadingElement(element) || !element.classList.contains('meo-export-mermaid')
-          || element.classList.contains('meo-reading-size-held')) continue;
-        // Publish the complete SVG inside its existing reading box. The same
-        // queue releases that box after native motion; no scrollTop correction.
-        element.style.setProperty('--meo-reading-height', `${element.getBoundingClientRect().height}px`);
+  const withReadingHeights = (frameDocument: Document, elements: readonly HTMLElement[], mutate: () => void) => {
+    const held: HTMLElement[] = [];
+    if (isViewportInteracting()) {
+      const heights = elements.filter(element => !element.classList.contains('meo-reading-size-held'))
+        .map(element => ({ element, height: element.getBoundingClientRect().height }));
+      for (const { element, height } of heights) {
+        if (height <= 0) continue;
+        element.style.setProperty('--meo-reading-height', `${height}px`);
         element.classList.add('meo-reading-size-held');
         held.push(element);
       }
-      const release = () => { for (const element of held) {
-        element.classList.remove('meo-reading-size-held'); element.style.removeProperty('--meo-reading-height');
-      } };
-      try { mutate(); }
-      catch (error) { release(); throw error; }
-      if (held.length) void enqueueReadingCommit(frameDocument, release, release, () => !isViewportInteracting());
+    }
+    const release = () => { for (const element of held) {
+      element.classList.remove('meo-reading-size-held'); element.style.removeProperty('--meo-reading-height');
+    } };
+    try { mutate(); }
+    catch (error) { release(); throw error; }
+    if (held.length) void enqueueReadingCommit(frameDocument, release, release, () => !isViewportInteracting());
+  };
+  const commitMermaidReading = (frameDocument: Document, mutate: () => void, elements?: readonly HTMLElement[]) =>
+    enqueueReadingCommit(frameDocument, () => {
+      // In a complete DOM, growing even an offscreen resource invalidates the
+      // location of the entire following document in the host accessibility tree.
+      const boxes = (elements ?? []).filter(element => element.classList.contains('meo-export-mermaid')
+        && (!previewViewport || !canCommitReadingElement(element)));
+      withReadingHeights(frameDocument, boxes, mutate);
     }, undefined, () => activePreviewPointers.size === 0
       && (!isViewportInteracting() || !!elements?.length && elements.every(element => canCommitReadingElement(element)
         || element.classList.contains('meo-export-mermaid') && element.getBoundingClientRect().height > 0)));
@@ -1818,7 +1826,9 @@ export function createPreviewController({
             if (!element.isConnected) { pending.delete(element); continue; }
             if (!canCommitReadingElement(element)) continue;
             pending.delete(element);
-            attach(element);
+            if (!previewViewport && element.classList.contains('meo-export-math-display')) {
+              withReadingHeights(frameDocument, [element], () => attach(element));
+            } else attach(element);
             if (++count >= 2 || performance.now() - started >= 4) break;
           }
         });
@@ -2450,8 +2460,9 @@ export function createPreviewController({
       viewportRatio, acceptingViewportProjection?.mapSourceLine, preferMarker);
     const position = presentationReadingPosition;
     const retained = !preferMarker && viewportRatio > 0 && !acceptingViewportProjection?.mapSourceLine
-      && position?.document === document && Math.abs(position.scrollTop - (document.scrollingElement?.scrollTop ?? 0)) <= 1
+      && position?.document === document && position.restore && Math.abs(position.scrollTop - (document.scrollingElement?.scrollTop ?? 0)) <= 1
       ? position : null;
+    if (!retained && !fresh) return null;
     const interaction = viewportInteractionGeneration;
     return () => {
       if (document !== getFrameDocument() || interaction !== viewportInteractionGeneration) return false;
