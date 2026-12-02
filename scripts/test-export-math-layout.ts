@@ -12,7 +12,8 @@ const longInlineFormula = `\\mathrm{${Array.from(
   (_, index) => `INLINE${String(index).padStart(3, '0')}`
 ).join('')}}`;
 const mediumInlineFormula = `\\mathrm{${Array.from(
-  { length: 8 },
+  // Fit beside the prefix on the default 44em reading line and still overflow the narrow pane.
+  { length: 6 },
   (_, index) => `MEDIUM${String(index).padStart(2, '0')}`
 ).join('')}}`;
 const fencedControlFormula = 'x^2 + y^2 = z^2';
@@ -290,6 +291,9 @@ try {
         className: root.className,
         canvasCount: root.querySelectorAll(':scope > .meo-export-math-canvas').length,
         baselineDelta: Math.abs(before.getBoundingClientRect().bottom - after.getBoundingClientRect().bottom),
+        lineHeight: getComputedStyle(paragraph).lineHeight,
+        paragraphWidth: paragraph.clientWidth,
+        formulaWidth: root.getBoundingClientRect().width,
         displayControllers: document.querySelectorAll('.meo-export-math-display > .meo-export-math-canvas').length
       };
     });

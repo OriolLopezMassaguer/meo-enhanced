@@ -35,7 +35,8 @@ const longInlineFormula = `\\mathrm{${Array.from(
   (_, index) => `INLINE${String(index).padStart(3, '0')}`
 ).join('')}}`;
 const mediumInlineFormula = `\\mathrm{${Array.from(
-  { length: 8 },
+  // Fit beside the prefix on the default 44em reading line and still overflow the narrow pane.
+  { length: 6 },
   (_, index) => `MEDIUM${String(index).padStart(2, '0')}`
 ).join('')}}`;
 const codeSource = `/* comment\n${longToken}\ncontinues */\n`;
@@ -1780,6 +1781,9 @@ async function main(): Promise<void> {
         className: root.className,
         canvasCount: root.querySelectorAll(':scope > .meo-latex-math-canvas').length,
         baselineDelta: Math.abs(before.getBoundingClientRect().bottom - after.getBoundingClientRect().bottom),
+        lineHeight: doc.defaultView!.getComputedStyle(paragraph).lineHeight,
+        paragraphWidth: paragraph.clientWidth,
+        formulaWidth: root.getBoundingClientRect().width,
         scrollTop: doc.scrollingElement!.scrollTop
       };
     });
