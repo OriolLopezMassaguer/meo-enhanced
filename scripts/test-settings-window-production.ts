@@ -1498,8 +1498,18 @@ try {
         const switchBox = toggle.getBoundingClientRect();
         const parentLabel = toggle.querySelector('.more-tools-option-label')!.getBoundingClientRect();
         return row.previousElementSibling === toggle && label.right <= stepper.left && label.top >= switchBox.bottom
-          && Math.abs(label.left - parentLabel.left) < 1;
-      }), 'the numeric row sits below the switch row and aligns with its text');
+          && label.left > parentLabel.left;
+      }), 'the numeric row sits below the switch row with an indented label');
+      assert.ok(await page.$eval(quick, row => {
+        const icon = row.previousElementSibling!.querySelector('.more-tools-option-icon')!.getBoundingClientRect();
+        const label = row.querySelector('.more-tools-control-label')!.getBoundingClientRect();
+        const line = getComputedStyle(row, '::before');
+        const left = row.getBoundingClientRect().left + parseFloat(line.left);
+        const width = parseFloat(line.width);
+        return left > icon.right && left - icon.right <= 4 && Math.abs(width - icon.width) < 2
+          && left + width < label.left
+          && parseFloat(line.top) === 0;
+      }), 'the icon-width connector starts at the child row top just past the parent icon and leaves space before the label');
       assert.equal(await width(), '1200px');
       await fill(field, '850');
       assert.equal(await width(), '1200px', 'typing a draft does not reflow the document');
@@ -1571,6 +1581,7 @@ try {
       await page.click('.more-tools-wrapper > .format-button');
       await fill(field, '2400'); await page.keyboard.press('Enter');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'a large configured maximum does not widen a narrow pane');
+      assert.ok(await page.$eval(`${quick} .more-tools-control-label`, label => label.scrollWidth <= label.clientWidth), 'the indented label fits in a narrow pane');
       await page.screenshot({ path: path.join(folder, `${mode}-${large ? 'large' : 'ordinary'}-narrow.png`) });
       console.log(`Content width ${mode}/${large ? 'optimized' : 'ordinary'}: input, pointer step, bounds, hierarchy, focus and narrow layout passed`);
     }
