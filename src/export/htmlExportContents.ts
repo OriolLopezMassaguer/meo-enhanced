@@ -46,8 +46,8 @@ export const htmlExportContentsCss = `
     color: var(--meo-contents-accent);
   }
   ${contentsToggle} svg {
-    width: 18px;
-    height: 18px;
+    width: 24px;
+    height: 24px;
   }
   .meo-export-page[data-meo-contents='open'] .meo-export-contents-open-icon,
   .meo-export-page[data-meo-contents='closed'] .meo-export-contents-close-icon { display: none; }
@@ -117,6 +117,7 @@ export const htmlExportContentsCss = `
     outline: 2px solid var(--meo-contents-accent);
     outline-offset: -2px;
   }
+  ${contentsToggle}:focus-visible { outline-offset: 1px; }
   .meo-export-page[data-meo-contents='closed'] > .meo-export-doc > .meo-export-toc,
   .meo-export-page[data-meo-contents='closed'] .meo-export-contents-resizer { display: none; }
   ${contentsGrip} {
