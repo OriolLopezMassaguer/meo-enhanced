@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { findPdfBrowserExecutablePath } from './browserDiscovery';
 import { DEFAULT_PDF_MARGIN_MM } from './pdfStyles';
+import type { ExportContentsEntry } from './renderMarkdown';
 
 export type HeadlessExportOptions = {
   htmlDocument: string;
@@ -14,6 +15,7 @@ export type HeadlessExportOptions = {
 
 export type RenderPdfExportOptions = HeadlessExportOptions & {
   outputPdfPath: string;
+  pdfOutline?: readonly ExportContentsEntry[];
 };
 
 let puppeteerRuntimePromise: Promise<any> | null = null;
@@ -91,8 +93,9 @@ export async function renderPdfFromHtmlExport(options: RenderPdfExportOptions): 
     const missingImages = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLImageElement>('.meo-export-doc img'))
       .filter(image => !image.naturalWidth && (image.currentSrc || image.getAttribute('src') || image.getAttribute('srcset'))
         && image.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })).length);
-    await page.pdf({
-      path: options.outputPdfPath,
+    const outline = options.pdfOutline;
+    const pdf = await page.pdf({
+      path: outline?.length ? undefined : options.outputPdfPath,
       printBackground: true,
       format: 'A4',
       preferCSSPageSize: true,
@@ -103,6 +106,10 @@ export async function renderPdfFromHtmlExport(options: RenderPdfExportOptions): 
         left: `${margins.left}px`
       }
     });
+    if (outline?.length) {
+      const { addPdfOutline } = require('./pdfOutline') as typeof import('./pdfOutline');
+      await fs.writeFile(options.outputPdfPath, await addPdfOutline(pdf, outline));
+    }
     return { missingImages };
   });
 }

@@ -1,4 +1,4 @@
-import { prepareMarkdownPresentation, renderMarkdownToHtml } from './renderMarkdown';
+import { prepareMarkdownPresentation, renderMarkdownToHtml, type ExportContentsEntry } from './renderMarkdown';
 import { readFile } from 'node:fs/promises';
 import { materializeContributedBlocks } from './contributedBlocks';
 import { renderDocumentContent } from './documentContent';
@@ -39,9 +39,16 @@ export type ExportRuntimeBuildHtmlOptions = {
   shikiLanguageAssetsRoot: string;
 };
 
+export type ExportRuntimeHtmlResult = {
+  htmlDocument: string;
+  hasMermaid: boolean;
+  hasMath: boolean;
+  pdfOutline?: readonly ExportContentsEntry[];
+};
+
 async function renderExportHtmlDocument(
   options: ExportRuntimeBuildHtmlOptions
-): Promise<{ htmlDocument: string; hasMermaid: boolean; hasMath: boolean }> {
+): Promise<ExportRuntimeHtmlResult> {
   const snapshot = options.readingSnapshot;
   const preset = options.target === 'docx' ? 'default' : snapshot.preset ?? 'default';
   // Capture the definition before asynchronous highlighting; updates cannot change this export.
@@ -118,7 +125,8 @@ async function renderExportHtmlDocument(
     baseHref: options.baseHref
   });
 
-  return { htmlDocument, hasMermaid, hasMath };
+  return rendered.pdfOutline ? { htmlDocument, hasMermaid, hasMath, pdfOutline: rendered.pdfOutline }
+    : { htmlDocument, hasMermaid, hasMath };
 }
 
 export type PreviewDocumentOptions = {

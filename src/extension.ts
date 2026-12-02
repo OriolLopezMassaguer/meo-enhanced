@@ -96,7 +96,7 @@ import {
 import {
   showTimedWarningMessage,
 } from './shared/timedUi';
-import type { ExportStyleEnvironment } from './export/runtime';
+import type { ExportRuntimeHtmlResult, ExportStyleEnvironment } from './export/runtime';
 import type { ReadingSnapshot } from './protocol/exportSnapshot';
 import type { HostConfigurationEvent } from './protocol/hostConfigurationEvents';
 import { normalizeUiLanguagePreference, resolveUiLanguage } from './foundation/uiLanguage';
@@ -140,7 +140,7 @@ type ExportRuntimeModule = {
     title: string;
     includeTableOfContents: boolean;
     shikiLanguageAssetsRoot: string;
-  }) => Promise<{ htmlDocument: string; hasMermaid: boolean; hasMath: boolean }>;
+  }) => Promise<ExportRuntimeHtmlResult>;
   renderPreviewDocument: (options: {
     wikiResources?: ResolvedWikiResources;
     markdownText: string;
@@ -1003,6 +1003,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
       report('renderingPdf');
       const { missingImages } = await exportRuntime.renderPdfFromHtmlExport({
         htmlDocument: exportRender.htmlDocument,
+        pdfOutline: exportRender.pdfOutline,
         outputPdfPath: targetUri.fsPath,
         puppeteerRuntimeModulePath
       });
@@ -1022,7 +1023,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
       target: ExportFormat;
       includeTableOfContents: boolean;
     }
-  ): Promise<{ htmlDocument: string; hasMermaid: boolean; hasMath: boolean }> {
+  ): Promise<ExportRuntimeHtmlResult> {
     const mermaidRuntimeSrc = pathToFileURL(
       vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'mermaid.min.js').fsPath
     ).toString();

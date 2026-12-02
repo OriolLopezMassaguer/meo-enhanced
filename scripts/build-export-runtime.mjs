@@ -30,8 +30,16 @@ const previewMathPlugin = { name: 'preview-math-boundary', setup(build) {
   }));
 } };
 
+// PDF object parsing is needed only for PDF exports with contents.
+const pdfOutlinePlugin = { name: 'pdf-outline-boundary', setup(build) {
+  build.onResolve({ filter: /^\.\/pdfOutline$/ }, () => ({
+    path: './pdf-outline.js', external: true
+  }));
+} };
+
 for (const [entry, output] of [
   ['runtime.ts', 'export-runtime.js'],
+  ['pdfOutline.ts', 'pdf-outline.js'],
   ['previewRenderWorker.ts', 'preview-render-worker.js'],
   ['katex', 'preview-math.js'],
   ['fallbackCodeHighlighter.ts', 'fallback-code-highlighter.js']
@@ -43,6 +51,7 @@ for (const [entry, output] of [
     // a dependency's __dirname to the build checkout.
     banner: 'var __meoExportRuntimeDir = __dirname;',
     plugins: [lucidePlugin, fallbackPlugin,
+      ...(output === 'export-runtime.js' ? [pdfOutlinePlugin] : []),
       ...(output === 'preview-render-worker.js' ? [previewMathPlugin] : []), sharedShikiWasmPlugin('node')]
   });
   if (!result.success) throw new AggregateError(result.logs, `${output} build failed`);

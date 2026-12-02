@@ -1626,8 +1626,12 @@ local URI fragments, web/mail links, authored/raw HTML anchors, contents and
 footnotes. Trusted HTML clicks must stay in the exported file despite its resource
 `base`, including Unicode IDs and filenames containing spaces, percent and hash
 characters. Final PDFs must contain the matching URI link annotations and internal
-destinations; a PDF header alone is insufficient. This does not prove how each
-desktop PDF viewer handles opening a local file.
+destinations; a PDF header alone is insufficient. The browser contract uses the
+built extension runtime. It checks the PDF bookmark hierarchy and each destination
+against the printed contents links, including nested and same-name chapters on
+different pages, with a plain PDF as a negative control. Build the extension
+once before running it. This does not prove how each desktop PDF viewer handles
+opening a local file.
 
 `test:mermaid-compatibility` uses the shipped offline runtime to check Live and
 Preview, real Source split typing, stale-render rejection, focus, reading-anchor

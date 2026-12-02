@@ -43,7 +43,7 @@ import { getPreviewPreset, type PreviewPresetId, type PreviewPresetDefinition } 
 import { load as loadYaml } from 'js-yaml';
 import { installWikiReferenceTransform } from './wikiReferences';
 import type { ResolvedWikiResources } from '../foundation/wikiReference';
-import { addGithubDetailsSummary, createGithubHtmlSanitizer, githubHtmlAttributes, githubHtmlTags, installGithubInlineRules, isGithubImageSource, isGithubLink, linkifyGithubFilteredHtml, replaceGithubEmoji, stripGithubSelectMarkup } from './githubReadme';
+import { addGithubDetailsSummary, createGithubHtmlSanitizer, githubHtmlAttributes, githubHtmlTags, installGithubInlineRules, isGithubImageSource, isGithubLink, linkifyGithubFilteredHtml, replaceGithubEmoji, replaceGithubEmojiAliases, stripGithubSelectMarkup } from './githubReadme';
 
 const OPENING_KBD_TAG_RE = /^<kbd\b[\s\S]*>$/i;
 const CLOSING_KBD_TAG_RE = /^<\/kbd\s*>$/i;
@@ -112,7 +112,14 @@ export type RenderMarkdownResult = {
   hasMermaid: boolean;
   hasMath: boolean;
   hasTableOfContents?: true;
+  pdfOutline?: readonly ExportContentsEntry[];
 };
+
+export type ExportContentsEntry = Readonly<{
+  id: string;
+  title: string;
+  children: readonly ExportContentsEntry[];
+}>;
 
 type ExportHeading = Readonly<{
   level: number;
@@ -350,14 +357,15 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
   }) : { blocks: roots, sources: [] };
   const tokenBlocks = banded ? splitMarkdownContainerBands(bodyTokens,
     splitMarkdownTableBands(bodyTokens, codeBands.blocks, bodySourceLines), bodySourceLines) : roots;
-  const tableOfContentsHtml = !options.contentOnly && options.includeTableOfContents === true && headings.length > 0
+  const tableOfContents = !options.contentOnly && options.includeTableOfContents === true && headings.length > 0
     ? renderExportTableOfContents(
         headings,
         uiStrings.tableOfContents,
         uiStrings.untitledSection,
-        options.target === 'html'
+        options.target === 'html',
+        github
       )
-    : '';
+    : undefined;
   const frontmatterHtml = github && extractedFrontmatter.frontmatterHtml && !extractedFrontmatter.frontmatterHtml.includes('meo-export-frontmatter-source')
       ? renderGithubFrontmatter(originalSourceLines, extractedFrontmatter.body.sourceLines[0] ?? originalSourceLines.length + 1)
       : extractedFrontmatter.frontmatterHtml;
@@ -532,7 +540,7 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
     const source = github ? replaceGithubEmoji(linkifyGithubFilteredHtml(addGithubDetailsSummary(stripGithubSelectMarkup(rawHtml))), deferImageSrc) : rawHtml;
     return { html: sanitizeHtml(source, options), hasMermaid, hasMath };
   };
-  const prefix = options.contentOnly ? '' : tableOfContentsHtml + frontmatterHtml;
+  const prefix = options.contentOnly ? '' : (tableOfContents?.html ?? '') + frontmatterHtml;
   const prefixBlocks: MarkdownPresentationBlock[] = prefix ? [{ index: 0, sourceLine: 1,
     sourceEndLine: Math.max(1, (extractedFrontmatter.body.sourceLines[0] ?? 1) - 1),
     kind: 'frontmatter', sourceCharacters: prefix.length }] : [];
@@ -580,7 +588,10 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
       deferredInline?.prepareAll();
       const rendered = sanitize(prefix + md.renderer.render(bodyTokens, md.options, environment)
         + (options.sourceFootnotes ? '' : preparedMarkdown.footnotesHtml));
-      if (tableOfContentsHtml) rendered.hasTableOfContents = true;
+      if (tableOfContents) {
+        rendered.hasTableOfContents = true;
+        if (options.target === 'pdf') rendered.pdfOutline = tableOfContents.entries;
+      }
       return authorStyles && !options.contentOnly && !options.deferStyles ? { ...rendered, html: `<style>${authorStyles}</style>${rendered.html}` } : rendered;
     }
   };
@@ -1062,40 +1073,42 @@ function renderExportTableOfContents(
   headings: readonly ExportHeading[],
   title: string,
   untitledSection: string,
-  encodeFragments: boolean
-): string {
-  type TocNode = ExportHeading & { children: TocNode[] };
-  const root: TocNode = { level: 0, id: '', text: '', line: 0, children: [] };
-  const stack: TocNode[] = [root];
+  encodeFragments: boolean,
+  github: boolean
+): { html: string; entries: readonly ExportContentsEntry[] } {
+  const entries: ExportContentsEntry[] = [];
+  const stack = [{ level: 0, children: entries }];
 
   for (const heading of headings) {
     while (stack.length > 1 && stack[stack.length - 1].level >= heading.level) {
       stack.pop();
     }
-    const node: TocNode = { ...heading, children: [] };
-    stack[stack.length - 1].children.push(node);
-    stack.push(node);
+    const children: ExportContentsEntry[] = [];
+    const headingTitle = github ? replaceGithubEmojiAliases(heading.text) : heading.text;
+    stack[stack.length - 1].children.push({ id: heading.id, title: headingTitle || untitledSection, children });
+    stack.push({ level: heading.level, children });
   }
 
-  const renderList = (items: readonly TocNode[]): string => [
+  const renderList = (items: readonly ExportContentsEntry[]): string => [
     '<ul class="meo-export-toc-list">',
     ...items.map((item) => [
       '<li class="meo-export-toc-item">',
       `<a class="meo-export-toc-link" href="#${escapeHtmlAttr(
         encodeFragments ? encodeURIComponent(item.id) : item.id
-      )}">${escapeHtml(item.text || untitledSection)}</a>`,
+      )}">${escapeHtml(item.title)}</a>`,
       item.children.length > 0 ? renderList(item.children) : '',
       '</li>'
     ].join('')),
     '</ul>'
   ].join('');
 
-  return [
+  const html = [
     `<nav class="meo-export-toc" aria-label="${escapeHtmlAttr(title)}">`,
     `<h2 class="meo-export-toc-title">${escapeHtml(title)}</h2>`,
-    renderList(root.children),
+    renderList(entries),
     '</nav>'
   ].join('');
+  return { html, entries };
 }
 
 function normalizeMarkdownForExport(markdownText: string): string {

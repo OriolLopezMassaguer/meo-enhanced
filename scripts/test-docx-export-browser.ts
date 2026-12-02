@@ -223,7 +223,7 @@ try {
     shikiLanguageAssetsRoot: path.join(repoRoot, 'webview/dist')
   });
   const { missingImages } = await renderPdfFromHtmlExport({
-    htmlDocument: pdf.htmlDocument, outputPdfPath,
+    ...pdf, outputPdfPath,
     puppeteerRuntimeModulePath: path.join(repoRoot, 'dist/puppeteer-runtime.js'),
     timeoutMs: 60000
   });

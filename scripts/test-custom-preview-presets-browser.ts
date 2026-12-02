@@ -424,7 +424,7 @@ try {
   });
   assert.equal(overflow, false, 'PDF code and tables fit the page');
   await exported.close();
-  await exportRuntime.renderPdfFromHtmlExport({ htmlDocument: pdf.htmlDocument, outputPdfPath: path.resolve('tmp/custom-presets/export.pdf'), puppeteerRuntimeModulePath: path.resolve('dist/puppeteer-runtime.js') });
+  await exportRuntime.renderPdfFromHtmlExport({ ...pdf, outputPdfPath: path.resolve('tmp/custom-presets/export.pdf'), puppeteerRuntimeModulePath: path.resolve('dist/puppeteer-runtime.js') });
   const pdfBytes = readFileSync('tmp/custom-presets/export.pdf');
   assert.ok(pdfBytes.subarray(0, 5).toString() === '%PDF-');
   assert.ok((pdfBytes.toString('latin1').match(/\/Type\s*\/Page\b/g) ?? []).length > 2, 'A real multipage PDF is generated');

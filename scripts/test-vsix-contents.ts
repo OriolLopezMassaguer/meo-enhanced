@@ -55,6 +55,7 @@ const requiredFiles = [
   'media/outline.svg',
   'dist/extension.js',
   'dist/export-runtime.js',
+  'dist/pdf-outline.js',
   'dist/preview-render-worker.js',
   'dist/preview-math.js',
   'dist/fallback-code-highlighter.js',
