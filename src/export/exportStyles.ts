@@ -1184,7 +1184,7 @@ th:empty::before {
   height: auto;
   display: block;
 }
-.meo-export-mermaid.meo-reading-size-held {
+:is(.meo-export-mermaid, .meo-export-math-display).meo-reading-size-held {
   box-sizing: border-box;
   height: var(--meo-reading-height) !important;
   min-height: var(--meo-reading-height) !important;

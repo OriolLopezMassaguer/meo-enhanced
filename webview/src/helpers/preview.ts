@@ -50,6 +50,7 @@ import {
   applyPreviewCodeHighlight,
   hasAppliedPreviewCodeHighlight,
   isPreviewCodeHighlightReady,
+  preparePreviewCodeHighlight,
   previewCodeReadingBand
 } from './previewCodeHighlight';
 import { activateShikiCodeHighlighting, prepareShikiCodeHighlighting, subscribeShikiRefresh, setShikiTheme, getShikiThemeVersion, type RawVscodeTheme } from './shikiHighlighter';
@@ -1166,6 +1167,7 @@ export function createPreviewController({
   let highlightTimer: number | null = null;
   let readingBatch = false;
   const readingKeys = { math: {}, actions: {}, blocks: {}, code: {}, readable: {}, resources: {}, mermaid: {} };
+  const readingCodeProjectionKey = {};
   const readingContentKey = {};
   type ReadingKind = keyof typeof readingKeys;
   const readingWork = createPreviewReadingWork({ now: () => performance.now(), batch(run) {
@@ -1187,14 +1189,24 @@ export function createPreviewController({
   const applyCodeHighlight = (frameDocument: Document, reading = false): void => {
     // Cold reading enrichment yields between fences. Explicit content/theme
     // commits keep the existing atomic projection with no intermediate palette.
-    const budget = reading && hasBoundedPreviewResources(frameDocument)
-      ? { maxBlocks: 2, onPending: (codes: readonly HTMLElement[]) => scheduleViewportHighlight(frameDocument, 'code',
-        () => codes.some(code => !code.isConnected || canCommitReadingElement(code))), canUpdate: canCommitReadingElement } : undefined;
-    if (!applyPreviewCodeHighlight(frameDocument, true, currentCodeHighlight(frameDocument), budget) || !searchQuery) return;
-    // Token spans replace text nodes that may own visible Find marks. The
-    // existing search owner retains its logical anchor and projects it again.
-    search.invalidate();
-    if (!host.hidden) (previewDocumentSearch ?? search).surfaceReady();
+    const refreshSearch = () => {
+      if (!searchQuery) return;
+      // Token spans replace text nodes that may own visible Find marks.
+      search.invalidate();
+      if (!host.hidden) (previewDocumentSearch ?? search).surfaceReady();
+    };
+    const isCurrent = currentCodeHighlight(frameDocument);
+    if (reading && hasBoundedPreviewResources(frameDocument)) {
+      const projection = preparePreviewCodeHighlight(frameDocument, true, isCurrent, {
+        maxBlocks: 2,
+        onPending: codes => scheduleViewportHighlight(frameDocument, 'code',
+          () => codes.some(code => !code.isConnected || canCommitReadingElement(code))),
+        canUpdate: canCommitReadingElement
+      });
+      if (projection) readingWork.request(readingCodeProjectionKey, () => {
+        if (projection.apply()) refreshSearch();
+      }, projection.ready);
+    } else if (applyPreviewCodeHighlight(frameDocument, true, isCurrent)) refreshSearch();
   };
   const cancelHighlightFrame = () => {
     if (highlightFrame !== null) window.cancelAnimationFrame(highlightFrame);
@@ -1213,24 +1225,32 @@ export function createPreviewController({
     armViewportHighlight(frameDocument, true);
     return ready;
   };
-  const commitMermaidReading = (frameDocument: Document, mutate: () => void, elements?: readonly HTMLElement[]) =>
-    enqueueReadingCommit(frameDocument, () => {
-      const held: HTMLElement[] = [];
-      if (isViewportInteracting()) for (const element of elements ?? []) {
-        if (canCommitReadingElement(element) || !element.classList.contains('meo-export-mermaid')
-          || element.classList.contains('meo-reading-size-held')) continue;
-        // Publish the complete SVG inside its existing reading box. The same
-        // queue releases that box after native motion; no scrollTop correction.
-        element.style.setProperty('--meo-reading-height', `${element.getBoundingClientRect().height}px`);
+  const withReadingHeights = (frameDocument: Document, elements: readonly HTMLElement[], mutate: () => void) => {
+    const held: HTMLElement[] = [];
+    if (isViewportInteracting()) {
+      const heights = elements.filter(element => !element.classList.contains('meo-reading-size-held'))
+        .map(element => ({ element, height: element.getBoundingClientRect().height }));
+      for (const { element, height } of heights) {
+        if (height <= 0) continue;
+        element.style.setProperty('--meo-reading-height', `${height}px`);
         element.classList.add('meo-reading-size-held');
         held.push(element);
       }
-      const release = () => { for (const element of held) {
-        element.classList.remove('meo-reading-size-held'); element.style.removeProperty('--meo-reading-height');
-      } };
-      try { mutate(); }
-      catch (error) { release(); throw error; }
-      if (held.length) void enqueueReadingCommit(frameDocument, release, release, () => !isViewportInteracting());
+    }
+    const release = () => { for (const element of held) {
+      element.classList.remove('meo-reading-size-held'); element.style.removeProperty('--meo-reading-height');
+    } };
+    try { mutate(); }
+    catch (error) { release(); throw error; }
+    if (held.length) void enqueueReadingCommit(frameDocument, release, release, () => !isViewportInteracting());
+  };
+  const commitMermaidReading = (frameDocument: Document, mutate: () => void, elements?: readonly HTMLElement[]) =>
+    enqueueReadingCommit(frameDocument, () => {
+      // In a complete DOM, growing even an offscreen resource invalidates the
+      // location of the entire following document in the host accessibility tree.
+      const boxes = (elements ?? []).filter(element => element.classList.contains('meo-export-mermaid')
+        && (!previewViewport || !canCommitReadingElement(element)));
+      withReadingHeights(frameDocument, boxes, mutate);
     }, undefined, () => activePreviewPointers.size === 0
       && (!isViewportInteracting() || !!elements?.length && elements.every(element => canCommitReadingElement(element)
         || element.classList.contains('meo-export-mermaid') && element.getBoundingClientRect().height > 0)));
@@ -1273,7 +1293,7 @@ export function createPreviewController({
     finally { if (preparingReadingDocument === frameDocument) preparingReadingDocument = null; }
   };
   const requestReadingWork = (frameDocument: Document, kind: ReadingKind, ready?: () => boolean) => {
-    const request = kind === 'mermaid' || kind === 'resources' ? readingWork.prepare : readingWork.request;
+    const request = kind === 'mermaid' || kind === 'resources' || kind === 'code' ? readingWork.prepare : readingWork.request;
     request(readingKeys[kind], () => {
       if (disposed || activeFrameDocument !== frameDocument || host.hidden) return;
       switch (kind) {
@@ -1293,8 +1313,14 @@ export function createPreviewController({
           break;
         }
       }
-    }, () => ready?.() !== false && (kind === 'math' ? previewMathWork?.ready() !== false
-      : kind === 'code' || kind === 'mermaid' || kind === 'resources' || !isViewportInteracting()));
+    }, () => {
+      if (ready?.() === false) return false;
+      if (kind === 'math') return previewMathWork?.ready() === true;
+      if (kind === 'code' || kind === 'mermaid' || kind === 'resources') return true;
+      if (isViewportInteracting()) return false;
+      const copies = getPreviewViewportResources(frameDocument, 'copy');
+      return copies?.length !== 0 || kind === 'readable' && getPreviewViewportResources(frameDocument, 'code')?.length !== 0;
+    });
   };
   const scheduleViewportHighlight = (frameDocument: Document, kind?: ReadingKind, ready?: () => boolean) => {
     if (disposed || activeFrameDocument !== frameDocument || host.hidden) return;
@@ -1785,7 +1811,6 @@ export function createPreviewController({
       for (const viewport of previewMathViewports.values()) viewport.controller.setActive(false);
       const pending = new Set<HTMLElement>();
       previewMathWork = { ready() {
-        if (!pending.size) return true;
         for (const element of pending) if (!element.isConnected || canCommitReadingElement(element)) return true;
         return false;
       }, run() {
@@ -1801,7 +1826,9 @@ export function createPreviewController({
             if (!element.isConnected) { pending.delete(element); continue; }
             if (!canCommitReadingElement(element)) continue;
             pending.delete(element);
-            attach(element);
+            if (!previewViewport && element.classList.contains('meo-export-math-display')) {
+              withReadingHeights(frameDocument, [element], () => attach(element));
+            } else attach(element);
             if (++count >= 2 || performance.now() - started >= 4) break;
           }
         });
@@ -2433,8 +2460,9 @@ export function createPreviewController({
       viewportRatio, acceptingViewportProjection?.mapSourceLine, preferMarker);
     const position = presentationReadingPosition;
     const retained = !preferMarker && viewportRatio > 0 && !acceptingViewportProjection?.mapSourceLine
-      && position?.document === document && Math.abs(position.scrollTop - (document.scrollingElement?.scrollTop ?? 0)) <= 1
+      && position?.document === document && position.restore && Math.abs(position.scrollTop - (document.scrollingElement?.scrollTop ?? 0)) <= 1
       ? position : null;
+    if (!retained && !fresh) return null;
     const interaction = viewportInteractionGeneration;
     return () => {
       if (document !== getFrameDocument() || interaction !== viewportInteractionGeneration) return false;

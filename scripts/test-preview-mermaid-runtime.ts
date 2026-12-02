@@ -340,6 +340,7 @@ async function assertPreviewRuntime() {
   assert.equal(cachedBatch.accepted.painted, 6);
   assert.ok(cachedBatch.accepted.batches.length >= 3 && cachedBatch.accepted.batches.every((count: number) => count > 0 && count <= 2),
     'cached results retain bounded, awaited commits');
+  assert.equal(cachedBatch.unchangedColorProbes, 0, 'Rechecking warm diagrams must reuse their resolved colors without inserting layout probes');
   assert.deepEqual(cachedBatch.changedTheme, { painted: 6, groups: 1, renders: 6 }, 'a changed theme must render fresh diagrams');
   assert.equal(cachedBatch.retiredPainted, 0, 'a retired cached commit cannot publish late DOM');
   const gestureBatch = await page.evaluate(() => (window as any).__probePreviewGestureBatch());

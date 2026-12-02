@@ -3086,6 +3086,45 @@ for (const owner of ['editor', 'preview'] as const) {
   } finally { controller.destroy(); }
 }
 
+// Resource layout can arrive repeatedly below the viewport during a native
+// Preview gesture. Its current map must keep following the gesture until one
+// refresh can describe the settled geometry.
+{
+  const doc = Text.of(Array.from({ length: 80 }, () => 'line'));
+  const scroll = { scrollTop: 600, scrollLeft: 0, scrollHeight: 2000, clientHeight: 400 };
+  let previewTop = 1200, growth = 0, measurements = 0;
+  const controller = createTestViewportController({ dom: {}, state: { doc }, scrollDOM: scroll,
+    ...uniformLineGeometry(doc)
+  } as any, { attachInteractions: false, getMode: () => 'source', previewSurface: {
+    captureTopVisiblePosition: () => null, restoreTopVisiblePosition() {},
+    captureVisualReadingAnchor: () => () => true,
+    readScrollTop: () => previewTop, writeScrollTop: top => { previewTop = top; },
+    captureLinkedGeometry: () => {
+      measurements++;
+      return { maximumScrollTop: 3200 + growth, regions: Array.from({ length: 80 }, (_, index) => {
+        const top = index * 40 + (index >= 50 ? growth : 0);
+        return { startLine: index + 1, endLine: index + 1, top, bottom: top + 40 };
+      }) };
+    }
+  } });
+  try {
+    controller.setLinkedPreviewEnabled(true, 'preview');
+    controller.markPreviewInteraction();
+    for (let i = 0; i < 3; i++) {
+      controller.runPreviewPresentationTransaction(() => { growth += 40; });
+      previewTop += 20;
+      controller.previewViewportChanged();
+    }
+    if (measurements !== 1 || growth !== 120 || scroll.scrollTop !== 630 || previewTop !== 1260) {
+      throw new Error(`Resource commits interrupted the linked Preview gesture: ${measurements}/${scroll.scrollTop}/${previewTop}`);
+    }
+    await new Promise(resolve => setTimeout(resolve, 450));
+    if (Number(measurements) !== 2 || scroll.scrollTop !== 630 || previewTop !== 1260) {
+      throw new Error('The settled Preview geometry must rebuild once and retain the accepted reading pair');
+    }
+  } finally { controller.destroy(); }
+}
+
 // A geometry-refresh timer can beat the native scroll event. A driver that
 // already moved must not be pinned to the follower's still-old position.
 for (const owner of ['editor', 'preview'] as const) {
@@ -3328,6 +3367,29 @@ for (const interpolatedWhitespace of [undefined, true]) {
     dragging = false;
     controller.runPreviewPresentationTransaction(() => {});
     if (!captures || !writes) throw new Error('Preview reading-anchor preservation must resume after thumb release, including an active wheel quiet window');
+  } finally { controller.destroy(); }
+}
+
+{
+  let interacting = true, visualAvailable = true, semanticCaptures = 0, visualRestores = 0;
+  const controller = createTestViewportController(anchorView as any, { attachInteractions: false, previewSurface: {
+    isInteracting: () => interacting,
+    isScrollbarDragging: () => false,
+    readScrollTop: () => 300, writeScrollTop: () => {},
+    captureVisualReadingAnchor: () => visualAvailable ? () => { visualRestores++; return true; } : null,
+    captureTopVisiblePosition: () => { semanticCaptures++; return { line: 3, lineOffset: 0 }; },
+    restoreTopVisiblePosition: () => {}
+  } });
+  try {
+    for (let batch = 0; batch < 3; batch++) controller.runPreviewPresentationTransaction(() => {});
+    if (visualRestores !== 3 || semanticCaptures !== 0) throw new Error('Resource batches should use the painted reading point during standalone Preview scrolling');
+    visualAvailable = false;
+    controller.runPreviewPresentationTransaction(() => {});
+    if (Number(semanticCaptures) !== 1) throw new Error('Standalone Preview should capture a semantic anchor when there is no painted witness');
+    visualAvailable = true;
+    interacting = false;
+    controller.runPreviewPresentationTransaction(() => {});
+    if (Number(semanticCaptures) !== 2) throw new Error('Idle presentation updates should retain their semantic fallback');
   } finally { controller.destroy(); }
 }
 
