@@ -316,6 +316,32 @@ try {
     title: 'Table of contents navigation',
     includeTableOfContents: true
   });
+  const runtimeStart = tableOfContentsRendered.htmlDocument.indexOf('<script data-meo-export-contents-runtime>');
+  assert.ok(runtimeStart > 0);
+  const beforeContentsRuntime = tableOfContentsRendered.htmlDocument.slice(0, runtimeStart);
+  const initialReadingLayout = () => page.evaluate(() => {
+    const article = document.querySelector('main')!.getBoundingClientRect();
+    const heading = document.querySelector('main h1')!.getBoundingClientRect();
+    const directory = document.querySelector('.meo-export-toc')!;
+    return {
+      articleCenter: (article.left + article.right) / 2,
+      headingTop: heading.top,
+      viewport: document.documentElement.clientWidth,
+      directoryPosition: getComputedStyle(directory).position,
+      directoryDisplay: getComputedStyle(directory).display
+    };
+  });
+  await page.setViewport({ width: 1500, height: 720 });
+  await page.setContent(beforeContentsRuntime);
+  const initialWide = await initialReadingLayout();
+  assert.equal(initialWide.directoryPosition, 'fixed', 'the first paint puts the directory beside the article before its script arrives');
+  assert.ok(Math.abs(initialWide.articleCenter - initialWide.viewport / 2) <= 1);
+  assert.ok(initialWide.headingTop < 100, 'the article heading starts in the first viewport');
+  await page.setViewport({ width: 414, height: 740 });
+  await page.setContent(beforeContentsRuntime);
+  const initialCompact = await initialReadingLayout();
+  assert.equal(initialCompact.directoryDisplay, 'none', 'on a narrow screen the directory starts collapsed');
+  assert.ok(initialCompact.headingTop < 130, 'the narrow article heading starts in the first viewport');
   await fs.promises.writeFile(tableOfContentsPath, tableOfContentsRendered.htmlDocument, 'utf8');
   await fs.promises.rename(tableOfContentsPath, recipientPath);
   assert.deepEqual(await fs.promises.readdir(recipientDirectory), [path.basename(recipientPath)]);
