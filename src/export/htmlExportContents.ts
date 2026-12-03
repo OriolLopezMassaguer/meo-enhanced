@@ -142,9 +142,9 @@ export const htmlExportContentsCss = `
   }
   ${contentsGrip}::before {
     content: '';
-    width: 2px;
-    height: 16px;
-    border-radius: 1px;
+    width: 4px;
+    height: 22px;
+    border-radius: 2px;
     background: var(--meo-contents-ink);
   }
   ${contentsNav}::after {
