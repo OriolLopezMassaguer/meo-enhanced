@@ -102,6 +102,46 @@ try {
     assert.ok(stripeContrast > 1 && stripeContrast < headerContrast, 'Preview stripes are visible and softer than the header');
     assert.equal(colors.odd, 'rgba(0, 0, 0, 0)', 'Odd rows show the document background');
   };
+  const checkPreviewProperties = async () => {
+    const colors = await page.$eval('.preview-frame', frame => {
+      const doc = (frame as HTMLIFrameElement).contentDocument!;
+      const style = (selector: string) => doc.defaultView!.getComputedStyle(doc.querySelector(selector)!);
+      const block = style('.meo-export-frontmatter').backgroundColor;
+      const keyColumn = style('.meo-export-frontmatter-key-cell').backgroundColor;
+      const pill = style('.meo-export-frontmatter-pill');
+      const key = style('.meo-export-frontmatter-key').color;
+      const value = style('.meo-export-frontmatter-value').color;
+      const canvas = doc.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext('2d')!;
+      const pixel = (...layers: string[]) => {
+        context.clearRect(0, 0, 1, 1);
+        for (const layer of layers) {
+          context.fillStyle = layer;
+          context.fillRect(0, 0, 1, 1);
+        }
+        return Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3).join(', ');
+      };
+      const pageFill = style('body').backgroundColor;
+      return {
+        value, pillText: pill.color, foreground: style('main').color,
+        tagFill: pill.backgroundColor, inlineFill: style('th code').backgroundColor,
+        keyColumn: pixel(pageFill, block, keyColumn), valueColumn: pixel(pageFill, block),
+        tagBackground: pixel(pageFill, block, pill.backgroundColor),
+        keyInk: pixel(key), valueInk: pixel(value), tagInk: pixel(pill.color)
+      };
+    });
+    assert.equal(colors.value, colors.foreground, 'Property values use the reading foreground');
+    assert.equal(colors.pillText, colors.foreground, 'Tag text uses the reading foreground');
+    assert.equal(colors.tagFill, colors.inlineFill, 'Tags use the same inline fill as code');
+    const columnContrast = contrastRatio(colors.keyColumn, colors.valueColumn);
+    assert.ok(columnContrast > 1 && columnContrast < 1.15, `Key column has a subtle tint: ${JSON.stringify(colors)}`);
+    const keyContrast = contrastRatio(colors.keyInk, colors.keyColumn);
+    assert.ok(keyContrast < contrastRatio(colors.valueInk, colors.keyColumn), 'Keys are quieter than the regular reading foreground');
+    assert.ok(keyContrast >= 4.5
+      && contrastRatio(colors.valueInk, colors.valueColumn) >= 4.5
+      && contrastRatio(colors.tagInk, colors.tagBackground) >= 4.5, `Properties text stays readable: ${JSON.stringify(colors)}`);
+  };
   const checkModes = async (expected: string, chrome: Awaited<ReturnType<typeof readChrome>>) => {
     await waitBackground(expected);
     for (const mode of ['live', 'source', 'preview']) {
@@ -176,6 +216,7 @@ try {
     assert.equal(previewSurfaces.block, previewSurfaces.code, 'Default Preview shares Live block surfaces');
     assert.equal(previewSurfaces.header, previewSurfaces.table);
     await checkPreviewStripe();
+    await checkPreviewProperties();
     assert.equal(previewSurfaces.border, previewSurfaces.line, 'table grid uses the opaque document separator');
     assert.equal(previewSurfaces.inlineCode, previewSurfaces.inline, 'Preview header code shares the independent inline surface');
     assert.ok(previewSurfaces.inlineCodeShadow.includes(previewSurfaces.inlineBorder), 'Preview inherits the matching editor inline code outline');
@@ -206,6 +247,7 @@ try {
     assert.notEqual(surfaces.document, editorBackground, 'Opposite Preview uses its own document palette');
     assert.ok(surfaces.header !== transparent && surfaces.header !== surfaces.document, 'Table fill stands out against the document');
     await checkPreviewStripe();
+    await checkPreviewProperties();
     assert.ok(surfaces.codeOutline.includes('inset') && !surfaces.codeOutline.startsWith(transparent), 'Inline code keeps a visible outline on filled rows');
     await setPreviewAppearance('auto');
     await waitBackground(editorBackground);

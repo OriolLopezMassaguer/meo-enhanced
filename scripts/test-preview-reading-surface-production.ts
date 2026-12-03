@@ -1224,20 +1224,13 @@ async function main(): Promise<void> {
       tableHeader: initialPreviewSurfaceColors.tableHeader,
       codeBlock: initialPreviewSurfaceColors.codeBlock
     }, 'Preview reading-surface colors must stay on the selected Preview theme');
-    const darkLiveFrontmatterColors = await page.evaluate(() => {
-      const probe = (property: 'color' | 'backgroundColor', value: string): string => {
-        const element = document.createElement('span');
-        element.style[property] = value;
-        document.body.append(element);
-        const resolved = getComputedStyle(element)[property];
-        element.remove();
-        return resolved;
-      };
-      return {
-        key: probe('color', 'var(--meo-semantic-frontmatterKey)'),
-        value: probe('color', 'var(--meo-semantic-frontmatterValue)'),
-        pill: probe('backgroundColor', 'var(--meo-semantic-frontmatterPillBackground)')
-      };
+    const darkLivePillFill = await page.evaluate(() => {
+      const element = document.createElement('span');
+      element.style.backgroundColor = 'var(--meo-document-inline)';
+      document.body.append(element);
+      const fill = getComputedStyle(element).backgroundColor;
+      element.remove();
+      return fill;
     });
     const propertiesGeometry = await page.evaluate(() => {
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
@@ -1462,8 +1455,10 @@ async function main(): Promise<void> {
         editorBackground: getComputedStyle(document.querySelector<HTMLElement>('.cm-editor')!).backgroundColor,
         tableHeader: getComputedStyle(doc.querySelector<HTMLTableCellElement>('thead th')!).backgroundColor,
         codeBlock: getComputedStyle(doc.querySelector<HTMLElement>('pre.meo-export-code-block')!).backgroundColor,
+        foreground: getComputedStyle(doc.querySelector('main')!).color,
         frontmatterKey: getComputedStyle(properties.querySelector<HTMLElement>('.meo-export-frontmatter-key')!).color,
         frontmatterValue: getComputedStyle(properties.querySelector<HTMLElement>('.meo-export-frontmatter-value')!).color,
+        frontmatterPillText: getComputedStyle(properties.querySelector<HTMLElement>('.meo-export-frontmatter-pill')!).color,
         frontmatterPill: getComputedStyle(properties.querySelector<HTMLElement>('.meo-export-frontmatter-pill')!).backgroundColor
       };
       properties.remove();
@@ -1475,11 +1470,16 @@ async function main(): Promise<void> {
       `Dark Preview code colors must be owned by the Preview theme: ${JSON.stringify(darkPreviewSurfaceColors)}`
     );
     assert.deepEqual({
-      key: darkPreviewSurfaceColors.frontmatterKey,
       value: darkPreviewSurfaceColors.frontmatterValue,
+      pillText: darkPreviewSurfaceColors.frontmatterPillText,
       pill: darkPreviewSurfaceColors.frontmatterPill
-    }, darkLiveFrontmatterColors,
-    `Dark Live and Preview Front Matter colors must match: ${JSON.stringify({ darkLiveFrontmatterColors, darkPreviewSurfaceColors })}`);
+    }, {
+      value: darkPreviewSurfaceColors.foreground,
+      pillText: darkPreviewSurfaceColors.foreground,
+      pill: darkLivePillFill
+    }, 'Default dark Preview uses reading text and shares the document inline fill for tags');
+    assert.notEqual(darkPreviewSurfaceColors.frontmatterKey, darkPreviewSurfaceColors.foreground,
+      'Default dark Preview keys retain a quieter reading foreground');
     assert.equal(
       darkPreviewSurfaceColors.body,
       darkPreviewSurfaceColors.editorBackground,

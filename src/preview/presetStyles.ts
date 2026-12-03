@@ -23,6 +23,14 @@ html {
   --meo-table-stripe-bg: color-mix(in srgb, var(--meo-table-row-bg), var(--meo-bg) 25%);
   --meo-inline-code-border: color-mix(in srgb, var(--meo-inline-code-bg), var(--meo-fg) 15%);
 }
+:root {
+  --meo-frontmatter-key: color-mix(in srgb, var(--meo-muted), var(--meo-fg) 22%);
+  --meo-frontmatter-value: var(--meo-fg);
+  --meo-frontmatter-pill-bg: var(--meo-inline-code-bg);
+}
+.meo-export-doc .meo-export-frontmatter-key-cell {
+  background-color: color-mix(in srgb, var(--meo-frontmatter-key-bg, color-mix(in srgb, var(--meo-border) 13%, transparent)) 35%, transparent);
+}
 `;
 }
 

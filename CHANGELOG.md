@@ -8,6 +8,7 @@ Optimized project. New MEO Enhanced releases start from version 0.1.0.
 - PDF exports with a table of contents now include native reader bookmarks alongside the clickable contents at the beginning of the document.
 - Keep the reading position steadier while formulas and Mermaid diagrams render in Preview. When split scrolling is linked, Page Up and Page Down in Source also move Preview.
 - Use one reading column in the default Preview preset and its importable example. Refine heading typography and keep subtle table striping and inline code outlines in both light and dark themes.
+- Harmonize Frontmatter keys, values, and tags with the default Preview palette in light and dark themes.
 - Show nested frontmatter arrays as tag pills in Preview and preserve the original text in YAML multiline strings.
 - Keep footnotes stable during Live table editing, preserve nested quotes inside table lists, and align list markers across editing and reading views.
 - Reduce repeated theme color work when opening an editor. Preserve readable code block backgrounds and status colors for custom themes. (#59)
