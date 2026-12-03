@@ -416,13 +416,15 @@ try {
   await page.mouse.move(900, 200);
   assert.equal(await scrollbarThumb(), 'rgba(0, 0, 0, 0)');
   const beforeWidth = await page.$eval(toc, node => node.getBoundingClientRect().width);
+  const scrollportRight = await page.$eval(contentsScrollport, node => node.getBoundingClientRect().right);
   const handle = (await page.$(grip))!;
   const box = (await handle.boundingBox())!;
   const gripX = box.x + box.width / 2;
   const gripY = box.y + box.height / 2;
   assert.ok(Math.abs(gripY - 360) < 1 && box.height < 48, 'the grip is a small target at the middle of the directory edge');
+  assert.ok(box.x >= scrollportRight, 'the entire resize target is outside the directory scrollbar');
   // Drag along the old full-height hitbox, away from the actual grip.
-  await page.mouse.move(gripX - 2, gripY - 65);
+  await page.mouse.move(scrollportRight - 2, gripY - 65);
   assert.equal((await divider())[0], '0', 'hovering the edge away from the grip leaves the line hidden');
   await page.mouse.down();
   await page.mouse.move(gripX + 60, gripY - 65, { steps: 4 });
@@ -434,7 +436,9 @@ try {
   assert.equal(page.url(), `${recipientUrl}#${encodeURIComponent('目标标题')}`);
   const targetTop = () => page.$eval('#目标标题', node => node.getBoundingClientRect().top);
   const beforeResizeTop = await targetTop();
-  await page.mouse.move(gripX, gripY);
+  await page.mouse.move(scrollportRight - 2, gripY);
+  assert.equal((await divider())[0], '0', 'hovering the scrollbar beside the grip leaves the line hidden');
+  await page.mouse.move(gripX, gripY, { steps: 4 });
   assert.deepEqual(await divider(), ['1', 'rgb(49, 109, 202)', '4px']);
   await page.mouse.down();
   await page.mouse.move(gripX + 110, gripY - 60, { steps: 5 });

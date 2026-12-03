@@ -7,7 +7,7 @@ const defaultContentsWidth = 268;
 const minimumContentsWidth = 192;
 const maximumContentsWidth = 416;
 const contentsHeaderHeight = '52px';
-const contentsGripHalfWidth = 6;
+const contentsGripWidth = 12;
 const contentsPage = '.meo-export-page[data-meo-contents]';
 const wideOpenContentsPage = `${contentsPage}:not([data-meo-contents='closed'])`;
 const contentsNav = `${contentsPage} > .meo-export-doc > .meo-export-toc`;
@@ -129,31 +129,29 @@ export const htmlExportContentsCss = `
   ${contentsGrip} {
     position: fixed;
     z-index: 41;
-    inset: 50% auto auto calc(var(--meo-contents-width) - ${contentsGripHalfWidth}px);
+    inset: 50% auto auto var(--meo-contents-width);
     transform: translateY(-50%);
+    display: grid;
+    place-items: center;
     box-sizing: border-box;
-    width: ${contentsGripHalfWidth * 2}px;
+    width: ${contentsGripWidth}px;
     height: 32px;
     border-radius: 6px;
-    color: var(--meo-contents-ink);
-    background: color-mix(in srgb, var(--meo-contents-surface) 88%, var(--meo-contents-ink));
     cursor: col-resize;
     touch-action: none;
   }
   ${contentsGrip}::before {
     content: '';
-    position: absolute;
-    inset: calc(50% - 5px) auto auto calc(50% - 3px);
     width: 2px;
-    height: 2px;
-    border-radius: 50%;
-    background: currentColor;
-    box-shadow: 4px 0, 0 4px, 4px 4px, 0 8px, 4px 8px;
+    height: 16px;
+    border-radius: 1px;
+    background: var(--meo-contents-ink);
   }
   ${contentsNav}::after {
     content: '';
     position: absolute;
-    inset: 0 -2px 0 auto;
+    inset: 0 auto 0 calc(100% + ${contentsGripWidth / 2}px);
+    transform: translateX(-50%);
     width: 4px;
     background: #316dca;
     opacity: 0;
@@ -185,7 +183,7 @@ export const htmlExportContentsCss = `
     flex: 1 0 0;
   }
   ${wideOpenContentsPage}::before {
-    min-width: calc(var(--meo-contents-width) + ${contentsGripHalfWidth}px);
+    min-width: calc(var(--meo-contents-width) + ${contentsGripWidth}px);
   }
   ${wideOpenContentsPage} > .meo-export-doc {
     min-width: 0;
