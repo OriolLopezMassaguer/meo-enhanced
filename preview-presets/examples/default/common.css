@@ -5,8 +5,12 @@ html {
 }
 :root {
   --meo-frontmatter-key: color-mix(in srgb, var(--meo-muted), var(--meo-fg) 22%);
-  --meo-frontmatter-value: var(--meo-fg);
+  --meo-frontmatter-value: currentColor;
   --meo-frontmatter-pill-bg: var(--meo-inline-code-bg);
+}
+.meo-export-doc .meo-export-frontmatter { color: inherit; }
+.meo-export-doc .meo-export-frontmatter-value-group .meo-export-frontmatter-list-prefix {
+  color: var(--meo-frontmatter-value);
 }
 .meo-export-doc:not([data-meo-preview-high-contrast] *) .meo-export-frontmatter {
   --meo-properties-fill: color-mix(in srgb, var(--meo-bg), var(--meo-frontmatter-bg, color-mix(in srgb, var(--meo-bg), var(--meo-border) 8%)) 47%);

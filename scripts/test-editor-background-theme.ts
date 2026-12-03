@@ -45,7 +45,9 @@ try {
   await page.addScriptTag({ content: 'window.acquireVsCodeApi=()=>({getState(){return {}},setState(){},postMessage(message){window.__renderBackgroundPreview(message).then(response=>{if(response)window.dispatchEvent(new MessageEvent("message",{data:response}));});}});' });
   await installPackagedMermaid(page);
   await page.addScriptTag({ content: bundle });
-  const text = ['---', 'title: Document surfaces', 'tags: [theme, color]', '---', '',
+  const text = [
+    '---', 'title: Document surfaces', 'tags: [theme, color]', 'summary: |', '  A continuation line.',
+    'checks:', '  - primary', '  - secondary', 'version: 1', 'source: https://example.com', '---', '',
     '# 文档表面配色', '', '代码、表格与边线从同一文档背景派生。`inline code` 使用独立底色，<kbd>Ctrl</kbd> 保持轮廓。', '',
     '> 引用边线与下方表格网格、分割线共用正文边线。', '',
     '```typescript', 'const background = "document";', 'const shared = ["code", "formula", "frontmatter"];', 'console.log(shared);', '```', '',
@@ -125,8 +127,18 @@ try {
       };
       const pageFill = style('body').backgroundColor;
       const blockFill = panel.getPropertyValue('--meo-frontmatter-bg').trim();
+      const rightColumn = '.meo-export-frontmatter-value-group';
+      const textColors = Object.fromEntries([
+        ['text', '.meo-export-frontmatter-value.is-string'],
+        ['number', '.meo-export-frontmatter-value.is-number'],
+        ['url', '.meo-export-frontmatter-value.is-link'],
+        ['multiline', '.meo-export-frontmatter-value-line.is-raw'],
+        ['list marker', '.meo-export-frontmatter-list-prefix'],
+        ['list item', '.is-list-item .meo-export-frontmatter-value'],
+        ['tag', '.meo-export-frontmatter-pill']
+      ].map(([kind, selector]) => [kind, style(`${rightColumn} ${selector}`).color]));
       return {
-        value, pillText: pill.color, foreground: style('main').color,
+        textColors, foreground: style('main > p').color,
         page: pixel(pageFill), blockFill: blockFill ? pixel(pageFill, blockFill) : null,
         tableGrid: style('tbody td').borderLeftColor,
         borders: [panel.borderTopColor, panel.borderRightColor, panel.borderBottomColor, panel.borderLeftColor,
@@ -137,8 +149,9 @@ try {
         keyInk: pixel(key), valueInk: pixel(value), tagInk: pixel(pill.color)
       };
     });
-    assert.equal(colors.value, colors.foreground, 'Property values use the reading foreground');
-    assert.equal(colors.pillText, colors.foreground, 'Tag text uses the reading foreground');
+    for (const [kind, color] of Object.entries(colors.textColors)) {
+      assert.equal(color, colors.foreground, `The Frontmatter ${kind} uses the reading foreground`);
+    }
     const panelContrast = contrastRatio(colors.valueColumn, colors.page);
     assert.ok(panelContrast > 1 && (!colors.blockFill || panelContrast < contrastRatio(colors.blockFill, colors.page)),
       `Properties fill is visible and quieter than the block surface: ${JSON.stringify(colors)}`);
