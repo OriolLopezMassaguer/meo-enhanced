@@ -7,8 +7,8 @@
     "zh-CN": "默认"
   },
   "description": {
-    "en": "Default reading typography with light and dark themes.",
-    "zh-CN": "默认阅读排版，支持浅色与深色主题。"
+    "en": "A single reading column with the default light and dark themes.",
+    "zh-CN": "全文使用统一的文档列宽，支持默认浅色与深色主题。"
   },
   "base": "default",
   "controls": {
@@ -36,6 +36,6 @@
     }
   },
   "author": "MEO Enhanced contributors",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "license": "MIT"
 }

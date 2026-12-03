@@ -58,6 +58,25 @@ try {
     await page.waitForFunction(title => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('h1')?.textContent === title, {}, markdownText.split('\n')[0]!.slice(2));
     return page;
   };
+  const defaultExample = await importExample('default');
+  const readingText = '统一文档列宽时，正文和列表共用右边缘。'.repeat(5);
+  const defaultPage = await open(undefined, 'zh-CN', `# 默认示例\n\n${readingText}\n\n1. ${readingText}`);
+  await defaultPage.select('.preview-preset-control select', defaultExample.id);
+  await defaultPage.waitForFunction(id => {
+    const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
+    return doc?.documentElement.dataset.meoPreviewPreset === id && !!doc.querySelector('main > ol > li');
+  }, {}, defaultExample.id);
+  const defaultColumn = await defaultPage.$eval('.preview-frame', frame => {
+    const doc = (frame as HTMLIFrameElement).contentDocument!;
+    const prose = doc.querySelector('main > p')!.getBoundingClientRect();
+    const list = doc.querySelector('main > ol > li')!.getBoundingClientRect();
+    return { paragraphRight: prose.right, listRight: list.right, paragraphLeft: prose.left, listLeft: list.left };
+  });
+  assert.ok(Math.abs(defaultColumn.paragraphRight - defaultColumn.listRight) < 1 &&
+    defaultColumn.listLeft > defaultColumn.paragraphLeft, `Imported Default example shares its reading column: ${JSON.stringify(defaultColumn)}`);
+  await defaultPage.close();
+  await library.remove(defaultExample.id);
+
   const whiteyExample = await importExample('whitey');
   const whiteyText = '# Whitey 行内代码\n\n正文 / Body `SAMPLE-034-01` 与 `03400`。\n\n| `Header` | Example |\n| --- | --- |\n| 参数 | `--preview` |\n\n```typescript\nconst sample = 42;\n```';
   for (const language of ['zh-CN', 'en']) {

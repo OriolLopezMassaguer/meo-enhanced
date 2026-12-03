@@ -89,8 +89,6 @@ ${fontSizeStyles}
 }
 :where(.meo-export-doc) :is(h1, h2, h3, h4, h5, h6) { margin-block: 1.3em 0.45em; }
 :where(.meo-export-doc) :is(h1, h2) { padding-block-end: 0; }
-/* Limit text lines while media and tables retain the available document width. */
-:where(.meo-export-doc) > p:not(:where(:has(img))) { max-inline-size: 44em; }
 :where(.meo-export-doc) table { font-size: inherit; line-height: inherit; }
 `;
     const effective = resolvePresetAppearance(definition, appearance, appearance);

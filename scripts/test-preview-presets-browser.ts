@@ -9,9 +9,11 @@ import type { PreviewPresetDefinition } from '../src/foundation/previewPresets';
 const build = await Bun.build({ entrypoints: ['scripts/test-preview-reading-surface-production-entry.ts'], target: 'browser', format: 'iife' });
 if (!build.success) throw new Error(build.logs.map(String).join('\n'));
 const bundle = await build.outputs[0]!.text();
+const readingText = '同一段中文放在正文和列表中，检查实际换行。'.repeat(5);
 const text = [
   '---', '111: aaa', '222: bbb', '333: ccc', '444: ddd', '555: eee', '666: fff', '---', '',
-  '# Preview presets', '', 'first', 'second', '', '## Section heading', '', '### Detail heading', '', '<!-- retained default comment -->', '',
+  '# Preview presets', '', readingText, '', '1. ' + readingText, '', '> ' + readingText, '',
+  '## Section heading', '', '### Detail heading', '', '<!-- retained default comment -->', '',
   '> [!NOTE]', '> A GitHub reading style.', '', '- [x] Ready', '- [ ] Pending', '',
   '```typescript', 'const answer = { value: 42 };', 'console.log(answer.value);', '```', '',
   '<kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd>', '',
@@ -77,16 +79,21 @@ try {
   assert.equal(await previewLineHeight(), 2.1, 'Default preview follows editor line spacing');
   for (const width of [1400, 480]) {
     await page.setViewport({ width, height: 760 });
+    await page.waitForFunction(expected => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentWindow?.innerWidth === expected, {}, width);
     const typography = await page.evaluate(() => {
       const frame = document.querySelector<HTMLIFrameElement>('.preview-frame')!;
       const doc = frame.contentDocument!;
       const style = (element: Element) => frame.contentWindow!.getComputedStyle(element);
-      const paragraph = style(doc.querySelector('main > p')!);
+      const prose = doc.querySelector('main > p')!;
+      const listItem = doc.querySelector('main > ol > li')!;
+      const quote = doc.querySelector('main > blockquote > p')!;
+      const paragraph = style(prose);
       const table = doc.querySelector<HTMLTableElement>('.meo-table-scroll > table')!;
       return {
         bodySize: parseFloat(paragraph.fontSize),
         bodyLineHeight: paragraph.lineHeight,
-        paragraphWidth: parseFloat(paragraph.maxInlineSize),
+        leftEdges: [prose, listItem, quote].map(block => block.getBoundingClientRect().left),
+        rightEdges: [prose, listItem, quote, table.parentElement!].map(block => block.getBoundingClientRect().right),
         headingSizes: ['h1', 'h2', 'h3'].map(selector => parseFloat(style(doc.querySelector(selector)!).fontSize)),
         cells: Array.from(table.querySelectorAll('th, td'), cell => {
           const computed = style(cell);
@@ -100,7 +107,11 @@ try {
       };
     });
     assert.deepEqual(typography.headingSizes, [1.95, 1.55, 1.25].map(scale => Number((typography.bodySize * scale).toFixed(4))));
-    assert.equal(typography.paragraphWidth, 44 * typography.bodySize);
+    const [proseRight, ...blockRightEdges] = typography.rightEdges;
+    assert.ok(blockRightEdges.every(right => Math.abs(right - proseRight!) < 1),
+      `Default Preview at ${width}px: paragraphs, lists, quotes and tables share the reading column (${typography.rightEdges})`);
+    const [proseLeft, ...indentedLeftEdges] = typography.leftEdges;
+    assert.ok(indentedLeftEdges.every(left => left > proseLeft!), 'List items and quotes retain their indentation');
     assert.ok(typography.cells.length > 0);
     for (const cell of typography.cells) {
       assert.equal(cell.fontSize, typography.bodySize);

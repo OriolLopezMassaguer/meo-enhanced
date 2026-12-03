@@ -12,7 +12,7 @@ const longInlineFormula = `\\mathrm{${Array.from(
   (_, index) => `INLINE${String(index).padStart(3, '0')}`
 ).join('')}}`;
 const mediumInlineFormula = `\\mathrm{${Array.from(
-  // Fit beside the prefix on the default 44em reading line and still overflow the narrow pane.
+  // Fit beside the prefix in the wide view and still overflow the narrow pane.
   { length: 6 },
   (_, index) => `MEDIUM${String(index).padStart(2, '0')}`
 ).join('')}}`;

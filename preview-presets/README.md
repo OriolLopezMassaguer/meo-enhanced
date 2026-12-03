@@ -24,7 +24,7 @@ Each built-in style has an importable folder containing `preset.jsonc` and every
 | [Typora Whitey](examples/whitey/) | Light, dark | `default` + `common.css`, theme CSS |
 | [Obsidian Minimal](examples/obsidian-minimal/) | Light, dark | `default` + `common.css`, theme CSS |
 
-Copy the entire folder, edit `id`, localized `name`, and CSS, then import it using the quick-start steps. This creates a custom copy without replacing a built-in preset. Default and GitHub theme files provide override entry points; the extension supplies their base CSS. The Default copy uses fixed base colors and shares subtle table stripes and inline code outlines across both themes through `common.css`. The GitHub copy inherits reading styles, while Markdown support follows custom preset rules.
+Copy the entire folder, edit `id`, localized `name`, and CSS, then import it using the quick-start steps. This creates a custom copy without replacing a built-in preset. Default and GitHub theme files provide override entry points; the extension supplies their base CSS. The Default copy inherits a single responsive reading column and uses fixed base colors. Its `common.css` adds subtle table stripes and inline code outlines in both themes. The GitHub copy inherits reading styles, while Markdown support follows custom preset rules.
 
 The two floating buttons, options panel, and dropdown lists in Source's side preview follow the preview document colors. Standalone Preview toolbars and menus continue to follow the editor theme. Tooltips use the same style in every location.
 
