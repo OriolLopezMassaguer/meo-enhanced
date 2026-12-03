@@ -372,6 +372,19 @@ try {
   const contentsScrollport = `${toc} > .meo-export-toc-list`;
   const grip = '.meo-export-contents-resizer';
   const scrollTop = '.meo-export-scroll-top';
+  const assertScrollTopPosition = async (readingPage: Page) => {
+    const position = await readingPage.$eval(scrollTop, button => {
+      const bounds = button.getBoundingClientRect();
+      const docRight = document.getElementById('meo-export-root')!.getBoundingClientRect().right;
+      return {
+        right: bounds.right,
+        expectedRight: Math.min(docRight + 12 + bounds.width, document.documentElement.clientWidth - 16),
+        bottom: window.innerHeight - bounds.bottom
+      };
+    });
+    assert.ok(Math.abs(position.right - position.expectedRight) <= 1, `scroll button follows the document edge: ${JSON.stringify(position)}`);
+    assert.equal(position.bottom, 18);
+  };
   const targetLink = `.meo-export-toc-link[href="#${encodeURIComponent('目标标题')}"]`;
   const readingLayout = () => page.evaluate(() => {
     const article = document.getElementById('meo-export-root')!.getBoundingClientRect();
@@ -405,14 +418,17 @@ try {
   const idleDivider = await divider();
   assert.equal(idleDivider[1], '1px');
   assert.notEqual(idleDivider[0], 'rgb(49, 109, 202)');
-  const gripOpacity = () => page.$eval(grip, node => getComputedStyle(node).opacity);
+  const resizeOpacity = () => Promise.all([
+    page.$eval(grip, node => getComputedStyle(node).opacity),
+    page.$eval(toc, node => getComputedStyle(node, '::after').opacity)
+  ]);
   const scrollbarThumb = () => page.$eval(contentsScrollport, node => getComputedStyle(node, '::-webkit-scrollbar-thumb').backgroundColor);
-  assert.equal(await gripOpacity(), '0', 'hovering the article leaves the grip hidden');
+  assert.deepEqual(await resizeOpacity(), ['0', '0'], 'hovering the article hides the grip and divider');
   assert.equal(await scrollbarThumb(), 'rgba(0, 0, 0, 0)');
   await page.hover(toggle);
-  assert.equal(await gripOpacity(), '1', 'the close button is also inside the directory');
+  assert.deepEqual(await resizeOpacity(), ['1', '1'], 'the close button is also inside the open directory');
   await page.mouse.move(90, 200);
-  assert.equal(await gripOpacity(), '1', 'hovering the directory reveals the grip');
+  assert.deepEqual(await resizeOpacity(), ['1', '1'], 'hovering the directory reveals the grip and divider together');
   assert.deepEqual(await divider(), idleDivider, 'the divider stays subdued over the directory rows');
   assert.notEqual(await scrollbarThumb(), 'rgba(0, 0, 0, 0)');
   assert.equal(await page.$eval(contentsScrollport, node => getComputedStyle(node, '::-webkit-scrollbar').width), '5px');
@@ -434,10 +450,12 @@ try {
   await page.mouse.move(gripX + 60, gripY - 65, { steps: 4 });
   await page.mouse.up();
   assert.equal(await page.$eval(toc, node => node.getBoundingClientRect().width), beforeWidth);
-  assert.equal(await gripOpacity(), '0', 'leaving the directory hides the grip');
+  assert.deepEqual(await resizeOpacity(), ['0', '0'], 'leaving the directory hides the grip and divider');
   await page.click(targetLink);
   await assertCurrent(targetLink);
   assert.equal(page.url(), `${recipientUrl}#${encodeURIComponent('目标标题')}`);
+  await page.waitForSelector(scrollTop, { visible: true });
+  await assertScrollTopPosition(page);
   const targetTop = () => page.$eval('#目标标题', node => node.getBoundingClientRect().top);
   const beforeResizeTop = await targetTop();
   await page.mouse.move(scrollportRight - 2, gripY);
@@ -455,11 +473,16 @@ try {
   assert.ok(pushedLayout.resizerRight > wideLayout.left && Math.abs(pushedLayout.left - pushedLayout.resizerRight) <= 1,
     `the wider directory pushes the article just far enough: ${JSON.stringify(pushedLayout)}`);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), pushedLayout.viewport, 'wide content fits the reading column');
+  await assertScrollTopPosition(page);
   await page.focus(grip);
   await page.keyboard.press('Home');
   assert.equal(await page.$eval(grip, node => node.getAttribute('aria-valuenow')), '192');
+  assert.deepEqual(await resizeOpacity(), ['1', '1'], 'keyboard focus reveals the resize controls');
   await page.click(toggle);
   await page.waitForSelector(toc, { hidden: true });
+  await page.hover(toggle);
+  assert.equal(await page.$eval(grip, node => getComputedStyle(node).display), 'none', 'hovering the collapsed directory toggle cannot show the grip');
+  assert.deepEqual(await resizeOpacity(), ['0', '0']);
   assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-expanded')), 'false');
   assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-label')), '展开目录');
   assert.equal(await page.$eval(`${toggle} .meo-export-contents-open-icon`, node => node.getBoundingClientRect().width), 24);
@@ -467,7 +490,9 @@ try {
   const closedLayout = await readingLayout();
   assert.equal(closedLayout.width, wideLayout.width);
   assert.ok(Math.abs(closedLayout.left + closedLayout.right - closedLayout.viewport) <= 1, 'closing the directory restores page centering');
+  await assertScrollTopPosition(page);
   await page.click(toggle);
+  assert.deepEqual(await resizeOpacity(), ['1', '1'], 'reopening the directory restores resize controls while hovered');
   await assertCurrent(targetLink);
   await page.evaluate(() => document.querySelector('#section-45')!.scrollIntoView());
   await assertCurrent('.meo-export-toc-link[href="#section-45"]');
@@ -521,6 +546,7 @@ try {
   await page.keyboard.press('Escape');
   await page.waitForSelector(toc, { hidden: true });
   await page.waitForSelector(scrollTop, { visible: true });
+  await assertScrollTopPosition(page);
   await page.emulateMediaType('print');
   assert.equal(await page.$eval(toc, node => getComputedStyle(node).position), 'static');
   assert.equal(await page.$eval(toggle, node => getComputedStyle(node).display), 'none');
@@ -570,10 +596,7 @@ try {
     await scrollbarPage.waitForFunction(() => document.scrollingElement === document.documentElement && window.scrollY > 0);
     await scrollbarPage.waitForSelector(scrollTop, { visible: true });
     assert.equal(await scrollbarPage.$eval(scrollTop, node => node.getAttribute('aria-label')), 'Back to top');
-    assert.deepEqual(await scrollbarPage.$eval(scrollTop, node => {
-      const bounds = node.getBoundingClientRect();
-      return [document.documentElement.clientWidth - bounds.right, window.innerHeight - bounds.bottom];
-    }), [16, 18]);
+    await assertScrollTopPosition(scrollbarPage);
     await scrollbarPage.focus(scrollTop);
     await scrollbarPage.keyboard.press('Enter');
     await scrollbarPage.waitForSelector(scrollTop, { hidden: true });

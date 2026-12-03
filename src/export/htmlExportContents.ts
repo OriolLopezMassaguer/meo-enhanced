@@ -9,7 +9,7 @@ const maximumContentsWidth = 416;
 const contentsHeaderHeight = '52px';
 const contentsGripWidth = 12;
 const contentsPage = '.meo-export-page[data-meo-contents]';
-const wideOpenContentsPage = `${contentsPage}:not([data-meo-contents='closed'])`;
+const openContentsPage = `${contentsPage}:not([data-meo-contents='closed'])`;
 const contentsNav = `${contentsPage} > .meo-export-doc > .meo-export-toc`;
 const contentsList = `${contentsNav} > .meo-export-toc-list`;
 const contentsToggle = `${contentsPage} .meo-export-contents-toggle`;
@@ -124,8 +124,6 @@ export const htmlExportContentsCss = `
     outline-offset: -2px;
   }
   ${contentsToggle}:focus-visible { outline-offset: 1px; }
-  .meo-export-page[data-meo-contents='closed'] > .meo-export-doc > .meo-export-toc,
-  .meo-export-page[data-meo-contents='closed'] .meo-export-contents-resizer { display: none; }
   ${contentsGrip} {
     position: fixed;
     z-index: 41;
@@ -158,34 +156,40 @@ export const htmlExportContentsCss = `
     pointer-events: none;
   }
   ${contentsNav}:has(+ ${contentsResizer}[data-dragging])::after { width: 4px; background: #316dca; }
+  ${contentsPage}[data-meo-contents='closed'] > .meo-export-doc > :is(.meo-export-toc, ${contentsResizer}) {
+    display: none;
+  }
   @media (any-hover: hover) {
     ${contentsNav}:hover > .meo-export-toc-list,
     ${contentsPage}:has(.meo-export-contents-toggle:hover, .meo-export-contents-resizer:hover)
       > .meo-export-doc > .meo-export-toc > .meo-export-toc-list {
       --meo-contents-visible-thumb: var(--meo-contents-thumb);
     }
-    ${contentsGrip} { opacity: 0; pointer-events: none; }
-    ${contentsNav}:hover + ${contentsResizer},
-    ${contentsPage}:has(.meo-export-contents-toggle:hover) ${contentsResizer},
-    ${contentsGrip}:is(:hover, :focus-visible, [data-dragging]) { opacity: 1; pointer-events: auto; }
+    ${openContentsPage}:has(> .meo-export-doc > :is(.meo-export-toc:hover, .meo-export-contents-toggle:hover,
+      ${contentsResizer}:is(:hover, :focus-visible, [data-dragging]))) {
+      --meo-contents-resize-opacity: 1;
+      --meo-contents-resize-pointer: auto;
+    }
+    ${contentsGrip}, ${contentsNav}::after { opacity: var(--meo-contents-resize-opacity, 0); }
+    ${contentsGrip} { pointer-events: var(--meo-contents-resize-pointer, none); }
     ${contentsNav}:has(+ ${contentsResizer}:hover)::after { width: 4px; background: #316dca; }
   }
 }
 @media screen and ${scriptingEnabled} and (width > ${compactWidth}) {
-  ${wideOpenContentsPage} {
+  ${openContentsPage} {
     display: flex;
     align-items: flex-start;
   }
   /* Equal gutters center the article until the left gutter needs more room for the sidebar. */
-  ${wideOpenContentsPage}::before,
-  ${wideOpenContentsPage}::after {
+  ${openContentsPage}::before,
+  ${openContentsPage}::after {
     content: '';
     flex: 1 0 0;
   }
-  ${wideOpenContentsPage}::before {
+  ${openContentsPage}::before {
     min-width: calc(var(--meo-contents-width) + ${contentsGripWidth}px);
   }
-  ${wideOpenContentsPage} > .meo-export-doc {
+  ${openContentsPage} > .meo-export-doc {
     min-width: 0;
     margin-inline: 0;
   }
