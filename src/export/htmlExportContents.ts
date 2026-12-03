@@ -4,6 +4,7 @@ import { getReadingUiStrings } from './readingUiLanguage';
 const compactWidth = '620px';
 const defaultContentsWidth = 268;
 const contentsHeaderHeight = '52px';
+const contentsGripHalfWidth = 6;
 const contentsPage = '.meo-export-page[data-meo-contents]';
 const contentsNav = `${contentsPage} > .meo-export-doc > .meo-export-toc`;
 const contentsList = `${contentsNav} > .meo-export-toc-list`;
@@ -123,8 +124,8 @@ export const htmlExportContentsCss = `
   ${contentsGrip} {
     position: fixed;
     z-index: 41;
-    inset: 0 auto 0 calc(var(--meo-contents-width) - 6px);
-    width: 12px;
+    inset: 0 auto 0 calc(var(--meo-contents-width) - ${contentsGripHalfWidth}px);
+    width: ${contentsGripHalfWidth * 2}px;
     cursor: col-resize;
     touch-action: none;
   }
@@ -148,7 +149,23 @@ export const htmlExportContentsCss = `
   }
 }
 @media screen and (width > ${compactWidth}) {
-  .meo-export-page[data-meo-contents='open'] { padding-left: var(--meo-contents-width); }
+  .meo-export-page[data-meo-contents='open'] {
+    display: flex;
+    align-items: flex-start;
+  }
+  /* Equal gutters center the article until the left gutter needs more room for the sidebar. */
+  .meo-export-page[data-meo-contents='open']::before,
+  .meo-export-page[data-meo-contents='open']::after {
+    content: '';
+    flex: 1 0 0;
+  }
+  .meo-export-page[data-meo-contents='open']::before {
+    min-width: calc(var(--meo-contents-width) + ${contentsGripHalfWidth}px);
+  }
+  .meo-export-page[data-meo-contents='open'] > .meo-export-doc {
+    min-width: 0;
+    margin-inline: 0;
+  }
 }
 @media screen and (max-width: ${compactWidth}) {
   html:has(${contentsPage}) { scroll-padding-top: ${contentsHeaderHeight}; }

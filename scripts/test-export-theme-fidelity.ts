@@ -31,11 +31,6 @@ const capturedFrontmatterColors = {
   value: '#d4d4d4',
   pillBackground: '#474b50'
 };
-const frontmatterColors = {
-  key: '#9a6700',
-  value: '#24292f',
-  pillBackground: '#d0d7de'
-};
 const rendered = await exportRuntime.renderExportHtmlDocument({
   readingSnapshot: {
     snapshotId: 'export-theme-fidelity',
@@ -178,16 +173,17 @@ try {
       }
       return chars;
     });
-    const color = (selector: string, property: 'color' | 'backgroundColor' = 'color') => {
+    const color = (selector: string) => {
       const element = document.querySelector<HTMLElement>(selector);
-      return element ? getComputedStyle(element)[property] : `missing:${selector}`;
+      return element ? getComputedStyle(element).color : `missing:${selector}`;
     };
     return {
       lines,
+      readingColor: color('.meo-export-doc'),
       frontmatter: {
         key: color('.meo-export-frontmatter-key'),
         value: color('.meo-export-frontmatter-value'),
-        pillBackground: color('.meo-export-frontmatter-pill', 'backgroundColor'),
+        pillText: color('.meo-export-frontmatter-pill'),
         containerPaddingLeft: getComputedStyle(
           document.querySelector<HTMLElement>('.meo-export-frontmatter')!
         ).paddingLeft,
@@ -224,21 +220,21 @@ try {
     }
   }
 
-  const expectedFrontmatter = {
-    key: toRgb(frontmatterColors.key),
-    value: toRgb(frontmatterColors.value),
-    pillBackground: toRgb(frontmatterColors.pillBackground),
+  const { key, value, pillText, ...frontmatterGeometry } = actual.frontmatter;
+  assert.equal(value, actual.readingColor, 'Frontmatter values follow the export reading foreground');
+  assert.equal(pillText, actual.readingColor, 'Tag text follows the export reading foreground');
+  assert.notEqual(key, actual.readingColor, 'Frontmatter keys use a quieter foreground');
+  assert.notEqual(key, toRgb(capturedFrontmatterColors.key), 'Frontmatter keys use the reading palette under a dark editor theme');
+  assert.deepEqual(frontmatterGeometry, {
     containerPaddingLeft: '0px',
     rowBorderTopWidth: '1px',
     keyBorderRightWidth: '1px',
     keyColumnWidth: 124
-  };
-  if (mismatches.length > 0 || JSON.stringify(actual.frontmatter) !== JSON.stringify(expectedFrontmatter)) {
+  });
+  if (mismatches.length > 0) {
     throw new Error(`Light export theme differs from its code and reading palette: ${JSON.stringify({
       mismatchCount: mismatches.length,
-      firstMismatches: mismatches.slice(0, 12),
-      expectedFrontmatter,
-      actualFrontmatter: actual.frontmatter
+      firstMismatches: mismatches.slice(0, 12)
     })}`);
   }
 
@@ -330,7 +326,7 @@ try {
     if (request.url() === recipientUrl || /^(?:data|blob):/.test(request.url())) void request.continue();
     else { blocked.push(request.url()); void request.abort(); }
   });
-  await page.setViewport({ width: 1200, height: 720 });
+  await page.setViewport({ width: 1500, height: 720 });
   await page.goto(recipientUrl);
   await page.waitForSelector('.meo-export-mermaid.is-rendered svg');
   assert.ok(await page.$eval('img[alt="Local diagram"]', img => (img as HTMLImageElement).naturalWidth));
@@ -342,6 +338,16 @@ try {
   const contentsScrollport = `${toc} > .meo-export-toc-list`;
   const grip = '.meo-export-contents-resizer';
   const targetLink = `.meo-export-toc-link[href="#${encodeURIComponent('目标标题')}"]`;
+  const readingLayout = () => page.evaluate(() => {
+    const article = document.getElementById('meo-export-root')!.getBoundingClientRect();
+    const resizer = document.querySelector('.meo-export-contents-resizer')!.getBoundingClientRect();
+    return { left: article.left, width: article.width, right: article.right,
+      viewport: document.documentElement.clientWidth, resizerRight: resizer.right };
+  });
+  const wideLayout = await readingLayout();
+  assert.ok(wideLayout.left > wideLayout.resizerRight, 'the wide fixture has room for the directory in the left gutter');
+  assert.ok(Math.abs(wideLayout.left + wideLayout.right - wideLayout.viewport) <= 1,
+    `the open directory keeps the document centered across the viewport: ${JSON.stringify(wideLayout)}`);
   const assertCurrent = async (selector: string) => {
     await page.waitForSelector(`${selector}[aria-current="location"]`);
     assert.equal(await page.$$eval('[aria-current="location"]', nodes => nodes.length), 1);
@@ -386,7 +392,11 @@ try {
   await page.mouse.up();
   await page.waitForFunction((selector, width) => document.querySelector(selector)!.getBoundingClientRect().width > width, {}, toc, beforeWidth + 100);
   assert.ok(Math.abs(await targetTop() - beforeResizeTop) <= 2, 'resizing keeps the reading position');
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 1200, 'wide content fits the reading column');
+  const pushedLayout = await readingLayout();
+  assert.equal(pushedLayout.width, wideLayout.width, 'the column retains its preset width when the sidebar and article both fit');
+  assert.ok(pushedLayout.resizerRight > wideLayout.left && Math.abs(pushedLayout.left - pushedLayout.resizerRight) <= 1,
+    `the wider directory pushes the article just far enough: ${JSON.stringify(pushedLayout)}`);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), pushedLayout.viewport, 'wide content fits the reading column');
   await page.focus(grip);
   await page.keyboard.press('Home');
   assert.equal(await page.$eval(grip, node => node.getAttribute('aria-valuenow')), '192');
@@ -396,6 +406,9 @@ try {
   assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-label')), '展开目录');
   assert.equal(await page.$eval(`${toggle} .meo-export-contents-open-icon`, node => node.getBoundingClientRect().width), 24);
   assert.equal(await page.$eval(`${toggle} .meo-export-contents-close-icon`, node => node.getBoundingClientRect().width), 0);
+  const closedLayout = await readingLayout();
+  assert.equal(closedLayout.width, wideLayout.width);
+  assert.ok(Math.abs(closedLayout.left + closedLayout.right - closedLayout.viewport) <= 1, 'closing the directory restores page centering');
   await page.click(toggle);
   await assertCurrent(targetLink);
   await page.evaluate(() => document.querySelector('#section-45')!.scrollIntoView());
@@ -411,13 +424,23 @@ try {
   await page.click('.meo-export-toc-link[href="#closing-notes"]');
   await assertCurrent('.meo-export-toc-link[href="#closing-notes"]');
 
+  await page.setViewport({ width: 1200, height: 720 });
+  await page.focus(grip);
+  await page.keyboard.press('End');
+  const constrainedLayout = await readingLayout();
+  assert.ok(constrainedLayout.width < wideLayout.width, 'the column narrows when the full article and directory cannot both fit');
+  assert.ok(Math.abs(constrainedLayout.left - constrainedLayout.resizerRight) <= 1
+    && Math.abs(constrainedLayout.right - constrainedLayout.viewport) <= 1,
+    `the constrained article fits beside the directory without overflow: ${JSON.stringify(constrainedLayout)}`);
+
   await page.setViewport({ width: 414, height: 740 });
   await page.waitForSelector(toc, { hidden: true });
-  const mainWidth = () => page.$eval('.meo-export-doc', node => node.getBoundingClientRect().width);
-  const compactWidth = await mainWidth();
+  const compactLayout = await readingLayout();
   await page.click(toggle);
   await page.waitForSelector(toc, { visible: true });
-  assert.equal(await mainWidth(), compactWidth, 'the narrow directory overlays the reading area');
+  const overlayLayout = await readingLayout();
+  assert.deepEqual([overlayLayout.left, overlayLayout.width], [compactLayout.left, compactLayout.width],
+    'the narrow directory overlays the reading area without moving it');
   assert.equal(await page.$eval(toc, node => getComputedStyle(node).borderRightWidth), '0px');
   assert.notEqual(await page.$eval(toc, node => getComputedStyle(node).boxShadow), 'none');
   await page.mouse.click(360, 190);

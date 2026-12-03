@@ -4,7 +4,7 @@ This changelog retains the release history of the original Markdown Editor
 Optimized project. New MEO Enhanced releases start from version 0.1.0.
 ---
 ## 0.4.9
-- HTML exports with a table of contents now use a collapsible, resizable sidebar. Section and footnote links still work after the file is renamed or moved.
+- HTML exports with a table of contents now use a collapsible, resizable sidebar. The document stays centered on the page when the sidebar fits in the left gutter. Section and footnote links still work after the file is renamed or moved.
 - PDF exports with a table of contents now include native reader bookmarks alongside the clickable contents at the beginning of the document.
 - Keep the reading position steadier while formulas and Mermaid diagrams render in Preview. When split scrolling is linked, Page Up and Page Down in Source also move Preview.
 - Use one reading column in the default Preview preset and its importable example. Refine heading typography and keep subtle table striping and inline code outlines in both light and dark themes.
