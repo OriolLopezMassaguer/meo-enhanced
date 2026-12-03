@@ -400,8 +400,11 @@ try {
   await checkContentsContrast(page, 'light');
   const divider = () => page.$eval(toc, node => {
     const line = getComputedStyle(node, '::after');
-    return [line.opacity, line.backgroundColor, line.width];
+    return [line.backgroundColor, line.width];
   });
+  const idleDivider = await divider();
+  assert.equal(idleDivider[1], '1px');
+  assert.notEqual(idleDivider[0], 'rgb(49, 109, 202)');
   const gripOpacity = () => page.$eval(grip, node => getComputedStyle(node).opacity);
   const scrollbarThumb = () => page.$eval(contentsScrollport, node => getComputedStyle(node, '::-webkit-scrollbar-thumb').backgroundColor);
   assert.equal(await gripOpacity(), '0', 'hovering the article leaves the grip hidden');
@@ -410,7 +413,7 @@ try {
   assert.equal(await gripOpacity(), '1', 'the close button is also inside the directory');
   await page.mouse.move(90, 200);
   assert.equal(await gripOpacity(), '1', 'hovering the directory reveals the grip');
-  assert.equal((await divider())[0], '0', 'the directory rows leave the resize line hidden');
+  assert.deepEqual(await divider(), idleDivider, 'the divider stays subdued over the directory rows');
   assert.notEqual(await scrollbarThumb(), 'rgba(0, 0, 0, 0)');
   assert.equal(await page.$eval(contentsScrollport, node => getComputedStyle(node, '::-webkit-scrollbar').width), '5px');
   assert.equal(await page.$eval(contentsScrollport, node => getComputedStyle(node, '::-webkit-scrollbar-button').display), 'none');
@@ -426,7 +429,7 @@ try {
   assert.ok(box.x >= scrollportRight, 'the entire resize target is outside the directory scrollbar');
   // Drag along the old full-height hitbox, away from the actual grip.
   await page.mouse.move(scrollportRight - 2, gripY - 65);
-  assert.equal((await divider())[0], '0', 'hovering the edge away from the grip leaves the line hidden');
+  assert.deepEqual(await divider(), idleDivider, 'hovering the edge away from the grip keeps the divider subdued');
   await page.mouse.down();
   await page.mouse.move(gripX + 60, gripY - 65, { steps: 4 });
   await page.mouse.up();
@@ -438,12 +441,12 @@ try {
   const targetTop = () => page.$eval('#目标标题', node => node.getBoundingClientRect().top);
   const beforeResizeTop = await targetTop();
   await page.mouse.move(scrollportRight - 2, gripY);
-  assert.equal((await divider())[0], '0', 'hovering the scrollbar beside the grip leaves the line hidden');
+  assert.deepEqual(await divider(), idleDivider, 'hovering the scrollbar beside the grip keeps the divider subdued');
   await page.mouse.move(gripX, gripY, { steps: 4 });
-  assert.deepEqual(await divider(), ['1', 'rgb(49, 109, 202)', '4px']);
+  assert.deepEqual(await divider(), ['rgb(49, 109, 202)', '4px']);
   await page.mouse.down();
   await page.mouse.move(gripX + 110, gripY - 60, { steps: 5 });
-  assert.deepEqual(await divider(), ['1', 'rgb(49, 109, 202)', '4px']);
+  assert.deepEqual(await divider(), ['rgb(49, 109, 202)', '4px']);
   await page.mouse.up();
   await page.waitForFunction((selector, width) => document.querySelector(selector)!.getBoundingClientRect().width > width, {}, toc, beforeWidth + 100);
   assert.ok(Math.abs(await targetTop() - beforeResizeTop) <= 2, 'resizing keeps the reading position');
@@ -505,6 +508,7 @@ try {
   assert.deepEqual([overlayLayout.left, overlayLayout.width], [compactLayout.left, compactLayout.width],
     'the narrow directory overlays the reading area without moving it');
   assert.equal(await page.$eval(toc, node => getComputedStyle(node).borderRightWidth), '0px');
+  assert.equal(await page.$eval(toc, node => getComputedStyle(node, '::after').display), 'none');
   assert.notEqual(await page.$eval(toc, node => getComputedStyle(node).boxShadow), 'none');
   await page.mouse.click(360, 190);
   await page.waitForSelector(toc, { hidden: true });

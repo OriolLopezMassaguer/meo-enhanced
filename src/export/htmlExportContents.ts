@@ -153,12 +153,11 @@ export const htmlExportContentsCss = `
     position: absolute;
     inset: 0 auto 0 calc(100% + ${contentsGripWidth / 2}px);
     transform: translateX(-50%);
-    width: 4px;
-    background: #316dca;
-    opacity: 0;
+    width: 1px;
+    background: color-mix(in srgb, var(--meo-contents-ink) 14%, var(--meo-contents-surface));
     pointer-events: none;
   }
-  ${contentsNav}:has(+ ${contentsResizer}[data-dragging])::after { opacity: 1; }
+  ${contentsNav}:has(+ ${contentsResizer}[data-dragging])::after { width: 4px; background: #316dca; }
   @media (any-hover: hover) {
     ${contentsNav}:hover > .meo-export-toc-list,
     ${contentsPage}:has(.meo-export-contents-toggle:hover, .meo-export-contents-resizer:hover)
@@ -169,7 +168,7 @@ export const htmlExportContentsCss = `
     ${contentsNav}:hover + ${contentsResizer},
     ${contentsPage}:has(.meo-export-contents-toggle:hover) ${contentsResizer},
     ${contentsGrip}:is(:hover, :focus-visible, [data-dragging]) { opacity: 1; pointer-events: auto; }
-    ${contentsNav}:has(+ ${contentsResizer}:hover)::after { opacity: 1; }
+    ${contentsNav}:has(+ ${contentsResizer}:hover)::after { width: 4px; background: #316dca; }
   }
 }
 @media screen and ${scriptingEnabled} and (width > ${compactWidth}) {
@@ -206,6 +205,7 @@ export const htmlExportContentsCss = `
     box-shadow: 13px 0 22px -10px rgb(16 25 40 / 35%);
     box-shadow: 13px 0 22px -10px light-dark(rgb(16 25 40 / 35%), rgb(0 0 0 / 76%));
   }
+  ${contentsNav}::after { display: none; }
   ${contentsGrip} { display: none; }
 }
 @media print {

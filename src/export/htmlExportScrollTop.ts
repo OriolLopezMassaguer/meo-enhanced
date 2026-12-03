@@ -27,6 +27,7 @@ button.meo-export-scroll-top:active {
   background: color-mix(in srgb, var(--meo-scroll-top-ink) 14%, var(--meo-scroll-top-surface));
 }
 button.meo-export-scroll-top:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+button.meo-export-scroll-top svg { opacity: 0.72; }
 @media print { button.meo-export-scroll-top { display: none; } }
 `;
 
