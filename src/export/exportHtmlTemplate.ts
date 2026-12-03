@@ -56,7 +56,7 @@ export function buildExportHtmlDocument(options: BuildExportHtmlDocumentOptions)
     <style>${stylesCss}</style>
   </head>
   <body data-meo-export-target="${exportTarget}">
-    <div class="meo-export-page">
+    <div class="meo-export-page"${contentsLanguage ? ' data-meo-contents="auto"' : ''}>
       <main id="meo-export-root" class="meo-export-doc${options.githubStyle ? ' markdown-body' : ''}">
 ${options.bodyHtml}
       </main>
