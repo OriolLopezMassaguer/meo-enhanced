@@ -2,23 +2,19 @@ import type { UiLanguage } from '../foundation/uiLanguage';
 import { getReadingUiStrings } from './readingUiLanguage';
 
 const compactWidth = '620px';
-const scriptingEnabled = '(scripting: enabled)';
 const defaultContentsWidth = 268;
-const minimumContentsWidth = 192;
-const maximumContentsWidth = 416;
 const contentsHeaderHeight = '52px';
 const contentsGripHalfWidth = 6;
 const contentsPage = '.meo-export-page[data-meo-contents]';
-const wideOpenContentsPage = `${contentsPage}:not([data-meo-contents='closed'])`;
 const contentsNav = `${contentsPage} > .meo-export-doc > .meo-export-toc`;
 const contentsList = `${contentsNav} > .meo-export-toc-list`;
 const contentsToggle = `${contentsPage} .meo-export-contents-toggle`;
 const contentsGrip = `${contentsPage} .meo-export-contents-resizer`;
 
 export const htmlExportContentsCss = `
-@media screen and ${scriptingEnabled} {
+@media screen {
   ${contentsPage} {
-    --meo-contents-width: min(var(--meo-preferred-contents-width, ${defaultContentsWidth}px), clamp(${minimumContentsWidth}px, 40vw, ${maximumContentsWidth}px));
+    --meo-contents-width: ${defaultContentsWidth}px;
     --meo-contents-surface: var(--meo-bg, Canvas);
     --meo-contents-ink: color-mix(in srgb, var(--meo-fg, CanvasText) 78%, var(--meo-contents-surface));
     --meo-contents-accent: var(--meo-link, LinkText);
@@ -152,29 +148,28 @@ export const htmlExportContentsCss = `
     ${contentsGrip}:hover::after { opacity: 1; }
   }
 }
-@media screen and ${scriptingEnabled} and (width > ${compactWidth}) {
-  ${wideOpenContentsPage} {
+@media screen and (width > ${compactWidth}) {
+  .meo-export-page[data-meo-contents='open'] {
     display: flex;
     align-items: flex-start;
   }
   /* Equal gutters center the article until the left gutter needs more room for the sidebar. */
-  ${wideOpenContentsPage}::before,
-  ${wideOpenContentsPage}::after {
+  .meo-export-page[data-meo-contents='open']::before,
+  .meo-export-page[data-meo-contents='open']::after {
     content: '';
     flex: 1 0 0;
   }
-  ${wideOpenContentsPage}::before {
+  .meo-export-page[data-meo-contents='open']::before {
     min-width: calc(var(--meo-contents-width) + ${contentsGripHalfWidth}px);
   }
-  ${wideOpenContentsPage} > .meo-export-doc {
+  .meo-export-page[data-meo-contents='open'] > .meo-export-doc {
     min-width: 0;
     margin-inline: 0;
   }
 }
-@media screen and ${scriptingEnabled} and (max-width: ${compactWidth}) {
+@media screen and (max-width: ${compactWidth}) {
   html:has(${contentsPage}) { scroll-padding-top: ${contentsHeaderHeight}; }
   ${contentsPage} { padding-top: ${contentsHeaderHeight}; }
-  ${contentsPage}:not([data-meo-contents='open']) > .meo-export-doc > .meo-export-toc { display: none; }
   @supports (color: light-dark(black, white)) {
     .meo-export-page[data-meo-contents='open'] {
       --meo-contents-surface: light-dark(var(--meo-bg, Canvas),
@@ -214,7 +209,6 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
   OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 */
 (() => {
-  if (!matchMedia('${scriptingEnabled}').matches) return;
   const main = document.getElementById('meo-export-root');
   const nav = main?.querySelector(':scope > nav.meo-export-toc');
   const scrollport = nav?.querySelector(':scope > .meo-export-toc-list');
@@ -261,7 +255,7 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
   let visibilityChanged = true;
   let frame = 0;
   const isOpen = () => compact.matches ? compactOpen : desktopOpen;
-  const maxWidth = () => Math.max(${minimumContentsWidth}, Math.min(${maximumContentsWidth}, Math.floor(window.innerWidth * 0.4)));
+  const maxWidth = () => Math.max(192, Math.min(416, Math.floor(document.documentElement.clientWidth * 0.4)));
 
   const revealActiveLink = () => {
     if (!isOpen() || !activeLink) return;
@@ -326,11 +320,13 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
     change();
     if (top !== undefined) window.scrollBy({ top: anchor.getBoundingClientRect().top - top, behavior: 'instant' });
   };
-  const updateResizeValues = () => {
+  const renderWidth = () => {
     const max = maxWidth();
-    grip.setAttribute('aria-valuemin', '${minimumContentsWidth}');
+    const usedWidth = Math.min(width, max);
+    page.style.setProperty('--meo-contents-width', usedWidth + 'px');
+    grip.setAttribute('aria-valuemin', '192');
     grip.setAttribute('aria-valuemax', String(max));
-    grip.setAttribute('aria-valuenow', String(Math.min(width, max)));
+    grip.setAttribute('aria-valuenow', String(usedWidth));
   };
   const renderOpen = () => {
     const open = isOpen();
@@ -381,9 +377,8 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
   });
 
   const applyWidth = value => {
-    width = Math.max(${minimumContentsWidth}, Math.min(maxWidth(), value));
-    preserveReadingPoint(() => page.style.setProperty('--meo-preferred-contents-width', width + 'px'));
-    updateResizeValues();
+    width = Math.max(192, Math.min(maxWidth(), value));
+    preserveReadingPoint(renderWidth);
     scheduleCurrent();
   };
   let drag;
@@ -413,7 +408,7 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
   grip.addEventListener('keydown', event => {
     const step = event.shiftKey ? 32 : 8;
     const current = Math.min(width, maxWidth());
-    const values = { ArrowLeft: current - step, ArrowRight: current + step, Home: ${minimumContentsWidth}, End: maxWidth() };
+    const values = { ArrowLeft: current - step, ArrowRight: current + step, Home: 192, End: maxWidth() };
     if (!Object.hasOwn(values, event.key)) return;
     event.preventDefault();
     applyWidth(values[event.key]);
@@ -422,14 +417,14 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
   window.addEventListener('scroll', scheduleCurrent, { passive: true });
   window.addEventListener('hashchange', () => requestCurrent(entries.find(({ link }) => link.hash === location.hash)?.link));
   window.addEventListener('resize', () => {
-    updateResizeValues();
+    renderWidth();
     updateVisibility();
   });
   main.addEventListener('toggle', updateVisibility, true);
   main.addEventListener('load', scheduleCurrent, true);
   document.fonts?.addEventListener('loadingdone', scheduleCurrent);
   new ResizeObserver(scheduleCurrent).observe(main);
-  updateResizeValues();
+  renderWidth();
   renderOpen();
 })();
 `;
