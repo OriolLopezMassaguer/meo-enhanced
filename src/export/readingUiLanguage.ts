@@ -6,6 +6,7 @@ export type ReadingUiStrings = Readonly<{
   showContents: string;
   hideContents: string;
   resizeContents: string;
+  backToTop: string;
   untitledSection: string;
   alertLabel: (type: string) => string;
   colorLabel: (value: string) => string;
@@ -21,6 +22,7 @@ const CATALOG: Readonly<Record<UiLanguage, ReadingUiStrings>> = Object.freeze({
     showContents: 'Show contents',
     hideContents: 'Hide contents',
     resizeContents: 'Contents width',
+    backToTop: 'Back to top',
     untitledSection: 'Untitled section',
     alertLabel: (type: string) => type,
     colorLabel: (value: string) => `Color ${value}`,
@@ -34,6 +36,7 @@ const CATALOG: Readonly<Record<UiLanguage, ReadingUiStrings>> = Object.freeze({
     showContents: '展开目录',
     hideContents: '收起目录',
     resizeContents: '目录宽度',
+    backToTop: '回到顶部',
     untitledSection: '未命名章节',
     alertLabel: (type: string) => ({ NOTE: '备注', TIP: '提示', IMPORTANT: '重要', WARNING: '警告', CAUTION: '注意' }[type] ?? type),
     colorLabel: (value: string) => `颜色 ${value}`,

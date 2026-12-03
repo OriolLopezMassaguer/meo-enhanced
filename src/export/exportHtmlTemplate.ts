@@ -3,6 +3,8 @@ import { mermaidLabelThemeCss } from '../shared/mermaidLabelStyles';
 import { getGithubMermaidConfig } from '../preview/githubMermaid';
 import type { UiLanguage } from '../foundation/uiLanguage';
 import { buildHtmlExportContentsScript, htmlExportContentsCss } from './htmlExportContents';
+import { htmlExportScrollTopCss, htmlExportScrollTopScript } from './htmlExportScrollTop';
+import { getReadingUiStrings } from './readingUiLanguage';
 
 export type BuildExportHtmlDocumentOptions = {
   title: string;
@@ -16,7 +18,8 @@ export type BuildExportHtmlDocumentOptions = {
   katexStylesHref?: string;
   katexStylesCss?: string;
   baseHref?: string;
-  contentsLanguage?: UiLanguage;
+  uiLanguage?: UiLanguage;
+  hasTableOfContents?: boolean;
   githubStyle?: boolean;
   /** Only the built-in GitHub renderer fixes diagram colors; custom CSS supplies its own palette. */
   githubMermaid?: boolean;
@@ -25,8 +28,12 @@ export type BuildExportHtmlDocumentOptions = {
 export function buildExportHtmlDocument(options: BuildExportHtmlDocumentOptions): string {
   const title = escapeHtml(options.title || 'Markdown Export');
   const exportTarget = escapeHtmlAttr(options.target);
-  const contentsLanguage = options.target === 'html' ? options.contentsLanguage : undefined;
-  const stylesCss = serializeStyleElementText(contentsLanguage ? options.stylesCss + htmlExportContentsCss : options.stylesCss);
+  const standalone = options.target === 'html';
+  const hasSidebar = standalone && options.hasTableOfContents;
+  const language = options.uiLanguage ?? 'en';
+  const stylesCss = serializeStyleElementText(options.stylesCss
+    + (hasSidebar ? htmlExportContentsCss : '')
+    + (standalone ? htmlExportScrollTopCss : ''));
   // Standalone files resolve resources and fragments against their actual URL.
   // Browser-rendered print documents are staged away from the destination.
   const baseTag = options.target !== 'html' && options.baseHref ? `<base href="${escapeHtmlAttr(options.baseHref)}" />` : '';
@@ -41,9 +48,14 @@ export function buildExportHtmlDocument(options: BuildExportHtmlDocumentOptions)
   const mathViewportScriptTag = options.hasMath
     ? `<script data-meo-export-math-runtime>\n${buildMathViewportRuntimeScript()}\n    </script>`
     : '';
-  const contentsScriptTag = contentsLanguage
-    ? `<script data-meo-export-contents-runtime>\n${buildHtmlExportContentsScript(contentsLanguage)}\n    </script>`
+  const contentsScriptTag = hasSidebar
+    ? `<script data-meo-export-contents-runtime>\n${buildHtmlExportContentsScript(language)}\n    </script>`
     : '';
+  const backToTop = standalone ? escapeHtmlAttr(getReadingUiStrings(language).backToTop) : '';
+  const scrollTopControl = standalone ? `<button type="button" class="meo-export-scroll-top" lang="${language}" title="${backToTop}" aria-label="${backToTop}" hidden>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 5h14m-7 14V9m-4 4 4-4 4 4" /></svg>
+    </button>
+    <script data-meo-export-scroll-top-runtime>${htmlExportScrollTopScript}</script>` : '';
 
   return `<!DOCTYPE html>
 <html lang="en" data-meo-export-target="${exportTarget}">
@@ -56,11 +68,12 @@ export function buildExportHtmlDocument(options: BuildExportHtmlDocumentOptions)
     <style>${stylesCss}</style>
   </head>
   <body data-meo-export-target="${exportTarget}">
-    <div class="meo-export-page"${contentsLanguage ? ' data-meo-contents="auto"' : ''}>
-      <main id="meo-export-root" class="meo-export-doc${options.githubStyle ? ' markdown-body' : ''}">
+    <div class="meo-export-page"${hasSidebar ? ' data-meo-contents="auto"' : ''}>
+      <main id="meo-export-root"${standalone ? ' tabindex="-1"' : ''} class="meo-export-doc${options.githubStyle ? ' markdown-body' : ''}">
 ${options.bodyHtml}
       </main>
     </div>
+    ${scrollTopControl}
     ${contentsScriptTag}
     ${mermaidScriptTag}
     ${mathViewportScriptTag}

@@ -371,6 +371,7 @@ try {
   const toc = '.meo-export-toc';
   const contentsScrollport = `${toc} > .meo-export-toc-list`;
   const grip = '.meo-export-contents-resizer';
+  const scrollTop = '.meo-export-scroll-top';
   const targetLink = `.meo-export-toc-link[href="#${encodeURIComponent('目标标题')}"]`;
   const readingLayout = () => page.evaluate(() => {
     const article = document.getElementById('meo-export-root')!.getBoundingClientRect();
@@ -477,6 +478,14 @@ try {
   }), 'the new active item is revealed in the directory scrollport');
   await page.click('.meo-export-toc-link[href="#closing-notes"]');
   await assertCurrent('.meo-export-toc-link[href="#closing-notes"]');
+  await page.waitForSelector(scrollTop, { visible: true });
+  assert.equal(await page.$eval(scrollTop, node => node.getAttribute('aria-label')), '回到顶部');
+  const readingUrl = page.url();
+  await page.click(scrollTop);
+  await page.waitForSelector(scrollTop, { hidden: true });
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  assert.equal(page.url(), readingUrl, 'returning to the top preserves the URL');
+  await assertCurrent('.meo-export-toc-link[href="#intro"]');
 
   await page.setViewport({ width: 1200, height: 720 });
   await page.focus(grip);
@@ -507,9 +516,11 @@ try {
   await page.click(toggle);
   await page.keyboard.press('Escape');
   await page.waitForSelector(toc, { hidden: true });
+  await page.waitForSelector(scrollTop, { visible: true });
   await page.emulateMediaType('print');
   assert.equal(await page.$eval(toc, node => getComputedStyle(node).position), 'static');
   assert.equal(await page.$eval(toggle, node => getComputedStyle(node).display), 'none');
+  assert.equal(await page.$eval(scrollTop, node => getComputedStyle(node).display), 'none');
   assert.notEqual(await page.$eval('.meo-export-toc-title', node => getComputedStyle(node).display), 'none');
 
   const staticPage = await browser.newPage();
@@ -517,6 +528,7 @@ try {
   await staticPage.goto(recipientUrl);
   assert.equal(await staticPage.$eval(toc, node => getComputedStyle(node).position), 'static');
   assert.equal(await staticPage.$(toggle), null);
+  assert.equal(await staticPage.$eval(scrollTop, node => getComputedStyle(node).display), 'none');
   for (const [selector, id] of [
     [targetLink, '目标标题'], [`a:not(.meo-export-toc-link)[href="#${encodeURIComponent('目标标题')}"]`, '目标标题'],
     ['a#fnref-1', 'fn-1'], ['.footnote-backref', 'fnref-1']
@@ -548,9 +560,20 @@ try {
     await scrollbarPage.setContent(reading.htmlDocument);
     await assertNativeDocumentScrollbar(scrollbarPage);
     assert.equal(Boolean(await scrollbarPage.$(toc)), includeTableOfContents);
+    assert.equal(await scrollbarPage.$eval(scrollTop, node => getComputedStyle(node).display), 'none');
     await scrollbarPage.mouse.move(650, 300);
     await scrollbarPage.mouse.wheel({ deltaY: 360 });
     await scrollbarPage.waitForFunction(() => document.scrollingElement === document.documentElement && window.scrollY > 0);
+    await scrollbarPage.waitForSelector(scrollTop, { visible: true });
+    assert.equal(await scrollbarPage.$eval(scrollTop, node => node.getAttribute('aria-label')), 'Back to top');
+    assert.deepEqual(await scrollbarPage.$eval(scrollTop, node => {
+      const bounds = node.getBoundingClientRect();
+      return [document.documentElement.clientWidth - bounds.right, window.innerHeight - bounds.bottom];
+    }), [16, 18]);
+    await scrollbarPage.focus(scrollTop);
+    await scrollbarPage.keyboard.press('Enter');
+    await scrollbarPage.waitForSelector(scrollTop, { hidden: true });
+    assert.deepEqual(await scrollbarPage.evaluate(() => [window.scrollY, document.activeElement?.id]), [0, 'meo-export-root']);
     await scrollbarPage.close();
   }
 
