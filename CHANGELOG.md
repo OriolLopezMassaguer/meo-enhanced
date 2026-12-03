@@ -5,6 +5,7 @@ Optimized project. New MEO Enhanced releases start from version 0.1.0.
 ---
 ## 0.4.9
 - HTML exports with a table of contents now use a collapsible, resizable sidebar. The document stays centered on the page when the sidebar fits in the left gutter. Section and footnote links still work after the file is renamed or moved.
+- HTML exports use the browser's native scrollbars for the document. The back-to-top button follows the reading column, and the contents resize handle appears on hover.
 - PDF exports with a table of contents now include native reader bookmarks alongside the clickable contents at the beginning of the document.
 - Keep the reading position steadier while formulas and Mermaid diagrams render in Preview. When split scrolling is linked, Page Up and Page Down in Source also move Preview.
 - Keep the target visible when returning from Preview to Live or Source after following a heading link or clicking the outline.
