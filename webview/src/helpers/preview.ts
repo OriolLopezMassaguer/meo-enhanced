@@ -1039,12 +1039,14 @@ export function createPreviewController({
   let previewDocumentSearch: ReturnType<typeof createPreviewDocumentSearch> | null = null;
   let searchQuery = '', searchOptions: { wholeWord?: boolean; caseSensitive?: boolean } = {};
   let searchAnchor: SearchMatchAnchor | null = null;
+  let navigationDestination: HTMLElement | null = null;
   const notifyViewportInteraction = (owner: 'source' | 'preview' = 'preview') => {
     cancelElementReveal();
     previewScrollRange?.interrupt();
     // Explicit navigation owns the new reading position even when its control
     // lives outside the iframe or uses Enter without a pointer gesture.
     viewportInteractionGeneration += 1;
+    navigationDestination = null;
     appearanceRetention?.release();
     retainedViewportProjection = null;
     pendingExternalViewportRestore = null;
@@ -2287,11 +2289,8 @@ export function createPreviewController({
           buttons: event.buttons
         }));
       }, { capture: true, signal });
-      bindPreviewLinks(frameDocument, vscode, notifyViewportInteraction, signal, element => revealPreviewElement(element, 'start'), anchor => {
-        const current = previewViewport, intent = viewportInteractionGeneration;
-        if (current) void current.ensure({ anchor, align: 'start', isCurrent: () => !disposed && !host.hidden
-          && previewViewport === current && intent === viewportInteractionGeneration }).catch(handleWindowError);
-      });
+      bindPreviewLinks(frameDocument, vscode, notifyViewportInteraction, signal, revealNavigationDestination,
+        anchor => revealWindowNavigation({ anchor }));
       bindFontSizeWheel?.(frameDocument, signal);
       bindPreviewShortcuts(frame, onShortcut, signal);
       bindPreviewContextMenu(frame, signal);
@@ -3653,6 +3652,33 @@ export function createPreviewController({
     reveal();
   };
 
+  const revealNavigationDestination = (element: HTMLElement): void => {
+    navigationDestination = element;
+    revealPreviewElement(element, 'start');
+  };
+
+  const revealWindowNavigation = (target: { line: number } | { anchor: string }): void => {
+    const current = previewViewport, intent = viewportInteractionGeneration;
+    if (!current) return;
+    const isCurrent = () => !disposed && !host.hidden && previewViewport === current
+      && viewportInteractionGeneration === intent;
+    void current.ensure({ ...target, align: 'start', isCurrent }).then(element => {
+      if (element && isCurrent()) navigationDestination = element;
+    }).catch(handleWindowError);
+  };
+
+  const getNavigationReadingPosition = () => {
+    const target = navigationDestination;
+    if (!target?.isConnected || target.ownerDocument !== getFrameDocument()) return null;
+    // Different paragraph wrapping can put the default reading band several
+    // blocks below a heading that the user just brought into view.
+    const rect = target.getBoundingClientRect();
+    if (rect.bottom <= 0 || rect.top >= (frame.contentWindow?.innerHeight ?? host.clientHeight)) return null;
+    const topLine = Number(target.closest<HTMLElement>('[data-source-line]')?.dataset.sourceLine);
+    if (!Number.isInteger(topLine) || topLine < 1) return null;
+    return { topLine, topLineOffset: 0, editorLineOffset: 0, viewportOffset: Math.max(0, rect.top) };
+  };
+
   // Relocated footnotes keep their source positions for navigation, but cannot
   // describe which body chapters are visible in the reading viewport.
   const getOutlineSourceMap = () => getVisualSourceMap().filter(entry =>
@@ -3717,15 +3743,13 @@ export function createPreviewController({
     scrollToLine: (line: number) => {
       if (previewViewport) {
         notifyViewportInteraction();
-        const current = previewViewport, intent = viewportInteractionGeneration;
-        void current.ensure({ line, align: 'start', isCurrent: () => !disposed && !host.hidden
-          && previewViewport === current && viewportInteractionGeneration === intent }).catch(handleWindowError);
+        revealWindowNavigation({ line });
         return;
       }
       const target = getFrameDocument()?.querySelector<HTMLElement>(`[data-source-line="${line}"]`);
       if (!target) return;
       notifyViewportInteraction();
-      revealPreviewElement(target, 'start');
+      revealNavigationDestination(target);
     }
   };
 
@@ -3855,6 +3879,7 @@ export function createPreviewController({
       updateViewportAlignment();
       if (!visible) {
         finishLoadingPresentation();
+        navigationDestination = null;
         // A hidden window cannot commit a destination. Retrying its restore
         // from an already cached block would otherwise spin in microtasks.
         pendingWindowPosition = null;
@@ -3891,10 +3916,11 @@ export function createPreviewController({
     },
     getTopVisiblePosition,
     getLinkedPosition: (viewportOffset = 0) => getTopVisiblePosition(viewportOffset, true),
-    getReadingPosition: (viewportRatio: number) => getTopVisiblePosition(
-      Math.max(0, frame.contentWindow?.innerHeight ?? host.clientHeight)
-        * Math.max(0, Math.min(1, viewportRatio))
-    ),
+    getReadingPosition: (viewportRatio: number, preferNavigation = false): ReturnType<typeof getTopVisiblePosition> =>
+      (preferNavigation ? getNavigationReadingPosition() : null) ?? getTopVisiblePosition(
+        Math.max(0, frame.contentWindow?.innerHeight ?? host.clientHeight)
+          * Math.max(0, Math.min(1, viewportRatio))
+      ),
     captureVisualReadingAnchor,
     restoreTopLine: (...args: Parameters<typeof restoreTopLine>) => {
       if (args[4]?.() === false) return;

@@ -3292,8 +3292,8 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
           editorLineOffset: position.editorLineOffset, viewportOffset: position.viewportOffset,
           sourceRange: position.sourceRange } : null;
       },
-      captureReadingPosition(viewportRatio) {
-        const position = previewController.getReadingPosition(viewportRatio);
+      captureReadingPosition(viewportRatio, preferNavigation) {
+        const position = previewController.getReadingPosition(viewportRatio, preferNavigation);
         return position ? {
           line: position.topLine,
           lineOffset: position.topLineOffset,

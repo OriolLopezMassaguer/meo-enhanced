@@ -91,7 +91,7 @@ export interface PreviewViewportSurface {
   } | null;
   /** Continuous source progress inside inter-block whitespace, for linked gestures only. */
   captureLinkedPosition?(viewportOffset?: number): ReturnType<PreviewViewportSurface['captureTopVisiblePosition']>;
-  captureReadingPosition?(viewportRatio: number): {
+  captureReadingPosition?(viewportRatio: number, preferNavigation?: boolean): {
     line: number;
     lineOffset: number;
     editorLineOffset?: number;
@@ -1218,7 +1218,7 @@ export class ViewportController {
             readingAnchor = topAnchor;
           }
         } else {
-          const readingBand = this.capturePreviewDocumentAnchor(undefined, readingRatio);
+          const readingBand = this.capturePreviewDocumentAnchor(0, { ratio: readingRatio });
           // Reading bands inside content keep their relative point during preset
           // reflow. Only a freshly interpolated whitespace line needs the exact
           // top edge; retained mode-transition projections keep their reading band.
@@ -3249,7 +3249,7 @@ export class ViewportController {
     const viewportOffset = this.view.scrollDOM.clientHeight / 3;
     const capturedAnchor = owner === 'editor'
       ? this.captureEditorReadingAnchor(viewportOffset)
-      : this.capturePreviewDocumentAnchor(undefined, 1 / 3);
+      : this.capturePreviewDocumentAnchor(0, { ratio: 1 / 3, preferNavigation: true });
     if (!capturedAnchor) return null;
     const chain = this.modeTransitionChain ?? {
       anchor: capturedAnchor,
@@ -3795,13 +3795,11 @@ export class ViewportController {
 
   private capturePreviewDocumentAnchor(
     viewportOffset = 0,
-    viewportRatio?: number,
+    reading?: { ratio: number; preferNavigation?: boolean },
     sourceText?: string
   ): (ViewportDocumentAnchor & { interpolatedWhitespace?: boolean }) | null {
-    const position = viewportRatio === undefined
-      ? this.previewSurface?.captureTopVisiblePosition(viewportOffset)
-      : this.previewSurface?.captureReadingPosition?.(viewportRatio)
-        ?? this.previewSurface?.captureTopVisiblePosition(viewportOffset);
+    const position = (reading && this.previewSurface?.captureReadingPosition?.(reading.ratio, reading.preferNavigation))
+      ?? this.previewSurface?.captureTopVisiblePosition(viewportOffset);
     if (!position) return null;
     const requestedLine = Math.max(
       1,
