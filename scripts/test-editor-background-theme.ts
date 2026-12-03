@@ -125,13 +125,12 @@ try {
       };
       const pageFill = style('body').backgroundColor;
       const blockFill = panel.getPropertyValue('--meo-frontmatter-bg').trim();
-      const blockBorder = panel.getPropertyValue('--meo-frontmatter-border').trim() || panel.getPropertyValue('--meo-border').trim();
-      const rowBorder = style('.meo-export-frontmatter-line').borderTopColor;
       return {
         value, pillText: pill.color, foreground: style('main').color,
         page: pixel(pageFill), blockFill: blockFill ? pixel(pageFill, blockFill) : null,
-        blockBorder: pixel(pageFill, block, blockBorder), outerBorder: pixel(pageFill, block, panel.borderTopColor),
-        divider: pixel(pageFill, block, rowBorder), alignedDividers: rowBorder === keyColumn.borderRightColor,
+        tableGrid: style('tbody td').borderLeftColor,
+        borders: [panel.borderTopColor, panel.borderRightColor, panel.borderBottomColor, panel.borderLeftColor,
+          style('.meo-export-frontmatter-line').borderTopColor, keyColumn.borderRightColor],
         tagReference: pixel(pageFill, block, style('th code').backgroundColor),
         keyColumn: pixel(pageFill, block, keyColumn.backgroundColor), valueColumn: pixel(pageFill, block),
         tagBackground: pixel(pageFill, block, pill.backgroundColor),
@@ -143,11 +142,8 @@ try {
     const panelContrast = contrastRatio(colors.valueColumn, colors.page);
     assert.ok(panelContrast > 1 && (!colors.blockFill || panelContrast < contrastRatio(colors.blockFill, colors.page)),
       `Properties fill is visible and quieter than the block surface: ${JSON.stringify(colors)}`);
-    const outerContrast = contrastRatio(colors.outerBorder, colors.valueColumn);
-    const dividerContrast = contrastRatio(colors.divider, colors.valueColumn);
-    assert.ok(colors.alignedDividers && dividerContrast > 1 && dividerContrast < outerContrast
-      && outerContrast < contrastRatio(colors.blockBorder, colors.valueColumn),
-      `Properties dividers are quieter than the outer border and shared block edge: ${JSON.stringify(colors)}`);
+    assert.ok(colors.borders.every(color => color === colors.tableGrid),
+      `All Properties borders use the table grid color: ${JSON.stringify(colors)}`);
     const tagContrast = contrastRatio(colors.tagBackground, colors.valueColumn);
     assert.ok(tagContrast > 1 && tagContrast < contrastRatio(colors.tagReference, colors.valueColumn),
       `Tag fill is visible and softer than the inline surface: ${JSON.stringify(colors)}`);
