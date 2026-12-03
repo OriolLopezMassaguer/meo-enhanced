@@ -34,8 +34,6 @@
   --meo-mermaid-chart-text: var(--meo-fg);
 }
 body, .meo-export-page { background: var(--meo-bg); color: var(--meo-fg); }
-html { scrollbar-color: color-mix(in srgb, var(--meo-fg) 38%, transparent) var(--meo-bg); }
-html::-webkit-scrollbar-track, body::-webkit-scrollbar-track { background: var(--meo-bg); }
 .meo-export-doc {
   max-width: 800px;
   padding: 40px 48px 72px;

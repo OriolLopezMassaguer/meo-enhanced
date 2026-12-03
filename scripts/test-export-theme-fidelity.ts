@@ -149,6 +149,14 @@ async function checkContentsContrast(page: Page, appearance: 'light' | 'dark'): 
   console.log(`HTML contents ${appearance} contrast (normal, current, button): ${[palette.normal, palette.current, palette.toggle].map(ratio => ratio.toFixed(2)).join(', ')}`);
 }
 
+async function assertNativeDocumentScrollbar(page: Page): Promise<void> {
+  const scrollbars = await page.evaluate(() => [document.documentElement, document.body].map(element => {
+    const style = getComputedStyle(element);
+    return [style.scrollbarColor, style.scrollbarWidth, getComputedStyle(element, '::-webkit-scrollbar-track').backgroundColor];
+  }));
+  for (const style of scrollbars) assert.deepEqual(style, ['auto', 'auto', 'rgba(0, 0, 0, 0)']);
+}
+
 const expectedTokens = await codeToTokens(code, { lang: 'ts', theme: lightPlus });
 const expectedLines = expectedTokens.tokens.map((line) => line.flatMap((token) => (
   [...token.content].map((char) => ({ char, color: toRgb(token.color) }))
@@ -389,13 +397,18 @@ try {
   }), [24, 24, 24, 24, 0]);
   await page.mouse.move(900, 200);
   await checkContentsContrast(page, 'light');
-  const divider = () => page.$eval(grip, node => {
+  const divider = () => page.$eval(toc, node => {
     const line = getComputedStyle(node, '::after');
     return [line.opacity, line.backgroundColor, line.width];
   });
+  const gripOpacity = () => page.$eval(grip, node => getComputedStyle(node).opacity);
   const scrollbarThumb = () => page.$eval(contentsScrollport, node => getComputedStyle(node, '::-webkit-scrollbar-thumb').backgroundColor);
+  assert.equal(await gripOpacity(), '0', 'hovering the article leaves the grip hidden');
   assert.equal(await scrollbarThumb(), 'rgba(0, 0, 0, 0)');
+  await page.hover(toggle);
+  assert.equal(await gripOpacity(), '1', 'the close button is also inside the directory');
   await page.mouse.move(90, 200);
+  assert.equal(await gripOpacity(), '1', 'hovering the directory reveals the grip');
   assert.equal((await divider())[0], '0', 'the directory rows leave the resize line hidden');
   assert.notEqual(await scrollbarThumb(), 'rgba(0, 0, 0, 0)');
   assert.equal(await page.$eval(contentsScrollport, node => getComputedStyle(node, '::-webkit-scrollbar').width), '5px');
@@ -403,17 +416,28 @@ try {
   await page.mouse.move(900, 200);
   assert.equal(await scrollbarThumb(), 'rgba(0, 0, 0, 0)');
   const beforeWidth = await page.$eval(toc, node => node.getBoundingClientRect().width);
+  const handle = (await page.$(grip))!;
+  const box = (await handle.boundingBox())!;
+  const gripX = box.x + box.width / 2;
+  const gripY = box.y + box.height / 2;
+  assert.ok(Math.abs(gripY - 360) < 1 && box.height < 48, 'the grip is a small target at the middle of the directory edge');
+  // Drag along the old full-height hitbox, away from the actual grip.
+  await page.mouse.move(gripX - 2, gripY - 65);
+  assert.equal((await divider())[0], '0', 'hovering the edge away from the grip leaves the line hidden');
+  await page.mouse.down();
+  await page.mouse.move(gripX + 60, gripY - 65, { steps: 4 });
+  await page.mouse.up();
+  assert.equal(await page.$eval(toc, node => node.getBoundingClientRect().width), beforeWidth);
+  assert.equal(await gripOpacity(), '0', 'leaving the directory hides the grip');
   await page.click(targetLink);
   await assertCurrent(targetLink);
   assert.equal(page.url(), `${recipientUrl}#${encodeURIComponent('目标标题')}`);
   const targetTop = () => page.$eval('#目标标题', node => node.getBoundingClientRect().top);
   const beforeResizeTop = await targetTop();
-  const handle = await page.$(grip);
-  const box = (await handle?.boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, 250);
+  await page.mouse.move(gripX, gripY);
   assert.deepEqual(await divider(), ['1', 'rgb(49, 109, 202)', '4px']);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2 + 110, 250, { steps: 5 });
+  await page.mouse.move(gripX + 110, gripY - 60, { steps: 5 });
   assert.deepEqual(await divider(), ['1', 'rgb(49, 109, 202)', '4px']);
   await page.mouse.up();
   await page.waitForFunction((selector, width) => document.querySelector(selector)!.getBoundingClientRect().width > width, {}, toc, beforeWidth + 100);
@@ -498,6 +522,33 @@ try {
     assert.equal(staticPage.url(), `${recipientUrl}#${encodeURIComponent(id)}`);
   }
   await staticPage.close();
+
+  for (const includeTableOfContents of [false, true]) {
+    const scrollbarPage = await browser.newPage();
+    await scrollbarPage.setViewport({ width: 1000, height: 640 });
+    const reading = await exportRuntime.renderExportHtmlDocument({
+      readingSnapshot: {
+        ...lightRenderedSnapshot,
+        preset: 'whitey',
+        text: ['# Intro', ...sections.slice(0, 4)].join('\n\n'),
+        environment: { ...lightRenderedSnapshot.environment, previewSourceColoring: false }
+      },
+      sourceDocumentPath: path.join(exportDirectory, 'reading.md'),
+      outputFilePath: path.join(exportDirectory, 'reading.html'),
+      target: 'html',
+      mermaidRuntimeSrc: '',
+      baseHref: pathToFileURL(`${exportDirectory}${path.sep}`).href,
+      title: 'Native document scrollbar',
+      includeTableOfContents
+    });
+    await scrollbarPage.setContent(reading.htmlDocument);
+    await assertNativeDocumentScrollbar(scrollbarPage);
+    assert.equal(Boolean(await scrollbarPage.$(toc)), includeTableOfContents);
+    await scrollbarPage.mouse.move(650, 300);
+    await scrollbarPage.mouse.wheel({ deltaY: 360 });
+    await scrollbarPage.waitForFunction(() => document.scrollingElement === document.documentElement && window.scrollY > 0);
+    await scrollbarPage.close();
+  }
 
   const dark = await exportRuntime.renderExportHtmlDocument({
     readingSnapshot: {

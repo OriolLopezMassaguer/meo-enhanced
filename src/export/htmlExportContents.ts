@@ -13,7 +13,8 @@ const wideOpenContentsPage = `${contentsPage}:not([data-meo-contents='closed'])`
 const contentsNav = `${contentsPage} > .meo-export-doc > .meo-export-toc`;
 const contentsList = `${contentsNav} > .meo-export-toc-list`;
 const contentsToggle = `${contentsPage} .meo-export-contents-toggle`;
-const contentsGrip = `${contentsPage} .meo-export-contents-resizer`;
+const contentsResizer = '.meo-export-contents-resizer';
+const contentsGrip = `${contentsPage} ${contentsResizer}`;
 
 export const htmlExportContentsCss = `
 @media screen and ${scriptingEnabled} {
@@ -128,28 +129,48 @@ export const htmlExportContentsCss = `
   ${contentsGrip} {
     position: fixed;
     z-index: 41;
-    inset: 0 auto 0 calc(var(--meo-contents-width) - ${contentsGripHalfWidth}px);
+    inset: 50% auto auto calc(var(--meo-contents-width) - ${contentsGripHalfWidth}px);
+    transform: translateY(-50%);
+    box-sizing: border-box;
     width: ${contentsGripHalfWidth * 2}px;
+    height: 32px;
+    border-radius: 6px;
+    color: var(--meo-contents-ink);
+    background: color-mix(in srgb, var(--meo-contents-surface) 88%, var(--meo-contents-ink));
     cursor: col-resize;
     touch-action: none;
   }
-  ${contentsGrip}::after {
+  ${contentsGrip}::before {
     content: '';
     position: absolute;
-    inset: 0 auto 0 50%;
+    inset: calc(50% - 5px) auto auto calc(50% - 3px);
+    width: 2px;
+    height: 2px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 4px 0, 0 4px, 4px 4px, 0 8px, 4px 8px;
+  }
+  ${contentsNav}::after {
+    content: '';
+    position: absolute;
+    inset: 0 -2px 0 auto;
     width: 4px;
-    transform: translateX(-50%);
     background: #316dca;
     opacity: 0;
+    pointer-events: none;
   }
-  ${contentsGrip}[data-dragging]::after { opacity: 1; }
+  ${contentsNav}:has(+ ${contentsResizer}[data-dragging])::after { opacity: 1; }
   @media (any-hover: hover) {
     ${contentsNav}:hover > .meo-export-toc-list,
     ${contentsPage}:has(.meo-export-contents-toggle:hover, .meo-export-contents-resizer:hover)
       > .meo-export-doc > .meo-export-toc > .meo-export-toc-list {
       --meo-contents-visible-thumb: var(--meo-contents-thumb);
     }
-    ${contentsGrip}:hover::after { opacity: 1; }
+    ${contentsGrip} { opacity: 0; pointer-events: none; }
+    ${contentsNav}:hover + ${contentsResizer},
+    ${contentsPage}:has(.meo-export-contents-toggle:hover) ${contentsResizer},
+    ${contentsGrip}:is(:hover, :focus-visible, [data-dragging]) { opacity: 1; pointer-events: auto; }
+    ${contentsNav}:has(+ ${contentsResizer}:hover)::after { opacity: 1; }
   }
 }
 @media screen and ${scriptingEnabled} and (width > ${compactWidth}) {

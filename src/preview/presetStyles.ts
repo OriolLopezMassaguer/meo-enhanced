@@ -6,6 +6,12 @@ import { getReadingPresetStyles } from './presets/reading/styles.js';
 import { normalizePreviewFontFamily } from '../protocol/editorStyleEnvironment';
 import { readingMathReflowCss } from '../shared/mathStyles';
 
+const themedViewportScrollbar = `
+html:where(:not([data-meo-export-target='html'])) { scrollbar-color: color-mix(in srgb, var(--meo-fg) 38%, transparent) var(--meo-bg); }
+html:where(:not([data-meo-export-target='html']))::-webkit-scrollbar-track,
+html:where(:not([data-meo-export-target='html'])) body::-webkit-scrollbar-track { background: var(--meo-bg); }
+`;
+
 export function buildPresetPreviewStyles(
   preset: PreviewPresetId,
   environment: ExportStyleEnvironment,
@@ -88,8 +94,7 @@ function buildPresetStyles(
 .meo-export-mermaid:not(.is-math), .meo-export-graph { background: transparent; border: 0; }
 body, .meo-export-page, .meo-export-doc { background: var(--meo-bg); }
 .meo-export-doc { color: var(--meo-fg); }
-html { scrollbar-color: color-mix(in srgb, var(--meo-fg) 38%, transparent) var(--meo-bg); }
-html::-webkit-scrollbar-track, body::-webkit-scrollbar-track { background: var(--meo-bg); }
+${themedViewportScrollbar}
 ${custom.css.common ?? ''}
 ${custom.css[effective] ?? ''}
 ${fontOverride}
@@ -116,7 +121,7 @@ ${fontSizeStyles}
 :where(.meo-export-doc) table { font-size: inherit; line-height: inherit; }
 `;
     const effective = resolvePresetAppearance(definition, appearance, appearance);
-    return `${buildPreviewStyles(baseEnvironment, effective)}\n${getReadingPresetStyles(preset, effective)}\n${fontOverride}\n${codeFontOverride}\n${fontSizeStyles}`;
+    return `${buildPreviewStyles(baseEnvironment, effective)}\n${getReadingPresetStyles(preset, effective)}\n${themedViewportScrollbar}\n${fontOverride}\n${codeFontOverride}\n${fontSizeStyles}`;
   }
   const background = appearance === 'light' ? '#ffffff' : '#0d1117';
   const foreground = appearance === 'light' ? '#1f2328' : '#f0f6fc';
