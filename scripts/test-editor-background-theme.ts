@@ -106,8 +106,9 @@ try {
     const colors = await page.$eval('.preview-frame', frame => {
       const doc = (frame as HTMLIFrameElement).contentDocument!;
       const style = (selector: string) => doc.defaultView!.getComputedStyle(doc.querySelector(selector)!);
-      const block = style('.meo-export-frontmatter').backgroundColor;
-      const keyColumn = style('.meo-export-frontmatter-key-cell').backgroundColor;
+      const panel = style('.meo-export-frontmatter');
+      const block = panel.backgroundColor;
+      const keyColumn = style('.meo-export-frontmatter-key-cell');
       const pill = style('.meo-export-frontmatter-pill');
       const key = style('.meo-export-frontmatter-key').color;
       const value = style('.meo-export-frontmatter-value').color;
@@ -123,19 +124,36 @@ try {
         return Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3).join(', ');
       };
       const pageFill = style('body').backgroundColor;
+      const blockFill = panel.getPropertyValue('--meo-frontmatter-bg').trim();
+      const blockBorder = panel.getPropertyValue('--meo-frontmatter-border').trim() || panel.getPropertyValue('--meo-border').trim();
+      const rowBorder = style('.meo-export-frontmatter-line').borderTopColor;
       return {
         value, pillText: pill.color, foreground: style('main').color,
-        tagFill: pill.backgroundColor, inlineFill: style('th code').backgroundColor,
-        keyColumn: pixel(pageFill, block, keyColumn), valueColumn: pixel(pageFill, block),
+        page: pixel(pageFill), blockFill: blockFill ? pixel(pageFill, blockFill) : null,
+        blockBorder: pixel(pageFill, block, blockBorder), outerBorder: pixel(pageFill, block, panel.borderTopColor),
+        divider: pixel(pageFill, block, rowBorder), alignedDividers: rowBorder === keyColumn.borderRightColor,
+        tagReference: pixel(pageFill, block, style('th code').backgroundColor),
+        keyColumn: pixel(pageFill, block, keyColumn.backgroundColor), valueColumn: pixel(pageFill, block),
         tagBackground: pixel(pageFill, block, pill.backgroundColor),
         keyInk: pixel(key), valueInk: pixel(value), tagInk: pixel(pill.color)
       };
     });
     assert.equal(colors.value, colors.foreground, 'Property values use the reading foreground');
     assert.equal(colors.pillText, colors.foreground, 'Tag text uses the reading foreground');
-    assert.equal(colors.tagFill, colors.inlineFill, 'Tags use the same inline fill as code');
+    const panelContrast = contrastRatio(colors.valueColumn, colors.page);
+    assert.ok(panelContrast > 1 && (!colors.blockFill || panelContrast < contrastRatio(colors.blockFill, colors.page)),
+      `Properties fill is visible and quieter than the block surface: ${JSON.stringify(colors)}`);
+    const outerContrast = contrastRatio(colors.outerBorder, colors.valueColumn);
+    const dividerContrast = contrastRatio(colors.divider, colors.valueColumn);
+    assert.ok(colors.alignedDividers && dividerContrast > 1 && dividerContrast < outerContrast
+      && outerContrast < contrastRatio(colors.blockBorder, colors.valueColumn),
+      `Properties dividers are quieter than the outer border and shared block edge: ${JSON.stringify(colors)}`);
+    const tagContrast = contrastRatio(colors.tagBackground, colors.valueColumn);
+    assert.ok(tagContrast > 1 && tagContrast < contrastRatio(colors.tagReference, colors.valueColumn),
+      `Tag fill is visible and softer than the inline surface: ${JSON.stringify(colors)}`);
     const columnContrast = contrastRatio(colors.keyColumn, colors.valueColumn);
-    assert.ok(columnContrast > 1 && columnContrast < 1.15, `Key column has a subtle tint: ${JSON.stringify(colors)}`);
+    assert.ok((!colors.blockFill || columnContrast > 1) && columnContrast < 1.10,
+      `Key column uses at most a subtle tint: ${JSON.stringify(colors)}`);
     const keyContrast = contrastRatio(colors.keyInk, colors.keyColumn);
     assert.ok(keyContrast < contrastRatio(colors.valueInk, colors.keyColumn), 'Keys are quieter than the regular reading foreground');
     assert.ok(keyContrast >= 4.5
@@ -202,16 +220,13 @@ try {
         const probe = document.createElement('span'); probe.style.color = `var(--meo-document-${name})`; document.body.append(probe);
         const value = getComputedStyle(probe).color; probe.remove(); return value;
       };
-      const read = (selector: string, property: 'backgroundColor' | 'borderLeftColor' | 'borderTopColor' | 'borderRightColor' | 'boxShadow') => doc.defaultView!.getComputedStyle(doc.querySelector(selector)!)[property];
+      const read = (selector: string, property: 'backgroundColor' | 'borderLeftColor' | 'boxShadow') => doc.defaultView!.getComputedStyle(doc.querySelector(selector)!)[property];
       return { block: read('pre', 'backgroundColor'), code: role('block'),
         header: read('th', 'backgroundColor'),
         table: role('table'), border: read('td', 'borderLeftColor'), line: role('separator'),
         inline: role('inline'), inlineCode: read('th code', 'backgroundColor'),
         inlineBorder: role('inline-border'), inlineCodeShadow: read('th code', 'boxShadow'),
-        kbd: read('kbd', 'backgroundColor'), frontmatter: read('.meo-export-frontmatter', 'backgroundColor'),
-        frontmatterBorder: read('.meo-export-frontmatter', 'borderLeftColor'),
-        frontmatterRowBorder: read('.meo-export-frontmatter-line', 'borderTopColor'),
-        frontmatterKeyBorder: read('.meo-export-frontmatter-key-cell', 'borderRightColor'), blockBorder: role('block-border') };
+        kbd: read('kbd', 'backgroundColor') };
     });
     assert.equal(previewSurfaces.block, previewSurfaces.code, 'Default Preview shares Live block surfaces');
     assert.equal(previewSurfaces.header, previewSurfaces.table);
@@ -220,12 +235,7 @@ try {
     assert.equal(previewSurfaces.border, previewSurfaces.line, 'table grid uses the opaque document separator');
     assert.equal(previewSurfaces.inlineCode, previewSurfaces.inline, 'Preview header code shares the independent inline surface');
     assert.ok(previewSurfaces.inlineCodeShadow.includes(previewSurfaces.inlineBorder), 'Preview inherits the matching editor inline code outline');
-    assert.equal(previewSurfaces.frontmatter, previewSurfaces.code, 'frontmatter shares the block fill');
     assert.equal(previewSurfaces.kbd, 'rgba(0, 0, 0, 0)', 'Preview keyboard labels have no fill');
-    for (const border of [previewSurfaces.frontmatterBorder, previewSurfaces.frontmatterRowBorder, previewSurfaces.frontmatterKeyBorder]) {
-      assert.equal(border, previewSurfaces.blockBorder, 'frontmatter outer and inner boundaries share their separate role');
-      assert.notEqual(border, previewSurfaces.line, 'strengthening frontmatter must not strengthen table grid lines');
-    }
   };
   const checkOppositePreview = async (appearance: 'light' | 'dark', editorBackground: string) => {
     const setPreviewAppearance = (value: 'auto' | 'light' | 'dark') => page.click(`[data-preview-appearance-choice="${value}"]`);

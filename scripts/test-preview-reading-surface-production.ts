@@ -1224,14 +1224,6 @@ async function main(): Promise<void> {
       tableHeader: initialPreviewSurfaceColors.tableHeader,
       codeBlock: initialPreviewSurfaceColors.codeBlock
     }, 'Preview reading-surface colors must stay on the selected Preview theme');
-    const darkLivePillFill = await page.evaluate(() => {
-      const element = document.createElement('span');
-      element.style.backgroundColor = 'var(--meo-document-inline)';
-      document.body.append(element);
-      const fill = getComputedStyle(element).backgroundColor;
-      element.remove();
-      return fill;
-    });
     const propertiesGeometry = await page.evaluate(() => {
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
       const properties = doc.createElement('section');
@@ -1458,8 +1450,7 @@ async function main(): Promise<void> {
         foreground: getComputedStyle(doc.querySelector('main')!).color,
         frontmatterKey: getComputedStyle(properties.querySelector<HTMLElement>('.meo-export-frontmatter-key')!).color,
         frontmatterValue: getComputedStyle(properties.querySelector<HTMLElement>('.meo-export-frontmatter-value')!).color,
-        frontmatterPillText: getComputedStyle(properties.querySelector<HTMLElement>('.meo-export-frontmatter-pill')!).color,
-        frontmatterPill: getComputedStyle(properties.querySelector<HTMLElement>('.meo-export-frontmatter-pill')!).backgroundColor
+        frontmatterPillText: getComputedStyle(properties.querySelector<HTMLElement>('.meo-export-frontmatter-pill')!).color
       };
       properties.remove();
       return result;
@@ -1471,13 +1462,11 @@ async function main(): Promise<void> {
     );
     assert.deepEqual({
       value: darkPreviewSurfaceColors.frontmatterValue,
-      pillText: darkPreviewSurfaceColors.frontmatterPillText,
-      pill: darkPreviewSurfaceColors.frontmatterPill
+      pillText: darkPreviewSurfaceColors.frontmatterPillText
     }, {
       value: darkPreviewSurfaceColors.foreground,
-      pillText: darkPreviewSurfaceColors.foreground,
-      pill: darkLivePillFill
-    }, 'Default dark Preview uses reading text and shares the document inline fill for tags');
+      pillText: darkPreviewSurfaceColors.foreground
+    }, 'Default dark Preview uses reading text for values and tags');
     assert.notEqual(darkPreviewSurfaceColors.frontmatterKey, darkPreviewSurfaceColors.foreground,
       'Default dark Preview keys retain a quieter reading foreground');
     assert.equal(

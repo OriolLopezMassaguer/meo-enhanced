@@ -28,8 +28,20 @@ html {
   --meo-frontmatter-value: var(--meo-fg);
   --meo-frontmatter-pill-bg: var(--meo-inline-code-bg);
 }
-.meo-export-doc .meo-export-frontmatter-key-cell {
-  background-color: color-mix(in srgb, var(--meo-frontmatter-key-bg, color-mix(in srgb, var(--meo-border) 13%, transparent)) 35%, transparent);
+.meo-export-doc:not([data-meo-preview-high-contrast] *) .meo-export-frontmatter {
+  --meo-properties-fill: color-mix(in srgb, var(--meo-bg), var(--meo-frontmatter-bg, color-mix(in srgb, var(--meo-bg), var(--meo-border) 8%)) 47%);
+  background-color: var(--meo-properties-fill);
+  border-color: color-mix(in srgb, var(--meo-properties-fill), var(--meo-frontmatter-border, var(--meo-border)) 59%);
+}
+.meo-export-doc:not([data-meo-preview-high-contrast] *) .meo-export-frontmatter-line,
+.meo-export-doc:not([data-meo-preview-high-contrast] *) .meo-export-frontmatter-key-cell {
+  border-color: color-mix(in srgb, var(--meo-properties-fill), var(--meo-frontmatter-border, var(--meo-border)) 38%);
+}
+.meo-export-doc:not([data-meo-preview-high-contrast] *) .meo-export-frontmatter-key-cell {
+  background-color: color-mix(in srgb, var(--meo-frontmatter-key-bg, color-mix(in srgb, var(--meo-border) 13%, transparent)) 15%, transparent);
+}
+.meo-export-doc:not([data-meo-preview-high-contrast] *) .meo-export-frontmatter-pill {
+  background-color: color-mix(in srgb, var(--meo-properties-fill), var(--meo-frontmatter-pill-bg) 52%);
 }
 `;
 }
