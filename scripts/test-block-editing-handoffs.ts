@@ -1,3 +1,4 @@
+import { installPackagedMermaid } from './mermaid-runtime-test-helpers';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,22 +44,28 @@ async function observeHandoffPaints(page: Page, frames: (count?: number) => Prom
   return {
     async sample(count: number) {
       expectedFrames = count;
-      rawTops = await page.evaluate(async count => {
-        const tops: Array<number | null> = [];
-        for (let index = 0; index < count; index++) {
+      rawTops = [];
+      for (let index = 0; index < count; index++) {
+        rawTops.push(await page.evaluate(async index => {
           await new Promise(requestAnimationFrame);
           const view = (window as any).nativeEditor.view;
           const target = view.contentDOM.querySelector('[data-handoff-witness]') as HTMLElement | null;
-          tops.push(target?.getBoundingClientRect().top ?? null);
+          const top = target?.getBoundingClientRect().top ?? null;
           document.getElementById('handoff-paint-epoch')!.style.backgroundColor = `rgb(${20 + index * 10},70,90)`;
-        }
-        return tops;
-      }, count);
+          return top;
+        }, index));
+        // Screencast packets can coalesce rAF updates. Keep the continuous
+        // stream, and observe this actual epoch before advancing its marker.
+        paints.push((await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })).data);
+      }
       return rawTops;
     },
     async finish(label: string, beforeTop: number) {
       try {
         await frames(2); // Let the terminal epoch reach the compositor before stopping capture.
+        // Screencast delivery can omit its unchanged terminal surface. Capture
+        // that actual compositor frame too; all intermediate epochs stay required.
+        paints.push((await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })).data);
         await client.send('Page.stopScreencast');
         const samples: Array<{ epoch: number | null; top: number }> = [];
         for (const encoded of paints) {
@@ -224,9 +231,24 @@ async function checkBlockEditingHandoffs(page: Page,
         .some(svg => svg.textContent?.includes('Stage 267')));
       // A real wheel gesture retires the input's viewport owner without
       // changing the source selection, as a real scroll to that prose would.
-      await page.mouse.move(width / 2, 400);
+      const wheelPoint = await page.evaluate(() => {
+        const scroller = (window as any).nativeEditor.view.scrollDOM as HTMLElement;
+        scroller.addEventListener('wheel', event => {
+          if (event.isTrusted) scroller.dataset.handoffWheel = 'received';
+        }, { once: true, passive: true });
+        const viewport = scroller.getBoundingClientRect();
+        return { x: viewport.right - 35, y: viewport.top + viewport.height / 2 };
+      });
+      await page.mouse.move(wheelPoint.x, wheelPoint.y);
       await page.mouse.wheel({ deltaY: 1 });
-      await center(after);
+      await page.waitForSelector('.cm-scroller[data-handoff-wheel="received"]');
+      await page.evaluate(after => {
+        const { nativeEditor, MermaidEditingHarness } = window as any;
+        const { view } = nativeEditor;
+        const viewport = MermaidEditingHarness.getViewportController(view);
+        viewport.revealPositionUntilStable(after, { y: 'center' }, viewport.beginNavigationReveal());
+      }, after);
+      await frames(10);
       point = await page.evaluate(({ after, label }) => {
         const view = (window as any).nativeEditor.view, caret = view.coordsAtPos(after);
         if (!caret) throw new Error(label + ': missing post-input click target ' + JSON.stringify({ after,
@@ -375,7 +397,7 @@ try {
     .replace(/url\((fonts\/[^)]+)\)/g, (_match, file) =>
       `url(data:font/${path.extname(file).slice(1)};base64,${fs.readFileSync(path.join(katexDirectory, file)).toString('base64')})`) });
   await page.addStyleTag({ content: ':root{--meo-font-live:Arial;--meo-font-source:monospace;--meo-font-live-size:16px;--meo-font-source-size:14px}[data-handoff-witness]{background:#ff00ff!important}' });
-  await page.addScriptTag({ content: fs.readFileSync('webview/dist/mermaid.min.js', 'utf8') });
+  await installPackagedMermaid(page);
   await page.addScriptTag({ content: await build.outputs[0]!.text() });
   const frames = (n = 8) => page.evaluate(async n => {
     for (let i = 0; i < n; i++) await new Promise(resolve => requestAnimationFrame(resolve));

@@ -1,22 +1,25 @@
 import type { HighlighterCore } from 'shiki/core';
 import { bundledLanguages, bundledLanguagesInfo } from 'shiki/langs';
-import { createBackgroundShiki } from './backgroundShiki';
+import { createBackgroundShiki, prepareBackgroundShiki } from './backgroundShiki';
 import { toShikiTheme } from './shikiTheme';
 import { createShikiTokenCache } from './shikiTokenCache';
+import { tokenizeShikiCode } from './shikiTokenization';
 import type { RawVscodeTheme, ShikiToken, ShikiTokenLines, ShikiSurface } from './shikiTypes';
 export type { RawVscodeTheme, ShikiToken, ShikiTokenLines, ShikiSurface } from './shikiTypes';
-import { mathSyntaxGrammar, withMarkdownSyntax } from '../adapters/markdownSyntaxGrammar';
+import { latexMarkdownSyntaxLanguage, mathSyntaxGrammar, withMarkdownSyntax } from '../adapters/markdownSyntaxGrammar';
 import { withMermaidBodySyntax } from '../adapters/mermaidSyntaxGrammar';
 
 const THEME_NAME = 'meo-code-theme';
 const CACHE_LIMIT = 300;
+const SCROLL_PREPARATION_MAX_CHARS = 8_192;
+const SCROLL_PREPARATION_MAX_LINES = 128;
 
 type LanguageLoader = () => Promise<{ default: unknown }>;
 
 // Shiki's bundled registry is the single language capability source for every
 // fenced-code surface. Keeping a hand-maintained subset here made valid VS Code
 // languages silently fall through to Markdown's inline-code color.
-const LANG_LOADERS = bundledLanguages as unknown as Readonly<Record<string, LanguageLoader>>;
+const LANG_LOADERS = { ...bundledLanguages, [latexMarkdownSyntaxLanguage]: bundledLanguages.markdown } as unknown as Readonly<Record<string, LanguageLoader>>;
 const LANGUAGE_IDS = new Map<string, string>();
 for (const language of bundledLanguagesInfo) {
   LANGUAGE_IDS.set(language.id.toLowerCase(), language.id);
@@ -24,6 +27,8 @@ for (const language of bundledLanguagesInfo) {
     LANGUAGE_IDS.set(alias.toLowerCase(), language.id);
   }
 }
+
+LANGUAGE_IDS.set(latexMarkdownSyntaxLanguage, latexMarkdownSyntaxLanguage);
 
 const PLAIN_TEXT_LANGUAGE_IDS = new Set(['text', 'plaintext', 'plain', 'txt']);
 
@@ -77,7 +82,7 @@ type PendingHighlight = {
   priority: 'foreground' | 'background';
   readonly deferBackground: () => boolean;
   resumeForeground?: () => void;
-  previewPrefix?: ShikiTokenLines;
+  tokenPrefix?: ShikiTokenLines;
 };
 
 const alwaysNeeded = () => true;
@@ -170,6 +175,13 @@ export function activateShikiCodeHighlighting(surface: ShikiSurface = 'editor'):
   };
 }
 
+/** Overlap cold asset loading with a known code-bearing Preview's layout.
+ * A failed hint leaves the normal token request's retry path in charge. */
+export function prepareShikiCodeHighlighting(): void {
+  const uri = typeof document === 'undefined' ? undefined : document.body.dataset.meoShikiWorkerSrc;
+  if (uri) void prepareBackgroundShiki(uri).catch(() => undefined);
+}
+
 function cancelRefresh(state: ShikiRuntimeState): void {
   if (state.refreshTimer !== null) clearTimeout(state.refreshTimer);
   state.refreshTimer = null;
@@ -202,6 +214,15 @@ export function isShikiThemeReady(surface: ShikiSurface = 'editor'): boolean {
   return getRuntimeState(surface).rawTheme !== null;
 }
 
+/** Short reading work can reuse a warm Worker without importing or compiling
+ * a cold language on the editor's thread. Input/presentation admission stays
+ * with the caller; the normal request still owns cancellation and caching. */
+export function canPrepareShikiTokensDuringScroll(lang: string, code: string, surface: ShikiSurface = 'editor'): boolean {
+  return code.length <= SCROLL_PREPARATION_MAX_CHARS
+    && getRuntimeState(surface).background?.hasLanguage(lang) === true
+    && code.split('\n', SCROLL_PREPARATION_MAX_LINES + 1).length <= SCROLL_PREPARATION_MAX_LINES;
+}
+
 function cacheKey(state: ShikiRuntimeState, lang: string, code: string): string {
   return `${state.themeVersion} ${lang} ${code}`;
 }
@@ -216,7 +237,7 @@ export function getShikiTokens(
   const key = cacheKey(state, lang, code);
   const complete = state.tokenCache.get(key);
   if (complete) return complete;
-  const prefix = surface === 'preview' && throughLine !== undefined ? state.pending.get(key)?.previewPrefix : undefined;
+  const prefix = surface !== 'source' && throughLine !== undefined ? state.pending.get(key)?.tokenPrefix : undefined;
   return prefix && prefix.length >= throughLine! ? prefix : null;
 }
 
@@ -326,7 +347,7 @@ async function ensureLang(
   }
   const grammar = (await loader()).default;
   record.grammarVersion += 1;
-  const adapted = lang === 'markdown' ? withMarkdownSyntax(grammar as any)
+  const adapted = lang === 'markdown' || lang === latexMarkdownSyntaxLanguage ? withMarkdownSyntax(grammar as any, lang === latexMarkdownSyntaxLanguage)
     : lang === 'mermaid' ? withMermaidBodySyntax(grammar as any) : grammar;
   await highlighter.loadLanguage(adapted as any);
   record.loadedLangs.add(lang);
@@ -384,7 +405,7 @@ function tokenizeInBatches(
     }
     const end = boundary ? boundary.index : code.length;
     const next = lines.lastIndex;
-    const result = highlighter.codeToTokens(code.slice(start, end), {
+    const result = tokenizeShikiCode(highlighter, code.slice(start, end), {
       lang,
       theme: THEME_NAME,
       includeExplanation: 'scopeName',
@@ -496,7 +517,7 @@ async function tokenizeAndCache(
     if (workerUri && state.rawTheme) {
       state.background ??= createBackgroundShiki(workerUri, state.rawTheme, async (language, content, loaded) => {
         const required = new Set([language]);
-        if (state === runtimeStates.source && language === 'markdown') {
+        if (state === runtimeStates.source && (language === 'markdown' || language === latexMarkdownSyntaxLanguage)) {
           required.add('yaml'); required.add('html'); required.add('html-derivative');
           for (const fence of content.matchAll(/^[ \t]*(?:>[ \t]*)*(?:`{3,}|~{3,})[ \t]*([^\s`~]+)/gm)) {
             const embedded = resolveShikiLang(fence[1]);
@@ -510,7 +531,7 @@ async function tokenizeAndCache(
             const loader = LANG_LOADERS[requiredLanguage];
             if (!loader) continue;
             const grammar = (await loader()).default;
-            const adapted = requiredLanguage === 'markdown' ? withMarkdownSyntax(grammar as any)
+            const adapted = requiredLanguage === 'markdown' || requiredLanguage === latexMarkdownSyntaxLanguage ? withMarkdownSyntax(grammar as any, requiredLanguage === latexMarkdownSyntaxLanguage)
               : requiredLanguage === 'mermaid' ? withMermaidBodySyntax(grammar as any) : grammar;
             grammars.push(...(Array.isArray(adapted) ? adapted : [adapted]));
           }
@@ -519,7 +540,13 @@ async function tokenizeAndCache(
         return grammars;
       });
       const tokens = await state.background.request(lang, code, isCurrent, prefix => {
-        if (state === runtimeStates.preview && isCurrent()) { request.previewPrefix = prefix; scheduleTokenRefresh(state); }
+        if (isCurrent() && (state === runtimeStates.preview || state === runtimeStates.editor && !request.tokenPrefix)) {
+          // Live publishes the first accepted batch and the complete result.
+          // Rebuilding a whole fence for every later chunk would make a slow
+          // background calculation compete with foreground editing.
+          request.tokenPrefix = state === runtimeStates.editor ? prefix.slice() : prefix;
+          scheduleTokenRefresh(state);
+        }
       });
       if (tokens && isCurrent()) {
         state.tokenCache.set(key, tokens);
@@ -544,7 +571,7 @@ async function tokenizeAndCache(
       finish();
       return;
     }
-    if (state === runtimeStates.source && lang === 'markdown') {
+    if (state === runtimeStates.source && (lang === 'markdown' || lang === latexMarkdownSyntaxLanguage)) {
       const embedded = new Set(['yaml', 'html', 'html-derivative']);
       for (const fence of code.matchAll(/^[ \t]*(?:>[ \t]*)*(?:`{3,}|~{3,})[ \t]*([^\s`~]+)/gm)) {
         const language = resolveShikiLang(fence[1]);

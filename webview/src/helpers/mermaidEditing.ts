@@ -1,5 +1,7 @@
+import { documentBlocksFacet, isGraphBlockLanguage } from '../editor/documentBlocks';
+import { createGraphDiagramWidget, type GraphDiagramWidget } from './graphDiagramWidget';
 import { editorScrollIntoView } from '../editor/scrollEffects';
-import { mapLiveWidgetPositions, liveWidgetPositionsIndependent } from '../editor/liveWidgetPositions';
+import { mapLiveWidgetPositions, liveWidgetPositionsIndependent, refreshLiveWidgetPreview, liveWidgetEditingPreview } from '../editor/liveWidgetPositions';
 import { EditorSelection, MapMode, StateEffect, StateField, type ChangeDesc, type EditorState } from '@codemirror/state';
 import { BlockType, Decoration, EditorView, ViewPlugin, WidgetType, type ViewUpdate } from '@codemirror/view';
 import { createElement, Check, Pencil, Columns2, Rows2 } from 'lucide';
@@ -12,16 +14,16 @@ import {
 import { getMermaidDiagramPresentationFactory } from '../editor/mermaidDiagramPresentation';
 import { UiLanguageSensitiveWidget, uiLanguageFacet } from '../editor/uiLanguage';
 import { setLivePointerSelectionActiveEffect, sourcePresentationSelection } from '../editor/livePointerSelection';
-import { supersedeLiveInputDerivedWork, isLiveInputDerivedWorkRefresh } from '../editor/liveInputDerivedWork';
+import { supersedeLiveInputDerivedWork, isLiveInputDerivedWorkPending, isLiveInputDerivedWorkRefresh, liveInputDerivedWorkReadiness, usesLargeDocumentDerivedWorkBudget, liveInputQuietDelay, lastDocumentChangeWasInput } from '../editor/liveInputDerivedWork';
 import { isCompleteMarkdownStructure } from '../editor/markdownStructure';
 import { resolvedSyntaxTree, syntaxTreeChanged } from './markdownSyntax';
+import { isExternalDocumentPresentation } from '../editor/externalDocumentPresentation';
 import {
-  MermaidDiagramWidget,
   createMermaidViewportState,
   type MermaidViewportState
 } from './mermaidDiagram';
 import { createCopyCodeButton, createSelectAllCodeButton } from './codeBlockControls';
-import { createRenderedBlockImageButton } from './renderedBlockImage';
+import { createRenderedBlockImageButton, renderedGraphImageRoot } from './renderedBlockImage';
 import {
   applyLiveBlockIndent,
   liveBlockIndentKey,
@@ -29,7 +31,7 @@ import {
   type LiveBlockIndentValue
 } from './blockIndent';
 import { getViewportController } from './viewportController';
-import { mermaidSourceAt, mermaidSourceForAnchor, selectMermaidSource } from './mermaidSource';
+import { boundedMermaidEditingSource, mermaidSourceAt, mermaidSourceForAnchor, selectMermaidSource } from './mermaidSource';
 import { retainRenderedBlockModePointerFocus } from './renderedBlockModeControls';
 import { focusRenderedBlockAction } from './renderedBlockActionFocus';
 import { focusBlockReading, isBlockReading } from '../editor/blockInteraction';
@@ -64,12 +66,9 @@ export function isMermaidOpeningLine(lineText: string): boolean {
 function isMermaidAnchor(state: EditorState, anchor: number): boolean {
   if (!Number.isFinite(anchor) || anchor < 0 || anchor > state.doc.length) return false;
   const line = state.doc.lineAt(anchor);
-  return (
-    line.from === anchor &&
-    /^[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?(?:`{3,}|~{3,})\s*mermaid\b/i.test(
-      parseBlockLinePrefix(line.text, state.tabSize).content
-    )
-  );
+  const language = /^[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?(?:`{3,}|~{3,})\s*(\S+)/.exec(
+    parseBlockLinePrefix(line.text, state.tabSize).content)?.[1]?.toLowerCase();
+  return line.from === anchor && isGraphBlockLanguage(state, language);
 }
 
 export const mermaidEditingStateField = StateField.define<MermaidEditingState>({
@@ -164,6 +163,24 @@ export const mermaidEditingStateField = StateField.define<MermaidEditingState>({
   }
 });
 
+/** A pending diagram delays source refresh only while that edit session owns
+ * presentation. A completed navigation must not wait on the retired preview. */
+export const mermaidEditingReadiness = liveInputDerivedWorkReadiness.of((state, view) => {
+  const editing = state.field(mermaidEditingStateField, false), anchor = editing?.activeAnchor;
+  if (!view || anchor == null) return true;
+  const root = view.dom.querySelector<PreviewElement>(`.meo-mermaid-editing-preview[data-meo-mermaid-anchor="${anchor}"]`);
+  if (!root) return true;
+  if (root.dataset.meoMermaidRendering === 'true' || root.querySelector('[data-meo-mermaid-rendering="true"]')) return false;
+  const preview = root.mermaidPreview;
+  if (!preview || preview.sourceDoc === state.doc || editing?.activeTo == null || editing.activeTo - anchor > 32_768) return true;
+  // Text changes before the local paint checkpoint installs DOM wait markers.
+  // Do not let a document-wide rebuild enter that gap and compete with layout.
+  // Unknown/changed fences remain the authoritative parser's responsibility.
+  const current = boundedMermaidEditingSource(state, anchor, editing.activeTo);
+  return !current || current.language !== root.dataset.meoGraphLanguage?.split(/\s+/)[0].toLowerCase()
+    || current.source === preview.source;
+});
+
 export function getMermaidBlockViewport(state: EditorState, anchor: number): MermaidViewportState {
   const viewports = state.field(mermaidEditingStateField, false)?.viewports;
   let viewport = viewports?.get(anchor);
@@ -199,12 +216,29 @@ export function getMermaidBlockMode(
   };
 }
 function activeMermaidSource(state: EditorState) {
-  const anchor = state.field(mermaidEditingStateField, false)?.activeAnchor;
-  return anchor == null ? null : mermaidSourceForAnchor(state, anchor);
+  const editing = state.field(mermaidEditingStateField, false), anchor = editing?.activeAnchor;
+  return anchor == null ? null : (editing?.activeTo != null ? boundedMermaidEditingSource(state, anchor, editing.activeTo) : null)
+    ?? mermaidSourceForAnchor(state, anchor);
+}
+function currentGraphRange(state: EditorState, anchor: number) {
+  const source = mermaidSourceForAnchor(state, anchor);
+  if (source) return { anchor, from: source.opening.from, to: source.closing.to };
+  const editing = state.field(mermaidEditingStateField, false);
+  // A command can arrive immediately after undo, before the Worker publishes syntax.
+  // Closing an already accepted session needs its mapped bounds, not a fresh parse.
+  return editing?.activeAnchor === anchor && editing.activeTo !== null && isMermaidAnchor(state, anchor)
+    && !isCompleteMarkdownStructure(resolvedSyntaxTree(state, 0), state.doc.length)
+    ? { anchor, from: anchor, to: editing.activeTo } : null;
 }
 function blockMode(view: EditorView, anchor: number) {
   const source = mermaidSourceForAnchor(view.state, anchor);
-  return source ? getMermaidBlockMode(view.state, anchor, source.closing.to) : null;
+  if (source) return getMermaidBlockMode(view.state, anchor, source.closing.to);
+  const editing = view.state.field(mermaidEditingStateField, false);
+  // The interaction owner keeps mapped bounds while the next syntax is pending.
+  // Buttons must describe that accepted layout, not a temporary stacked default.
+  return editing?.activeAnchor === anchor && editing.activeTo !== null
+    && !isCompleteMarkdownStructure(resolvedSyntaxTree(view.state, 0), view.state.doc.length)
+    ? getMermaidBlockMode(view.state, anchor, editing.activeTo) : null;
 }
 function chartFor(view: EditorView, anchor: number): HTMLElement | null {
   const line = view.state.doc.lineAt(anchor).number;
@@ -249,10 +283,10 @@ export function focusMermaidEditingOffset(
   return true;
 }
 function setMermaidEditingMode(view: EditorView, anchor: number, editing: boolean, isCurrent: () => boolean): void {
-  const source = mermaidSourceForAnchor(view.state, anchor);
-  if (!source || !isCurrent()) return;
+  const range = currentGraphRange(view.state, anchor);
+  if (!range || !isCurrent()) return;
   if (!editing) {
-    focusBlockReading(view, { kind: 'mermaid', from: source.opening.from, to: source.closing.to },
+    focusBlockReading(view, { kind: 'mermaid', from: range.from, to: range.to },
       [setMermaidSearchRevealEffect.of(null), supersedeLiveInputDerivedWork()]);
     return;
   }
@@ -281,11 +315,13 @@ function setMermaidEditingMode(view: EditorView, anchor: number, editing: boolea
 export function finishMermaidEditing(view: EditorView): boolean {
   if (!view.dom.classList.contains('meo-mode-live') || view.composing || view.state.selection.ranges.length !== 1) return false;
   const source = activeMermaidSource(view.state) ?? mermaidSourceAt(view.state);
-  if (!source || blockMode(view, source.anchor)?.manual !== 'edit') return false;
+  const anchor = source?.anchor ?? view.state.field(mermaidEditingStateField, false)?.activeAnchor;
+  const range = anchor == null ? null : currentGraphRange(view.state, anchor);
+  if (!range || blockMode(view, range.anchor)?.manual !== 'edit') return false;
   const selection = view.state.selection.main;
-  if (selection.from < source.opening.from || selection.to > source.closing.to) return false;
+  if (selection.from < range.from || selection.to > range.to) return false;
   const isCurrent = getViewportController(view)?.beginNavigationReveal() ?? (() => true);
-  setMermaidEditingMode(view, source.anchor, false, isCurrent);
+  setMermaidEditingMode(view, range.anchor, false, isCurrent);
   return true;
 }
 function toggleLayout(view: EditorView, anchor: number): void {
@@ -318,10 +354,10 @@ function updateMermaidLayoutButton(button: HTMLButtonElement, view: EditorView, 
     );
   }
   const label = narrow ? strings.mermaidNarrowLayout : side ? strings.mermaidStacked : strings.mermaidSideBySide;
-  button.disabled = narrow;
-  button.setAttribute('aria-label', label);
-  button.dataset.tooltip = label;
-  button.dataset.tooltipLiveUpdate = 'true';
+  if (button.disabled !== narrow) button.disabled = narrow;
+  if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
+  if (button.dataset.tooltip !== label) button.dataset.tooltip = label;
+  if (button.dataset.tooltipLiveUpdate !== 'true') button.dataset.tooltipLiveUpdate = 'true';
 }
 
 class MermaidToolbarWidget extends UiLanguageSensitiveWidget {
@@ -385,25 +421,30 @@ class MermaidToolbarWidget extends UiLanguageSensitiveWidget {
       const current = anchor();
       if (current !== null) selectMermaidSource(view, current);
     }, language);
+    const currentImageRoot = () => {
+      const current = anchor();
+      if (current === null) return null;
+      const owner = chartFor(view, current);
+      const chart = owner && renderedGraphImageRoot(owner);
+      return chart &&
+        !chart.querySelector('.meo-mermaid-error-badge') &&
+        chart.querySelector('svg')
+        ? chart
+        : null;
+    };
     const image = createRenderedBlockImageButton(
       () => {
-        const current = anchor();
-        if (current === null) return null;
-        const chart = chartFor(view, current);
-        return chart &&
-          !chart.closest('[data-meo-mermaid-rendering="true"]') &&
-          !chart.querySelector('.meo-mermaid-error-badge') &&
-          chart.querySelector('svg')
-          ? chart
-          : null;
+        const chart = currentImageRoot();
+        return chart && !chart.closest('[data-meo-mermaid-rendering="true"]') ? chart : null;
       },
       language,
-      toolbar.ownerDocument
+      toolbar.ownerDocument,
+      () => !!currentImageRoot()?.closest('[data-meo-mermaid-rendering="true"]')
     );
     image.classList.add('meo-code-block-pill');
     const copy = createCopyCodeButton(() => {
       const current = anchor();
-      return current === null ? '' : (mermaidSourceForAnchor(view.state, current)?.source ?? '');
+      return current === null ? null : (mermaidSourceForAnchor(view.state, current)?.source ?? null);
     }, language);
     toolbar.append(mode, select, image, copy);
     this.updateDOM(toolbar, view);
@@ -417,7 +458,10 @@ class MermaidToolbarWidget extends UiLanguageSensitiveWidget {
     toolbar.dataset.meoBlockTo = String(this.blockTo);
     toolbar.dataset.meoMermaidMode = this.mode;
     toolbar.dataset.meoUiLanguage = view.state.facet(uiLanguageFacet);
-    toolbar.setAttribute('aria-label', strings.mermaidBlockControls(this.lineNumber));
+    const language = mermaidSourceForAnchor(view.state, this.anchor)?.language;
+    const controlsLabel = strings.mermaidBlockControls(this.lineNumber);
+    toolbar.setAttribute('aria-label', language && language.toLowerCase() !== 'mermaid'
+      ? controlsLabel.replace('Mermaid', language) : controlsLabel);
     const editing = this.mode === 'edit',
       mode = toolbar.querySelector<HTMLButtonElement>('.meo-mermaid-mode-btn')!;
     const label = editing ? strings.hideMermaidSource : strings.editMermaidSource;
@@ -473,7 +517,7 @@ export function addMermaidToolbar(
 }
 
 type PreviewElement = HTMLElement & {
-  mermaidPreview?: { widget: MermaidDiagramWidget; timer?: number; source: string; viewport: MermaidViewportState };
+  mermaidPreview?: { widget: GraphDiagramWidget; timer?: number; waiting?: object; lastUpdateAt?: number; sourceDoc?: EditorState['doc']; source: string; startLine: number; endLine: number; viewport: MermaidViewportState };
 };
 /** The same preview action is used in document flow and opaque floating chrome. */
 export function createMermaidPreviewHeading(view: EditorView, anchor: number): HTMLElement {
@@ -531,11 +575,19 @@ export function createMermaidPreviewHeading(view: EditorView, anchor: number): H
 }
 
 export class MermaidSourcePreviewWidget extends UiLanguageSensitiveWidget {
+  get [liveWidgetEditingPreview](): boolean { return this.source.length <= 32_768; }
+  [refreshLiveWidgetPreview](state: EditorState): WidgetType {
+    const editing = state.field(mermaidEditingStateField, false);
+    if (editing?.activeAnchor !== this.anchor || editing.activeTo === null || editing.activeTo - this.anchor > 32_768) return this;
+    const source = boundedMermaidEditingSource(state, this.anchor, editing.activeTo);
+    return !source || source.language !== this.graphLanguage.split(/\s+/)[0].toLowerCase() || source.source === this.source ? this : new MermaidSourcePreviewWidget(this.anchor, source.source,
+      source.opening.number, source.closing.number, this.indent, this.language, this.viewport, this.graphLanguage);
+  }
   [mapLiveWidgetPositions](changes: ChangeDesc, state: EditorState): WidgetType {
     const anchor = changes.mapPos(this.anchor, 1), startLine = state.doc.lineAt(anchor).number;
     return anchor === this.anchor && startLine === this.startLine ? this
       : new MermaidSourcePreviewWidget(anchor, this.source, startLine, this.endLine + startLine - this.startLine,
-        this.indent, this.language, this.viewport);
+        this.indent, this.language, this.viewport, this.graphLanguage);
   }
   constructor(
     readonly anchor: number,
@@ -544,7 +596,8 @@ export class MermaidSourcePreviewWidget extends UiLanguageSensitiveWidget {
     readonly endLine: number,
     readonly indent: LiveBlockIndentValue,
     readonly language: UiLanguage,
-    readonly viewport: MermaidViewportState
+    readonly viewport: MermaidViewportState,
+    readonly graphLanguage = 'mermaid'
   ) {
     super();
   }
@@ -554,6 +607,7 @@ export class MermaidSourcePreviewWidget extends UiLanguageSensitiveWidget {
       this.hasSameUiLanguageEpoch(other) &&
       this.anchor === other.anchor &&
       this.source === other.source &&
+      this.graphLanguage === other.graphLanguage &&
       this.viewport === other.viewport &&
       this.language === other.language &&
       liveBlockIndentKey(this.indent) === liveBlockIndentKey(other.indent)
@@ -565,44 +619,100 @@ export class MermaidSourcePreviewWidget extends UiLanguageSensitiveWidget {
     root.contentEditable = 'false';
     root.dataset.meoMermaidAnchor = String(this.anchor);
     root.dataset.meoUiLanguage = view.state.facet(uiLanguageFacet);
+    root.dataset.meoGraphLanguage = this.graphLanguage;
     applyLiveBlockIndent(root, this.indent);
     const label = createMermaidPreviewHeading(view, this.anchor);
-    const widget = new MermaidDiagramWidget(this.source, this.startLine, this.endLine, {
+    const widget = createGraphDiagramWidget(this.source, this.startLine, this.endLine, {
       presentationFactory: getMermaidDiagramPresentationFactory(view.state),
       viewportState: this.viewport,
       cachePreviewHeight: false,
       uiLanguage: view.state.facet(uiLanguageFacet)
-    });
+    }, (() => {
+      const language = mermaidSourceForAnchor(view.state, this.anchor)?.language;
+      const port = view.state.facet(documentBlocksFacet);
+      return language && port?.supports(language) ? { language, port } : undefined;
+    })());
     root.append(label, widget.toDOM(view));
-    root.mermaidPreview = { widget, source: this.source, viewport: this.viewport };
+    root.mermaidPreview = { widget, source: this.source, sourceDoc: view.state.doc, startLine: this.startLine, endLine: this.endLine, viewport: this.viewport };
     return root;
   }
   updateDOM(root: PreviewElement, view: EditorView): boolean {
-    if (root.dataset.meoUiLanguage !== view.state.facet(uiLanguageFacet)) return false;
+    if (root.dataset.meoUiLanguage !== view.state.facet(uiLanguageFacet) || root.dataset.meoGraphLanguage !== this.graphLanguage) return false;
     const preview = root.mermaidPreview;
     // Replacing the entire fenced block creates a new camera, even at the same position.
     if (!preview || preview.viewport !== this.viewport) return false;
+    preview.startLine = this.startLine;
+    preview.endLine = this.endLine;
+    preview.widget.startLine = this.startLine;
+    preview.widget.endLine = this.endLine;
     root.dataset.meoMermaidAnchor = String(this.anchor);
     root.querySelector<HTMLElement>('.meo-native-source-preview-label')!.dataset.meoMermaidAnchor = String(this.anchor);
     updateMermaidLayoutButton(root.querySelector<HTMLButtonElement>('.meo-mermaid-layout-btn')!, view,
       view.state.field(mermaidEditingStateField).narrow || view.dom.clientWidth < MERMAID_SIDE_MIN_WIDTH);
-    if (preview.source === this.source) {
-      preview.widget.updateSource(this.source, this.startLine, this.endLine);
+    if (view.composing) return true;
+    const large = usesLargeDocumentDerivedWorkBudget(view.state), pending = isLiveInputDerivedWorkPending(view.state);
+    if (preview.waiting && !lastDocumentChangeWasInput(view)) preview.waiting = undefined;
+    if (preview.source === this.source && !(preview.timer !== undefined && large && !pending)) {
+      if (preview.timer === undefined && !preview.waiting) preview.widget.updateSource(this.source, this.startLine, this.endLine);
       return true;
     }
     preview.source = this.source;
+    preview.sourceDoc = view.state.doc;
     root.dataset.meoMermaidRendering = 'true';
-    clearTimeout(preview.timer);
-    preview.timer = window.setTimeout(() => {
-      preview.timer = undefined;
-      preview.widget.updateSource(preview.source, this.startLine, this.endLine);
+    if (preview.waiting) return true;
+    if (preview.timer !== undefined) {
+      if (!large || pending) return true;
+      clearTimeout(preview.timer);
+    }
+    // Keep single edits prompt, but cap repeated diagram layout during typing.
+    // Later input replaces the desired source without moving this deadline.
+    const now = performance.now();
+    const throttle = large && pending && preview.lastUpdateAt !== undefined && now >= preview.lastUpdateAt
+      ? Math.max(0, 120 - (now - preview.lastUpdateAt)) : 0;
+    const flush = (): void => {
+      if (root.mermaidPreview !== preview || !root.isConnected) return;
+      if (view.composing) {
+        delete root.dataset.meoMermaidRendering;
+        return;
+      }
+      const inFlight = lastDocumentChangeWasInput(view) ? preview.widget.waitForPendingPresentation() : null;
+      if (inFlight) {
+        const waiting = preview.waiting = {};
+        void inFlight.then(() => {
+          if (root.mermaidPreview !== preview || preview.waiting !== waiting || !root.isConnected) return;
+          preview.waiting = undefined;
+          flush();
+        });
+        return;
+      }
+      if (preview.sourceDoc !== view.state.doc) {
+        // A newer input may still be waiting for its syntax publication. Never
+        // spend a diagram layout on the superseded source captured by a timer.
+        const editing = view.state.field(mermaidEditingStateField, false);
+        const anchor = Number(root.dataset.meoMermaidAnchor);
+        const current = editing?.activeAnchor === anchor && editing.activeTo !== null && editing.activeTo - anchor <= 32_768
+          ? boundedMermaidEditingSource(view.state, anchor, editing.activeTo) : null;
+        if (!current || current.language !== this.graphLanguage.split(/\s+/)[0].toLowerCase()) {
+          delete root.dataset.meoMermaidRendering;
+          return;
+        }
+        preview.source = current.source;
+        preview.sourceDoc = view.state.doc;
+        preview.startLine = current.opening.number;
+        preview.endLine = current.closing.number;
+      }
+      preview.lastUpdateAt = performance.now();
+      preview.widget.updateSource(preview.source, preview.startLine, preview.endLine);
       delete root.dataset.meoMermaidRendering;
-    }, 80);
+    };
+    preview.timer = window.setTimeout(() => { preview.timer = undefined; flush(); },
+      Math.max(throttle, !large || pending ? liveInputQuietDelay(view, 80) : 0));
     return true;
   }
   destroy(root: PreviewElement): void {
     clearTimeout(root.mermaidPreview?.timer);
     root.mermaidPreview?.widget.destroy();
+    delete root.mermaidPreview;
   }
   ignoreEvent(): boolean {
     return true;
@@ -653,6 +763,7 @@ function mermaidTextBlockAt(view: EditorView, position: number) {
 
 /** The native source stays in document flow. Only its derived canvas is placed beside it. */
 class MermaidInlinePreview {
+  private anchor: number | null = null;
   private panel: HTMLElement | null = null;
   private preview: PreviewElement | null = null;
   private presenter: MermaidSourcePreviewWidget | null = null;
@@ -664,6 +775,8 @@ class MermaidInlinePreview {
     this.schedule();
   }
   update(update: ViewUpdate): void {
+    if (update.transactions.some(isExternalDocumentPresentation)) this.anchor = null;
+    else if (this.anchor !== null) this.anchor = update.changes.mapPos(this.anchor, 1);
     if (
       update.docChanged ||
       update.selectionSet ||
@@ -685,18 +798,26 @@ class MermaidInlinePreview {
   }
   private measure() {
     const view = this.view;
-    const source = activeMermaidSource(view.state),
-      mode = source && blockMode(view, source.anchor);
-    const position = source && Math.max(source.opening.from, Math.min(source.closing.to, view.state.selection.main.head));
+    const source = activeMermaidSource(view.state);
+    const editing = view.state.field(mermaidEditingStateField);
+    // The interaction owner retains mapped bounds while the Worker is pending.
+    // Missing syntax must not discard an already accepted diagram or its camera.
+    const retaining = !source && !!this.panel && this.anchor !== null && editing.activeAnchor === this.anchor
+      && editing.activeTo !== null && editing.activeTo > this.anchor
+      && !isCompleteMarkdownStructure(resolvedSyntaxTree(view.state, 0), view.state.doc.length);
+    const bounds = source ?? (retaining ? { anchor: this.anchor!, opening: view.state.doc.lineAt(this.anchor!),
+      closing: view.state.doc.lineAt(Math.max(this.anchor!, editing.activeTo! - 1)) } : null);
+    const mode = bounds && getMermaidBlockMode(view.state, bounds.anchor, bounds.closing.to);
+    const position = bounds && Math.max(bounds.opening.from, Math.min(bounds.closing.to, view.state.selection.main.head));
     const node = position == null ? null : view.domAtPos(position).node;
     const row = view.dom.querySelector<HTMLElement>('.meo-mermaid-inline-source,.meo-mermaid-side-space')
       ?? (node instanceof Element ? node : node?.parentElement)?.closest<HTMLElement>('.cm-line');
     const block = row?.getBoundingClientRect();
     const blockWidth = block ? block.width / view.scaleX : 0;
-    const heading = source && view.dom.querySelector<HTMLElement>(
-      `.meo-mermaid-editing-preview[data-meo-mermaid-anchor="${source.anchor}"] .meo-native-source-preview-label`
+    const heading = bounds && view.dom.querySelector<HTMLElement>(
+      `.meo-mermaid-editing-preview[data-meo-mermaid-anchor="${bounds.anchor}"] .meo-native-source-preview-label`
     );
-    const toolbar = source && view.dom.querySelector<HTMLElement>(`.meo-mermaid-toolbar[data-meo-block-from="${source.anchor}"]`);
+    const toolbar = bounds && view.dom.querySelector<HTMLElement>(`.meo-mermaid-toolbar[data-meo-block-from="${bounds.anchor}"]`);
     const actionsWidth = toolbar ? toolbar.getBoundingClientRect().width / view.scaleX : 100;
     if (heading) {
       const [title, action] = Array.from(heading.children);
@@ -707,14 +828,14 @@ class MermaidInlinePreview {
     }
     const narrow = view.dom.clientWidth < MERMAID_SIDE_MIN_WIDTH
       || !!blockWidth && blockWidth < this.minimumPreviewWidth + 200;
-    if (!source || mode?.manual !== 'edit' || mode.layout !== 'side-by-side' || narrow)
-      return { narrow, source: null, geometry: null };
-    if (!block) return { narrow, source, geometry: null };
+    if (!bounds || mode?.manual !== 'edit' || mode.layout !== 'side-by-side' || narrow)
+      return { narrow, source: null, retaining: false, anchor: null, geometry: null };
+    if (!block) return { narrow, source, retaining, anchor: bounds.anchor, geometry: null };
     const minShare = Math.max(30, 200 / blockWidth * 100);
     const maxShare = Math.min(65, (1 - this.minimumPreviewWidth / blockWidth) * 100);
     const sourceShare = Math.max(minShare, Math.min(maxShare, this.sourceShare));
-    const first = mermaidTextBlockAt(view, source.opening.from);
-    const last = mermaidTextBlockAt(view, source.closing.from);
+    const first = mermaidTextBlockAt(view, bounds.opening.from);
+    const last = mermaidTextBlockAt(view, bounds.closing.from);
     const sourceHeight = Math.max(view.defaultLineHeight, last.bottom - first.top);
     // The scroller already excludes editor chrome; the canvas includes its own heading.
     const viewportHeight = Math.max(160, view.scrollDOM.clientHeight);
@@ -725,6 +846,8 @@ class MermaidInlinePreview {
     return {
       narrow,
       source,
+      retaining,
+      anchor: bounds.anchor,
       geometry: {
         top: (view.documentTop - scroller.top) / view.scaleY + first.top + view.scrollDOM.scrollTop,
         left: (block.right - scroller.left) / view.scaleX + view.scrollDOM.scrollLeft - width,
@@ -738,7 +861,7 @@ class MermaidInlinePreview {
       }
     };
   }
-  private draw({ narrow, source, geometry }: ReturnType<MermaidInlinePreview['measure']>): void {
+  private draw({ narrow, source, retaining, anchor, geometry }: ReturnType<MermaidInlinePreview['measure']>): void {
     const view = this.view,
       strings = getUiStrings(view.state.facet(uiLanguageFacet));
     for (const button of view.dom.querySelectorAll<HTMLButtonElement>('.meo-mermaid-layout-btn')) {
@@ -750,36 +873,36 @@ class MermaidInlinePreview {
       });
       return;
     }
-    if (!source) {
+    if (!source && !retaining) {
       this.clear();
       return;
     }
     if (!geometry) {
-      if (this.panel) this.panel.hidden = true;
+      if (this.panel && !retaining) this.panel.hidden = true;
       return;
     }
-    const next = new MermaidSourcePreviewWidget(
+    const next = source && new MermaidSourcePreviewWidget(
       source.anchor,
       source.source,
       source.opening.number,
       source.closing.number,
       0,
       view.state.facet(uiLanguageFacet),
-      getMermaidBlockViewport(view.state, source.anchor)
+      getMermaidBlockViewport(view.state, source.anchor), source.language
     );
     let replacing = false;
     if (
-      !this.panel ||
-      this.panel.dataset.meoMermaidAnchor !== String(source.anchor) ||
+      next && (!this.panel ||
+      this.panel.dataset.meoMermaidAnchor !== String(anchor) ||
       !this.preview ||
-      !next.updateDOM(this.preview, view)
+      !next.updateDOM(this.preview, view))
     ) {
       replacing = true;
       this.clear();
       this.panel = document.createElement('aside');
       this.panel.className = 'meo-mermaid-inline-preview';
       this.panel.setAttribute('aria-label', strings.mermaidCurrentPreview);
-      this.panel.dataset.meoMermaidAnchor = String(source.anchor);
+      this.panel.dataset.meoMermaidAnchor = String(anchor);
       this.preview = next.toDOM(view) as PreviewElement;
       const separator = document.createElement('div');
       separator.className = 'meo-mermaid-inline-separator';
@@ -808,7 +931,9 @@ class MermaidInlinePreview {
       this.panel.append(this.preview, separator);
       view.scrollDOM.append(this.panel);
     }
-    this.presenter = next;
+    if (!this.panel || !this.preview) return;
+    if (next) this.presenter = next;
+    this.anchor = anchor;
     this.panel.hidden = false;
     this.bounds = { left: geometry.blockLeft, width: geometry.blockWidth, minShare: geometry.minShare, maxShare: geometry.maxShare };
     const separator = this.panel.querySelector('[role="separator"]')!;
@@ -828,9 +953,9 @@ class MermaidInlinePreview {
     if (replacing) this.schedule();
     if (view.state.field(mermaidEditingStateField).sideSpace !== space)
       queueMicrotask(() => {
-        if (!this.disposed)
+        if (!this.disposed && this.anchor === anchor && view.state.field(mermaidEditingStateField).activeAnchor === anchor)
           view.dispatch({
-            effects: setMermaidSideSpaceEffect.of({ anchor: source.anchor, height: space })
+            effects: setMermaidSideSpaceEffect.of({ anchor: anchor!, height: space })
           });
       });
   }
@@ -844,6 +969,7 @@ class MermaidInlinePreview {
     this.panel.remove();
     this.panel = this.preview = null;
     this.presenter = null;
+    this.anchor = null;
     this.view.requestMeasure();
   }
   destroy(): void {

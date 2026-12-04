@@ -11,6 +11,7 @@ import {
   requestLiveInputDerivedWorkOnFrame
 } from './liveInputDerivedWork';
 import { isExternalDocumentPresentation } from './externalDocumentPresentation';
+import { tableColumnResizeHighlightProperty } from './tableColumnResizeHandle';
 import { planAutomaticTableWidths } from '../application/automaticTableWidths';
 
 export type TableColumnWidthAdapter = {
@@ -83,6 +84,8 @@ const handleSelector = '[data-table-resize-column]';
 const projectionEventName = 'meo-table-column-width-projected';
 const columnPermutationEventName = 'meo-table-column-permutation';
 const resizingClassName = 'meo-table-column-resizing';
+const fixedWidthClassName = 'meo-table-column-width-fixed';
+
 const preferredDefaultColumnWidth = (table: HTMLTableElement): number => {
   const value = Number.parseFloat(table.dataset.tablePreferredColumnWidth ?? '');
   return Number.isFinite(value) && value > 0 ? value : 0;
@@ -291,6 +294,7 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
   const renderStickyColumns = (table: HTMLTableElement, widths: readonly number[]): void => {
     const stickyTable = stickyTableFor(table);
     if (!stickyTable) return;
+    stickyTable.classList.toggle(fixedWidthClassName, true);
     stickyTable.style.width = `${widths.reduce((sum, width) => sum + width, 0)}px`;
     stickyTable.style.maxWidth = 'none';
     stickyTable.style.minWidth = '0';
@@ -307,6 +311,7 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
   };
 
   const render = (table: HTMLTableElement, widths: readonly number[], totalWidth: number): void => preserveLayout(table, () => {
+    table.classList.toggle(fixedWidthClassName, true);
     table.style.width = `${totalWidth}px`;
     table.style.maxWidth = 'none';
     table.style.minWidth = '0';
@@ -320,6 +325,7 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
   });
 
   const reset = (table: HTMLTableElement): void => preserveLayout(table, () => {
+    table.classList.toggle(fixedWidthClassName, false);
     table.style.width = '';
     table.style.maxWidth = '';
     table.style.minWidth = '';
@@ -603,6 +609,29 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
       && isCurrentEpoch(epoch)
       && table.isConnected
       && options.root.contains(table);
+    const handleRoot = table.closest<HTMLElement>('.meo-md-html-table-shell') ?? table;
+    let highlightedColumn: string | undefined;
+    const handleAt = (target: EventTarget | null) => {
+      const handle = target instanceof Element ? target.closest<HTMLElement>(handleSelector) : null;
+      return handle && handleRoot.contains(handle) ? handle : null;
+    };
+    const highlight = (column: string | undefined) => {
+      if (highlightedColumn === column) return;
+      if (highlightedColumn !== undefined) handleRoot.style.removeProperty(tableColumnResizeHighlightProperty(highlightedColumn));
+      highlightedColumn = column;
+      if (column === undefined) {
+        table.ownerDocument.removeEventListener('pointerover', updateHover, true);
+      } else {
+        handleRoot.style.setProperty(tableColumnResizeHighlightProperty(column), '""');
+        // A replaced floating header can lose its pointerout before it reaches the shell.
+        table.ownerDocument.addEventListener('pointerover', updateHover, true);
+      }
+    };
+    const updateHover = (event: PointerEvent) => {
+      if (dragPreviewActive || event.pointerType === 'touch') return;
+      const target = event.type === 'pointerout' ? event.relatedTarget : event.target;
+      highlight(handleAt(target)?.dataset.tableResizeColumn);
+    };
     const scheduleProjection = (entries: readonly ResizeObserverEntry[]) => {
       if (!isCurrentBinding()) return;
       // observe() always delivers the current size once. The binding was
@@ -619,9 +648,7 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
 
     const start = (event: PointerEvent): void => {
       if (!isCurrentBinding() || event.button !== 0) return;
-      const handle = event.target instanceof Element
-        ? event.target.closest<HTMLElement>(handleSelector)
-        : null;
+      const handle = handleAt(event.target);
       if (!handle) return;
       const column = Number(handle.dataset.tableResizeColumn);
       const cells = Array.from(table.querySelectorAll<HTMLElement>('thead th'));
@@ -690,11 +717,7 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
           snapshot
         });
         render(table, result.widths, result.totalWidth);
-        table.dispatchEvent(
-          new CustomEvent(projectionEventName, {
-            detail: { resizeRows: false },
-          }),
-        );
+        table.dispatchEvent(new CustomEvent(projectionEventName));
       };
 
       const removeDragListeners = () => {
@@ -705,11 +728,12 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
         pointerBoundary.removeEventListener('lostpointercapture', finish);
         options.root.classList.remove(resizingClassName);
         pointerBoundary.classList.remove(resizingClassName);
+        dragPreviewActive = false;
+        dragCleanup = null;
+        highlight(undefined);
         if (pointerBoundary.hasPointerCapture?.(event.pointerId)) {
           pointerBoundary.releasePointerCapture(event.pointerId);
         }
-        dragPreviewActive = false;
-        dragCleanup = null;
         options.onResizeEnd?.(table);
       };
       const finish = (finishEvent?: PointerEvent) => {
@@ -745,6 +769,7 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
 
       dragPreviewActive = true;
       dragCleanup = removeDragListeners;
+      highlight(handle.dataset.tableResizeColumn);
       options.root.classList.add(resizingClassName);
       pointerBoundary.classList.add(resizingClassName);
       options.onResizeStart?.(table);
@@ -760,10 +785,16 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
       }
     };
 
-    const handleRoot = table.closest<HTMLElement>('.meo-md-html-table-shell') ?? table;
     // Capture before the passive Sticky Header layer can consume cloned-cell events.
     handleRoot.addEventListener('pointerdown', start, true);
-    cleanups.push(() => handleRoot.removeEventListener('pointerdown', start, true));
+    handleRoot.addEventListener('pointerover', updateHover);
+    handleRoot.addEventListener('pointerout', updateHover);
+    cleanups.push(() => {
+      handleRoot.removeEventListener('pointerdown', start, true);
+      handleRoot.removeEventListener('pointerover', updateHover);
+      handleRoot.removeEventListener('pointerout', updateHover);
+      highlight(undefined);
+    });
 
     if (typeof ResizeObserver !== 'undefined') {
       const observer = new ResizeObserver(scheduleProjection);

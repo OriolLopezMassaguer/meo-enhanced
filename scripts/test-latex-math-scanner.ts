@@ -57,6 +57,25 @@ assert.deepEqual(scanLatexMath('one $a$ two $$b$$ three'), [
 ]);
 assert.deepEqual(scanLatexMath('$**bold**$ $this is ordinary prose$'), []);
 assert.deepEqual(scanLatexMath(`$${'a'.repeat(121)}$`), []);
+
+for (const body of ['A^{**}', 'n![x]', 'n! [x]', 'ABC=DEF', 'ABC + DEF', 'ABC<DEF',
+  "\\text{``hello''}", '\\text{a~~b}', '\\verb+a__b+', '\\verb$path$']) {
+  const raw = '$' + body + '$';
+  assert.deepEqual(scanLatexMath(raw), [{ from: 0, to: raw.length, mode: 'inline', content: body, raw }], body);
+}
+
+const verbBody = '\\verb+$HOME+ \\verb*+{+';
+for (const [open, close, mode] of [['$', '$', 'inline'], ['\\(', '\\)', 'inline'],
+  ['$$', '$$', 'display'], ['\\[', '\\]', 'display']] as const) {
+  const raw = open + verbBody + close;
+  assert.deepEqual(scanLatexMath(raw + ' and $z$', { latexDelimiters: true }).map(range => [range.mode, range.raw, range.content]),
+    [[mode, raw, verbBody], ['inline', '$z$', 'z']], raw);
+}
+for (const text of ['$__bold__$', '$~~struck~~$', '$`literal`$', '$![figure](image.png)$',
+  '$two words = more text$', '$hello <br> world$', 'Cost $5 [details](https://example.com) or $10.']) {
+  assert.deepEqual(scanLatexMath(text), [], text);
+}
+assert.deepEqual(scanLatexMath('$\\verb+unclosed\nthen $z$ +$').map(range => range.content), ['z']);
 assert.deepEqual(
   scanLatexMath('$a xx$code$yy + b$', { excludedRanges: [{ from: 5, to: 11 }] }),
   [{
@@ -117,6 +136,16 @@ const scannerContractCases: ReadonlyArray<Readonly<{
     label: 'currency and ordinary prose do not consume a later formula',
     text: 'Pay $12.50 and save $5 today; use $x^2$ after $hello world$.',
     expected: [{ from: 34, to: 39, mode: 'inline', content: 'x^2', raw: '$x^2$' }]
+  },
+  {
+    label: 'adjacent square and round brackets are valid TeX without commands',
+    text: '$[x](y)$',
+    expected: [{ from: 0, to: 8, mode: 'inline', content: '[x](y)', raw: '$[x](y)$' }]
+  },
+  {
+    label: 'currency beside a Markdown link does not consume the next formula',
+    text: 'Pay $5 [details](https://example.com) then $x$',
+    expected: [{ from: 43, to: 46, mode: 'inline', content: 'x', raw: '$x$' }]
   },
   {
     label: 'escaped dollars and an unclosed line do not consume later content',

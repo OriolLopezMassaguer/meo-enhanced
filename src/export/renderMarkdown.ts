@@ -1,33 +1,35 @@
-import { markdownHeadingAnchor } from '../foundation/markdownHeadingAnchor';
+import { createMarkdownHeadingAnchors } from '../foundation/markdownHeadingAnchor';
+import { readMarkdownAlertDirective, type AlertType } from '../foundation/markdownAlert';
+import { markdownTaskContentPrefix } from '../foundation/markdownTaskList';
 import { normalizeLinkDestination, isLocalFileLinkDestination } from '../foundation/linkDestination';
 import { splitMarkdownTableRow } from '../foundation/markdownTableRow';
-import * as path from 'node:path';
-import MarkdownIt from 'markdown-it';
+import type MarkdownIt from 'markdown-it';
 import sanitizeHtml from 'sanitize-html';
 import { Parser, parseDocument } from 'htmlparser2';
 import type { ChildNode } from 'domhandler';
 import { isLocalImageSrc, rewriteExportImageSrc, rewriteExportLinkHref } from './assetPaths';
 import { extractExportFrontmatter } from './frontmatter';
-import { prepareMarkdownWithFootnotes } from './footnotes';
+import { prepareMarkdownWithFootnotes, sourceFootnoteMarker } from './footnotes';
 import type { SourceMappedMarkdown } from './sourceMappedMarkdown';
 import { installMathTransform } from './mathTransform';
 import { collectMarkdownCodeLines } from './markdownCodeLines';
 import { renderLatexMathPresentation } from './math';
 import { isMathFenceLanguage, mathFenceBodyRange, mathFenceContent } from '../shared/mathFence';
+import { createMarkdownContentParser } from '../shared/markdownContentParser';
+import { canRepairMarkdownTableDelimiter } from '../shared/markdownContentRules';
 import { installCriticMarkupTransform } from './criticMarkupTransform';
-import { installHighlightTransform } from '../shared/markdownHighlight';
-import { installInlineScriptTransform } from '../shared/markdownInlineScript';
-import { installPunctuationInlineTransform } from '../shared/markdownPunctuation';
 import { Info, Lightbulb, AlertCircle, AlertTriangle, XCircle } from 'lucide';
 import {
   getSupportedHtmlAttributes,
-  matchInlineHtmlCode,
   isSupportedHtmlSource,
   sanitizeHtmlStyle,
   htmlSanitizedStyleRules,
-  supportedHtmlTags
+  supportedHtmlTags, normalizeHtmlAttribute, mapHtmlSrcset, getHtmlTagNames, getHtmlRootTagName,
+  renderedHtmlTagNames, canonicalHtmlTagName, canonicalHtmlAttributeName
 } from '../shared/htmlPolicy';
-import { splitHtmlBlockFragments } from '../foundation/htmlSyntax';
+import { isSupportedHtmlTag, isCustomHtmlTag } from '../shared/htmlPolicy';
+import { inspectHtmlStylesheets } from '../shared/htmlStylesheet';
+import { scanHtmlTags, splitHtmlBlockFragments } from '../foundation/htmlSyntax';
 import type { UiLanguage } from '../foundation/uiLanguage';
 import { getReadingUiStrings } from './readingUiLanguage';
 import { normalizeFenceLanguage } from './fenceLanguage';
@@ -42,12 +44,21 @@ import { getPreviewPreset, type PreviewPresetId, type PreviewPresetDefinition } 
 import { load as loadYaml } from 'js-yaml';
 import { installWikiReferenceTransform } from './wikiReferences';
 import type { ResolvedWikiResources } from '../foundation/wikiReference';
-import { addGithubDetailsSummary, createGithubHtmlSanitizer, githubHtmlAttributes, githubHtmlTags, installGithubInlineRules, isGithubImageSource, isGithubLink, linkifyGithubFilteredHtml, replaceGithubEmoji, stripGithubSelectMarkup } from './githubReadme';
+import { addGithubDetailsSummary, createGithubHtmlSanitizer, githubHtmlAttributes, githubHtmlTags, installGithubInlineRules, isGithubImageSource, isGithubLink, linkifyGithubFilteredHtml, replaceGithubEmoji, replaceGithubEmojiAliases, stripGithubSelectMarkup } from './githubReadme';
 
-const OPENING_KBD_TAG_RE = /^<kbd\b[^>]*>$/i;
+const OPENING_KBD_TAG_RE = /^<kbd\b[\s\S]*>$/i;
 const CLOSING_KBD_TAG_RE = /^<\/kbd\s*>$/i;
 const DEFERRED_IMAGE_ATTRIBUTE = 'data-meo-deferred-image-src';
 const DEFERRED_IMAGE_PLACEHOLDER = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+
+function renderedHtmlAttributes(trusted: Record<string, string[]>, github: boolean): Record<string, string[]> {
+  if (github) return trusted;
+  const result = { ...trusted };
+  for (const tag of renderedHtmlTagNames) {
+    result[tag] = [...new Set([...getSupportedHtmlAttributes(tag), ...(trusted[tag] ?? [])])];
+  }
+  return result;
+}
 
 // The Host is emitted as CommonJS. Its build retains only this synchronous,
 // data-only registry; grammar loading remains in the existing Shiki worker.
@@ -60,8 +71,13 @@ const viewportCodeLanguages = new Set([...languageNames, ...languageAliasNames])
 export type RenderMarkdownTarget = 'html' | 'pdf' | 'docx';
 
 export type RenderMarkdownOptions = {
+  /** Inert, compact content for read-only canvases. Shares ordinary parsing and source maps. */
+  contentOnly?: boolean;
+  /** Side Preview keeps definitions in the source reading flow. */
+  sourceFootnotes?: boolean;
   wikiResources?: ResolvedWikiResources;
   markdownText: string;
+  latexDelimiters?: boolean;
   markdownFilePath: string;
   imageSearchRoots?: readonly string[];
   workspaceRootPath?: string;
@@ -71,17 +87,22 @@ export type RenderMarkdownOptions = {
   includeTableOfContents?: boolean;
   /** Preview resolves local and network images after the reading frame is ready. */
   deferImages?: boolean;
+  /** Preview carries author CSS in its presentation styles, independently of mounted content. */
+  deferStyles?: boolean;
   /** Preview leaves workspace-root links for Host URI resolution. */
   deferLocalLinks?: boolean;
   /** Large Preview generates display formulas in its existing viewport observer. */
   deferDisplayMath?: boolean;
   /** Prepared Preview contexts defer inline roots and expose individual endnotes. */
   windowedPresentation?: boolean;
+  /** Interactive Preview projects large code syntax only around the viewport. */
+  deferCodeHighlight?: boolean;
   /** Permit local file destinations alongside the preset's safe URL schemes. */
   allowLocalLinks?: boolean;
   showComments?: boolean;
   /** Standalone exports inject the same Shiki token presentation used by Live and Preview. */
   highlightCode?: (source: string, language: string) => string;
+  exportBlockLanguages?: readonly string[];
   /** Selects rendering semantics for Preview and HTML/PDF export. */
   preset?: PreviewPresetId;
   presetDefinition?: PreviewPresetDefinition;
@@ -91,7 +112,15 @@ export type RenderMarkdownResult = {
   html: string;
   hasMermaid: boolean;
   hasMath: boolean;
+  hasTableOfContents?: true;
+  pdfOutline?: readonly ExportContentsEntry[];
 };
+
+export type ExportContentsEntry = Readonly<{
+  id: string;
+  title: string;
+  children: readonly ExportContentsEntry[];
+}>;
 
 type ExportHeading = Readonly<{
   level: number;
@@ -101,10 +130,12 @@ type ExportHeading = Readonly<{
 }>;
 
 export type MarkdownPresentation = Readonly<{
+  authorStyles: string;
   blocks: readonly MarkdownPresentationBlock[];
   hasMermaid: boolean;
   headings: readonly PreviewDocumentHeading[];
   codeSources: readonly PreviewCodeSource[];
+  anchors: readonly Readonly<{ id: string; sourceLine: number }>[];
   renderBlock(index: number): RenderMarkdownResult;
   renderAll(): RenderMarkdownResult;
 }>;
@@ -116,6 +147,8 @@ export function renderMarkdownToHtml(options: RenderMarkdownOptions): RenderMark
 /** Parse global Markdown context once. HTML generation is a separate, demand-driven step. */
 export function prepareMarkdownPresentation(options: RenderMarkdownOptions): MarkdownPresentation {
   const github = (options.presetDefinition ?? getPreviewPreset(options.preset)).renderer === 'github-readme';
+  // GitHub owns its math syntax; editor preferences only extend the MEO renderer.
+  const latexDelimiters = !github && options.latexDelimiters === true;
   const uiStrings = getReadingUiStrings(options.uiLanguage ?? 'en');
   let hasMermaid = false;
   let hasMath = false;
@@ -132,6 +165,7 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
     embeddedImageDataUrlCache
   });
   const deferImageSrc = (rawSrc: string): { src: string; deferredSrc?: string } => (
+    options.contentOnly ? { src: '' } :
     github && !isGithubImageSource(rawSrc) ? { src: '' } :
     options.deferImages && (isLocalImageSrc(rawSrc) || /^(?:https?:)?\/\//i.test(rawSrc.trim()))
       ? { src: DEFERRED_IMAGE_PLACEHOLDER, deferredSrc: rawSrc }
@@ -140,14 +174,10 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
   const originalSourceLines = String(options.markdownText ?? '').split(/\r?\n/);
   const normalized = { markdown: String(options.markdownText ?? ''), sourceLines: originalSourceLines.map((_, index) => index + 1) };
   const extractedFrontmatter = extractExportFrontmatter(normalized, uiStrings.properties);
-  const shouldEnableMathTransform = extractedFrontmatter.body.markdown.includes('$');
+  const shouldEnableMathTransform = extractedFrontmatter.body.markdown.includes('$')
+    || latexDelimiters && /\\[([]/.test(extractedFrontmatter.body.markdown);
 
-  const md = new MarkdownIt({
-    html: true,
-    linkify: true,
-    breaks: !github,
-    langPrefix: 'language-'
-  });
+  const md = createMarkdownContentParser(github);
   if (github) installGithubInlineRules(md);
   const allowLocalLinks = !github || options.allowLocalLinks === true;
   const normalizeHref = (href: string) => options.deferLocalLinks || !allowLocalLinks
@@ -156,31 +186,15 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
   md.normalizeLink = href => normalizeLink(normalizeHref(href));
   md.validateLink = href => allowLocalLinks && isLocalFileLinkDestination(href) || validateLink(href);
   const githubHtml = github ? createGithubHtmlSanitizer(deferImageSrc, allowLocalLinks) : undefined;
-  // The bundled backtick rule strips bounding spaces even from all-space code.
-  // Preserve that CommonMark exception before the regular rule handles other spans.
-  md.inline.ruler.before('backticks', 'meo_code_space_literal', (state, silent) => {
-    if (state.src[state.pos] !== '`') return false;
-    const match = /^(`+)([ \n]+)\1(?!`)/.exec(state.src.slice(state.pos, state.posMax));
-    if (!match) return false;
-    if (!silent) {
-      const inlineCode = state.push('code_inline', 'code', 0);
-      inlineCode.markup = match[1];
-      inlineCode.content = match[2].replace(/\n/g, ' ');
-    }
-    state.pos += match[0].length;
-    return true;
-  });
   if (!github) {
     installWikiReferenceTransform(md, options.deferImages === true, options.wikiResources);
     installCriticMarkupTransform(md);
-    installHighlightTransform(md);
-    installInlineScriptTransform(md);
-    installPunctuationInlineTransform(md);
   }
-  const documentAnchors = installSourcePositionAndHeadingAnchorTransform(md, (startIndex, endIndex) => ({
-    start: bodySourceLines?.[startIndex] ?? 0,
-    end: bodySourceLines?.[Math.max(startIndex, endIndex - 1)] ?? 0
-  }), (heading) => headings.push(heading), github);
+  const resolveSourceRange = (startIndex: number, endIndex: number, environment?: { meoSourceLines?: readonly number[] }) => {
+    const lines = environment?.meoSourceLines ?? bodySourceLines;
+    return { start: lines?.[startIndex] ?? 0, end: lines?.[Math.max(startIndex, endIndex - 1)] ?? 0 };
+  };
+  const documentAnchors = installSourcePositionAndHeadingAnchorTransform(md, resolveSourceRange, (heading) => headings.push(heading), github, options.sourceFootnotes === true);
   installTableContainerTransform(md, (sourceLine) => (
     countLeadingIndentColumns(originalSourceLines[sourceLine - 1] ?? '')
   ));
@@ -192,10 +206,7 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
   installSafeHtmlTransform(
     md,
     deferImageSrc,
-    (startIndex, endIndex) => ({
-      start: bodySourceLines?.[startIndex] ?? 0,
-      end: bodySourceLines?.[Math.max(startIndex, endIndex - 1)] ?? 0
-    }),
+    resolveSourceRange,
     !github && options.showComments === true,
     !github,
     github ? generatedFootnoteTags : undefined,
@@ -203,8 +214,10 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
   );
   if (shouldEnableMathTransform) {
     installMathTransform(md, {
+      latexDelimiters,
       githubStyle: github,
       deferDisplay: options.deferDisplayMath,
+      output: options.contentOnly ? 'mathml' : 'html',
       onRenderedMath: () => {
         hasMath = true;
       }
@@ -215,6 +228,7 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
   const imageSources = new WeakMap<object, string>();
   md.renderer.rules.image = (tokens, idx, opts, env, self) => {
     const imageNode = tokens[idx];
+    if (options.contentOnly) return escapeHtml(imageNode.content || imageNode.attrGet('alt') || 'Image');
     const src = imageSources.get(imageNode) ?? imageNode.attrGet('src') ?? '';
     imageSources.set(imageNode, src);
     const rewritten = deferImageSrc(src);
@@ -238,17 +252,18 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
     const renderRichContent = !github || !env?.meoGithubFootnote;
 
     if (renderRichContent && (github ? richLanguage === 'math' : isMathFenceLanguage(language))) {
-      const mathContent = mathFenceContent(source);
-      const presentation = renderLatexMathPresentation(mathContent, 'display', options.deferDisplayMath);
+      const mathContent = mathFenceContent(source, latexDelimiters);
+      const presentation = renderLatexMathPresentation(mathContent, 'display', options.deferDisplayMath, options.contentOnly ? 'mathml' : 'html');
       if (presentation) {
         hasMath = true;
         const copySource = source.replace(/\n$/, '');
-        const body = mathFenceBodyRange(copySource);
+        const body = mathFenceBodyRange(copySource, latexDelimiters);
         const sourceB64 = Buffer.from(copySource.slice(body.from, body.to), 'utf8').toString('base64');
         return `<div class="meo-export-math meo-export-math-display meo-export-math-fenced-display" data-source-b64="${sourceB64}"${presentation.attributes}${sourceAttrs}>${presentation.html}</div>`;
       }
     }
 
+    if (options.contentOnly) return `<pre${sourceAttrs}><code>${escapeHtml(source.replace(/\n$/, ''))}</code></pre>`;
     if (renderRichContent && richLanguage === 'mermaid') {
       hasMermaid = true;
       const sourceB64 = Buffer.from(source, 'utf8').toString('base64');
@@ -261,40 +276,50 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
       ].join('');
     }
 
-    // Windowed Preview owns viewport Shiki projection. Building a second,
-    // whole-fence fallback token tree first defeats that bounded presentation.
+    // Interactive Preview owns viewport Shiki projection, including its full
+    // screen-reader route. A whole-fence fallback tree duplicates that work.
     // Standalone HTML/PDF/Word continue to render their complete token HTML.
-    const highlighted = band || options.windowedPresentation && source.length >= 64_000 && viewportCodeLanguages.has(language) && !options.highlightCode
+    const deferred = (options.windowedPresentation || options.deferCodeHighlight) && source.length >= 64_000 && viewportCodeLanguages.has(language) && !options.highlightCode;
+    const highlighted = band || deferred
       ? escapeHtml(source)
       : options.highlightCode?.(source, language) ?? highlightFence(source, language);
+    const compact = options.deferCodeHighlight === true && source.length >= 64_000 && !band && !github && !options.presetDefinition?.custom;
     const className = language ? ` class="hljs language-${escapeHtmlAttr(language)}"` : ' class="hljs"';
     const languageLabel = language && (!band || band.first)
       ? `<div class="meo-export-code-language-label">${escapeHtml(language)}</div>`
       : '';
+    const exportAttributes = !github && codeBlock.type === 'fence' && options.exportBlockLanguages?.includes(language)
+      ? ` data-meo-export-language="${escapeHtmlAttr(language)}" data-meo-export-source="${Buffer.from(source, 'utf8').toString('base64')}"` : '';
+    const fenceStart = codeBlock.type === 'fence' && (!band || band.first);
+    const contentLines = source ? source.split('\n').length - (source.endsWith('\n') ? 1 : 0) : 0;
+    const fenceEnd = codeBlock.type === 'fence' && (band
+      ? band.last && Number(sourceEndLine) > band.lines.at(-1)!
+      : Boolean(codeBlock.map && codeBlock.map[1] - codeBlock.map[0] > contentLines + 1));
     return [
-      `<div class="meo-export-code-block-wrap"${sourceAttrs}${band ? ` data-meo-code-id="${band.id}" data-meo-code-offset="${band.offset}" data-meo-code-digits="${band.digits}" data-meo-code-part="${band.first ? 'start' : band.last ? 'end' : 'middle'}"` : ''}>`,
+      `<div class="meo-export-code-block-wrap"${sourceAttrs}${exportAttributes}${fenceStart ? ' data-meo-code-fence-start="true"' : ''}${fenceEnd ? ' data-meo-code-fence-end="true"' : ''}${band ? ` data-meo-code-id="${band.id}" data-meo-code-offset="${band.offset}" data-meo-code-digits="${band.digits}" data-meo-code-part="${band.first ? 'start' : band.last ? 'end' : 'middle'}"` : ''}>`,
       languageLabel,
-      `<pre class="meo-export-code-block"><code${className}>${renderHighlightedCodeLines(highlighted, source, options.target, band)}</code></pre>`,
+      `<pre class="meo-export-code-block"><code${className}${compact ? ` style="--meo-preview-code-digits:${Math.max(3, String(contentLines).length)}"` : ''}>${renderHighlightedCodeLines(highlighted, source, options.target, band, codeBlock.meta?.meoSourceLines, compact)}</code></pre>`,
       '</div>'
     ].join('');
   };
   md.renderer.rules.fence = renderCodeBlock;
   md.renderer.rules.code_block = renderCodeBlock;
+  const footnoteAnchors = options.windowedPresentation ? [] as Array<{ id: string; sourceLine: number }> : undefined;
   const preparedMarkdown = prepareMarkdownWithFootnotes(extractedFrontmatter.body, {
+    sourcePositions: options.sourceFootnotes,
     githubStyle: github,
     deferDefinitionPreparation: options.windowedPresentation === true,
     onFenceInfo: info => { hasMermaid ||= (github ? info.trim().split(/\s+/)[0] : normalizeFenceLanguage(info)) === 'mermaid'; },
     onReferenceTags: (tags: readonly string[]) => tags.forEach(tag => generatedFootnoteTags.add(tag)),
-    target: options.target,
-    outputFilePath: options.outputFilePath,
+    onAnchor: footnoteAnchors ? (id, sourceLine) => footnoteAnchors.push({ id, sourceLine }) : undefined,
     renderMarkdown: (markdownText) => md.render(markdownText, github ? { meoGithubFootnote: true } : undefined),
-    prepareMarkdown: markdownText => {
-      const context = { meoFootnote: true, ...(github ? { meoGithubFootnote: true } : {}) };
+    prepareMarkdown: (markdownText, sourceLines) => {
+      const context = { meoFootnote: true, meoSourceLines: sourceLines, ...(github ? { meoGithubFootnote: true } : {}) };
       const nodes = md.parse(markdownText, context);
       if (!github) hasMermaid ||= nodes.some(node => node.type === 'fence' && normalizeFenceLanguage(node.info) === 'mermaid');
       return () => md.renderer.render(nodes, md.options, context);
     },
-    normalizeMarkdown: github ? text => text : normalizeMarkdownForExport,
+    normalizeMarkdown: github ? text => text : normalizeMarkdownForExportWithSourceMap,
     backToReference: uiStrings.backToReference,
     backToNumberedReference: uiStrings.backToNumberedReference,
     backToReferenceOccurrence: uiStrings.backToReferenceOccurrence
@@ -310,6 +335,19 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
   const deferredInline = options.windowedPresentation
     ? prepareDeferredMarkdownInline(md, normalizedBody.markdown, environment, documentAnchors, generatedFootnoteTags) : undefined;
   const bodyTokens = deferredInline?.tokens ?? md.parse(normalizedBody.markdown, environment);
+  if (preparedMarkdown.sourceFootnotes) {
+    for (const node of bodyTokens) {
+      if (node.type !== 'html_block' || node.content.trim() !== sourceFootnoteMarker || !node.map) continue;
+      const slot = preparedMarkdown.sourceFootnotes.get(bodySourceLines[node.map[0]]!);
+      if (slot) node.meta = { ...node.meta, meoSourceFootnote: slot };
+    }
+    const renderHtml = md.renderer.rules.html_block!;
+    md.renderer.rules.html_block = (nodes, index, ...args) => nodes[index]!.meta?.meoSourceFootnote?.render()
+      ?? renderHtml(nodes, index, ...args);
+  }
+  const authorStyles = github ? '' : bodyTokens.flatMap(node => node.type === 'html_block' ? [node]
+    : node.children?.filter(child => child.type === 'html_inline') ?? [])
+    .map(node => inspectHtmlStylesheets(node.content).css).filter(Boolean).join('\n');
   hasMermaid ||= bodyTokens.some(node => node.type === 'fence'
     && (github ? node.info.trim().split(/\s+/)[0] : normalizeFenceLanguage(node.info)) === 'mermaid');
   const roots = markdownPresentationBlocks(bodyTokens, bodySourceLines,
@@ -321,25 +359,24 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
   }) : { blocks: roots, sources: [] };
   const tokenBlocks = banded ? splitMarkdownContainerBands(bodyTokens,
     splitMarkdownTableBands(bodyTokens, codeBands.blocks, bodySourceLines), bodySourceLines) : roots;
-  const documentHref = options.target === 'html' && options.outputFilePath
-    ? `./${encodeURIComponent(path.basename(options.outputFilePath))}`
-    : '';
-  const tableOfContentsHtml = options.includeTableOfContents === true && headings.length > 0
+  const tableOfContents = !options.contentOnly && options.includeTableOfContents === true && headings.length > 0
     ? renderExportTableOfContents(
         headings,
         uiStrings.tableOfContents,
         uiStrings.untitledSection,
-        documentHref
+        options.target === 'html',
+        github
       )
-    : '';
+    : undefined;
   const frontmatterHtml = github && extractedFrontmatter.frontmatterHtml && !extractedFrontmatter.frontmatterHtml.includes('meo-export-frontmatter-source')
       ? renderGithubFrontmatter(originalSourceLines, extractedFrontmatter.body.sourceLines[0] ?? originalSourceLines.length + 1)
       : extractedFrontmatter.frontmatterHtml;
-  const sanitize = (rawHtml: string): RenderMarkdownResult => {
-  const html = sanitizeHtml(github ? replaceGithubEmoji(linkifyGithubFilteredHtml(addGithubDetailsSummary(stripGithubSelectMarkup(rawHtml))), deferImageSrc) : rawHtml, {
+  // A window can render thousands of fragments of the same document.
+  // Reuse its base policy and extend it only for custom tags in a fragment.
+  const sanitizeOptions = {
     allowedTags: [
       ...sanitizeHtml.defaults.allowedTags,
-      ...supportedHtmlTags,
+      ...(github ? [] : renderedHtmlTagNames),
       ...(github ? [...githubHtmlTags, 'input'] : []),
       'mark',
       'details',
@@ -372,7 +409,7 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
       'polygon',
       'polyline'
     ],
-    allowedAttributes: {
+    allowedAttributes: renderedHtmlAttributes({
       ...(github ? { input: ['type', 'disabled', 'checked', 'aria-label'] } : {}),
       ...(github ? Object.fromEntries(Object.entries(githubHtmlAttributes).filter(([tag]) => !['*', 'a', 'img', 'ol', 'th', 'td', 'p', 'div', 'span', 'details'].includes(tag))) : {}),
       ...(github ? { source: ['srcset', 'data-meo-deferred-image-srcset'] } : {}),
@@ -381,13 +418,13 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
       img: ['src', 'alt', 'title', 'width', 'height', 'loading', DEFERRED_IMAGE_ATTRIBUTE, ...(github ? githubHtmlAttributes.img : [])],
       ol: ['start', 'reversed', ...(github ? githubHtmlAttributes.ol : [])],
       li: ['value'],
-      '*': ['class', 'style', 'id', 'title', 'hidden', 'lang', 'dir', 'data-source-b64', 'data-meo-deferred-math', 'data-meo-container-part', 'data-meo-container-origin', 'data-meo-code-id', 'data-meo-code-digits', 'data-meo-code-offset', 'data-meo-code-part', 'data-meo-preview-table-widths', 'data-meo-preview-table-part', 'data-meo-preview-table-origin', 'data-source-line', 'data-source-end-line', 'aria-hidden', ...(github ? githubHtmlAttributes['*'] : [])],
+      '*': ['class', 'style', 'id', 'title', 'hidden', 'lang', 'dir', 'data-source-b64', 'data-meo-deferred-math', 'data-meo-container-part', 'data-meo-container-origin', 'data-meo-code-id', 'data-meo-code-digits', 'data-meo-code-offset', 'data-meo-code-part', 'data-meo-preview-table-widths', 'data-meo-preview-table-part', 'data-meo-preview-table-origin', 'data-source-line', 'data-source-end-line', 'data-meo-source-inline', 'data-meo-source-inline-end', 'data-meo-source-boundary', 'aria-hidden', ...(!github ? ['aria-*', 'data-*'] : githubHtmlAttributes['*'])],
       span: ['class', 'style', 'title', 'role', 'tabindex', 'aria-label', 'aria-hidden', 'data-line-number'],
       th: ['colspan', 'rowspan', 'scope', 'style'],
       td: ['colspan', 'rowspan', 'style'],
       code: ['class'],
       p: ['align'],
-      div: ['class', 'data-source-b64', 'align', ...(github ? githubHtmlAttributes.div : [])],
+      div: ['class', 'data-source-b64', 'data-meo-code-fence-start', 'data-meo-code-fence-end', 'align', ...(github ? githubHtmlAttributes.div : [])],
       nav: ['class', 'aria-label'],
       svg: [
         'xmlns',
@@ -415,16 +452,17 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
       rect: ['x', 'y', 'width', 'height', 'rx', 'ry'],
       polygon: ['points'],
       polyline: ['points']
-    },
+    }, github),
     allowedSchemes: ['http', 'https', 'mailto', 'tel', 'file', 'data', 'meo-wiki'],
     allowedSchemesByTag: {
       img: ['http', 'https', 'file', 'data'],
       ...(github ? { srcset: ['http', 'https', 'file', 'data'] } : {})
     },
     allowProtocolRelative: github,
+    ...(!github ? { parser: { lowerCaseTags: false, lowerCaseAttributeNames: false }, parseStyleAttributes: false } : {}),
     ...(github ? { nonTextTags: ['script', 'style', 'textarea', 'option', 'video'] } : {}),
     ...(github ? { exclusiveFilter: (frame: sanitizeHtml.IFrame) => frame.tag === 'a' && !frame.attribs.href && !frame.attribs.id && !frame.attribs.name ? 'excludeTag' as const : false } : {}),
-    allowedStyles: {
+    allowedStyles: github ? {
       img: { width: [/^\d+px$/], height: [/^\d+px$/] },
       '*': {
         ...htmlSanitizedStyleRules,
@@ -448,7 +486,7 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
         'font-weight': [/^(?:normal|bold)$/i],
         'text-decoration': [/^underline$/i]
       }
-    },
+    } : undefined,
     transformTags: {
       ...(github ? { '*': (tagName: string, attribs: Record<string, string>) => ({
         tagName,
@@ -483,9 +521,6 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
         }
         const href = `${attribs.href ?? ''}`.trim();
         const next = { ...attribs };
-        // The resource <base> points at a directory. HTML fragments must name
-        // the exported file so authored links stay in the same document too.
-        if (documentHref && href.startsWith('#')) next.href = `${documentHref}${href}`;
         if (/^https?:/i.test(href)) {
           next.target = '_blank';
           next.rel = 'noopener noreferrer';
@@ -493,19 +528,30 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
         return { tagName, attribs: next };
       }
     }
-  });
-
-  return { html, hasMermaid, hasMath };
+  } satisfies sanitizeHtml.IOptions;
+  const sanitize = (rawHtml: string): RenderMarkdownResult => {
+    const customTags = github ? [] : [...new Set(getHtmlTagNames(rawHtml).filter(isCustomHtmlTag))];
+    const options = customTags.length ? {
+      ...sanitizeOptions,
+      allowedTags: [...sanitizeOptions.allowedTags, ...customTags],
+      allowedAttributes: {
+        ...Object.fromEntries(customTags.map(tag => [tag, getSupportedHtmlAttributes(tag)])),
+        ...sanitizeOptions.allowedAttributes
+      }
+    } : sanitizeOptions;
+    const source = github ? replaceGithubEmoji(linkifyGithubFilteredHtml(addGithubDetailsSummary(stripGithubSelectMarkup(rawHtml))), deferImageSrc) : rawHtml;
+    return { html: sanitizeHtml(source, options), hasMermaid, hasMath };
   };
-  const prefix = tableOfContentsHtml + frontmatterHtml;
+  const prefix = options.contentOnly ? '' : (tableOfContents?.html ?? '') + frontmatterHtml;
   const prefixBlocks: MarkdownPresentationBlock[] = prefix ? [{ index: 0, sourceLine: 1,
     sourceEndLine: Math.max(1, (extractedFrontmatter.body.sourceLines[0] ?? 1) - 1),
     kind: 'frontmatter', sourceCharacters: prefix.length }] : [];
   const blocks: MarkdownPresentationBlock[] = [...prefixBlocks, ...tokenBlocks.map(block => ({
     index: block.index + prefixBlocks.length, sourceLine: block.sourceLine, sourceEndLine: block.sourceEndLine,
-    kind: block.kind, sourceCharacters: block.sourceCharacters
+    kind: block.kind, sourceCharacters: block.sourceCharacters,
+    ...(block.mayHaveResources ? { mayHaveResources: true } : {})
   }))];
-  const footnotes = preparedMarkdown.footnotes;
+  const footnotes = options.sourceFootnotes ? [] : preparedMarkdown.footnotes;
   const splitFootnotes = options.windowedPresentation === true && footnotes.length > 1;
   if (splitFootnotes) for (const footnote of footnotes) {
     blocks.push({ index: blocks.length, sourceLine: footnote.sourceLine, sourceEndLine: footnote.sourceEndLine,
@@ -518,10 +564,12 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
       kind: 'footnotes', sourceCharacters: footnotes.reduce((sum, note) => sum + note.sourceCharacters, 0), sourceRanges });
   }
   return {
+    authorStyles,
     blocks,
     hasMermaid,
     headings: headings.map(heading => ({ ...heading })),
     codeSources: codeBands.sources,
+    anchors: footnoteAnchors ?? [],
     renderBlock(index) {
       if (!Number.isInteger(index) || index < 0 || index >= blocks.length) throw new RangeError('Unknown Markdown presentation block');
       if (prefixBlocks.length && index === 0) return sanitize(prefix);
@@ -540,12 +588,18 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
     },
     renderAll: () => {
       deferredInline?.prepareAll();
-      return sanitize(prefix + md.renderer.render(bodyTokens, md.options, environment) + preparedMarkdown.footnotesHtml);
+      const rendered = sanitize(prefix + md.renderer.render(bodyTokens, md.options, environment)
+        + (options.sourceFootnotes ? '' : preparedMarkdown.footnotesHtml));
+      if (tableOfContents) {
+        rendered.hasTableOfContents = true;
+        if (options.target === 'pdf') rendered.pdfOutline = tableOfContents.entries;
+      }
+      return authorStyles && !options.contentOnly && !options.deferStyles ? { ...rendered, html: `<style>${authorStyles}</style>${rendered.html}` } : rendered;
     }
   };
 }
 
-function renderHighlightedCodeLines(highlighted: string, source: string, target: RenderMarkdownOptions['target'], band?: CodeBand): string {
+function renderHighlightedCodeLines(highlighted: string, source: string, target: RenderMarkdownOptions['target'], band?: CodeBand, mappedSourceLines?: readonly number[], compact = false): string {
   const rows: string[] = [];
   const openSpans: string[] = [];
   let rowHtml = '';
@@ -589,10 +643,12 @@ function renderHighlightedCodeLines(highlighted: string, source: string, target:
 
   // Browser grid rows need selectable breaks; Word normalization supplies its own.
   const sourceLines = source.split('\n');
-  return rows.map((row, index) => [
+  return rows.map((row, index) => compact
+    ? `<span class="meo-export-code-line meo-export-code-line-source meo-preview-code-line" data-line-number="${index + 1}"${mappedSourceLines?.[index] ? ` data-source-line="${mappedSourceLines[index]}"` : ''}>${row}${source.length > 0 && sourceLines[index] === '' ? '<br>' : ''}</span>`
+    : [
     '<span class="meo-export-code-line">',
     `<span class="meo-export-code-line-number" aria-hidden="true" data-line-number="${(band?.offset ?? 0) + index + 1}"></span>`,
-    `<span class="meo-export-code-line-source"${band ? ` data-source-line="${band.lines[index]}"` : ''}>${row}${target !== 'docx' && source.length > 0 && sourceLines[index] === '' ? '<br>' : ''}</span>`,
+    `<span class="meo-export-code-line-source"${(band?.lines ?? mappedSourceLines)?.[index] ? ` data-source-line="${(band?.lines ?? mappedSourceLines)![index]}"` : ''}>${row}${target !== 'docx' && source.length > 0 && sourceLines[index] === '' ? '<br>' : ''}</span>`,
     '</span>'
   ].join('')).join(band ? '\n' : '') + (source.endsWith('\n') ? '\n' : '');
 }
@@ -600,28 +656,23 @@ function renderHighlightedCodeLines(highlighted: string, source: string, target:
 function installSafeHtmlTransform(
   md: MarkdownIt,
   rewriteImageSrc: (rawSrc: string) => { src: string; deferredSrc?: string },
-  resolveSourceRange: (startIndex: number, endIndex: number) => { start: number; end: number },
+  resolveSourceRange: (startIndex: number, endIndex: number, environment?: any) => { start: number; end: number },
   showComments: boolean,
   preserveSourceStyles = true,
   generatedFootnoteTags?: ReadonlySet<string>,
   githubSanitize?: (source: string) => string
 ): void {
-  // HTML code contents are literal, including when another paragraph enables math rendering.
-  if (!githubSanitize) md.inline.ruler.before('html_inline', 'meo_literal_html_code', (state, silent) => {
-    const match = matchInlineHtmlCode(state.src, state.pos, state.posMax);
-    if (!match) return false;
-    if (!silent) state.push('html_inline', '', 0).content = state.src.slice(state.pos, match.to);
-    state.pos = match.to;
-    return true;
-  });
   const allowedAttributes = Object.fromEntries(
-    [...supportedHtmlTags].map((tagName) => [tagName, getSupportedHtmlAttributes(tagName)
+    renderedHtmlTagNames.map((tagName) => [tagName, getSupportedHtmlAttributes(tagName)
       .filter(attribute => preserveSourceStyles || !['style', 'class', 'id'].includes(attribute))])
   );
   allowedAttributes.img = [...allowedAttributes.img, DEFERRED_IMAGE_ATTRIBUTE];
   const safeHtmlSanitizerOptions: NonNullable<Parameters<typeof sanitizeHtml>[1]> = {
-    allowedTags: [...supportedHtmlTags],
+    allowedTags: renderedHtmlTagNames,
     allowedAttributes,
+    disallowedTagsMode: 'escape',
+    nonTextTags: [],
+    parser: { lowerCaseTags: false, lowerCaseAttributeNames: false },
     allowedSchemes: ['http', 'https', 'mailto', 'tel', 'file', 'data'],
     allowedSchemesByTag: {
       img: ['http', 'https', 'file', 'data']
@@ -629,30 +680,46 @@ function installSafeHtmlTransform(
     allowProtocolRelative: false,
     transformTags: {
       '*': (tagName, attribs) => {
-        const attributes = { ...attribs };
+        const attributes: Record<string, string> = {};
+        for (const [name, value] of Object.entries(attribs)) {
+          const normalized = normalizeHtmlAttribute(tagName, name, value);
+          if (normalized !== null) attributes[canonicalHtmlAttributeName(name)] = normalized;
+        }
         if (attributes.hidden === '') attributes.hidden = 'hidden';
         if ('style' in attributes) {
           const style = sanitizeHtmlStyle(attributes.style);
           if (style) attributes.style = style;
           else delete attributes.style;
         }
-        return { tagName, attribs: attributes };
-      },
-      a: (tagName, attribs) => ({ tagName, attribs: { ...attribs, ...(attribs.href ? { href: normalizeLinkDestination(attribs.href) } : {}) } }),
-      img: (tagName, attribs) => {
-        const rewritten = attribs.src ? rewriteImageSrc(attribs.src) : null;
-        return {
-          tagName,
-          attribs: {
-            ...attribs,
-            ...(rewritten ? { src: rewritten.src } : {}),
-            ...(rewritten?.deferredSrc ? { [DEFERRED_IMAGE_ATTRIBUTE]: rewritten.deferredSrc } : {})
-          }
-        };
+        if (tagName.toLowerCase() === 'a' && attributes.href) attributes.href = normalizeLinkDestination(attributes.href);
+        if (attributes.srcset) {
+          const raw = attributes.srcset;
+          const rewritten = mapHtmlSrcset(raw, url => rewriteImageSrc(url).src);
+          if (mapHtmlSrcset(raw, url => rewriteImageSrc(url).deferredSrc ?? '').length) {
+            attributes['data-meo-html-srcset'] = raw;
+            delete attributes.srcset;
+          } else attributes.srcset = rewritten;
+        }
+        for (const name of ['src', 'poster', ...(tagName.toLowerCase() === 'image' ? ['href'] : [])]) if (attributes[name]) {
+          const rewritten = rewriteImageSrc(attributes[name]!);
+          if (rewritten.deferredSrc) {
+            const ordinaryImage = tagName.toLowerCase() === 'img' && name === 'src' && !attributes['data-meo-html-srcset'];
+            attributes[ordinaryImage ? DEFERRED_IMAGE_ATTRIBUTE : `data-meo-html-${name}`] = rewritten.deferredSrc;
+            if (ordinaryImage) attributes[name] = rewritten.src; else delete attributes[name];
+          } else attributes[name] = rewritten.src;
+        }
+        return { tagName: canonicalHtmlTagName(tagName), attribs: attributes };
       }
     }
   };
   const sanitizeRawSource = (source: string, tokenType: string): string => {
+    source = inspectHtmlStylesheets(source).html;
+    if (!source.trim()) return '';
+    safeHtmlSanitizerOptions.allowedTags = [...renderedHtmlTagNames, ...getHtmlTagNames(source).filter(isCustomHtmlTag)];
+    for (const tag of getHtmlTagNames(source).filter(isCustomHtmlTag)) allowedAttributes[tag] = getSupportedHtmlAttributes(tag);
+    if (isSupportedHtmlSource(source) && getHtmlTagNames(source).some(tag => !isSupportedHtmlTag(tag))) {
+      return sanitizeHtml(source, safeHtmlSanitizerOptions);
+    }
     if (tokenType === 'html_block' && isSupportedHtmlSource(source)) {
       // A GFM HTML container can span multiple Markdown tokens. Sanitizing each
       // block as a balanced document closes <details> before its Markdown body.
@@ -666,7 +733,7 @@ function installSafeHtmlTransform(
       };
       const parser = new Parser({
         onopentag: (_name, _attributes, implied) => { if (!implied) append(sanitizeRawSource(source.slice(parser.startIndex, parser.endIndex + 1), 'html_inline')); },
-        onclosetag: (_name, implied) => { if (!implied) append(source.slice(parser.startIndex, parser.endIndex + 1)); },
+        onclosetag: (name, implied) => { if (!implied) append(`</${canonicalHtmlTagName(name)}>`); },
         ontext: append,
         oncomment: () => append(''),
         onprocessinginstruction: () => append(''),
@@ -723,24 +790,30 @@ function installSafeHtmlTransform(
 
     const trimmed = source.trim();
     const closingTag = /^<\/\s*([a-z][a-z\d-]*)\s*>$/i.exec(trimmed);
-    if (closingTag) return `</${closingTag[1].toLowerCase()}>`;
+    if (closingTag) return `</${canonicalHtmlTagName(closingTag[1]!)}>`;
 
-    const openingTag = /^<\s*([a-z][a-z\d-]*)\b[^>]*>$/i.exec(trimmed);
-    if (!openingTag || /<\/\s*[a-z]/i.test(trimmed)) {
+    const openingTag = scanHtmlTags(trimmed)[0];
+    if (!openingTag || openingTag.closing || openingTag.from !== 0 || openingTag.to !== trimmed.length) {
       return sanitizeHtml(source, safeHtmlSanitizerOptions);
     }
-    const tagName = openingTag[1].toLowerCase();
+    const tagName = openingTag.name;
     if (tagName === 'br' || tagName === 'img' || /\/\s*>$/.test(trimmed)) {
       return sanitizeHtml(source, safeHtmlSanitizerOptions);
     }
     const sanitizedPair = sanitizeHtml(`${source}</${tagName}>`, safeHtmlSanitizerOptions);
     return new RegExp(`^<${tagName}\\b[^>]*>`, 'i').exec(sanitizedPair)?.[0] ?? escapeHtml(source);
   };
-  const renderRawHtml = (tokens: any[], index: number): string => {
+  const renderRawHtml = (tokens: any[], index: number, _options: unknown, environment: any): string => {
     const htmlNode = tokens[index];
     const source = String(htmlNode?.content ?? '');
     if (htmlNode?.meta?.meoTrustedHtml === true || generatedFootnoteTags?.has(source)) return source;
     let rendered = githubSanitize ? githubSanitize(source) : sanitizeRawSource(source, String(htmlNode?.type ?? ''));
+    // Inline author HTML has no block wrapper. Mark its sanitized root so the
+    // reading layout can apply the same native box rules as Live HTML content.
+    if (!githubSanitize && preserveSourceStyles && htmlNode?.type === 'html_inline'
+      && isSupportedHtmlTag(getHtmlRootTagName(source) ?? '')) {
+      rendered = rendered.replace(/^(\s*<[a-z][a-z\d-]*)(?=[\s>])/i, '$1 data-meo-html-content=""');
+    }
     if (githubSanitize && Array.isArray(htmlNode.meta?.meoGithubHeadingIds)) {
       let headingIndex = 0;
       rendered = rendered.replace(/<h[1-6]\b[^>]*>/gi, (opening) => {
@@ -753,13 +826,16 @@ function installSafeHtmlTransform(
     }
     if (rendered === '') return '';
     if (htmlNode?.type !== 'html_block' || !Array.isArray(htmlNode.map)) return rendered;
-    const sourceRange = resolveSourceRange(Number(htmlNode.map[0]), Number(htmlNode.map[1]));
+    const sourceRange = resolveSourceRange(Number(htmlNode.map[0]), Number(htmlNode.map[1]), environment);
     if (sourceRange.start <= 0) return rendered;
     const fragments = splitHtmlBlockFragments(source);
     const withoutComments = (text: string) => text.replace(/<!--[\s\S]*?-->/g, '').trim();
     const complete = /^\s*<!--/.test(source) && !withoutComments(source)
-      || fragments.length > 0 && !withoutComments(source.slice(fragments.at(-1)!.to))
+      || fragments.length > 0 && !/<\/?[a-z]/i.test(withoutComments(source.slice(fragments.at(-1)!.to)))
         && !withoutComments(source.slice(0, fragments[0].from));
+    if (/^\s*<\/details\s*>\s*$/i.test(rendered)) {
+      return `<span hidden data-source-line="${sourceRange.start}" data-source-end-line="${sourceRange.end}" data-meo-source-boundary="true"></span>${rendered}`;
+    }
     if (!preserveSourceStyles || !complete) {
       return rendered.replace(/^(\s*<[a-z][a-z\d-]*)(?=[\s>])/i, `$1 data-source-line="${sourceRange.start}" data-source-end-line="${Math.max(sourceRange.start, sourceRange.end)}"`);
     }
@@ -771,14 +847,17 @@ function installSafeHtmlTransform(
 
 function installSourcePositionAndHeadingAnchorTransform(
   md: MarkdownIt,
-  resolveSourceRange: (startIndex: number, endIndex: number) => { start: number; end: number },
+  resolveSourceRange: (startIndex: number, endIndex: number, environment?: any) => { start: number; end: number },
   onHeading?: (heading: ExportHeading) => void,
-  github = false
+  github = false,
+  preciseSourcePositions = false
 ): (state: Parameters<MarkdownIt['core']['process']>[0]) => void {
   const assignAnchors = (state: any) => {
     if (state.env?.meoTableCell) return;
     const slugCounts = new Map<string, number>();
+    const headingAnchor = createMarkdownHeadingAnchors();
     const tokens = state.tokens as any[];
+    // GitHub preserves each space and existing hyphen, including gaps left by punctuation.
     const githubId = (text: string) => {
       const base = text.trim().toLowerCase().replace(/<[^>]*>/g, '')
         .replace(/[^\p{Letter}\p{Number}\p{Mark} _-]/gu, '').replace(/ /g, '-');
@@ -791,8 +870,8 @@ function installSourcePositionAndHeadingAnchorTransform(
 
     for (let index = 0; index < tokens.length; index += 1) {
       const headingOpen = tokens[index];
-      const sourceRange = !state.env?.meoFootnote && Array.isArray(headingOpen.map)
-        ? resolveSourceRange(Number(headingOpen.map[0]), Number(headingOpen.map[1]))
+      const sourceRange = (!state.env?.meoFootnote || preciseSourcePositions) && Array.isArray(headingOpen.map)
+        ? resolveSourceRange(Number(headingOpen.map[0]), Number(headingOpen.map[1]), state.env)
         : null;
       const sourceLine = sourceRange?.start ?? 0;
       const sourceEndLine = sourceRange?.end ?? 0;
@@ -807,9 +886,17 @@ function installSourcePositionAndHeadingAnchorTransform(
         }
         if (ids.length) headingOpen.meta = { ...headingOpen.meta, meoGithubHeadingIds: ids };
       }
-      if ((headingOpen.nesting === 1 || headingOpen.type === 'fence' || headingOpen.type === 'code_block' || headingOpen.type === 'meo_math_block') && sourceLine > 0) {
+      if ((headingOpen.nesting === 1 || ['fence', 'code_block', 'meo_math_block', 'hr'].includes(headingOpen.type)) && sourceLine > 0) {
         headingOpen.attrSet('data-source-line', String(sourceLine));
         headingOpen.attrSet('data-source-end-line', String(Math.max(sourceLine, sourceEndLine)));
+      }
+      if (preciseSourcePositions && sourceLine > 0 && ['inline', 'fence', 'code_block'].includes(headingOpen.type)) {
+        const first = Number(headingOpen.map[0]) + (headingOpen.type === 'fence' ? 1 : 0);
+        const length = headingOpen.type === 'inline' ? Number(headingOpen.map[1]) - first
+          : String(headingOpen.content).replace(/\n$/, '').split('\n').length;
+        if (headingOpen.type !== 'inline' || length > 1 || tokens[index - 1]?.hidden) {
+          headingOpen.meta = { ...headingOpen.meta, meoSourceLines: Array.from({ length }, (_, offset) => resolveSourceRange(first + offset, first + offset + 1, state.env).start) };
+        }
       }
       if (headingOpen.type !== 'heading_open') {
         continue;
@@ -817,19 +904,7 @@ function installSourcePositionAndHeadingAnchorTransform(
 
       const inlineContent = tokens[index + 1];
       const headingSource = github ? extractHeadingText(inlineContent, true) : String(inlineContent?.content ?? '');
-      // GitHub preserves each space and existing hyphen, including gaps left by punctuation.
-      const baseSlug = github
-        ? headingSource.trim().toLowerCase().replace(/<[^>]*>/g, '')
-          .replace(/[^\p{Letter}\p{Number}\p{Mark} _-]/gu, '').replace(/ /g, '-')
-        : markdownHeadingAnchor(headingSource);
-      let id = baseSlug;
-      if (github) {
-        id = githubId(headingSource);
-      } else {
-        const occurrence = (slugCounts.get(baseSlug) ?? 0) + 1;
-        slugCounts.set(baseSlug, occurrence);
-        id = occurrence === 1 ? baseSlug : `${baseSlug}-${occurrence}`;
-      }
+      const id = github ? githubId(headingSource) : headingAnchor(headingSource);
       headingOpen.attrSet('id', id);
       if (!state.env?.meoFootnote) onHeading?.({
         level: Number.parseInt(String(headingOpen.tag).slice(1), 10),
@@ -841,6 +916,44 @@ function installSourcePositionAndHeadingAnchorTransform(
     }
   };
   md.core.ruler.after('inline', 'meo-heading-anchors', assignAnchors);
+  if (!preciseSourcePositions) return assignAnchors;
+  // Empty inline boundaries preserve the original formatting tree and native
+  // selection, including emphasis crossing a source newline and tight lists
+  // whose paragraph tags are intentionally omitted. Geometry uses DOM Ranges.
+  md.renderer.rules.meo_source_position = (tokens, index) => tokens[index]!.content;
+  const inlineSources = new WeakMap<object, readonly number[]>();
+  const render = md.renderer.render;
+  md.renderer.render = function(tokens, options, environment) {
+    for (const node of tokens) {
+      if (node.type === 'inline' && node.children && node.meta?.meoSourceLines) inlineSources.set(node.children, node.meta.meoSourceLines);
+    }
+    return render.call(this, tokens, options, environment);
+  };
+  const renderInline = md.renderer.renderInline;
+  md.renderer.renderInline = function(children, options, environment) {
+    const lines = inlineSources.get(children);
+    if (lines?.length && children.length) {
+      const boundary = (line?: number, endLine = line) => {
+        const boundaryNode = new (children[0]!.constructor as any)('meo_source_position', '', 0);
+        boundaryNode.content = line === undefined ? '<span data-meo-source-inline-end="true"></span>'
+          : `<span data-source-line="${line}" data-source-end-line="${endLine}" data-meo-source-inline="true"></span>`;
+        return boundaryNode;
+      };
+      // Multiline literals can collapse their source newlines into one inline
+      // result. Keep that result atomic instead of inventing an offset mapping.
+      const split = children.filter(child => child.type === 'softbreak' || child.type === 'hardbreak').length + 1 === lines.length;
+      const mapped = [boundary(lines[0], split ? lines[0] : lines.at(-1))];
+      let lineIndex = 0;
+      for (const child of children) {
+        if (split && (child.type === 'softbreak' || child.type === 'hardbreak')) {
+          mapped.push(boundary(), child, boundary(lines[++lineIndex]));
+        } else mapped.push(child);
+      }
+      mapped.push(boundary());
+      return renderInline.call(this, mapped, options, environment);
+    }
+    return renderInline.call(this, children, options, environment);
+  };
   return assignAnchors;
 }
 
@@ -849,7 +962,7 @@ function installTableContainerTransform(md: MarkdownIt, resolveIndent: (sourceLi
   const defaultTableClose = md.renderer.rules.table_close ?? ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
   md.renderer.rules.table_open = (tokens, idx, options, env, self) => {
     const sourceLine = Number(tokens[idx]?.attrGet('data-source-line') ?? 0);
-    const indent = tokens[idx]?.level === 0 && sourceLine > 0 ? resolveIndent(sourceLine) : 0;
+    const indent = !env?.meoFootnote && tokens[idx]?.level === 0 && sourceLine > 0 ? resolveIndent(sourceLine) : 0;
     const wrapperAttributes = indent > 0
       ? ` class="meo-table-scroll meo-export-indented-table" style="--meo-table-indent:${indent}ch"`
       : ' class="meo-table-scroll"';
@@ -962,40 +1075,42 @@ function renderExportTableOfContents(
   headings: readonly ExportHeading[],
   title: string,
   untitledSection: string,
-  documentHref: string
-): string {
-  type TocNode = ExportHeading & { children: TocNode[] };
-  const root: TocNode = { level: 0, id: '', text: '', line: 0, children: [] };
-  const stack: TocNode[] = [root];
+  encodeFragments: boolean,
+  github: boolean
+): { html: string; entries: readonly ExportContentsEntry[] } {
+  const entries: ExportContentsEntry[] = [];
+  const stack = [{ level: 0, children: entries }];
 
   for (const heading of headings) {
     while (stack.length > 1 && stack[stack.length - 1].level >= heading.level) {
       stack.pop();
     }
-    const node: TocNode = { ...heading, children: [] };
-    stack[stack.length - 1].children.push(node);
-    stack.push(node);
+    const children: ExportContentsEntry[] = [];
+    const headingTitle = github ? replaceGithubEmojiAliases(heading.text) : heading.text;
+    stack[stack.length - 1].children.push({ id: heading.id, title: headingTitle || untitledSection, children });
+    stack.push({ level: heading.level, children });
   }
 
-  const renderList = (items: readonly TocNode[]): string => [
+  const renderList = (items: readonly ExportContentsEntry[]): string => [
     '<ul class="meo-export-toc-list">',
     ...items.map((item) => [
       '<li class="meo-export-toc-item">',
-      `<a class="meo-export-toc-link" href="${escapeHtmlAttr(documentHref)}#${escapeHtmlAttr(
-        documentHref ? encodeURIComponent(item.id) : item.id
-      )}">${escapeHtml(item.text || untitledSection)}</a>`,
+      `<a class="meo-export-toc-link" href="#${escapeHtmlAttr(
+        encodeFragments ? encodeURIComponent(item.id) : item.id
+      )}">${escapeHtml(item.title)}</a>`,
       item.children.length > 0 ? renderList(item.children) : '',
       '</li>'
     ].join('')),
     '</ul>'
   ].join('');
 
-  return [
+  const html = [
     `<nav class="meo-export-toc" aria-label="${escapeHtmlAttr(title)}">`,
     `<h2 class="meo-export-toc-title">${escapeHtml(title)}</h2>`,
-    renderList(root.children),
+    renderList(entries),
     '</nav>'
   ].join('');
+  return { html, entries };
 }
 
 function normalizeMarkdownForExport(markdownText: string): string {
@@ -1033,7 +1148,7 @@ function normalizeLooseTableDelimiters(markdownText: string, codeLines: Readonly
     const originalDelimiter = lines[index] ?? '';
     const containerPrefix = /^[ \t]*(?:>[ \t]*)*/.exec(originalDelimiter)?.[0] ?? '';
     const delimiter = originalDelimiter.slice(containerPrefix.length);
-    if (!isTableDelimiterLine(delimiter) || !isTableHeaderLine(lines[index - 1] ?? '')) {
+    if (!canRepairMarkdownTableDelimiter(delimiter) || !isTableHeaderLine(lines[index - 1] ?? '')) {
       continue;
     }
     // Keep even-run header pipes visible to the bundled table rule. Its cell
@@ -1164,11 +1279,10 @@ function isTableRowLine(line: string): boolean {
 }
 
 function isTableDelimiterLine(line: string): boolean {
-  const trimmed = line.trim();
-  return /^\|?\s*:?[-]{3,}:?\s*(?:\|\s*:?[-]{3,}:?\s*)*\|?$/.test(trimmed);
+  return canRepairMarkdownTableDelimiter(line);
 }
 
-const bodyInlineParser = new MarkdownIt({ html: true });
+const bodyInlineParser = createMarkdownContentParser();
 
 function expandBodyListBreaks(line: string): string[] {
   if (!/<br/i.test(line)) return [line];
@@ -1191,7 +1305,8 @@ function installTaskListTransform(md: MarkdownIt, github = false): void {
   md.core.ruler.after('inline', 'meo-task-list-transform', (state: any) => {
     const itemStack: Array<{ token: any; firstInlineHandled: boolean }> = [];
 
-    for (const token of state.tokens as any[]) {
+    const tokens = state.tokens as any[];
+    for (const [index, token] of tokens.entries()) {
       if (token.type === 'list_item_open') {
         itemStack.push({ token, firstInlineHandled: false });
         continue;
@@ -1212,7 +1327,11 @@ function installTaskListTransform(md: MarkdownIt, github = false): void {
       }
       current.firstInlineHandled = true;
 
-      const match = (github ? /^\[([ xX])\]\s+/ : /^\[([ xX~\-])\]\s+/).exec(token.content ?? '');
+      // Only a list item's opening paragraph owns a task marker. The first
+      // inline token can instead be inside a nested quote or heading.
+      if (tokens[index - 1]?.type !== 'paragraph_open' || token.level !== current.token.level + 2
+        || current.token.map?.[0] !== token.map?.[0]) continue;
+      const match = markdownTaskContentPrefix.exec(token.content ?? '');
       if (!match) {
         continue;
       }
@@ -1220,10 +1339,6 @@ function installTaskListTransform(md: MarkdownIt, github = false): void {
       const statusClass = taskStatusClassFromMarker(match[1]);
       current.token.attrJoin('class', 'meo-export-task-item');
       current.token.attrJoin('class', statusClass);
-      const parentItem = itemStack.at(-2)?.token;
-      if (parentItem && current.token.map?.[0] === parentItem.map?.[0]) {
-        current.token.attrJoin('class', 'meo-export-task-show-marker');
-      }
 
       removeTaskPrefixFromInlineToken(token, match[0].length);
 
@@ -1249,12 +1364,6 @@ function taskStatusClassFromMarker(marker: string): string {
   const normalized = marker.toLowerCase();
   if (normalized === 'x') {
     return 'is-done';
-  }
-  if (normalized === '~') {
-    return 'is-inprogress';
-  }
-  if (normalized === '-') {
-    return 'is-dropped';
   }
   return 'is-todo';
 }
@@ -1336,9 +1445,6 @@ function convertHtmlInlineTagTokenToText(token: any): void {
   token.nesting = 0;
 }
 
-const ALERT_TYPES = ['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION'] as const;
-type AlertType = typeof ALERT_TYPES[number];
-
 type IconNode = [string, Record<string, string>][];
 
 function renderLucideIcon(iconNode: IconNode): string {
@@ -1364,7 +1470,9 @@ function installAlertTransform(md: MarkdownIt, alertLabel: (type: string) => str
   md.renderer.rules.blockquote_open = (tokens: any, idx: number, opts: any, env: any, self: any) => {
     const openToken = tokens[idx];
     if (github && openToken.level > 0) return defaultBlockquoteRender(tokens, idx, opts, env, self);
-    if (github && (tokens[idx + 1]?.type !== 'paragraph_open' || tokens[idx + 2]?.type !== 'inline')) {
+    // The directive is literal text opening this blockquote's own first paragraph.
+    // Links are already resolved here, so "[!NOTE](url)" is not a directive.
+    if (tokens[idx + 1]?.type !== 'paragraph_open' || tokens[idx + 2]?.children?.[0]?.type !== 'text') {
       return defaultBlockquoteRender(tokens, idx, opts, env, self);
     }
     let alertType: AlertType | null = null;
@@ -1376,16 +1484,17 @@ function installAlertTransform(md: MarkdownIt, alertLabel: (type: string) => str
       if (token.type === 'blockquote_close') break;
       if (token.type === 'paragraph_open') continue;
       if (token.type === 'inline' && token.content) {
-        const match = (github ? /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?=\s*(?:\n|$))/i : /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i).exec(token.content.trim());
+        const content = token.content.trimStart();
+        const match = readMarkdownAlertDirective(content, github);
         if (match) {
-          alertType = match[1].toUpperCase() as AlertType;
+          alertType = match.type;
           headerHtml = [
             '<span class="meo-export-alert-header">',
             `<span class="meo-export-alert-icon">${ALERT_ICONS[alertType]}</span>`,
             `<span class="meo-export-alert-label">${escapeHtml(alertLabel(alertType))}</span>`,
             '</span>'
           ].join('');
-          token.content = token.content.replace(match[0], '').trim();
+          token.content = content.slice(match.length).trim();
           if (!token.content && tokens[i + 1]?.type === 'paragraph_close') {
             token.content = '';
             token.children = [];
@@ -1395,7 +1504,7 @@ function installAlertTransform(md: MarkdownIt, alertLabel: (type: string) => str
       }
     }
 
-    if (alertType && ALERT_TYPES.includes(alertType)) {
+    if (alertType) {
       openToken.attrJoin('class', `meo-export-alert meo-export-alert-${alertType.toLowerCase()}`);
 
       let insertedHeader = false;
@@ -1429,7 +1538,8 @@ function installAlertTransform(md: MarkdownIt, alertLabel: (type: string) => str
 
         for (const child of token.children) {
           if (child.type === 'text') {
-            child.content = child.content.replace(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i, '').trimLeft();
+            const directive = readMarkdownAlertDirective(child.content);
+            if (directive) child.content = child.content.slice(directive.length).trimStart();
             break;
           }
         }

@@ -1,8 +1,10 @@
 import MarkdownIt from 'markdown-it';
 import { markdownHeadingCandidates } from '../application/markdownHeadingCandidates';
+import { blankMarkdownFrontmatter } from '../foundation/markdownFrontmatter';
 import { candidateTextMatch } from '../foundation/candidateText';
 import * as vscode from 'vscode';
-import type { EditorServiceRequest, EditorServiceResponse, LinkCandidate } from '../protocol/editorServices';
+import * as os from 'node:os';
+import type { EditorServiceRequest, EditorServiceResponse, EditorServiceValue, LinkCandidate } from '../protocol/editorServices';
 import { markdownPathTarget, resolveMarkdownReference } from './markdownPathTargets';
 import { resolveWikiResource, wikiLinkCandidates, wikiPathDirectory } from './wikiResources';
 
@@ -31,7 +33,7 @@ async function headingCandidates(target: string, query: string, document: vscode
   if (!open && (await vscode.workspace.fs.stat(uri)).size > 2_000_000) return [];
   const text = open?.getText() ?? Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
   if (Buffer.byteLength(text) > 2_000_000) return [];
-  const tokens = new MarkdownIt({ html: true }).parse(text, {});
+  const tokens = new MarkdownIt({ html: true }).parse(blankMarkdownFrontmatter(text), {});
   const headings = tokens.flatMap((token, index) => {
     if (token.type !== 'heading_open') return [];
     const inline = tokens[index + 1];
@@ -44,13 +46,17 @@ async function headingCandidates(target: string, query: string, document: vscode
 
 export async function runEditorService(request: EditorServiceRequest, documentUri: vscode.Uri): Promise<EditorServiceResponse> {
   try {
-    let value: { text: string } | { candidates: readonly LinkCandidate[] };
+    let value: EditorServiceValue;
     if (request.action === 'readClipboard') {
       const text = await vscode.env.clipboard.readText();
       if (text.length > 5_000_000) throw new Error('Clipboard text is too large');
       value = { text };
     } else if (request.action === 'writeClipboard') {
       await vscode.env.clipboard.writeText(request.text); value = { text: '' };
+    } else if (request.action === 'environment') {
+      value = { environment: { appName: vscode.env.appName, appVersion: vscode.version,
+        system: process.platform === 'win32' ? `${os.version()} (${os.release()})` : `${os.type()} ${os.release()}`,
+        architecture: os.arch(), remoteName: vscode.env.remoteName ?? '' } };
     } else {
       const lookup = request.kind === 'documents' ? wikiLinkCandidates(request.query, documentUri)
         : request.kind === 'paths' ? pathCandidates(request.query, documentUri, request.wiki === true)

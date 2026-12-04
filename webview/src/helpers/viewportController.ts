@@ -4,9 +4,11 @@ import { editorViewportBounds } from '../editor/editorViewportBounds';
 import { tableRowWindowFor } from '../editor/tableRowWindow';
 import { sourceLinePositionAtTarget } from '../editor/domSourceLine';
 import { NativeInputViewport } from '../editor/nativeInputViewport';
+import { commitObservedEditorSize } from '../editor/layoutMeasurement';
 import type { CaretRetentionReference } from '../editor/blockInteraction';
 import { EditorView } from '@codemirror/view';
 import { createLinkedViewportMap, type LinkedViewportMap, type LinkedViewportPoint } from './linkedViewportMap';
+import { scrollEndProgress, scrollEndRange, scrollEndTop, type ScrollEndRange } from './scrollEndRange';
 
 export interface ViewportDocumentAnchor {
   position: number;
@@ -43,7 +45,7 @@ export type ElementTopRetention = {
   cancel(): void;
 };
 
-type ElementTopRetentionTarget = { position: number; top: number; geometry?: 'caret' };
+type ElementTopRetentionTarget = { position: number; top: number; geometry?: 'caret'; retainOnLayout?: boolean };
 
 export interface ViewportLayoutRegion {
   element: HTMLElement;
@@ -75,14 +77,10 @@ export function visualLineContextMargin(
 export interface PreviewViewportSurface {
   /** Cross-pane coordinates are valid only for the current Source revision. */
   isCurrentDocument?(): boolean;
-  /** Explicit Source navigation reveals its block once, after its reading DOM is ready. */
-  revealSourcePosition?(line: number, isCurrent: () => boolean): void | Promise<void>;
-  /** Whether an explicit source target also belongs to continuous reading. */
-  isLinkedSourceLine?(line: number): boolean;
-  /** Definition identity includes its paragraphs and continuation lines. */
-  isSameSourceFootnote?(fromLine: number, line: number): boolean;
+  /** Reveal after the matching reading DOM is ready. */
+  revealSourcePosition?(line: number, isCurrent: () => boolean, intent?: 'end-edit'): void | Promise<void>;
   /** A mounted unchanged glyph is more precise than an estimated source range. */
-  captureVisualReadingAnchor?(viewportRatio?: number): (() => boolean) | null;
+  captureVisualReadingAnchor?(viewportRatio?: number, preferredSourceLine?: number, preserveEndProgress?: boolean): (() => boolean) | null;
   captureTopVisiblePosition(viewportOffset?: number): {
     line: number;
     lineOffset: number;
@@ -93,7 +91,7 @@ export interface PreviewViewportSurface {
   } | null;
   /** Continuous source progress inside inter-block whitespace, for linked gestures only. */
   captureLinkedPosition?(viewportOffset?: number): ReturnType<PreviewViewportSurface['captureTopVisiblePosition']>;
-  captureReadingPosition?(viewportRatio: number): {
+  captureReadingPosition?(viewportRatio: number, preferNavigation?: boolean): {
     line: number;
     lineOffset: number;
     editorLineOffset?: number;
@@ -122,6 +120,7 @@ export interface PreviewViewportSurface {
     readonly maximumScrollTop: number;
   } | null;
   readScrollTop?(): number;
+  scrollEndRange?(): ScrollEndRange | null;
   writeScrollTop?(scrollTop: number): void;
   /** An estimated gap has geometry, but cannot paint an explicit alignment. */
   isSourceLineRendered?(line: number): boolean;
@@ -134,6 +133,8 @@ export interface PreviewViewportSurface {
 interface ViewportControllerOptions {
   attachInteractions?: boolean;
   getMode?: () => 'live' | 'source';
+  scrollPastEndEnabled?: () => boolean;
+  hasAppendInputAnchor?: () => boolean;
   previewSurface?: PreviewViewportSurface;
 }
 
@@ -217,8 +218,8 @@ interface RevealPositionOptions {
   readonly retainOnLayout?: boolean;
   readonly geometry?: 'caret' | 'line-block';
   readonly marginMode?: 'outside-only' | 'comfort-band';
-  /** Evaluate visibility against the viewport that existed before browser auto-scroll. */
-  readonly originScrollTop?: number;
+  /** Evaluate visibility against the pre-scroll viewport, optionally resolved against the current layout. */
+  readonly originScrollTop?: number | (() => number | undefined);
   readonly y?: 'nearest' | 'center' | 'center-if-outside' | 'start';
   readonly yMargin?: number;
   readonly schedule?: 'immediate' | 'next-frame';
@@ -237,6 +238,7 @@ interface ActiveScrollTarget {
 interface ViewportAnchorTokenRecord {
   anchor: ViewportDocumentAnchor;
   readonly interactionGeneration: number;
+  readonly scrollEndProgress?: number | null;
   readonly modeRoundTripSnapshot: {
     readonly editorMode: 'live' | 'source' | null;
     readonly owner: ViewportAnchorOwner;
@@ -406,6 +408,9 @@ export class ViewportController {
   private lastWheelAt = Number.NEGATIVE_INFINITY;
   private lastTouchMoveAt = Number.NEGATIVE_INFINITY;
   private lastNativeScrollAt = Number.NEGATIVE_INFINITY;
+  private userScrollGeneration = 0;
+  private readonly scrollIdleCallbacks = new Set<() => void>();
+  private scrollIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private lastScrollDirection: -1 | 0 | 1 = 0;
   private interactionGeneration = 0;
   private navigationGeneration = 0;
@@ -437,15 +442,21 @@ export class ViewportController {
   private linkedViewportMapRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private linkedInteractionUntil = Number.NEGATIVE_INFINITY;
   private linkedPreviewAttentionHeld = false;
-  private linkedPreviewAttentionOutsideFlow = false;
+  private linkedAttentionPosition: LinkedViewportPoint | null = null;
   private linkedSemanticOrigin: {
     sourceTop: number;
     point?: { sourceOffset: number; previewOffset: number };
   } | null = null;
   private linkedProjectionPending = false;
-  private pendingLinkedSourceReveal: { line: number; fromLine?: number; started?: boolean; isCurrent: () => boolean } | null = null;
+  private pendingLinkedSourceReveal: {
+    line: number; intent?: 'end-edit'; started?: boolean; isCurrent: () => boolean;
+  } | null = null;
+  private linkedPreviewInputDocument: EditorView['state']['doc'] | null = null;
+  private linkedEndEditRange: (ScrollEndRange & { measuredPreviewEnd: number | null }) | null = null;
   private previewPresentationDepth = 0;
   private readonly getMode: () => 'live' | 'source';
+  private readonly scrollPastEndEnabled: () => boolean;
+  private readonly hasAppendInputAnchor: () => boolean;
   private readonly previewSurface: PreviewViewportSurface | null;
   private readonly anchorTokens = new WeakMap<ViewportAnchorToken, ViewportAnchorTokenRecord>();
   private pendingDocumentPresentation: {
@@ -502,7 +513,10 @@ export class ViewportController {
   // Source lines synchronously. Project once after it, using matching geometry
   // and scrollTop, while the capture listener still owns Live layout retention.
   private readonly onLinkedSourceScroll = () => {
-    if (this.getMode() === 'source') this.projectLinkedViewport('editor');
+    if (this.getMode() === 'source') {
+      this.rememberLinkedAttentionPosition();
+      this.projectLinkedViewport('editor');
+    }
   };
   private readonly onPointerDown = (event: PointerEvent) => this.handlePotentialLayoutInteraction(event);
   private readonly nativeInputViewport: NativeInputViewport;
@@ -511,6 +525,7 @@ export class ViewportController {
     if (event.type === 'pointerup') this.nativeInputViewport.capture(event.target);
   };
   private readonly onWindowBlur = () => this.finishScrollbarDrag();
+  private readonly onWindowFocus = () => this.windowReturnCorrection?.();
   private readonly onKeyDown = (event: KeyboardEvent) => this.handleKeyDown(event);
   private readonly onKeyUp = (event: KeyboardEvent) => this.handleKeyUp(event);
   private readonly onNativeInput = (event: Event) => {
@@ -545,6 +560,8 @@ export class ViewportController {
   ) {
     this.nativeInputViewport = new NativeInputViewport(view);
     this.getMode = options.getMode ?? (() => 'live');
+    this.scrollPastEndEnabled = options.scrollPastEndEnabled ?? (() => false);
+    this.hasAppendInputAnchor = options.hasAppendInputAnchor ?? (() => false);
     this.previewSurface = options.previewSurface ?? null;
     controllerByDom.set(view.dom, this);
     if (options.attachInteractions !== false) {
@@ -564,6 +581,9 @@ export class ViewportController {
       // Capture would also receive the textarea blur caused by grabbing the
       // scrollbar, ending its gesture before the native thumb starts moving.
       view.scrollDOM.ownerDocument.defaultView?.addEventListener('blur', this.onWindowBlur);
+      // Native focus scrolling can finish while the retained Webview is still
+      // unfocused. That scroll could not accept its return correction yet.
+      view.scrollDOM.ownerDocument.defaultView?.addEventListener('focus', this.onWindowFocus);
       view.dom.addEventListener('keydown', this.onKeyDown, true);
       view.dom.addEventListener('keyup', this.onKeyUp, true);
       view.dom.addEventListener('beforeinput', this.onBeforeInput, true);
@@ -686,6 +706,10 @@ export class ViewportController {
       },
       write: ({ anchor, from, interactionGeneration, to }) => {
         mutate();
+        if (this.hasAppendInputAnchor()) {
+          commitObservedEditorSize(this.view);
+          return;
+        }
         if (!anchor || interactionGeneration !== this.interactionGeneration) {
           this.view.requestMeasure();
           return;
@@ -717,11 +741,15 @@ export class ViewportController {
   reconcileAfterEditorUpdate(
     mapPosition?: (position: number) => number,
     measuredLayout = true,
-    externalDocumentPresentation = false
+    externalDocumentPresentation = false,
+    localInput = false
   ): void {
     // Input, paste, history and external edits can all reveal/anchor the Source
     // caret. Those native scroll events are not a new cross-pane navigation.
-    if (mapPosition) this.holdLinkedPreviewAttention();
+    if (mapPosition) {
+      this.holdLinkedPreviewAttention();
+      this.linkedPreviewInputDocument = this.linkedPreviewEnabled && localInput ? this.view.state.doc : null;
+    }
     // View updates emitted from CodeMirror's measurement pass run after its
     // internal height-map anchoring and before the browser paints. Reconcile an
     // active history lock here so no intermediate anchored position is visible.
@@ -749,6 +777,8 @@ export class ViewportController {
     }
     if (this.restoreNativeScrollbarBoundary()) return;
     this.activeScrollLockCorrection?.();
+    // The measured input anchor still owns late layout while appending.
+    if (this.hasAppendInputAnchor()) this.activeLayoutAnchor = null;
     const activeAnchor = this.activeLayoutAnchor;
     if (activeAnchor) {
       if (mapPosition) activeAnchor.position = mapPosition(activeAnchor.position);
@@ -889,7 +919,12 @@ export class ViewportController {
       reconcile();
       if (settling) remainingFrames -= 1;
       if (remainingFrames > 0) requestAnimationFrame(settleFrame);
-      else finish();
+      else if (typeof target === 'object' && target.retainOnLayout) {
+        // Later resource changes can arrive well after the initial paint. Use
+        // the normal editor layout receipt from here, without polling the DOM.
+        this.activeElementRetentionObserver?.disconnect();
+        this.activeElementRetentionObserver = null;
+      } else finish();
     };
     // Observer notifications may arrive dozens of times within one frame.
     // They correct geometry immediately without consuming the frame budget or
@@ -962,10 +997,11 @@ export class ViewportController {
     if (this.destroyed || this.linkedPreviewEnabled === enabled) return;
     this.linkedPreviewEnabled = enabled;
     this.linkedSemanticOrigin = null;
-    this.linkedPreviewAttentionOutsideFlow = false;
     this.linkedProjectionPending = false;
     this.pendingLinkedSourceReveal = null;
-    if (!enabled) this.linkedPreviewAttentionHeld = false;
+    this.linkedPreviewInputDocument = null;
+    this.linkedEndEditRange = null;
+    if (!enabled) { this.linkedPreviewAttentionHeld = false; this.linkedAttentionPosition = null; }
     if (enabled) {
       this.linkedViewportPosition = null;
       this.linkedViewportDriver = activationOwner === 'last-interaction'
@@ -987,13 +1023,14 @@ export class ViewportController {
   }
 
   markPreviewInteraction(): void {
-    this.releaseLinkedPreviewAttention(true);
+    this.releaseLinkedPreviewAttention(true, 'preview');
     this.markInteraction('preview');
   }
 
   holdLinkedPreviewAttention(): void {
     if (this.destroyed || !this.linkedPreviewEnabled) return;
     this.linkedPreviewAttentionHeld = true;
+    this.rememberLinkedAttentionPosition();
     this.linkedSemanticOrigin = null;
     this.linkedProjectionPending = false;
     this.pendingLinkedSourceReveal = null;
@@ -1001,15 +1038,11 @@ export class ViewportController {
     this.linkedProjectionGeneration += 1;
   }
 
-  navigateLinkedSourcePosition(line: number, fromLine: number): void {
-    if (this.linkedPreviewAttentionOutsideFlow || this.pendingLinkedSourceReveal) this.locateLinkedSourcePosition(line, fromLine);
-  }
-
-  locateLinkedSourcePosition(line: number, fromLine?: number): void {
+  locateLinkedSourcePosition(line: number, intent?: 'end-edit'): void {
     if (this.destroyed || !this.linkedPreviewEnabled || !this.previewSurface?.revealSourcePosition) return;
     this.holdLinkedPreviewAttention();
     const projection = this.linkedProjectionGeneration, navigation = this.navigationGeneration;
-    this.pendingLinkedSourceReveal = { line, fromLine, isCurrent: () => !this.destroyed && this.linkedPreviewEnabled
+    this.pendingLinkedSourceReveal = { line, intent, isCurrent: () => !this.destroyed && this.linkedPreviewEnabled
       && projection === this.linkedProjectionGeneration && navigation === this.navigationGeneration };
     this.presentLinkedSourceReveal();
   }
@@ -1021,20 +1054,15 @@ export class ViewportController {
     if (!reveal.isCurrent()) { this.pendingLinkedSourceReveal = null; return; }
     if (reveal.started) return;
     if (this.previewSurface?.isCurrentDocument?.() === false) return;
-    // Same-definition movement and neutral separators retain the current view.
-    // Keep separators pending so later keys can replace an unfinished body reveal.
-    if (reveal.fromLine !== undefined && !this.view.state.doc.line(reveal.line).text.trim()) return;
-    if (reveal.fromLine !== undefined && this.previewSurface?.isSameSourceFootnote?.(reveal.fromLine, reveal.line)
-      && this.previewSurface.isSourceLineRendered?.(reveal.line) !== false) {
-      this.pendingLinkedSourceReveal = null;
-      return;
-    }
-    this.linkedPreviewAttentionOutsideFlow = this.previewSurface?.isLinkedSourceLine?.(reveal.line) === false;
     reveal.started = true;
-    const complete = () => { if (this.pendingLinkedSourceReveal === reveal) this.pendingLinkedSourceReveal = null; };
-    const completion = this.previewSurface?.revealSourcePosition?.(reveal.line, reveal.isCurrent);
-    // A cold body target still belongs to this navigation. Further keys must
-    // replace it until its window is ready, even after leaving the footnote.
+    const complete = () => {
+      if (this.pendingLinkedSourceReveal === reveal) {
+        this.pendingLinkedSourceReveal = null;
+        if (reveal.intent === 'end-edit' && reveal.isCurrent()) this.alignLinkedScrollEndAfterEdit();
+        this.rememberLinkedAttentionPosition();
+      }
+    };
+    const completion = this.previewSurface?.revealSourcePosition?.(reveal.line, reveal.isCurrent, reveal.intent);
     if (completion && typeof completion.then === 'function') void completion.then(complete, complete);
     else complete();
   }
@@ -1090,6 +1118,11 @@ export class ViewportController {
     ) return false;
     this.markInteraction(owner);
     this.linkedSemanticOrigin = null;
+    if (this.linkedEndEditRange) {
+      this.linkedEndEditRange = null;
+      this.linkedViewportMapDirty = true;
+      this.scheduleLinkedViewportMapRefresh();
+    }
     this.writeScrollPosition({
       top: 0,
       left: this.view.scrollDOM.scrollLeft
@@ -1099,14 +1132,17 @@ export class ViewportController {
   }
 
   editorViewportChanged(): void {
+    this.rememberLinkedAttentionPosition();
     this.projectLinkedViewport('editor');
   }
 
   previewViewportChanged(): void {
+    this.rememberLinkedAttentionPosition();
     this.projectLinkedViewport('preview');
   }
 
   linkedPreviewReady(project = true): void {
+    if (!this.scrollPastEndEnabled()) this.linkedEndEditRange = null;
     this.presentLinkedSourceReveal();
     if (!project && !this.linkedProjectionPending) return;
     this.linkedViewportMapDirty = true;
@@ -1125,6 +1161,7 @@ export class ViewportController {
       // onRendered can run inside mutate(). Its explicit click must be applied
       // after the transaction restores its old reading witness, never before.
       this.presentLinkedSourceReveal();
+      this.rememberLinkedAttentionPosition();
     }
   }
 
@@ -1151,17 +1188,29 @@ export class ViewportController {
       // that grows inside the viewport would pull that top upward again.
       const readingRatio = linkedPreviewEnabled && projectionDriver === 'editor'
         && this.getMode() === 'source' && !this.linkedPreviewAttentionHeld ? 0 : 1 / 3;
-      const restoreVisualAnchor = this.previewSurface.captureVisualReadingAnchor?.(documentChange ? 0 : readingRatio);
+      const head = this.view.state.selection?.main.head;
+      const preferredSourceLine = !documentChange && linkedPreviewEnabled && this.linkedPreviewAttentionHeld
+        && this.getMode() === 'source' && head !== undefined ? this.view.state.doc.lineAt(head).number : undefined;
       const previewGestureActive = linkedPreviewEnabled && projectionDriver === 'preview' && this.isLinkedInteractionActive();
+      const changedRange = documentChange && !previewGestureActive
+        ? findChangedDocumentRange(documentChange.previousText, documentChange.nextText) : null;
+      const endEditLine = documentChange && changedRange && this.previewSurface.revealSourcePosition
+        ? this.linkedEndEditLine(documentChange.nextText, changedRange) : null;
+      const editingEnd = endEditLine !== null || this.linkedPreviewAttentionHeld && (
+        this.pendingLinkedSourceReveal?.intent === 'end-edit' || this.linkedEndEditRange !== null
+      );
+      const restoreVisualAnchor = this.previewSurface.captureVisualReadingAnchor?.(
+        documentChange || editingEnd ? 0 : readingRatio, editingEnd ? undefined : preferredSourceLine, !editingEnd
+      );
+      // During native reading, nearby resource batches can retain the painted
+      // point without measuring the entire standalone Preview source map.
+      const hasNativeReadingAnchor = !documentChange && !linkedPreviewEnabled && !!restoreVisualAnchor
+        && this.previewSurface.isInteracting?.();
       let readingAnchor: ViewportDocumentAnchor | null = null;
       // Source scrolling cannot displace an independently scrolled Preview.
-      if ((!linkedPreviewEnabled || !this.isUserScrolling()) && !previewGestureActive) {
+      if (endEditLine === null && (!linkedPreviewEnabled || !this.isUserScrolling()) && !previewGestureActive && !hasNativeReadingAnchor) {
         if (documentChange) {
           const topAnchor = this.capturePreviewDocumentAnchor(0, undefined, documentChange.previousText);
-          const changedRange = findChangedDocumentRange(
-            documentChange.previousText,
-            documentChange.nextText
-          );
           // Edits inside or below the visible surface should not turn typing into
           // viewport motion. Only an upstream edit can displace the current view;
           // in that case preserve the semantic element at the top edge.
@@ -1169,7 +1218,7 @@ export class ViewportController {
             readingAnchor = topAnchor;
           }
         } else {
-          const readingBand = this.capturePreviewDocumentAnchor(undefined, readingRatio);
+          const readingBand = this.capturePreviewDocumentAnchor(0, { ratio: readingRatio });
           // Reading bands inside content keep their relative point during preset
           // reflow. Only a freshly interpolated whitespace line needs the exact
           // top edge; retained mode-transition projections keep their reading band.
@@ -1180,6 +1229,14 @@ export class ViewportController {
       }
       mutate();
       this.linkedViewportMapDirty = true;
+      if (endEditLine !== null) {
+        // Window estimates above the reading line may also have changed.
+        // Keep its painted position before revealing any offscreen addition.
+        if (restoreVisualAnchor?.() !== true) this.previewSurface.writeScrollTop(heldPreviewTop);
+        this.locateLinkedSourcePosition(endEditLine, 'end-edit');
+        this.scheduleLinkedViewportMapRefresh();
+        return;
+      }
       // Async Preview presentation commits can change the height of content above
       // the reading point. When Source owns an idle viewport, project the semantic
       // position sampled from Preview against the committed geometry
@@ -1234,7 +1291,11 @@ export class ViewportController {
           preview: this.previewSurface.readScrollTop() };
         this.rebaseLinkedSemanticOrigin(this.view.scrollDOM.scrollTop);
       }
-      this.rebuildLinkedViewportMap(true);
+      // Preview keeps its accepted projection through native motion. Reading
+      // resources can publish several geometry updates before the gesture ends.
+      if (!previewGestureActive || documentChange || !this.linkedViewportMap || this.linkedProjectionPending) {
+        this.rebuildLinkedViewportMap(true);
+      }
       this.scheduleLinkedViewportMapRefresh();
       return;
     }
@@ -1245,6 +1306,19 @@ export class ViewportController {
       return;
     }
     this.runAnchorTransaction(handle, 'preview', () => mutate());
+  }
+
+  private linkedEndEditLine(nextText: string, change: ChangedDocumentRange): number | null {
+    const { doc, selection } = this.view.state;
+    if (doc !== this.linkedPreviewInputDocument || !this.linkedPreviewAttentionHeld || !this.view.hasFocus
+      || this.getMode() !== 'source' || doc.length !== nextText.length
+      || scrollEndProgress(this.editorScrollEndRange(), this.view.scrollDOM.scrollTop) === null) return null;
+    // A template usually places its caret inside the inserted block. Its
+    // remaining delimiters are still part of the same append in Preview.
+    if (selection.main.head < change.from || selection.main.head > change.from + change.insertedText.length) return null;
+    const inserted = change.insertedText.trimEnd();
+    const end = change.from + inserted.length;
+    return inserted && nextText.slice(end).trim() === '' ? doc.lineAt(end - 1).number : null;
   }
 
   private projectLinkedViewport(owner: ViewportAnchorOwner): void {
@@ -1268,6 +1342,7 @@ export class ViewportController {
       this.destroyed || !this.linkedPreviewEnabled || !this.previewSurface ||
       generation !== this.linkedProjectionGeneration || this.linkedViewportDriver !== owner
     ) return;
+    if (this.projectLinkedScrollEnd(owner)) return;
     const linkedMap = this.linkedViewportMap;
     if (
       linkedMap && this.previewSurface.readScrollTop && this.previewSurface.writeScrollTop
@@ -1334,6 +1409,65 @@ export class ViewportController {
     );
   }
 
+  private editorScrollEndRange(): ScrollEndRange | null {
+    // The original padding remains the end of the body scroll range.
+    return this.scrollPastEndEnabled()
+      ? scrollEndRange(this.view.scrollDOM, Math.max(0, this.view.documentPadding.bottom - 64))
+      : null;
+  }
+
+  private alignLinkedScrollEndAfterEdit(accepted?: LinkedViewportPoint): void {
+    const editor = this.editorScrollEndRange();
+    const progress = scrollEndProgress(editor, accepted?.source ?? this.view.scrollDOM.scrollTop);
+    const previewTop = accepted?.preview ?? this.previewSurface?.readScrollTop?.();
+    if (!editor || progress === null || previewTop === undefined) return;
+    const preview = this.previewSurface?.scrollEndRange?.();
+    const length = preview ? preview.end - preview.start : editor.end - editor.start;
+    const start = Math.max(0, previewTop - length * progress);
+    // The edited body can end before a relocated footnote appendix. The next
+    // gesture starts at the accepted pair rather than jumping to that appendix.
+    this.linkedEndEditRange = { start, end: start + length, measuredPreviewEnd: preview?.end ?? null };
+    this.linkedViewportMapDirty = true;
+  }
+
+  private linkedPreviewScrollEndRange(): ScrollEndRange | null {
+    const natural = this.previewSurface?.scrollEndRange?.() ?? null;
+    const edited = this.linkedEndEditRange;
+    if (!edited) return natural;
+    const delta = natural && edited.measuredPreviewEnd !== null ? natural.end - edited.measuredPreviewEnd : 0;
+    const start = Math.max(0, edited.start + delta), end = edited.end + delta;
+    return end > start ? { start, end } : natural;
+  }
+
+  private projectLinkedScrollEnd(owner: ViewportAnchorOwner): boolean {
+    const preview = this.previewSurface;
+    if (!preview?.readScrollTop || !preview.writeScrollTop) return false;
+    const editorRange = this.editorScrollEndRange();
+    const previewRange = this.linkedPreviewScrollEndRange();
+    if (!editorRange || !previewRange) return false;
+    const editorTop = this.view.scrollDOM.scrollTop;
+    const previewTop = preview.readScrollTop();
+    const driver = owner === 'editor' ? editorRange : previewRange;
+    const driverTop = owner === 'editor' ? editorTop : previewTop;
+    const follower = owner === 'editor' ? previewRange : editorRange;
+    const followerTop = owner === 'editor' ? previewTop : editorTop;
+    const progress = scrollEndProgress(driver, driverTop);
+    if (progress === null && !(driverTop === driver.start && followerTop > follower.start)) {
+      // A windowed Preview enters the body through the same physical pair
+      // that ended its linked tail, then resumes its normal semantic mapping.
+      if (!this.linkedViewportMap && followerTop > follower.start
+        && driver.start - driverTop <= this.view.scrollDOM.clientHeight) {
+        this.rebaseLinkedSemanticOrigin(editorRange.start, previewRange.start);
+      }
+      return false;
+    }
+    const top = scrollEndTop(follower, progress ?? 0);
+    if (owner === 'editor') preview.writeScrollTop(top);
+    else this.writeScrollPosition({ top, left: this.view.scrollDOM.scrollLeft });
+    this.linkedViewportPosition = { source: this.view.scrollDOM.scrollTop, preview: preview.readScrollTop() };
+    return true;
+  }
+
   private claimLinkedViewport(owner: ViewportAnchorOwner): void {
     if (!this.linkedPreviewEnabled) return;
     if (this.linkedViewportDriver !== owner) {
@@ -1345,46 +1479,56 @@ export class ViewportController {
     this.linkedInteractionUntil = this.readClock() + WHEEL_GESTURE_IDLE_MS;
   }
 
-  private releaseLinkedPreviewAttention(resumeReadingFlow = false): void {
+  private rememberLinkedAttentionPosition(): void {
+    if (this.linkedPreviewAttentionHeld && this.previewSurface?.readScrollTop) this.linkedAttentionPosition = {
+      source: this.view.scrollDOM.scrollTop, preview: this.previewSurface.readScrollTop()
+    };
+  }
+
+  private releaseLinkedPreviewAttention(resumeReadingFlow = false, owner?: ViewportAnchorOwner): void {
     if (resumeReadingFlow) this.pendingLinkedSourceReveal = null;
-    const outsideReadingFlow = resumeReadingFlow && this.linkedPreviewAttentionOutsideFlow;
-    if (!this.linkedPreviewAttentionHeld && !outsideReadingFlow) return;
+    if (!this.linkedPreviewAttentionHeld) return;
     this.linkedPreviewAttentionHeld = false;
     this.linkedProjectionGeneration += 1;
     this.linkedViewportMapDirty = true;
     // Resume from the pair the user was actually reading. Releasing an input
     // hold is not itself a new scroll and must not snap to the pre-edit map.
-    if (outsideReadingFlow) {
-      // A clicked relocated definition can intentionally show the footer while
-      // Source remains in the body. The next gesture resumes the ordinary map;
-      // pinning that exceptional pair would flatten every following body block.
-      this.linkedViewportPosition = null;
-      this.linkedSemanticOrigin = null;
-      this.linkedPreviewAttentionOutsideFlow = false;
-    } else {
-      if (this.previewSurface?.readScrollTop) this.linkedViewportPosition = {
-        source: this.view.scrollDOM.scrollTop, preview: this.previewSurface.readScrollTop()
-      };
-      this.rebaseLinkedSemanticOrigin(this.view.scrollDOM.scrollTop);
+    const previous = this.linkedAttentionPosition;
+    this.linkedAttentionPosition = null;
+    // Passive input can arrive after compositor movement. The driver's last
+    // accepted position, rather than its already advanced DOM offset, owns the
+    // release origin. The follower retains any accepted resource/click layout.
+    const origin = this.previewSurface?.readScrollTop ? {
+      source: owner === 'editor' && previous ? previous.source : this.view.scrollDOM.scrollTop,
+      preview: owner === 'preview' && previous ? previous.preview : this.previewSurface.readScrollTop()
+    } : undefined;
+    if (origin) {
+      this.linkedViewportPosition = origin;
+      if (this.linkedEndEditRange) this.alignLinkedScrollEndAfterEdit(origin);
     }
-    this.rebuildLinkedViewportMap(!outsideReadingFlow);
+    this.rebaseLinkedSemanticOrigin(origin?.source ?? this.view.scrollDOM.scrollTop, origin?.preview);
+    // An incoming owner has not claimed the pair yet. Projecting the outgoing
+    // owner here would undo compositor progress before that claim can arrive.
+    this.rebuildLinkedViewportMap(owner === undefined || owner === this.linkedViewportDriver, origin);
   }
 
   /** Windowed Preview has no exact global pixel map. Retain the current pair
    * using one measured semantic point, instead of restarting at both tops. */
-  private rebaseLinkedSemanticOrigin(sourceTop: number): void {
+  private rebaseLinkedSemanticOrigin(sourceTop: number, previewTop?: number): void {
     this.linkedSemanticOrigin = { sourceTop };
     if (this.previewSurface?.isCurrentDocument?.() === false) return;
-    const point = this.previewSurface?.captureLinkedPosition?.() ?? this.previewSurface?.captureTopVisiblePosition();
+    const offset = previewTop === undefined ? 0 : previewTop - (this.previewSurface?.readScrollTop?.() ?? previewTop);
+    const point = this.previewSurface?.captureLinkedPosition?.(offset) ?? this.previewSurface?.captureTopVisiblePosition(offset);
     if (!point) return;
     this.linkedSemanticOrigin.point = {
       sourceOffset: this.linkedEditorDocumentTop(point.line, point.editorLineOffset ?? point.lineOffset, point.sourceRange) - sourceTop,
-      previewOffset: point.viewportOffset ?? 0
+      previewOffset: (point.viewportOffset ?? 0) - offset
     };
   }
 
-  private captureLinkedSourcePosition(height: number, viewportOffset: number) {
-    const block = this.view.lineBlockAtHeight(Math.max(0, height));
+  private captureLinkedSourcePosition(scrollTop: number, viewportOffset: number) {
+    const height = this.documentHeightAtScrollTop(scrollTop);
+    const block = this.view.lineBlockAtHeight(height);
     const start = this.view.state.doc.lineAt(block.from).number;
     const end = this.view.state.doc.lineAt(block.to).number;
     return { line: start, lineOffset: 0, viewportOffset,
@@ -1431,7 +1575,8 @@ export class ViewportController {
       const range = position.sourceRange;
       return range.startLine - 1 + (range.endLine - range.startLine + 1) * range.progress;
     };
-    const sourceMaximum = Math.max(0, this.view.scrollDOM.scrollHeight - this.view.scrollDOM.clientHeight);
+    const sourceMaximum = this.editorScrollEndRange()?.start
+      ?? Math.max(0, this.view.scrollDOM.scrollHeight - this.view.scrollDOM.clientHeight);
     const points: LinkedViewportPoint[] = [];
     for (const region of geometry.regions) {
       const startLineNumber = Math.min(
@@ -1451,7 +1596,7 @@ export class ViewportController {
     }
     const linkedMap = createLinkedViewportMap(points, {
       sourceMaximum: sourceCoordinate(sourceMaximum),
-      previewMaximum: Math.max(0, geometry.maximumScrollTop)
+      previewMaximum: this.linkedPreviewScrollEndRange()?.start ?? Math.max(0, geometry.maximumScrollTop)
     }, pinnedPoint ? { source: sourceCoordinate(pinnedPoint.source), preview: pinnedPoint.preview } : undefined);
     if (!sourceMode) return linkedMap;
     return {
@@ -1472,7 +1617,7 @@ export class ViewportController {
     };
   }
 
-  private rebuildLinkedViewportMap(project: boolean): void {
+  private rebuildLinkedViewportMap(project: boolean, acceptedPosition?: LinkedViewportPoint): void {
     if (this.destroyed || !this.linkedPreviewEnabled || !this.linkedViewportMapDirty) return;
     if (this.previewSurface?.isCurrentDocument?.() === false) return;
     const currentPosition = this.previewSurface?.readScrollTop ? {
@@ -1484,14 +1629,14 @@ export class ViewportController {
         ? currentPosition.source - this.linkedViewportPosition.source
         : currentPosition.preview - this.linkedViewportPosition.preview
     ) <= POSITION_EPSILON;
-    if (project && this.linkedSemanticOrigin?.point && !this.linkedProjectionPending && driverPositionUnchanged) {
+    if (!acceptedPosition && project && this.linkedSemanticOrigin?.point && !this.linkedProjectionPending && driverPositionUnchanged) {
       this.rebaseLinkedSemanticOrigin(this.view.scrollDOM.scrollTop);
     }
     // A timer may run before the driver's native scroll event. Pinning that
     // new position to its old follower would freeze a real scroll into the map.
-    const pinnedPoint = project && !this.linkedProjectionPending && this.linkedViewportMap && driverPositionUnchanged
+    const pinnedPoint = acceptedPosition ?? (project && !this.linkedProjectionPending && this.linkedViewportMap && driverPositionUnchanged
       ? currentPosition ?? undefined
-      : undefined;
+      : undefined);
     const linkedMap = this.measureLinkedViewportMap(pinnedPoint);
     if (this.linkedViewportMap && !linkedMap) this.linkedViewportPosition = null;
     this.linkedViewportMap = linkedMap;
@@ -1534,7 +1679,8 @@ export class ViewportController {
       const block = this.view.lineBlockAt(line.from);
       offset = (block.bottom - block.top) * (progress >= 1 ? 1 : position - index);
     }
-    return this.view.lineBlockAt(line.from).top + offset;
+    const height = this.view.lineBlockAt(line.from).top + offset;
+    return height === 0 ? 0 : this.scrollTopAtDocumentHeight(height);
   }
 
   consumeHistoryShortcutViewport(): ViewportHistorySnapshot | null {
@@ -1579,10 +1725,11 @@ export class ViewportController {
         };
       }
     }
-    const lineBlock = this.view.lineBlockAtHeight(scrollTop);
+    const height = this.documentHeightAtScrollTop(scrollTop);
+    const lineBlock = this.view.lineBlockAtHeight(height);
     return {
       position: lineBlock.from,
-      lineOffset: Math.max(0, scrollTop - lineBlock.top)
+      lineOffset: Math.max(0, height - lineBlock.top)
     };
   }
 
@@ -1655,7 +1802,8 @@ export class ViewportController {
             : Math.max(0, Math.min(1, rangeOffset - lineIndex));
           const block = this.view.lineBlockAt(this.view.state.doc.line(lineNumber).from);
           return {
-            top: Math.max(0, block.top + block.height * lineProgress - viewportOffset)
+            top: Math.max(0, this.scrollTopAtDocumentHeight(block.top + block.height * lineProgress)
+              - viewportOffset / this.view.scaleY)
           };
         }
       }
@@ -1724,12 +1872,14 @@ export class ViewportController {
       // reading band using the height map until the line is rendered.
       if (anchor.preciseTextPosition && viewportOffset !== null) {
         const block = this.view.lineBlockAt(position), line = this.view.state.doc.lineAt(position);
-        return { top: Math.max(0, block.top + block.height * (position - line.from) / Math.max(1, line.length) - viewportOffset) };
+        const height = block.top + block.height * (position - line.from) / Math.max(1, line.length);
+        return { top: Math.max(0, this.scrollTopAtDocumentHeight(height) - viewportOffset / this.view.scaleY) };
       }
+      const height = this.view.lineBlockAt(position).top;
       return {
-        top: Math.max(0, this.view.lineBlockAt(position).top + (
-          viewportOffset === null ? lineOffset : -viewportOffset
-        ))
+        top: height === 0 && lineOffset === 0 && viewportOffset === null
+          ? 0
+          : Math.max(0, this.scrollTopAtDocumentHeight(height + (viewportOffset === null ? lineOffset : -viewportOffset)))
       };
     }, { onSettled, requiredStableFrames });
   }
@@ -1876,13 +2026,15 @@ export class ViewportController {
     if (tableRow && blockTop !== undefined && !this.isUserScrolling()) {
       const ownerGeneration = this.generation + 1;
       const correctTableRow = () => {
-        if (this.destroyed || this.generation !== ownerGeneration || this.isUserScrolling()) return;
+        if (this.destroyed || this.generation !== ownerGeneration || this.isUserScrolling()
+          || this.activeElementRetentionCorrection !== correctTableRow) return;
         const row = resolveTableRow();
         if (row) this.writeScrollPosition({
           top: scroller.scrollTop + row.getBoundingClientRect().top - blockTop,
           left: scroller.scrollLeft
         });
       };
+      this.activeElementRetentionCorrection = correctTableRow;
       const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(correctTableRow);
       observer?.observe(this.view.contentDOM);
       const mutations = new MutationObserver(correctTableRow);
@@ -1890,7 +2042,9 @@ export class ViewportController {
       scroller.addEventListener('scroll', correctTableRow, { passive: true });
       let remainingFrames = 15;
       const release = () => {
-        if (--remainingFrames <= 0 || this.destroyed || this.generation !== ownerGeneration) {
+        if (--remainingFrames <= 0 || this.destroyed || this.generation !== ownerGeneration
+          || this.activeElementRetentionCorrection !== correctTableRow) {
+          if (this.activeElementRetentionCorrection === correctTableRow) this.activeElementRetentionCorrection = null;
           observer?.disconnect();
           mutations.disconnect();
           scroller.removeEventListener('scroll', correctTableRow);
@@ -1909,14 +2063,18 @@ export class ViewportController {
         const line = resolveTrackedAnchorLine();
         if (line) return scroller.scrollTop + line.getBoundingClientRect().top - anchorLineTop;
         return this.getMode() === 'live'
-          ? this.view.lineBlockAt(fontAnchorPosition).top - (anchorLineTop - scrollerRect!.top)
+          ? this.scrollTopAtDocumentHeight(this.view.lineBlockAt(fontAnchorPosition).top - (anchorLineTop - scrollerRect!.top))
           : null;
       };
       const correctAnchorLine = () => {
-        if (this.destroyed || this.generation !== ownerGeneration || this.isUserScrolling()) return;
+        if (this.destroyed || this.generation !== ownerGeneration || this.isUserScrolling()
+          || this.activeElementRetentionCorrection !== correctAnchorLine) return;
         const top = trackedLineTarget();
         if (top !== null) this.writeScrollPosition({ top, left: scroller.scrollLeft });
       };
+      // A measured update can adjust CodeMirror's scroll after DOM observers
+      // have run. Retain the same line in that pre-paint reconciliation too.
+      this.activeElementRetentionCorrection = correctAnchorLine;
       scroller.addEventListener('scroll', correctAnchorLine, { passive: true });
       const mutations = new MutationObserver(correctAnchorLine);
       mutations.observe(this.view.contentDOM, { childList: true, attributes: true, subtree: true });
@@ -1927,7 +2085,9 @@ export class ViewportController {
         observer.observe(this.view.contentDOM);
         let remainingFrames = 15;
         const release = () => {
-          if (--remainingFrames <= 0 || this.destroyed || this.generation !== ownerGeneration) {
+          if (--remainingFrames <= 0 || this.destroyed || this.generation !== ownerGeneration
+            || this.activeElementRetentionCorrection !== correctAnchorLine) {
+            if (this.activeElementRetentionCorrection === correctAnchorLine) this.activeElementRetentionCorrection = null;
             observer.disconnect();
             mutations.disconnect();
             scroller.removeEventListener('scroll', correctAnchorLine);
@@ -1937,6 +2097,7 @@ export class ViewportController {
         requestAnimationFrame(release);
       } else {
         requestAnimationFrame(() => {
+          if (this.activeElementRetentionCorrection === correctAnchorLine) this.activeElementRetentionCorrection = null;
           mutations.disconnect();
           scroller.removeEventListener('scroll', correctAnchorLine);
         });
@@ -1993,10 +2154,10 @@ export class ViewportController {
     const left = this.view.scrollDOM.scrollLeft;
     mutate();
     if (this.isUserScrolling()) return;
-    this.stabilize(() => ({
-      left,
-      top: Math.max(0, this.view.lineBlockAt(anchor.position).top + anchor.lineOffset)
-    }), {
+    this.stabilize(() => {
+      const height = this.view.lineBlockAt(anchor.position).top + anchor.lineOffset;
+      return { left, top: height === 0 ? 0 : Math.max(0, this.scrollTopAtDocumentHeight(height)) };
+    }, {
       schedule: 'next-frame'
     });
   }
@@ -2107,12 +2268,14 @@ export class ViewportController {
       yMargin = 0,
       y = 'nearest',
       readViewportBounds,
-      originScrollTop
+      originScrollTop,
+      retainOnLayout = false
     }: {
       yMargin?: number;
       y?: 'nearest' | 'center-if-outside';
       readViewportBounds?: () => { top: number; bottom: number };
       originScrollTop?: number;
+      retainOnLayout?: boolean;
     } = {}
   ): void {
     this.runNavigationReveal(() => {
@@ -2148,7 +2311,7 @@ export class ViewportController {
         ? (Math.abs(topDelta) <= bottomDelta ? topDelta : bottomDelta)
         : topDelta < 0 ? topDelta : bottomDelta;
       return { kind: 'target', target: { top: evaluationTop + delta } };
-    }, { settle: true }, isCurrent);
+    }, { settle: true, retainOnLayout }, isCurrent);
   }
 
   /** Waits for the post-reconfiguration height map, anchor projection, and visible block geometry. */
@@ -2238,6 +2401,9 @@ export class ViewportController {
 
   destroy(): void {
     this.destroyed = true;
+    this.scrollIdleCallbacks.clear();
+    if (this.scrollIdleTimer !== null) clearTimeout(this.scrollIdleTimer);
+    this.scrollIdleTimer = null;
     this.nativeInputViewport.release();
     this.windowReturnCorrection = null;
     this.clearNavigationReveals();
@@ -2269,6 +2435,7 @@ export class ViewportController {
       this.view.scrollDOM.ownerDocument.removeEventListener('pointerup', this.onPointerUp, true);
       this.view.scrollDOM.ownerDocument.removeEventListener('pointercancel', this.onPointerUp, true);
       this.view.scrollDOM.ownerDocument.defaultView?.removeEventListener('blur', this.onWindowBlur);
+      this.view.scrollDOM.ownerDocument.defaultView?.removeEventListener('focus', this.onWindowFocus);
       this.view.dom.removeEventListener('keydown', this.onKeyDown, true);
       this.view.dom.removeEventListener('keyup', this.onKeyUp, true);
       this.view.dom.removeEventListener('beforeinput', this.onBeforeInput, true);
@@ -2540,6 +2707,13 @@ export class ViewportController {
             const nativeOwner = this.nativeInputViewport.hasOwner();
             if (nativeOwner) this.nativeInputViewport.release();
             const changed = this.writeScrollPosition(target);
+            if (changed) {
+              // The final reveal can land outside CodeMirror's mounted DOM.
+              // Accept that virtual viewport in this task, before paint, rather
+              // than exposing only the target line until the next scroll event.
+              this.view.requestMeasure({ read: () => null, write: () => {} });
+              this.view.coordsAtPos(this.pendingNavigationTarget?.position ?? 0);
+            }
             if (nativeOwner) this.nativeInputViewport.capture(this.view.dom.ownerDocument.activeElement);
             if (this.isActiveScrollTargetValid(activeTarget)) {
               activeTarget.changedSinceFrame ||= changed;
@@ -2641,7 +2815,8 @@ export class ViewportController {
 
   private handleWheel(event: WheelEvent): void {
     if (event.ctrlKey || (!event.deltaX && !event.deltaY)) return;
-    this.releaseLinkedPreviewAttention(true);
+    this.userScrollGeneration += 1;
+    this.releaseLinkedPreviewAttention(true, 'editor');
     if (this.getMode() !== 'live') {
       this.markInteraction();
       return;
@@ -2700,6 +2875,7 @@ export class ViewportController {
     if (this.getMode() === 'source' && event.button === 0 && typeof Node !== 'undefined' && event.target instanceof Node
       && this.view.contentDOM.contains(event.target)) this.holdLinkedPreviewAttention();
     if (event.button === 0 && event.target === this.view.scrollDOM) {
+      this.userScrollGeneration += 1;
       this.scrollbarDragActive = true;
       const scroll = this.view.scrollDOM, rect = scroll.getBoundingClientRect();
       this.scrollbarDragStartY = event.clientX >= rect.left + scroll.clientLeft + scroll.clientWidth
@@ -2778,6 +2954,7 @@ export class ViewportController {
 
   private handleTouchMove(event: TouchEvent): void {
     const touch = event.touches[0];
+    if (touch) this.userScrollGeneration += 1;
     if (this.getMode() !== 'live' || !touch) {
       this.markInteraction();
       return;
@@ -2812,11 +2989,10 @@ export class ViewportController {
   }
 
   /** Reserves currentness for one navigation intent without disturbing the active viewport owner. */
-  beginNavigationReveal({ preserveLinkedPreviewAttention = false }: { preserveLinkedPreviewAttention?: boolean } = {}): () => boolean {
+  beginNavigationReveal(): () => boolean {
     this.clearNavigationReveals();
     this.releaseLinkedPreviewAttention();
     this.linkedSemanticOrigin = null;
-    if (!preserveLinkedPreviewAttention) this.linkedPreviewAttentionOutsideFlow = false;
     this.nativeInputViewport.release();
     this.modeTransitionChain = null;
     // An explicit newer navigation supersedes an absolute scroll lock left by
@@ -2841,8 +3017,8 @@ export class ViewportController {
   hasNativeInputViewportOwner(): boolean { return this.nativeInputViewport.hasOwner(); }
 
   /** A widget may accept pointer focus after the document's release listener. */
-  captureNativeInputViewport(target: EventTarget | null, top?: number): boolean {
-    return this.nativeInputViewport.capture(target, top);
+  captureNativeInputViewport(target: EventTarget | null, top?: number, layoutReference?: HTMLElement): boolean {
+    return this.nativeInputViewport.capture(target, top, layoutReference);
   }
 
   /** Reveals a document position; viewport ownership changes only when measurement requires a scroll. */
@@ -2935,12 +3111,11 @@ export class ViewportController {
       };
     }
     this.runNavigationReveal(() => {
-      const current = this.readScrollPosition();
       const coords = geometry === 'caret' ? this.view.coordsAtPos(targetPosition) : null;
       const scrollerRect = editorViewportBounds(this.view);
-      const evaluationTop = Number.isFinite(originScrollTop)
-        ? Math.max(0, originScrollTop as number)
-        : current.top;
+      const origin = typeof originScrollTop === 'function' ? originScrollTop() : originScrollTop;
+      const current = this.readScrollPosition();
+      const evaluationTop = origin !== undefined && Number.isFinite(origin) ? Math.max(0, origin) : current.top;
       if (y === 'center' || y === 'center-if-outside') {
         if (coords) {
           if (
@@ -2958,17 +3133,19 @@ export class ViewportController {
           };
         }
         const block = this.view.lineBlockAt(targetPosition);
+        const top = this.scrollTopAtDocumentHeight(block.top);
+        const height = block.height / this.view.scaleY;
         if (
           y === 'center-if-outside'
-          && block.top >= current.top
-          && block.bottom <= current.top + this.view.scrollDOM.clientHeight
+          && top >= current.top
+          && top + height <= current.top + this.view.scrollDOM.clientHeight
         ) {
           return { kind: 'stable' };
         }
         return {
           kind: 'target',
           target: {
-            top: block.top - Math.max(0, (this.view.scrollDOM.clientHeight - block.height) / 2)
+            top: top - Math.max(0, (this.view.scrollDOM.clientHeight - height) / 2)
           }
         };
       }
@@ -2976,7 +3153,7 @@ export class ViewportController {
         const block = this.view.lineBlockAt(targetPosition);
         return {
           kind: 'target',
-          target: { top: block.top - Math.max(0, yMargin) }
+          target: { top: block.top === 0 ? 0 : this.scrollTopAtDocumentHeight(block.top) - Math.max(0, yMargin) }
         };
       }
       if (coords) {
@@ -3009,17 +3186,20 @@ export class ViewportController {
         };
       }
       const block = this.view.lineBlockAt(targetPosition);
+      const blockTop = this.scrollTopAtDocumentHeight(block.top);
+      const blockHeight = block.height / this.view.scaleY;
+      const blockBottom = blockTop + blockHeight;
       const viewportHeight = this.view.scrollDOM.clientHeight;
       const margin = Math.min(
         Math.max(0, yMargin),
-        Math.max(0, (viewportHeight - block.height) / 2)
+        Math.max(0, (viewportHeight - blockHeight) / 2)
       );
       const appliedMargin = marginMode === 'comfort-band' ? margin : 0;
-      if (block.top < evaluationTop + appliedMargin) {
-        return { kind: 'target', target: { top: block.top - margin } };
+      if (blockTop < evaluationTop + appliedMargin) {
+        return { kind: 'target', target: { top: blockTop - margin } };
       }
-      if (block.bottom > evaluationTop + viewportHeight - appliedMargin) {
-        return { kind: 'target', target: { top: block.bottom - viewportHeight + margin } };
+      if (blockBottom > evaluationTop + viewportHeight - appliedMargin) {
+        return { kind: 'target', target: { top: blockBottom - viewportHeight + margin } };
       }
       return Math.abs(current.top - evaluationTop) <= POSITION_EPSILON
         ? { kind: 'stable' }
@@ -3038,7 +3218,7 @@ export class ViewportController {
     return this.captureAnchorToken(owner, entryAnchor);
   }
 
-  captureAnchorToken(owner: ViewportAnchorOwner, entryAnchor?: ViewportDocumentAnchor): ViewportAnchorToken | null {
+  captureAnchorToken(owner: ViewportAnchorOwner, entryAnchor?: ViewportDocumentAnchor, preserveScrollEnd = false): ViewportAnchorToken | null {
     if (this.destroyed) return null;
     const navigationAnchor = owner === 'editor'
       ? this.consumeVisibleNavigationTargetAnchor()
@@ -3052,6 +3232,8 @@ export class ViewportController {
     this.anchorTokens.set(handle, {
       anchor,
       interactionGeneration: this.interactionGeneration,
+      scrollEndProgress: preserveScrollEnd && owner === 'editor'
+        ? scrollEndProgress(this.editorScrollEndRange(), this.view.scrollDOM.scrollTop) : null,
       modeRoundTripSnapshot: null,
       projectedOwners: new Set()
     });
@@ -3067,7 +3249,7 @@ export class ViewportController {
     const viewportOffset = this.view.scrollDOM.clientHeight / 3;
     const capturedAnchor = owner === 'editor'
       ? this.captureEditorReadingAnchor(viewportOffset)
-      : this.capturePreviewDocumentAnchor(undefined, 1 / 3);
+      : this.capturePreviewDocumentAnchor(0, { ratio: 1 / 3, preferNavigation: true });
     if (!capturedAnchor) return null;
     const chain = this.modeTransitionChain ?? {
       anchor: capturedAnchor,
@@ -3091,6 +3273,9 @@ export class ViewportController {
     this.anchorTokens.set(handle, {
       anchor: chain.anchor,
       interactionGeneration: this.interactionGeneration,
+      scrollEndProgress: capturedScrollTop === null ? null : scrollEndProgress(owner === 'editor'
+        ? this.editorScrollEndRange()
+        : this.previewSurface?.scrollEndRange?.() ?? null, capturedScrollTop),
       modeRoundTripSnapshot: capturedScrollTop === null
         ? null
         : {
@@ -3309,20 +3494,32 @@ export class ViewportController {
     anchor: ViewportDocumentAnchor
   ): void {
     const roundTrip = record.modeRoundTripSnapshot;
-    if (roundTrip && this.canRestoreModeRoundTripSnapshot(record, owner)) {
+    const returningToCapture = this.canRestoreModeRoundTripSnapshot(record, owner);
+    const progress = record.scrollEndProgress;
+    if (owner === 'editor' && progress != null && this.editorScrollEndRange()) {
+      this.stabilize(() => {
+        const range = this.editorScrollEndRange();
+        return range ? { top: scrollEndTop(range, progress) } : null;
+      });
+      if (returningToCapture && roundTrip) roundTrip.returned = true;
+      record.projectedOwners.add(owner);
+      return;
+    }
+    // Keep the document's leading space visible when switching edit modes at the top.
+    const switchingAtTop = owner === 'editor' && roundTrip?.owner === 'editor'
+      && roundTrip.scrollTop === 0 && roundTrip.editorMode !== this.getMode();
+    if (roundTrip && (returningToCapture || switchingAtTop)) {
       if (owner === 'editor') {
-        this.writeScrollPosition({
-          top: roundTrip.scrollTop,
-          left: this.view.scrollDOM.scrollLeft
-        });
-        this.stabilizeScrollPosition({
-          top: roundTrip.scrollTop,
-          left: this.view.scrollDOM.scrollLeft
-        });
+        const target = { top: roundTrip.scrollTop, left: this.view.scrollDOM.scrollLeft };
+        this.writeScrollPosition(target);
+        this.stabilizeScrollPosition(target);
       } else {
-        this.stabilizePreviewScrollTop(roundTrip.scrollTop, record);
+        this.stabilizePreviewScrollTop(() => {
+          const range = progress == null ? null : this.previewSurface?.scrollEndRange?.();
+          return range && progress != null ? scrollEndTop(range, progress) : roundTrip.scrollTop;
+        }, record);
       }
-      roundTrip.returned = true;
+      if (returningToCapture) roundTrip.returned = true;
       record.projectedOwners.add(owner);
       return;
     }
@@ -3373,7 +3570,7 @@ export class ViewportController {
   }
 
   private stabilizePreviewScrollTop(
-    targetScrollTop: number,
+    readTarget: () => number,
     record: ViewportAnchorTokenRecord
   ): void {
     if (!this.previewSurface?.readScrollTop || !this.previewSurface.writeScrollTop) return;
@@ -3382,6 +3579,7 @@ export class ViewportController {
       if (this.destroyed || !this.isAnchorTokenCurrent(record)) return;
       const currentScrollTop = this.previewSurface?.readScrollTop?.();
       if (currentScrollTop === undefined) return;
+      const targetScrollTop = readTarget();
       if (Math.abs(currentScrollTop - targetScrollTop) > POSITION_EPSILON) {
         this.previewSurface?.writeScrollTop?.(targetScrollTop);
       }
@@ -3476,6 +3674,7 @@ export class ViewportController {
     this.scrollbarDragStartY = null;
     this.scrollbarDragActive = false;
     this.markInteraction();
+    this.scheduleScrollIdleCallbacks();
     if (startY === null || !event) return;
     const scroll = this.view.scrollDOM, rect = scroll.getBoundingClientRect();
     const top = rect.top + scroll.clientTop;
@@ -3524,10 +3723,9 @@ export class ViewportController {
   private captureEditorReadingAnchor(viewportOffset: number): ViewportDocumentAnchor {
     const scroller = this.view.scrollDOM;
     const boundedViewportOffset = Math.max(0, Math.min(viewportOffset, scroller.clientHeight));
-    const sampleHeight = scroller.scrollTop + boundedViewportOffset;
+    const bounds = scroller.getBoundingClientRect();
     if (this.getMode() === 'live') {
-      const scrollerRect = scroller.getBoundingClientRect();
-      const sampleY = scrollerRect.top + boundedViewportOffset;
+      const sampleY = bounds.top + boundedViewportOffset;
       const row = this.view.contentDOM?.querySelector?.('.meo-md-html-table') && Array.from(this.view.contentDOM.querySelectorAll<HTMLElement>(
         '.meo-md-html-table:not(.meo-md-html-table-sticky-table) tr[data-source-line-number]'
       )).find(row => { const rect = row.getBoundingClientRect(); return rect.top <= sampleY && rect.bottom > sampleY; });
@@ -3566,13 +3764,15 @@ export class ViewportController {
         }
       }
     }
-    const block = this.view.lineBlockAtHeight(sampleHeight);
+    // The height map starts at the first document line, below any scroller padding.
+    const documentTop = this.view.documentTop;
+    const block = this.view.lineBlockAtHeight(bounds.top + boundedViewportOffset - documentTop);
     // A wrapped source line can cover thousands of visual rows. Its start is
     // not the text currently being read. Preserve the measured visual row's
     // source position; the normalized range also projects it into Preview.
     if (block.height > this.view.defaultLineHeight * 1.5
       && typeof this.view.posAtCoords === 'function') {
-      const bounds = scroller.getBoundingClientRect(), content = this.view.contentDOM.getBoundingClientRect();
+      const content = this.view.contentDOM.getBoundingClientRect();
       const gutter = scroller.querySelector('.cm-gutters')?.getBoundingClientRect();
       const position = this.view.posAtCoords({ x: Math.min(bounds.right - 2,
         Math.max(bounds.left + 2, content.left + 2, (gutter?.right ?? bounds.left) + 2)),
@@ -3583,25 +3783,23 @@ export class ViewportController {
         return { position, lineOffset: 0, preciseTextPosition: true, viewportOffset: Math.max(0, coords.top - bounds.top),
           sourceRange: { startLine: line, endLine: line,
             progress: Math.max(0, Math.min(1,
-              (scroller.scrollTop + coords.top - bounds.top - block.top) / block.height)) } };
+              (coords.top - documentTop - block.top) / block.height)) } };
       }
     }
     return {
       position: block.from,
       lineOffset: 0,
-      viewportOffset: Math.max(0, block.top - scroller.scrollTop)
+      viewportOffset: Math.max(0, documentTop + block.top - bounds.top)
     };
   }
 
   private capturePreviewDocumentAnchor(
     viewportOffset = 0,
-    viewportRatio?: number,
+    reading?: { ratio: number; preferNavigation?: boolean },
     sourceText?: string
   ): (ViewportDocumentAnchor & { interpolatedWhitespace?: boolean }) | null {
-    const position = viewportRatio === undefined
-      ? this.previewSurface?.captureTopVisiblePosition(viewportOffset)
-      : this.previewSurface?.captureReadingPosition?.(viewportRatio)
-        ?? this.previewSurface?.captureTopVisiblePosition(viewportOffset);
+    const position = (reading && this.previewSurface?.captureReadingPosition?.(reading.ratio, reading.preferNavigation))
+      ?? this.previewSurface?.captureTopVisiblePosition(viewportOffset);
     if (!position) return null;
     const requestedLine = Math.max(
       1,
@@ -3660,6 +3858,15 @@ export class ViewportController {
       top: this.view.scrollDOM.scrollTop,
       left: this.view.scrollDOM.scrollLeft
     };
+  }
+
+  /** Convert height-map pixels with CodeMirror's measured padding, without a DOM read. */
+  private scrollTopAtDocumentHeight(height: number): number {
+    return (this.view.documentPadding.top + height) / this.view.scaleY;
+  }
+
+  private documentHeightAtScrollTop(scrollTop: number): number {
+    return Math.max(0, (scrollTop - this.scrollTopAtDocumentHeight(0)) * this.view.scaleY);
   }
 
   private captureLayoutAnchor(region: ViewportLayoutRegion): LayoutAnchor | null {
@@ -3834,10 +4041,13 @@ export class ViewportController {
       ?? Array.from(this.view.contentDOM.querySelectorAll<HTMLElement>(
         '.meo-md-html-table-wrap tr[data-source-line-number], [data-meo-rendered-block-kind][data-meo-rendered-block-start-line]'
       )).find((element) => this.readingBlockPosition(element) === position);
-    return line
-      ? line.getBoundingClientRect().top + this.view.scrollDOM.scrollTop
-        - this.view.scrollDOM.getBoundingClientRect().top
-      : null;
+    const box = line?.getBoundingClientRect();
+    // A retained tab can keep its elements mounted without measurable boxes.
+    // Do not adopt that projection as the baseline for its first visible frame.
+    if (!box || box.height === 0) return null;
+    const viewport = this.view.scrollDOM.getBoundingClientRect();
+    if (viewport.height === 0) return null;
+    return box.top + this.view.scrollDOM.scrollTop - viewport.top;
   }
 
   private readingBlockPosition(element: HTMLElement): number | null {
@@ -3903,6 +4113,44 @@ export class ViewportController {
 
   isScrollbarDragging(): boolean {
     return this.scrollbarDragActive;
+  }
+
+  /** Distinguishes user scrolling from scroll writes that settle an edit or layout. */
+  captureUserScrollCurrentness(): () => boolean {
+    const generation = this.userScrollGeneration;
+    return () => !this.destroyed && generation === this.userScrollGeneration;
+  }
+
+  /** Shares the native gesture deadline instead of giving resources polling loops. */
+  afterUserScroll(operation: () => void): () => void {
+    if (this.destroyed) return () => {};
+    this.scrollIdleCallbacks.add(operation);
+    this.scheduleScrollIdleCallbacks();
+    return () => {
+      this.scrollIdleCallbacks.delete(operation);
+      if (this.scrollIdleCallbacks.size === 0 && this.scrollIdleTimer !== null) {
+        clearTimeout(this.scrollIdleTimer);
+        this.scrollIdleTimer = null;
+      }
+    };
+  }
+
+  private scheduleScrollIdleCallbacks(): void {
+    if (this.destroyed || this.scrollbarDragActive || this.scrollIdleTimer !== null
+      || this.scrollIdleCallbacks.size === 0) return;
+    const remaining = WHEEL_GESTURE_IDLE_MS + 1
+      - (performance.now() - Math.max(this.lastWheelAt, this.lastTouchMoveAt, this.lastNativeScrollAt));
+    this.scrollIdleTimer = setTimeout(() => {
+      this.scrollIdleTimer = null;
+      if (this.destroyed) return;
+      if (this.isUserScrolling()) {
+        this.scheduleScrollIdleCallbacks();
+        return;
+      }
+      const callbacks = [...this.scrollIdleCallbacks];
+      this.scrollIdleCallbacks.clear();
+      for (const callback of callbacks) callback();
+    }, Math.max(0, remaining));
   }
 
   /** Includes native momentum so background rendering can wait beyond the last wheel event. */

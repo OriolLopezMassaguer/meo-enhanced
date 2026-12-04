@@ -62,20 +62,46 @@ async function main(): Promise<void> {
     await page.waitForFunction(() => document.querySelectorAll('.meo-md-html-table tbody tr').length === 9);
     const looseStartSelector = '.meo-md-html-table tbody tr:first-child td:nth-child(4) .meo-md-html-table-cell-preview';
     const looseEndSelector = '.meo-md-html-table tbody tr:nth-child(2) td:nth-child(5) .meo-md-html-table-cell-preview';
+    // The initial table can mount with estimated row heights. Both points must
+    // come from the same measured layout before the trusted drag starts.
+    await page.evaluate(async selectors => {
+      const measure = () => JSON.stringify(selectors.map(selector =>
+        document.querySelector(selector)?.getBoundingClientRect().toJSON()));
+      let previous = measure(), stable = 0;
+      for (let frame = 0; frame < 60; frame++) {
+        await new Promise(requestAnimationFrame);
+        const current = measure();
+        stable = current === previous ? stable + 1 : 0;
+        if (stable >= 4) return;
+        previous = current;
+      }
+      throw new Error('The loose table drag target did not settle');
+    }, [looseStartSelector, looseEndSelector]);
     const looseExpectedTarget = await page.$eval(looseStartSelector, (preview) => {
       const input = preview.closest('td')?.querySelector<HTMLTextAreaElement>('textarea');
       return { row: input?.dataset.tableRow ?? null, col: input?.dataset.tableCol ?? null };
     });
-    const looseCenter = async (query: string) => page.$eval(query, (element) => {
-      const rect = element.getBoundingClientRect();
-      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    const looseTextPoint = async (query: string) => page.$eval(query, (element) => {
+      // The compact link preview also contains its open button. Begin the
+      // rectangle on an actual glyph rather than the preview box's midpoint.
+      const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
+      const range = document.createRange(); range.setStart(text, 0); range.setEnd(text, 1);
+      const rect = range.getBoundingClientRect();
+      return { x: Math.ceil(rect.left + 2), y: Math.round(rect.top + rect.height / 2) };
     });
-    const looseStart = await looseCenter(looseStartSelector);
-    const looseEnd = await looseCenter(looseEndSelector);
+    const looseStart = await looseTextPoint(looseStartSelector);
+    const looseEnd = await looseTextPoint(looseEndSelector);
     await page.mouse.move(looseStart.x, looseStart.y);
     await page.mouse.down();
     await page.mouse.move(looseEnd.x, looseEnd.y, { steps: 5 });
     await page.mouse.up();
+    const looseSelection = await page.evaluate(({ start, end }) => ({
+      selected: document.querySelectorAll('.meo-md-html-table-cell-selected').length,
+      start: document.elementFromPoint(start.x, start.y)?.outerHTML.slice(0, 250),
+      end: document.elementFromPoint(end.x, end.y)?.outerHTML.slice(0, 250),
+      active: document.activeElement?.outerHTML.slice(0, 150)
+    }), { start: looseStart, end: looseEnd });
+    if (looseSelection.selected !== 4) throw new Error(`Loose rectangle did not reach its four cells: ${JSON.stringify(looseSelection)}`);
     await page.keyboard.press('Delete');
     await page.waitForFunction(() => !(window as any).__selectionViewportEditor.getText().includes('VS Code'));
     await page.evaluate(() => {
@@ -334,7 +360,8 @@ async function main(): Promise<void> {
       input.setSelectionRange(0, 0);
     });
     const beforeFinalTab = await page.evaluate(() => ({
-      scrollTop: (window as any).__selectionViewportEditor.view.scrollDOM.scrollTop
+      scrollTop: (window as any).__selectionViewportEditor.view.scrollDOM.scrollTop,
+      appendRow: /^win/i.test(navigator.platform)
     }));
     await page.keyboard.press('Tab');
     await waitForFrames(page, 4);
@@ -343,16 +370,21 @@ async function main(): Promise<void> {
       const active = document.activeElement;
       return {
         scrollTop: editor.view.scrollDOM.scrollTop,
-        stayedInFinalCell: active instanceof HTMLTextAreaElement
-          && active.dataset.tableRow === '2'
-          && active.dataset.tableCol === '1'
+        text: editor.getText(),
+        rows: document.querySelectorAll('.meo-md-html-table:not(.meo-md-html-table-sticky-table) tbody tr').length,
+        cell: active instanceof HTMLTextAreaElement ? [active.dataset.tableRow, active.dataset.tableCol].join(':') : null
       };
     });
+    const expectedText = beforeFinalTab.appendRow
+      ? beforeEnterText.replace('| three | four |\n', '| three | four |\n|  |  |\n')
+      : beforeEnterText;
     if (
-      !afterFinalTab.stayedInFinalCell ||
+      afterFinalTab.cell !== (beforeFinalTab.appendRow ? '3:0' : '2:1') ||
+      afterFinalTab.rows !== (beforeFinalTab.appendRow ? 3 : 2) ||
+      afterFinalTab.text !== expectedText ||
       Math.abs(afterFinalTab.scrollTop - beforeFinalTab.scrollTop) > 1
     ) {
-      throw new Error(`Tab escaped the final table cell: ${JSON.stringify({ beforeFinalTab, afterFinalTab })}`);
+      throw new Error(`Last-cell Tab changed the wrong text, focus, or viewport: ${JSON.stringify({ beforeFinalTab, afterFinalTab })}`);
     }
     console.log('table selection viewport checks passed');
   } catch (error) {

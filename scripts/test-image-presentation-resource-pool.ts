@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createImagePresentationResourcePool } from '../webview/src/editor/imagePresentationAdapter';
+import { createCodeMirrorDomImagePresentationAdapter, createImagePresentationResourcePool, loadBrowserImage } from '../webview/src/editor/imagePresentationAdapter';
 
 let now = 1_000;
 let resolveCalls = 0;
@@ -26,7 +26,8 @@ const pool = createImagePresentationResourcePool({
     maxActiveLoads = Math.max(maxActiveLoads, activeLoads);
     await new Promise<void>((resolve) => loadReleases.push(resolve));
     activeLoads -= 1;
-    return failing.has(resolvedSrc) ? null : ({ src: resolvedSrc, cloneNode: () => ({ src: resolvedSrc }) } as never);
+    return failing.has(resolvedSrc) ? null : ({ src: resolvedSrc, attributes: [],
+      cloneNode: () => ({ src: resolvedSrc, attributes: [], setAttribute() {}, removeAttribute() {} }) } as never);
   }
 });
 const releasePool = pool.acquire();
@@ -54,6 +55,12 @@ const [loadedA, loadedAShared, loadedB, loadedC] = await Promise.all([loadA, loa
 assert.ok(loadedA && loadedB && loadedC);
 assert.equal(loadedA, loadedAShared, 'same resource should share one loaded result');
 assert.equal(loadCalls, 3, 'same resource should share one browser load');
+const cancelledProjection = createCodeMirrorDomImagePresentationAdapter({ resources: pool, resourceContextKey: 'document-a',
+  view: { showFallback: () => false, showImage: () => { throw Error('cancelled projection'); }, preserveLayoutChange: () => false } });
+cancelledProjection.execute({ type: 'showImage', presentationId: 1, commandId: 1, resolvedSrc: 'resolved:a' }, { isCurrentProjection: () => true });
+assert.equal(pool.claimLoadedImage('document-a', 'resolved:a'), loadedA, 'first projection retains the decoded resource');
+assert.notEqual(pool.claimLoadedImage('document-a', 'resolved:a'), loadedA, 'another widget must own a separate node');
+assert.equal(pool.getLoaded('document-a', 'resolved:a'), loadedA, 'projection does not erase cached resource facts');
 
 failing.add('resolved:missing');
 const failed = pool.load('document-a', 'resolved:missing');
@@ -208,5 +215,46 @@ hinted.invalidateResource('document', './a b.png', null);
 assert.equal(hinted.getIntrinsicSize('document', './a b.png'), null, 'resource changes must retire old header hints');
 releaseAgain();
 hinted.dispose();
+
+// Network completion alone cannot publish a prepared image. Exercise the real
+// browser-loader interface with controlled decoding and an abort while pending.
+const originalImage = globalThis.Image;
+const decodingImages: DecodingImage[] = [];
+class DecodingImage extends EventTarget {
+  complete = false;
+  naturalWidth = 800;
+  decodeCalls = 0;
+  finish!: () => void;
+  private value = '';
+  private decoded = new Promise<void>(resolve => { this.finish = resolve; });
+  constructor() { super(); decodingImages.push(this); }
+  get src() { return this.value; }
+  set src(value: string) {
+    this.value = value;
+    this.complete = !!value;
+    if (value) queueMicrotask(() => this.dispatchEvent(new Event('load')));
+  }
+  decode() { this.decodeCalls++; return this.decoded; }
+}
+try {
+  globalThis.Image = DecodingImage as unknown as typeof Image;
+  let ready = false;
+  const prepared = loadBrowserImage('image.png').then(image => { ready = true; return image; });
+  await flushPromises();
+  assert.equal(ready, false, 'a loaded image must wait for decoding before becoming prepared');
+  assert.equal(decodingImages[0]!.decodeCalls, 1, 'cached completion and the load event share decoding');
+  decodingImages[0]!.finish();
+  assert.equal(await prepared, decodingImages[0] as unknown as HTMLImageElement);
+  const abort = new AbortController();
+  const cancelled = loadBrowserImage('cancelled.png', abort.signal);
+  await flushPromises();
+  abort.abort();
+  assert.equal(await cancelled, null, 'abort retires the image even while decoding');
+  decodingImages[1]!.finish();
+  await flushPromises();
+} finally {
+  if (originalImage === undefined) delete (globalThis as any).Image;
+  else globalThis.Image = originalImage;
+}
 
 console.log('image presentation resource pool contracts passed');

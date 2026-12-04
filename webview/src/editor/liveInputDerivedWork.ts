@@ -132,6 +132,9 @@ const beginLiveInputCompositionEffect = StateEffect.define<true>();
 const changeLiveInputCompositionEffect = StateEffect.define<true>();
 const completeLiveInputCompositionEffect = StateEffect.define<true>();
 const resumeLiveInputAcceptedWorkEffect = StateEffect.define<true>();
+export const refreshLiveInputEditingPreviewEffect = StateEffect.define<true>();
+/** Bounded editing results may follow painted input before global quiet-time work. */
+export const liveInputEditingPreview = Facet.define<(state: EditorState) => boolean>();
 
 /** Phase bookkeeping does not change the document's presentation choices. */
 export function isLiveInputDerivedWorkBookkeeping(effect: StateEffect<unknown>): boolean {
@@ -139,7 +142,7 @@ export function isLiveInputDerivedWorkBookkeeping(effect: StateEffect<unknown>):
     settleLiveInputDerivedWorkEffect, cancelLiveInputDerivedWorkEffect,
     supersedeLiveInputDerivedWorkEffect, beginLiveInputCompositionEffect,
     changeLiveInputCompositionEffect, completeLiveInputCompositionEffect,
-    resumeLiveInputAcceptedWorkEffect].some(type => effect.is(type));
+    resumeLiveInputAcceptedWorkEffect, refreshLiveInputEditingPreviewEffect].some(type => effect.is(type));
 }
 
 type LiveInputDerivedWorkPhase =
@@ -171,11 +174,12 @@ const liveInputDerivedWorkLargeDocumentFacet = Facet.define<boolean, boolean>({
 });
 
 /** Async producers keep their ownership outside the input scheduler. A refresh
- * can consume their result only after it belongs to the published revision. */
-export const liveInputDerivedWorkReadiness = Facet.define<(state: EditorState) => boolean>();
+ * consumes only the published revision; a renderer may also inspect its current
+ * editing surface when the scheduler supplies the owning view. */
+export const liveInputDerivedWorkReadiness = Facet.define<(state: EditorState, view?: EditorView) => boolean>();
 
-export function isLiveInputDerivedWorkReady(state: EditorState): boolean {
-  return state.facet(liveInputDerivedWorkReadiness).every(ready => ready(state));
+export function isLiveInputDerivedWorkReady(state: EditorState, view?: EditorView): boolean {
+  return state.facet(liveInputDerivedWorkReadiness).every(ready => ready(state, view));
 }
 
 export function usesLargeDocumentDerivedWorkBudget(state: EditorState): boolean {
@@ -352,6 +356,38 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
   const runningFrameConsumers = new Set<object>();
   const frameConsumers = new Map<object, FrameConsumerRecord>();
   let disposed = false;
+  let lastInputAt: number | null = null;
+  let lastChangeWasInput = false;
+  let previewFrameId: number | null = null;
+  let previewTaskId: number | null = null;
+  const hasEditingPreview = (): boolean => view.state.facet(liveInputEditingPreview).some(read => read(view.state));
+  const cancelPreviewFrame = (): void => {
+    if (previewFrameId !== null) window.cancelAnimationFrame(previewFrameId);
+    if (previewTaskId !== null) window.clearTimeout(previewTaskId);
+    previewFrameId = null;
+    previewTaskId = null;
+  };
+  const scheduleEditingPreview = (): void => {
+    if (previewFrameId !== null || previewTaskId !== null || disposed || !hasEditingPreview()
+      || view.state.field(liveInputDerivedWorkPhaseField, false)?.phase !== 'pending-input') return;
+    // Do not restart this checkpoint on every key: continuous typing must make
+    // progress too. Each checkpoint reads the current state, never an old edit.
+    previewFrameId = window.requestAnimationFrame(() => {
+      previewFrameId = null;
+      // Run after this paint opportunity instead of waiting for another frame.
+      // On a busy renderer, that extra frame can postpone the first preview
+      // through several more inputs before its render is even admitted.
+      previewTaskId = window.setTimeout(() => {
+        previewTaskId = null;
+        const phase = view.state.field(liveInputDerivedWorkPhaseField, false)?.phase;
+        if (!disposed && phase === 'pending-input' && hasEditingPreview()) {
+          run(() => view.dispatch({ effects: refreshLiveInputEditingPreviewEffect.of(true) }));
+        }
+      }, 0);
+    });
+  };
+  const remainingQuietTime = (delayMs: number): number => lastInputAt === null
+    ? delayMs : Math.max(0, delayMs - (performance.now() - lastInputAt));
   // Keep a pressed widget button alive until its pointer gesture ends.
   // Primary input still commits; only the later full derived rebuild waits.
   const activePointers = new Set<number>();
@@ -660,6 +696,8 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
     const taskId = nextDeferredTaskId++;
     const task = { idleId: null as number | null, quietTimerId: null as number | null };
     deferredTasks.set(taskId, task);
+    // Painted text frames already consume part of the input quiet window.
+    // Keep its deadline instead of adding the entire pause after those frames.
     task.quietTimerId = window.setTimeout(() => {
       task.quietTimerId = null;
       if (!deferredTasks.has(taskId)) return;
@@ -670,7 +708,7 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
       task.idleId = canRequestIdle
         ? window.requestIdleCallback(run, { timeout: timeoutMs })
         : window.requestAnimationFrame(run);
-    }, LARGE_DOCUMENT_INPUT_QUIET_MS);
+    }, remainingQuietTime(LARGE_DOCUMENT_INPUT_QUIET_MS));
     return taskId;
   };
   const cancelLargeDocumentDeferred = (taskId: number): void => {
@@ -686,14 +724,10 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
   const schedulerOptions = {
     requestFrame: (callback: () => void) => window.requestAnimationFrame(() => callback()),
     cancelFrame: (frameId: number) => window.cancelAnimationFrame(frameId),
-    // Mermaid yields internally while measuring SVG labels. A full-document
-    // rebuild in those gaps can turn a tiny split edit into a second-long wait.
+    // Renderer owners may yield while measuring. Rebuilding in those gaps can
+    // turn a tiny split edit into a second-long wait.
     shouldWaitForPresentation: () => activePointers.size > 0
-      || !isLiveInputDerivedWorkReady(view.state)
-      || Boolean(view.dom.querySelector(
-      '.meo-mermaid-editing-preview[data-meo-mermaid-rendering="true"], '
-        + '.meo-mermaid-editing-preview [data-meo-mermaid-rendering="true"]'
-    )),
+      || !isLiveInputDerivedWorkReady(view.state, view),
     apply() {
       try {
         view.dispatch({ effects: refreshLiveInputDerivedWorkEffect.of(true) });
@@ -712,6 +746,8 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
     : createLiveInputDerivedWorkScheduler(schedulerOptions);
   let scheduler = createScheduler();
   return {
+    remainingQuietTime,
+    lastDocumentChangeWasInput: () => lastChangeWasInput,
     request(key: object, operation: () => void) {
       requestConsumer(key, operation);
     },
@@ -740,6 +776,13 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
         scheduler = createScheduler();
       }
       for (const transaction of update.transactions) {
+        if (transaction.docChanged) {
+          lastInputAt = performance.now();
+          const provenance = transaction.annotation(liveInputDerivedWorkProvenance);
+          if (provenance !== 'automatic-normalization') {
+            lastChangeWasInput = provenance === 'nested-input-projection' || transaction.isUserEvent('input');
+          }
+        }
         const beginsComposition = transaction.effects.some((effect) => effect.is(beginLiveInputCompositionEffect));
         const changesComposition = transaction.effects.some((effect) => effect.is(changeLiveInputCompositionEffect));
         const completesComposition = transaction.effects.some((effect) => effect.is(completeLiveInputCompositionEffect));
@@ -751,9 +794,11 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
 
         if (beginsComposition || changesComposition) {
           scheduler.cancelPending();
+          cancelPreviewFrame();
         }
         if (supersedes || cancels) {
           scheduler.cancelPending();
+          cancelPreviewFrame();
           cancelConsumerGeneration();
           cancelFrameConsumers();
           continue;
@@ -766,7 +811,9 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
         if ((completesComposition || defersInput || resumesAcceptedWork)
           && transaction.state.field(liveInputDerivedWorkPhaseField, false)?.phase === 'pending-input') {
           scheduler.documentChanged();
+          scheduleEditingPreview();
         }
+        if (isLiveInputDerivedWorkPending(view.state) && syntaxTree(transaction.startState) !== syntaxTree(transaction.state)) scheduleEditingPreview();
         if (refreshes) {
           queueMicrotask(flushConsumers);
         }
@@ -777,6 +824,7 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
       pointerListeners.abort();
       activePointers.clear();
       scheduler.dispose();
+      cancelPreviewFrame();
       for (const taskId of [...deferredTasks.keys()]) cancelLargeDocumentDeferred(taskId);
       cancelConsumerGeneration();
       cancelFrameConsumers();
@@ -788,6 +836,16 @@ function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {
 const codeMirrorLiveInputDerivedWorkPlugin = ViewPlugin.define(
   createCodeMirrorLiveInputDerivedWorkPlugin
 );
+
+/** Count rendering/paint waits toward the same accepted input quiet window. */
+export function liveInputQuietDelay(view: EditorView, delayMs: number): number {
+  return view.plugin(codeMirrorLiveInputDerivedWorkPlugin)?.remainingQuietTime(delayMs) ?? delayMs;
+}
+
+/** Read-only provenance; presentation-only refreshes do not retire the input. */
+export function lastDocumentChangeWasInput(view: EditorView): boolean {
+  return view.plugin(codeMirrorLiveInputDerivedWorkPlugin)?.lastDocumentChangeWasInput() ?? false;
+}
 
 export function beginLiveInputComposition(view: EditorView): void {
   if (!view.plugin(codeMirrorLiveInputDerivedWorkPlugin)) return;

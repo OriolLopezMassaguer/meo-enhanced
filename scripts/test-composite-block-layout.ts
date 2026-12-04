@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { launchTestBrowser, closeTestBrowser } from './browser-test-helpers';
 import { renderMarkdownToHtml } from '../src/export/renderMarkdown';
-import { buildPreviewStyles } from '../src/export/exportStyles';
+import { buildExportStyles, buildPreviewStyles } from '../src/export/exportStyles';
 
 const root = path.resolve(import.meta.dir, '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'meo-composite-blocks-'));
@@ -78,6 +78,69 @@ async function verifyPreviewTaskContainerLayouts(browser: Awaited<ReturnType<typ
   let count = 0;
   try {
     await page.setViewport({ width: 900, height: 3000 });
+    const markerProbe = renderMarkdownToHtml({
+      markdownText: '1. - [x] Body task\n\n| Tasks |\n| --- |\n| - [ ] Standalone task |\n| 1. - [x] Nested task |\n| - 1. [ ] Ordered task |\n| - [ ] |\n| Plain text |\n\n- 1. [ ] Ordered body task\n\n- > [ ] Literal status in quote',
+      markdownFilePath: 'task-markers.md', target: 'html'
+    });
+    for (const styles of [buildPreviewStyles(), buildExportStyles()]) {
+      await page.setContent('<!doctype html><style>' + styles + '</style><main class="meo-export-doc">' + markerProbe.html + '</main>');
+      const markers = await page.$$eval('.meo-export-task-item', items => items.map(item => {
+        const box = item.querySelector('.meo-export-task-checkbox')!;
+        const outerItem = item.parentElement?.closest('li');
+        return { marker: getComputedStyle(item).listStyleType,
+          outer: outerItem && getComputedStyle(outerItem).listStyleType, left: box.getBoundingClientRect().left };
+      }));
+      assert.deepEqual(markers.map(({ marker, outer }) => [marker, outer]), [
+        ['none', 'decimal'], ['none', null], ['none', 'decimal'],
+        ['decimal', 'disc'], ['none', null], ['decimal', 'disc']
+      ], 'Preview and HTML export keep numbering on every ordered task layer');
+      assert.equal(await page.$eval('li blockquote', quote => quote.textContent?.trim()), '[ ] Literal status in quote');
+      const plainTextLeft = await page.$eval('tbody tr:last-child td', cell => {
+        const text = document.createRange();
+        text.selectNodeContents(cell);
+        return text.getBoundingClientRect().left;
+      });
+      assert.ok(Math.abs(markers[1]!.left - plainTextLeft) < .5,
+        `a standalone task starts at the cell content edge: ${markers[1]!.left} vs ${plainTextLeft}`);
+    }
+    const mixed = '- [ ] Todo\n- [x] Done\n- [~] In progress\n- [-] Abandoned';
+    const mixedProbe = renderMarkdownToHtml({
+      markdownText: mixed + '\n\n' + mixed.replace(/^/gm, '> ') + '\n\n| Cases |\n| --- |\n'
+        + `| ${mixed.replaceAll('\n', '<br>')} |\n| 1. First<br>2. Second<br>7) Restart |\n| - Minus<br>+ Plus<br>* Star |`,
+      markdownFilePath: 'mixed-list-markers.md', target: 'html'
+    });
+    for (const styles of [buildPreviewStyles(), buildExportStyles()]) {
+      await page.setContent('<!doctype html><style>' + styles + '</style><main class="meo-export-doc">' + mixedProbe.html + '</main>');
+      const lists = await page.$$eval('main > ul, blockquote > ul, tbody tr:first-child td > ul', groups => groups.map(list => {
+        const task = list.firstElementChild!;
+        const plain = list.children[2]!;
+        const box = task.querySelector('.meo-export-task-checkbox')!.getBoundingClientRect();
+        const dot = getComputedStyle(plain, '::before');
+        const text = document.createRange(); text.selectNodeContents(plain);
+        return { dotCenter: plain.getBoundingClientRect().left + parseFloat(dot.left) + parseFloat(dot.width) / 2,
+          boxCenter: box.left + box.width / 2, textLeft: text.getBoundingClientRect().left,
+          taskLeft: task.querySelector('.meo-export-task-text')!.getBoundingClientRect().left,
+          literals: Array.from(list.children).slice(2).map(item => item.textContent?.trim().slice(0, 3)) };
+      }));
+      assert.equal(lists.length, 3);
+      for (const list of lists) {
+        assert.ok(Math.abs(list.dotCenter - list.boxCenter) < 1 && Math.abs(list.taskLeft - list.textLeft) < 1,
+          `body, quote and table list markers and text share their columns: ${JSON.stringify(list)}`);
+        assert.deepEqual(list.literals, ['[~]', '[-]']);
+      }
+      const ordered = await page.$$eval('tbody tr:nth-child(2) ol', groups => ({
+        starts: groups.map(list => list.getAttribute('start')),
+        tops: groups.flatMap(list => Array.from(list.children).map(item => item.getBoundingClientRect().top))
+      }));
+      assert.deepEqual(ordered.starts, [null, '7']);
+      assert.ok(Math.abs(ordered.tops[2]! - ordered.tops[1]! - (ordered.tops[1]! - ordered.tops[0]!)) < 1,
+        'a change of ordered delimiter preserves the restart without adding a paragraph gap');
+      const bullets = await page.$$eval('tbody tr:nth-child(3) ul', groups => groups.map(list => ({
+        count: list.children.length, margin: parseFloat(getComputedStyle(list).marginBlockEnd), font: parseFloat(getComputedStyle(list).fontSize)
+      })));
+      assert.deepEqual(bullets.map(list => list.count), [1, 1, 1]);
+      assert.ok(bullets.slice(0, 2).every(list => list.margin < .5 * list.font), 'adjacent bullet groups stay compact');
+    }
     for (const font of [{ family: 'Arial', size: 16 }, { family: 'Consolas, monospace', size: 24 }]) {
       for (const width of [620, 420]) {
         for (const appearance of ['light', 'dark'] as const) {
@@ -220,8 +283,25 @@ async function verifyListContainerLayouts(browser: Awaited<ReturnType<typeof lau
                 const start = view.domAtPos(text.indexOf('Probe item'));
                 const end = view.domAtPos(view.state.doc.lineAt(text.indexOf('Probe item')).to);
                 range.setStart(start.node, start.offset); range.setEnd(end.node, end.offset);
-                const rows = new Map<number, number>();
-                for (const r of range.getClientRects()) if (r.width > 0 && r.height > 0) { const y = Math.round(r.top); rows.set(y, Math.min(rows.get(y) ?? Infinity, r.left)); }
+                // A source range may include empty caret-hit widgets. Measure
+                // text leaves, retaining real whitespace at wrapped row starts.
+                const textRows = (range: Range) => {
+                  const rows = new Map<number, number>();
+                  const ancestor = range.commonAncestorContainer;
+                  const walker = document.createTreeWalker(ancestor, NodeFilter.SHOW_TEXT);
+                  let node: Node | null = ancestor.nodeType === Node.TEXT_NODE ? ancestor : walker.nextNode();
+                  for (; node; node = walker.nextNode()) {
+                    if (!range.intersectsNode(node)) continue;
+                    const textRange = document.createRange();
+                    textRange.setStart(node, node === range.startContainer ? range.startOffset : 0);
+                    textRange.setEnd(node, node === range.endContainer ? range.endOffset : node.textContent!.length);
+                    for (const r of textRange.getClientRects()) {
+                      if (r.width > 0 && r.height > 0) { const y = Math.round(r.top); rows.set(y, Math.min(rows.get(y) ?? Infinity, r.left)); }
+                    }
+                  }
+                  return rows;
+                };
+                const rows = textRows(range);
                 const bodyLeft = [...rows.values()][0]!;
                 const continuation = view.domAtPos(text.indexOf('Continuation body'));
                 const continuationEnd = view.domAtPos(view.state.doc.lineAt(text.indexOf('Continuation body')).to);
@@ -229,8 +309,7 @@ async function verifyListContainerLayouts(browser: Awaited<ReturnType<typeof lau
                 const code = [...document.querySelectorAll<HTMLElement>('#lists .meo-md-code-container-line')].find(e => e.textContent?.includes('const nested'))!;
                 const table = document.querySelector<HTMLElement>('#lists .meo-md-html-table-shell')!;
                 const slot = line.querySelector<HTMLElement>('.meo-md-footnote-backref-spacer');
-                const continuationRows = new Map<number, number>();
-                for (const r of continuationRange.getClientRects()) if (r.width > 0 && r.height > 0) { const y = Math.round(r.top); continuationRows.set(y, Math.min(continuationRows.get(y) ?? Infinity, r.left)); }
+                const continuationRows = textRows(continuationRange);
                 return { continuationRows: [...continuationRows.values()], railRight, markerLeft: marker.getBoundingClientRect().left, markerRight: marker.getBoundingClientRect().right, bodyLeft, rows: [...rows.values()], continuationLeft: [...continuationRows.values()][0], codeLeft: code?.getBoundingClientRect().left, tableLeft: table?.getBoundingClientRect().left, slotWidth: slot?.getBoundingClientRect().width, source: text };
               });
               if (!active) inactiveBodyLeft = result.bodyLeft;
@@ -262,8 +341,8 @@ async function verifyCodeContainerLayouts(browser: Awaited<ReturnType<typeof lau
   const examples = [
     {name:'task fence',parent:'- [ ] Item',prefix:'  ',kind:'fenced'},
     {name:'quote/task fence',parent:'> - [x] Item',prefix:'>   ',kind:'fenced'},
-    {name:'footnote/task/quote fence',parent:'Reference[^n].\n\n[^n]: Definition\n\n    - [~] Item\n\n      > Explanation',prefix:'      > ',kind:'fenced'},
-    {name:'task indented',parent:'- [-] Item',prefix:'      ',kind:'indented'},
+    {name:'footnote/task/quote fence',parent:'Reference[^n].\n\n[^n]: Definition\n\n    - [x] Item\n\n      > Explanation',prefix:'      > ',kind:'fenced'},
+    {name:'task indented',parent:'- [ ] Item',prefix:'      ',kind:'indented'},
     {name:'root fence',parent:'',prefix:'',kind:'fenced'},
     {name:'indented opening fence',parent:'',prefix:'  ',kind:'fenced'},
     {name:'quote with indented opening fence',parent:'> Explanation',prefix:'>   ',kind:'fenced'},
@@ -469,6 +548,11 @@ async function verifyCodeContainerLayouts(browser: Awaited<ReturnType<typeof lau
 }
 
 async function main() {
+  if (process.argv.includes('--preview-tasks-only')) {
+    const browser = await launchTestBrowser();
+    try { await verifyPreviewTaskContainerLayouts(browser); } finally { await closeTestBrowser(browser); }
+    return;
+  }
   for (const baseline of [2, 4]) {
     const markdownText = ["Reference[^nested]", "", "[^nested]: Opening", "",
       " ".repeat(baseline) + "- Parent", " ".repeat(baseline + 2) + "- Child"].join("\n");
@@ -519,7 +603,7 @@ async function main() {
         footnote:{textClearOfRule:textLeft>ruleLeft+3,rendered:!!footnoteTable,indent:footnoteTable?.style.getPropertyValue('--meo-html-table-indent'),bars:footnoteTable?.style.getPropertyValue('--meo-live-block-quote-depth'),refs:document.querySelectorAll('#footnote .meo-md-footnote-ref').length},
         backlinks:[...preview.querySelectorAll<HTMLAnchorElement>('.footnote-backref')].map(a=>({href:a.getAttribute('href'),targetExists:!!document.getElementById(a.hash.slice(1)),label:a.getAttribute('aria-label'),text:a.textContent})),
         notes:{tables:document.querySelectorAll('#preview-notes .footnote-body table').length,graphs:document.querySelectorAll('#preview-notes .footnote-body .meo-export-mermaid').length},
-        preview:{numberedTasks:preview.querySelectorAll('.meo-export-task-show-marker').length,quotes:preview.querySelectorAll('blockquote').length,tasks:preview.querySelectorAll('.meo-export-task-checkbox').length,text:preview.textContent}
+        preview:{numberedTasks:preview.querySelectorAll('ul > li > ol > li.meo-export-task-item').length,quotes:preview.querySelectorAll('blockquote').length,tasks:preview.querySelectorAll('.meo-export-task-checkbox').length,text:preview.textContent}
       };
     });
     const geometry = await page.evaluate(()=>{

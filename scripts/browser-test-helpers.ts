@@ -2,16 +2,37 @@ import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import puppeteer, { type Browser } from 'puppeteer-core';
+import puppeteer, { type Browser, type Page } from 'puppeteer-core';
+
+declare global {
+  interface Window {
+    readEditorCaretColor(element: Element): string;
+  }
+}
+
+/** Read the presented caret's color regardless of its paint layer or blink phase. */
+export async function installEditorCaretProbe(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    window.readEditorCaretColor = element => {
+      const cursor = element.closest('.cm-content')?.parentElement
+        ?.querySelector(':scope > .cm-cursorLayer > .cm-cursor-primary');
+      if (cursor) {
+        const style = getComputedStyle(cursor);
+        if (style.display !== 'none' && style.visibility === 'visible') return style.backgroundColor;
+      }
+      return getComputedStyle(element).caretColor;
+    };
+  });
+}
 
 export type TestBrowserLaunchOptions = {
   readonly userDataDir: string;
 };
 
 export type TestBrowserLaunchDependencies = {
-  readonly createUserDataDir(): Promise<string>;
-  readonly launch(options: TestBrowserLaunchOptions): Promise<Browser>;
-  readonly cleanupUserDataDir(userDataDir: string): Promise<void>;
+  readonly createUserDataDir: () => Promise<string>;
+  readonly launch: (options: TestBrowserLaunchOptions) => Promise<Browser>;
+  readonly cleanupUserDataDir: (userDataDir: string) => Promise<void>;
 };
 
 type OwnedBrowserState = {
@@ -38,7 +59,8 @@ type ProcessExitOutcome = {
 const ownedBrowserStates = new WeakMap<Browser, OwnedBrowserState>();
 
 export async function launchTestBrowser(
-  dependencies?: TestBrowserLaunchDependencies
+  dependencies?: TestBrowserLaunchDependencies,
+  deviceScaleFactor?: number,
 ): Promise<Browser> {
   let executablePath: string | undefined;
   try {
@@ -46,6 +68,8 @@ export async function launchTestBrowser(
 
     executablePath = findBrowserExecutable();
     const args = ['--no-sandbox'];
+    if (deviceScaleFactor !== undefined) args.push(`--force-device-scale-factor=${deviceScaleFactor}`);
+    if (process.env.MEO_TEST_FORCE_RENDERER_ACCESSIBILITY === '1') args.push('--force-renderer-accessibility');
     // Native smooth-scroll fixtures need real intermediate frames even when
     // the host OS disables animation. Other browser fixtures keep OS policy.
     if (process.env.MEO_TEST_NATIVE_SMOOTH_SCROLLING === '1') args.push('--enable-smooth-scrolling');
@@ -55,7 +79,8 @@ export async function launchTestBrowser(
     }
     return await launchOwnedTestBrowser({
       createUserDataDir: () => fs.promises.mkdtemp(path.join(os.tmpdir(), 'meo-test-browser-profile-')),
-      launch: ({ userDataDir }) => puppeteer.launch({ executablePath, headless: true, args, userDataDir }),
+      launch: ({ userDataDir }) => puppeteer.launch({ executablePath, headless: true, args, userDataDir,
+        ...(deviceScaleFactor !== undefined && { defaultViewport: null }) }),
       cleanupUserDataDir: (userDataDir) => fs.promises.rm(userDataDir, { recursive: true, force: false })
     });
   } catch (error) {
@@ -119,6 +144,8 @@ export async function launchOwnedTestBrowser(
       }
     }
     throwLifecycleErrors([error], cleanupErrors, 'Test browser launch and cleanup failed');
+    // An empty AggregateError has no flattened entries, but launch still failed.
+    throw error;
   }
 }
 

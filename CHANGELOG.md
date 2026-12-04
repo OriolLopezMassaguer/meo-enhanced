@@ -17,6 +17,185 @@ Optimized project. New MEO Enhanced releases start from version 0.1.0.
 - Nested marks are reviewed with their parent: accepting all in `{++A {--B--} C++}` gives `A  C`, rejecting gives nothing; changes inside an open note's highlight are resolved while the note stays. The Accept / Reject buttons act on the innermost mark under the cursor, and the comments list includes comments nested inside other marks.
 - Live tables render CriticMarkup in cells (delimiters hidden, raw text while the setting is off), and Preview/export render a mark that spans blocks as one span per block, so the HTML stays valid and source lines keep their positions. A comment that spans blocks renders as styled text rather than a numbered note.
 
+## 0.4.9
+- HTML exports with a table of contents now use a collapsible, resizable sidebar. The document stays centered on the page when the sidebar fits in the left gutter. Section and footnote links still work after the file is renamed or moved.
+- HTML exports use the browser's native scrollbars for the document. The back-to-top button follows the reading column, and the contents resize handle appears on hover.
+- PDF exports with a table of contents now include native reader bookmarks alongside the clickable contents at the beginning of the document.
+- Keep the reading position steadier while formulas and Mermaid diagrams render in Preview. When split scrolling is linked, Page Up and Page Down in Source also move Preview.
+- Keep the target visible when returning from Preview to Live or Source after following a heading link or clicking the outline.
+- Use one reading column in the default Preview preset and its importable example. Refine heading typography and keep subtle table striping and inline code outlines in both light and dark themes.
+- Harmonize Frontmatter text and fills with the default Preview palette and use the Markdown table grid color for its borders in light and dark themes.
+- Show nested frontmatter arrays as tag pills in Preview and preserve the original text in YAML multiline strings.
+- Keep footnotes stable during Live table editing, preserve nested quotes inside table lists, and align list markers across editing and reading views.
+- Reduce repeated theme color work when opening an editor. Preserve readable code block backgrounds and status colors for custom themes. (#59)
+- Indent the maximum document width control beneath its toggle in Quick Settings.
+
+## 0.4.8
+- Fixed dollar-delimited inline formulas that contain adjacent square brackets and parentheses, factorials before brackets, or multi-letter operands in equations. (#58)
+- Preserved Markdown-like punctuation within TeX groups and literal characters within `\verb` and `\verb*` when rendering Live, Preview, and exports.
+- Reduced first-render Mermaid delays during scrolling by reusing the Webview font in Preview and starting ELK layout resources while the diagram is measured.
+
+## 0.4.7
+- Review matches before replacing them, choose which occurrences to change, and scroll through large result sets. Keep search highlights visible in the document while reviewing replacements.
+- Keep search highlights and overview markers responsive when large documents contain many matches. Apply replacements at the correct offsets in CRLF files and preserve undo and redo.
+- Keep the caret and reading position steady during paragraph-boundary edits and when opening Live or Preview. Preserve the fold setting when restoring a position inside folded code. Reuse confirmed document revisions when rendering large previews.
+- Update the inline link jump icon and make its full padded area clickable in body text and table cells.
+- Keep the active table gesture in control when the editor regains focus during a click or drag.
+- Avoid reloading nearby video posters when a large Preview remeasures its content during scrolling.
+- Start loading code syntax definitions alongside the highlighting worker on first use.
+
+## 0.4.6
+- Kept nested ordered lists numbered correctly while editing large documents and preserved numbering inside code blocks. Added a default-on option to turn off automatic renumbering and keep existing Markdown numbers. Pasting HTML retains nested lists, code whitespace, and inline text styles.
+- Preserved punctuation in explicit Markdown links and kept pasted URLs literal inside existing links. Corrected case-insensitive search and replace ranges for Unicode text and preserved selections when opening CRLF documents in MEO. Kept the visible reading position stable when switching back to an editor tab.
+- Refreshed Git HEAD comparisons after repository changes on Windows, showed files newly staged for addition, and ignored a leading UTF-8 byte order mark when comparing text.
+- Gave duplicate headings distinct anchors, kept frontmatter out of heading suggestions, and limited alert styling to the quote that owns the directive.
+- Preserved footnotes and surrounding block boundaries during export. Kept protocol-relative images and CSS image URLs on the network in Preview and exports.
+- Improved Live HTML interactions and rendering. A plain click on a rendered HTML link opens its source, dragging selects text, and Ctrl/Cmd-click follows the link. Quoted attribute values containing `>` remain intact, and supported empty styled blocks retain their visual appearance.
+- Fixed clipped Mermaid labels in flowcharts and entity-relationship diagrams. Live, Preview, and exports keep identifiers intact when space allows and preserve explicit node widths and manual line breaks. Kept Preview scrolling uninterrupted as cold diagrams become visible. (#57)
+
+## 0.4.5
+- Kept the document and line numbers steady when typing, pasting, or inserting blocks at the end. Split preview follows new content. Live and Source honor the VS Code setting for scrolling beyond the last line. (#40)
+- Improved table editing. New tables place the caret in the first cell, and adding rows at the end keeps the active cell in view. Row height and line numbers remain stable as cells switch between editing and rendered content. Path suggestions resume when the caret returns to an unfinished link in a cell.
+- Inserted tables, code fences, and other Markdown blocks at valid boundaries when the caret is in headings, lists, quotes, or inline formatting. Code comments inside fenced blocks preserve their surrounding quote and list prefixes.
+- Revealed enclosing Markdown markers together near the caret in Live, while preserving their inline formatting. Made HTML line breaks editable consistently in body text and table cells and kept the caret visible at both ends of Wiki links.
+- Kept color swatches beside their hex values on the same line and distinguished complete hex colors from hashtags. Aligned inline action icons with the text and kept hover controls accessible on small images.
+- Restored a one-pixel insertion caret in Live and Source, with the existing theme color and custom color option.
+- Kept selected text legible in high-contrast themes and aligned wrapped table selection highlights with the editor's line height while dragging and after release. (#41)
+- Made Mermaid diagrams work offline in a single exported HTML file. (#42)
+- Improved exported math layout, preserved more table and text formatting in Word, and surfaced PDF asset warnings.
+- Made the paste options menu toggle with either Ctrl or a click. The arrow points up while the menu is open.
+- Started loading video posters and standalone HTML images ahead of the reading viewport in large Preview documents.
+- Kept the rendered block index available when scrolling through large Live documents and sped up copying entire documents from Preview.
+
+## 0.4.4
+- Enabled common formatting for pasted text by default. The paste options menu lets you keep formatting or switch to text for the current paste, with one step to undo it.
+- Updated default Windows shortcuts for code blocks, strikethrough, table rows, and the Explorer. Reset window zoom is available as an optional binding. Existing custom bindings and cleared shortcuts are preserved.
+- Kept the caret in view when inserting or moving table rows, including from the last cell or at the viewport edge, without jumping away from the table.
+- Set the default document width limit to 1200 px and added top spacing in Live and Source. The text cursor is two screen pixels wide and follows the VS Code theme by default. Set a custom cursor color in Appearance.
+- Simplified document statistics in the status bar and reduced the time and memory needed to update word counts in large documents.
+- Improved settings readability, updated the jump-to-line icon, and toned down visible HTML break markers in Live.
+
+## 0.4.3
+- Added custom editor actions that combine commands, Markdown snippets, and mode changes. Bind an action to one shortcut or a two-part chord, and review conflicting bindings before replacing them.
+- Added an example action that inserts the current local date and time. Custom actions can also insert snippets in individual table cells while preserving Markdown table structure.
+- Made Live table cells with explicit line breaks editable one line at a time while the other lines stay rendered. Whole-cell source editing remains available.
+- Preserved table caret positions, text selections, and the active cell outline while switching between cells and rendered content. Kept floating table header navigation and column resizing anchored to the current viewport.
+- Aligned table list markers, task checkboxes, and floating header text with the editor's line spacing. Refined column resize and Mermaid split resize highlights.
+- Unified list and quote continuation in the document and in table cells. Splitting a list item shows its marker immediately, and deleting an empty next item removes its complete prefix in one step.
+- Kept nested list markers and task checkboxes consistent across Live, Preview, and exports.
+- Updated both READMEs with custom-action instructions and screenshots.
+
+## 0.4.2
+- Sized Live table rows by visible rendered content, removing blank space caused by hidden long link addresses.
+- Preserved the rendered row height when entering a cell editor, allowed longer source to expand, and restored the latest preview height after editing.
+- Kept cell switches and drag selections stable as source editors change height, including clicks between separate tables.
+- Prevented duplicate image previews after leaving a Live table cell.
+- Kept focus in menus and inputs when a wrapped editor cursor is measured after leaving the document.
+- Fixed missing syntax colors when opening large Source documents after a cold start.
+- Reduced cold Preview file loading by keeping formula assets separate until a rendered block needs them.
+- Avoided premature Live-mode timeouts while valid background Markdown preparation is still in progress.
+- Preserved native IME composition ranges while retaining the editor's reading position.
+- Restored link hints after streamed Preview content replaces its reading body.
+- Unified settings and support navigation icons, spacing, and descending-sort indicators.
+- Refreshed the English and Simplified Chinese README pages and product screenshots.
+
+## 0.4.1
+- Kept initial loading colors and document presentation stable until the editor is ready, with recoverable Preview loading failures.
+- Kept input suggestion menus aligned through indentation and layout changes, with keyboard guidance and a direct settings entry.
+- Preserved the existing keyboard-label shape while improving dark outlines in suggestion menus and document content.
+- Matched Preview and outline scrollbar gutters to their document backgrounds.
+- Added an adjustable 400–2400px maximum content width for Live and Source, with typed values and 100px steps in the dependent settings controls; Preview keeps its own layout.
+- Prepared nearby Live code colors and Preview resources before viewport entry, retaining bounded work and reading-position protection.
+- Loaded cold Preview syntax-worker assets alongside layout so nearby code can receive its final colors before continuous reading reaches it.
+- Kept logical reading-anchor fallbacks from interrupting native Preview scrolling while nearby resources finish rendering.
+- Preserved quoted formula indentation on Enter in cold large Source documents while background syntax is pending.
+- Reused cached Preview diagrams without starting the Mermaid engine, and suspended fully blocked Preview work until its existing owner can resume it.
+- Kept uncached Live diagrams from starting expensive layout during continuing native scrolling and momentum, while cached diagrams remain available during reading.
+- Added static HTML stylesheet links, CSS imports, background images and webfonts through shared resource resolution, with document styles and font names isolated from the editor.
+- Restored Preview context menus and native clipboard shortcut hints, with Cut and Paste disabled for read-only content.
+
+## 0.4.0
+- Kept Live Mermaid, HTML and formula editing previews current while background parsing catches up, preserving intermediate results during continuous input and the latest valid formula during incomplete input.
+- Unified ordered, unordered and task-list prefixes and commands, including ordered-task toggles, stable dragging from list-marker gaps, immediate continuation markers and complete empty-item deletion.
+- Protected literal HTML, code and formula source from list deletion while document parsing is pending, without adding document scans or a second editing state.
+
+- Added Chinese word movement, deletion and double-click selection in Source and Live text using the built-in `Intl.Segmenter`, including directed multiple selections.
+- Fixed deletion undo restoring the wrong caret or collapsing multiple selections in Source and Live text.
+- Preserved the visible reading position when switching back to a retained editor tab.
+- Prepared the editor module alongside the initial page to reduce serial loading when opening a new editor or split.
+- Created the settings window on first use, keeping hidden controls out of editor startup while retaining current settings and focus restoration.
+- Shared syntax-engine, formula-font and Mermaid runtime assets across editor and export paths, reducing duplicated package resources while retaining offline rendering.
+- Kept syntax highlighting and Source-mode preparation working through VS Code's Webview resource boundary.
+- Presented initial code colors while long fences continue highlighting on slower machines, retaining inactivity protection and bounded Live updates.
+- Let slow syntax resources finish within the bounded worker startup budget instead of failing early.
+- Preserved Preview search matches when background syntax results update code rows.
+- Prevented unavailable saved revisions from repeatedly refreshing comparisons, retaining explicit retry and recovery when the saved file becomes readable.
+- Added the Explorer's MEO Outline view for the most recently focused MEO document, with shared split-editor navigation, current-heading selection, six-level expansion and retained collapse state.
+- Added an explicit, default-off LaTeX delimiter switch in the Settings popover and More Settings → General, with consistent `\(...\)` and `\[...\]` parsing, completion, source highlighting, Live tables, Preview and exports. GitHub README retains its fixed math syntax.
+- Added bilingual status-bar line and word counts for the active MEO document, including text and table-cell selections in Live and Source.
+- Added optional document-view and code-block integration interfaces with feature controls, lazy loading and explicit cleanup; the main editor remains usable without companion extensions.
+- Shared graph editing and viewing containers while preserving Mermaid interactions, document typography, colors, navigation and fullscreen controls.
+- Added scoped workspace-document reading, change notifications and guarded edits for contributed views, retaining existing document save and undo/redo ownership.
+- Fixed task toggles in list prefixes containing multiple spaces and kept optional-view configuration and file-change notifications within their lifecycle and document scope.
+- Preserved document and author-defined colors in HTML inline code across Live, Preview and exports.
+- Preserved image proportions across preview presets, including GitHub README, authored dimensions and delayed image loading.
+- Preserved spaces during native table-cell input and text selections while dragging into a cell from the document or another cell.
+- Opened Find and Replace with the current editor selection, retained queries across closing and mode changes, and ignored stale table-cell selections.
+- Kept optional block rendering idle when no code renderer is enabled, avoiding repeated code-block scans in Preview.
+- Fixed Select All in the active table cell while retaining full-document selection in Source.
+- Preserved rendered-text selections and delayed widget click ownership, and used the default cursor when viewing fullscreen images.
+- Fixed sidebar heading navigation after editing large documents, preserving pending clicks through passive layout scrolling.
+- Reduced repeated language-setting reads, metadata transfers and tree rebuilding when presenting large native outlines, while keeping language changes immediate.
+- Kept formula undo and redo pending until deferred source presentation is ready, without exhausting focus recovery while background work is still pending.
+- Kept task toggles, list-prefix backspace and text undo/redo on their intended caret and reading position, including intermediate frames and optimized documents.
+- Preserved HTML and formula formatting selections through undo/redo, including unchanged trailing text and blank lines, keeping subsequent typing at its restored position.
+- Restored the initial editor focus after returning from a Workbench menu during loading, retaining the current reading viewport and subsequent input-control ownership.
+- Preserved the next complete search match through replacement history, including native table-cell focus, subsequent typing and navigation across table boundaries.
+- Reported successful large-document saves correctly when their optional saved comparison exceeds its size budget, while retaining real save and revision-mismatch errors.
+- Preserved pending local edits across closing and Webview recreation, and kept external revisions unchanged when a separate recovery copy is required.
+- Protected confirmed table-cell input before its delayed commit, retaining Undo/Redo through external revisions and failed presentation retries, and reopening an independent recovery copy after normal window shutdown when needed.
+- Retried Preview recovery after a failed attempt and kept shared Mermaid loading usable when consumers cancel, loads are abandoned or old results arrive late.
+- Kept single-cell table selection and its undo/redo presentation stable when dragging across cells and returning to the starting cell, including optimized documents.
+- Made Preview loading and Source/Preview transitions visible without briefly mixing old and new layouts, while retaining immediate completion when content is ready.
+- Used the default cursor over Live images, showing a link cursor only when Ctrl or Meta makes a linked image navigable.
+- Added version details to the feedback menu and kept repeated version-copy feedback stable without a transient copying message.
+- Preserved long Mermaid node labels in Preview and HTML, PDF and Word exports instead of clipping them to a fixed label width.
+- Kept formula content separate from Preview action controls and retired those controls when a block changes between formulas, diagrams and ordinary code.
+- Preserved HTML whitespace in Word exports.
+- Hid the unpublished Extras settings tab.
+- Retained the first linked Source/Preview scroll after editing, including native movement before passive scroll delivery.
+- Reduced repeated outline, syntax and rendered-block work during reading, with visible outline rows, incremental Live windows and shared budgets for nearby Preview resources.
+- Deferred late code-color results and offscreen Live buffer expansion through the existing reading and input owners. Some large documents still show occasional pauses during first layout.
+
+## 0.3.40
+- Aligned HTML rendering across Live, Preview and exports, including omitted child end tags, native author-defined sizing and supported SVG fill rules, while preserving source-completion boundaries.
+- Reused identical pasted images within the selected destination folder, retaining collision-safe naming, concurrent-save ordering and symbolic-link protections.
+- Added an About settings page with project and feedback links, version information, a copy action and voluntary sponsorship options, with shared English and Chinese presentation.
+- Simplified document settings and support navigation, clarified Source/Preview alignment labels and tooltips, and made the outline close action visually consistent with neighboring controls.
+- Deferred toolbar overflow updates outside ResizeObserver delivery to avoid resize-loop warnings while keeping responsive controls available.
+- Retired Mermaid source editing after pointer navigation even when a diagram render is still pending, preserving the clicked text and neighboring block positions.
+- Kept Live HTML tables fitted between history updates and size observation, avoiding a transient return to native column widths after undo or redo.
+- Preserved text and table reading anchors when delayed height measurements finish after a font-size change.
+- Completed formula undo and redo only after deferred source presentation is ready, retaining native focus at the restored formula.
+
+## 0.3.39
+- Aligned Live heading line numbers as background parsing completes, including initial display and large-document remounts.
+- Added image refresh, external-open and fullscreen actions to full and side Preview, preserving image dimensions, linked destinations and reading positions while resources reload.
+- Unified image fullscreen controls across Live and Preview, including zoom, pan, reset and keyboard focus, and aligned image and Mermaid zoom-reset icons.
+- Improved Live and side Preview update responsiveness while retaining coalesced background work and stable Mermaid editing controls.
+- Unified Markdown and HTML content rules and typography across Live, Preview and exports, including nested container continuations and author-style precedence.
+- Preserved caret placement in empty quotes and nested list bodies, including pointer holds, selections and optimized large documents.
+- Kept pasted lists and HTML stable through the first visible frames, source editing, undo/redo and mode changes, and kept rendered-block dividers inside quoted panels.
+
+## 0.3.38
+- Expanded shared HTML rendering across Live, Source previews and exports, including inline styles, disclosure elements and tables. Sized Live HTML tables before their first paint and preserved block previews through edits and reloads.
+- Anchored Mermaid and image zoom to the visible viewport and avoided duplicate Mermaid preview delays.
+- Simplified task lists to checked and unchecked states, and kept unresolved Live link markers aligned with surrounding prose colors.
+- Refined Frontmatter presentation in reading presets, with clearer heading separation and property-row dividers, plus updated preset examples and documentation.
+- Kept side-preview footnotes in source order with compact spacing between adjacent definitions, and reused footnote rendering and navigation indexes.
+- Reflected VS Code's unsaved document state on the save icon.
+- Improved Source/Preview position highlights, keyboard navigation and code-fence boundary targeting, retaining image geometry before positioning and preserving highlights through updates.
+
 ## 0.3.37
 - Kept the toolbar fixed within the VS Code window during Preview navigation, focus changes and document scrolling, including windowed large documents.
 - Preserved native Preview scrolling and reading positions as rendering windows and collapsed content change geometry.

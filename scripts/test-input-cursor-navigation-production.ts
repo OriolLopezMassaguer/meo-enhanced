@@ -15,6 +15,52 @@ async function waitForFrames(page: import('puppeteer-core').Page, count = 10): P
   }, count);
 }
 
+async function assertParagraphBoundaryInput(page: import('puppeteer-core').Page): Promise<void> {
+  for (const mode of ['live', 'source'] as const) {
+    for (const [trigger, large] of [
+      ['keydown', false], ['beforeinput', false], ['navigate', false], ['select', false],
+      ['keydown', true], ['beforeinput', true]
+    ] as const) {
+      const source = 'Opening line\n\nSecond paragraph.\n\n| name | value |\n| --- | --- |\n| end | sample |\n'
+        + (large ? '\nMore reading prose.\n\n'.repeat(4_200) : '');
+      const end = source.indexOf('\n');
+      const budgeted = await page.evaluate(({ mode, source, trigger, end }) => {
+        const scope = window as any;
+        const editor = scope.__paragraphEditor = scope.__createInputCursorEditor({
+          parent: document.getElementById('app'), text: source, initialMode: mode
+        });
+        const { view } = editor;
+        view.dispatch({ selection: { anchor: end } });
+        view.focus();
+        if (trigger === 'keydown' || trigger === 'beforeinput') view.contentDOM.addEventListener(trigger, () => {
+          // Recreate Chromium's container-offset representation before a
+          // native input event gets its own selectionchange turn.
+          const line = view.contentDOM.querySelector('.cm-line');
+          if (!line) throw new Error('missing input line');
+          getSelection()!.collapse(view.contentDOM, Array.from(view.contentDOM.childNodes).indexOf(line) + 1);
+        }, { once: true, capture: true });
+        return scope.__usesInputCursorLargeBudget(editor);
+      }, { mode, source, trigger, end });
+      assert.equal(budgeted, large);
+      if (trigger === 'navigate') await page.keyboard.press('ArrowRight');
+      if (trigger === 'select') {
+        await page.keyboard.down('Shift');
+        await page.keyboard.press('ArrowLeft');
+        await page.keyboard.up('Shift');
+      }
+      if (trigger === 'beforeinput') await page.keyboard.sendCharacter('Q');
+      else await page.keyboard.press('Q', { text: 'Q' });
+      const offset = end + (trigger === 'navigate' ? 1 : trigger === 'select' ? -1 : 0);
+      const readText = () => page.evaluate(() => (window as any).__paragraphEditor.getText());
+      assert.equal(await readText() === source.slice(0, offset) + 'Q' + source.slice(trigger === 'select' ? end : offset), true,
+        `${mode} ${trigger} large=${large}`);
+      await page.evaluate(() => (window as any).__paragraphEditor.undo());
+      assert.equal(await readText() === source, true, `${mode} ${trigger} large=${large} undo`);
+      await page.evaluate(() => (window as any).__paragraphEditor.destroy());
+    }
+  }
+}
+
 async function assertNumericFootnoteCaret(page: import('puppeteer-core').Page): Promise<void> {
   const footnote = 'Ref[^n].\n\n[^n]: note.\n\n    1. First.\n    2. Next.';
   for (const scenario of [
@@ -81,6 +127,7 @@ async function main(): Promise<void> {
     });
     await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
 
+    await assertParagraphBoundaryInput(page);
     await assertNumericFootnoteCaret(page);
 
     const text = Array.from({ length: 320 }, (_, index) => {
@@ -89,6 +136,7 @@ async function main(): Promise<void> {
       if (index === 220) return '| --- | --- |';
       if (index === 221) return '| rendered table target | value |';
       if (index === 222) return '| rendered table next | value |';
+      if (index === 223) return '';
       return index === 279
         ? `line ${index + 1} unique-navigation-target`
         : `line ${index + 1} ordinary content`;
@@ -102,7 +150,29 @@ async function main(): Promise<void> {
         onApplyChanges() {}
       });
       (window as any).__inputCursorEditor = editor;
+      const focusSnapshot = () => {
+        const view = editor.view;
+        const content = view.contentDOM as HTMLElement | undefined;
+        const active = document.activeElement;
+        const selection = document.getSelection();
+        return {
+          documentHasFocus: document.hasFocus(),
+          frameHasFocus: document.hasFocus(),
+          activeElement: active instanceof HTMLElement ? `${active.tagName}.${active.className}` : active?.nodeName ?? null,
+          viewHasFocus: view.hasFocus,
+          editorHasFocus: editor.hasFocus(),
+          contentConnected: content?.isConnected ?? false,
+          viewConnected: view.dom.isConnected,
+          contentTabIndex: content?.tabIndex ?? null,
+          contentRect: content ? { width: Math.round(content.getBoundingClientRect().width), height: Math.round(content.getBoundingClientRect().height) } : null,
+          activeInsideContent: Boolean(active && content?.contains(active)),
+          selectionText: selection?.toString() ?? '',
+          selectionAnchor: selection?.anchorNode?.parentElement?.closest('.cm-line')?.textContent ?? null
+        };
+      };
+      const beforeFind = focusSnapshot();
       const result = editor.findNext('unique-navigation-target', { focusEditor: true });
+      const afterFind = focusSnapshot();
       const scroller = editor.getScrollElement();
       scroller.dispatchEvent(new WheelEvent('wheel', {
         bubbles: true,
@@ -111,11 +181,17 @@ async function main(): Promise<void> {
         deltaMode: WheelEvent.DOM_DELTA_PIXEL
       }));
       scroller.scrollTop = 0;
+      const afterWheel = focusSnapshot();
       const frames: Array<{
         frame: number;
         scrollTop: number;
         focused: boolean;
         selectionText: string;
+        documentHasFocus: boolean;
+        frameHasFocus: boolean;
+        activeElement: string | null;
+        activeInsideContent: boolean;
+        contentConnected: boolean;
       }> = [];
       for (let frame = 0; frame < 12; frame += 1) {
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -123,14 +199,32 @@ async function main(): Promise<void> {
           frame,
           scrollTop: scroller.scrollTop,
           focused: editor.hasFocus(),
-          selectionText: document.getSelection()?.toString() ?? ''
+          selectionText: document.getSelection()?.toString() ?? '',
+          documentHasFocus: document.hasFocus(),
+          frameHasFocus: document.hasFocus(),
+          activeElement: document.activeElement instanceof HTMLElement
+            ? `${document.activeElement.tagName}.${document.activeElement.className}`
+            : document.activeElement?.nodeName ?? null,
+          activeInsideContent: Boolean(document.activeElement && editor.view.contentDOM.contains(document.activeElement)),
+          contentConnected: editor.view.contentDOM.isConnected
         });
+      }
+      const ordinaryPosition = documentText.indexOf('unique-navigation-target');
+      const tablePosition = documentText.indexOf('rendered table target');
+      const syntaxScope = {
+        ordinary: (window as any).__getInputCursorSyntaxAncestors(editor, ordinaryPosition),
+        table: (window as any).__getInputCursorSyntaxAncestors(editor, tablePosition)
+      };
+      if (syntaxScope.ordinary.includes('Table') || !syntaxScope.table.includes('Table')) {
+        throw new Error(`Search fixture lost its syntax scopes after the existing reveal frames: ${JSON.stringify(syntaxScope)}`);
       }
       return {
         found: result?.found ?? false,
         scrollTop: scroller.scrollTop,
         text: editor.getText(),
         focused: editor.hasFocus(),
+        syntaxScope,
+        focusTrace: { beforeFind, afterFind, afterWheel },
         frames
       };
     }, text);

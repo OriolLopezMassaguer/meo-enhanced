@@ -9,6 +9,7 @@ import {
   validateTestWorkflowAuthorization
 } from './test-workflow-policy';
 import { prepareWorkflow } from './test-workflow-execution';
+import { historyAcceptance, inspectHistoryAcceptance } from './history-acceptance-coverage';
 
 const regression = createTestWorkflowPlan(parseTestWorkflowRequest(['regression']));
 const quick = createTestWorkflowPlan(parseTestWorkflowRequest(['quick']));
@@ -86,6 +87,13 @@ for (const commands of [regressionCommands, viewportCommands]) {
 const history = createTestWorkflowPlan(
   parseTestWorkflowRequest(['targeted', 'history'])
 );
+for (const command of [
+  ['scripts/test-navigation-reveal-production.ts'],
+  ['scripts/test-command-history-production.ts'],
+  ['scripts/test-live-command-presentation.ts', '--local-units', '--action=checkbox'],
+  ['scripts/test-live-command-presentation.ts', '--table-history-only']
+]) assert.ok(flattenTestWorkflowCommands(history).some(item => JSON.stringify(item.args) === JSON.stringify(command)),
+  'History selection must include navigation, format, task and every production table command, not just a generic history test');
 assert.equal(history.tier, 'targeted');
 assert.equal(history.area, 'history');
 assert.equal(history.longRunning, false);
@@ -358,6 +366,11 @@ for (const command of flattenTestWorkflowCommands(release)) {
     releaseDirectScripts.add(command.args[0]);
   }
 }
+
+assert.deepEqual(inspectHistoryAcceptance(), [], 'Every public editing command must declare history semantics');
+for (const entry of historyAcceptance) for (const owner of entry.tests) {
+  assert.ok(releaseDirectScripts.has(`scripts/${owner}`), `History acceptance owner is absent from release: ${owner}`);
+}
 for (const command of [...coreCommands, ...flattenTestWorkflowCommands(regression)]) {
   if (!command.args[0]?.startsWith('scripts/')) continue;
   assert.ok(releaseDirectScripts.has(command.args[0]),
@@ -411,17 +424,8 @@ const workflowGuide = readFileSync(
   resolve(repoRoot, 'docs/testing-workflow.md'),
   'utf8'
 );
-const featureCoverageGuide = readFileSync(resolve(repoRoot, 'docs/testing-feature-coverage.md'), 'utf8');
-const manifest = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8'));
-for (const setting of Object.keys(manifest.contributes.configuration.properties)) {
-  assert.ok(featureCoverageGuide.includes(`\`${setting}\``), `Missing setting acceptance: ${setting}`);
-}
-for (const { command } of manifest.contributes.commands) {
-  assert.ok(featureCoverageGuide.includes(`\`${command}\``), `Missing command acceptance: ${command}`);
-}
-for (const link of featureCoverageGuide.matchAll(/\]\(\.\.\/(scripts\/test-[^)]+\.(?:ts|mjs))\)/g)) {
-  assert.ok(releaseDirectScripts.has(link[1]!), `Documented feature contract is absent from the release gate: ${link[1]}`);
-}
+// The capability catalog is checked by inventory from the same working/staged
+// snapshot, including native gates and removed public IDs, before any workflow.
 for (const command of [
   'bun run test:ui-light',
   'bun run test:quick',

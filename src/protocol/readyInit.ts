@@ -1,4 +1,5 @@
 import { decodeDiagnosticsChangedEvent, type SerializedDiagnostic } from './diagnostics';
+import { DEFAULT_EDITOR_CONTENT_WIDTH, isEditorContentWidth } from '../foundation/editorContentWidth';
 import { decodeImageIntrinsicSizes } from './imageDimensions';
 import type { ImageIntrinsicSize } from '../foundation/imageDimensions';
 import {
@@ -33,6 +34,8 @@ export type SourceLineNumberMode = 'on' | 'off' | 'relative' | 'interval';
 
 export type ReadyMessage = {
   readonly type: 'ready';
+  /** New per iframe/page evaluation identity; retries reuse the same value. */
+  readonly pageId: string;
 };
 
 export type SavedRevisionDto = {
@@ -47,6 +50,8 @@ export type InitMessage = {
   readonly previewPreset?: PreviewPresetId;
   readonly previewPresetPreferences?: PreviewPresetPreferences;
   readonly type: 'init';
+  /** Binds this Host initialization to exactly one Webview page evaluation. */
+  readonly pageId: string;
   readonly documentId: string;
   readonly imageIntrinsicSizes?: readonly ImageIntrinsicSize[];
   readonly text: string;
@@ -71,6 +76,7 @@ export type InitMessage = {
   readonly editorFontSizeMode: EditorFontSizeMode;
   readonly editorFontSize: number;
   readonly editorMouseWheelZoom?: boolean;
+  readonly scrollBeyondLastLine?: boolean;
   readonly editorLineHeight?: number;
   readonly gitChangesGutter: boolean;
   readonly gitDiffLineHighlights: boolean;
@@ -80,8 +86,10 @@ export type InitMessage = {
   readonly fixedBaselineActive: boolean;
   readonly fixedBaselineUpdatedAt?: number | null;
   readonly contentMaxWidthEnabled: boolean;
+  readonly contentMaxWidth: number;
   readonly largeDocumentOptimizationEnabled: boolean;
   readonly tableStickyHeaderEnabled: boolean;
+  readonly latexDelimiters?: boolean;
   readonly boldHeadingsEnabled: boolean;
   readonly criticMarkupEnabled: boolean;
   readonly criticMarkupAuthor: string;
@@ -108,13 +116,21 @@ function isPreviewAppearance(value: unknown): value is PreviewAppearance {
   return value === 'auto' || value === 'dark' || value === 'light';
 }
 
+export function isWebviewPageId(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= 8 && value.length <= 128
+    && /^[A-Za-z0-9_-]+$/.test(value);
+}
+
 export function decodeReadyMessage(value: unknown): ReadyMessage | null {
-  return isRecord(value) && value.type === 'ready' ? { type: 'ready' } : null;
+  return isRecord(value) && value.type === 'ready' && isWebviewPageId(value.pageId)
+    ? { type: 'ready', pageId: value.pageId } : null;
 }
 
 export function decodeInitMessage(value: unknown): InitMessage | null {
+  if (isRecord(value) && value.latexDelimiters !== undefined && typeof value.latexDelimiters !== 'boolean') return null;
   if (isRecord(value) && value.imageIntrinsicSizes !== undefined && decodeImageIntrinsicSizes(value.imageIntrinsicSizes) === null) return null;
   if (isRecord(value) && value.editorMouseWheelZoom !== undefined && typeof value.editorMouseWheelZoom !== 'boolean') return null;
+  if (isRecord(value) && value.scrollBeyondLastLine !== undefined && typeof value.scrollBeyondLastLine !== 'boolean') return null;
   if (isRecord(value) && value.editorLineHeight !== undefined
     && (typeof value.editorLineHeight !== 'number' || !Number.isFinite(value.editorLineHeight)
       || normalizeEditorLineHeight(value.editorLineHeight) !== value.editorLineHeight)) return null;
@@ -183,6 +199,7 @@ export function decodeInitMessage(value: unknown): InitMessage | null {
     : isRecord(value) ? decodeReadingPosition(value.readingPositionRestore) : null;
   if (!isRecord(value)
     || value.type !== 'init'
+    || !isWebviewPageId(value.pageId)
     || 'theme' in value
     || 'shikiCodeBlocks' in value
     || 'codeTheme' in value
@@ -228,6 +245,7 @@ export function decodeInitMessage(value: unknown): InitMessage | null {
       && value.fixedBaselineUpdatedAt !== null
       && (typeof value.fixedBaselineUpdatedAt !== 'number' || !Number.isFinite(value.fixedBaselineUpdatedAt)))
     || typeof value.contentMaxWidthEnabled !== 'boolean'
+    || (value.contentMaxWidth !== undefined && !isEditorContentWidth(value.contentMaxWidth))
     || (value.editingPreferencesRevision !== undefined && (!Number.isSafeInteger(value.editingPreferencesRevision) || Number(value.editingPreferencesRevision) < 0))
     || (value.editingPreferences !== undefined && !isEditingPreferences(value.editingPreferences))
     || largeDocumentOptimizationEnabled === null
@@ -254,6 +272,7 @@ export function decodeInitMessage(value: unknown): InitMessage | null {
   }
   return {
     ...value,
+    contentMaxWidth: value.contentMaxWidth ?? DEFAULT_EDITOR_CONTENT_WIDTH,
     ...(value.previewPresetPreferences === undefined ? {} : { previewPresetPreferences: decodePreviewPresetPreferences(value.previewPresetPreferences)! }),
     uiColors: decodeUiColors(value.uiColors) ?? { light: {}, dark: {} },
     ...(value.customPreviewPresets === undefined ? {} : { customPreviewPresets: decodeCustomPreviewPresets(value.customPreviewPresets) ?? [] }),
@@ -272,6 +291,7 @@ export function decodeInitMessage(value: unknown): InitMessage | null {
     editorLineHeight: value.editorLineHeight === undefined ? DEFAULT_EDITOR_LINE_HEIGHT : value.editorLineHeight as number,
     largeDocumentOptimizationEnabled,
     tableStickyHeaderEnabled,
+    latexDelimiters: value.latexDelimiters === true,
     boldHeadingsEnabled,
     criticMarkupEnabled,
     criticMarkupAuthor,

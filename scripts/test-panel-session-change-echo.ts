@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock } from 'bun:test';
 import { createPendingDraftRecovery } from '../src/application/pendingDraftRecovery';
+import { createDocumentOffsetMapper, normalizeDocumentText } from '../src/foundation/documentText';
 import { createPanelSessionControllerParams, createPanelSessionTestDocument,
   createPanelSessionTestUri, createPanelSessionVscodeMock, panelSessionDisposable } from './panel-session-test-helper';
 
@@ -43,18 +44,40 @@ const panel = {
   onDidChangeViewState: () => panelSessionDisposable(), onDidDispose: () => panelSessionDisposable()
 };
 const settle = async () => { for (let index = 0; index < 30; index += 1) await Promise.resolve(); };
+const mixedEndings = 'a\r\n\r\n🍀\r\n\rb\n';
+const mixedOffset = createDocumentOffsetMapper(mixedEndings);
+assert.deepEqual(Array.from({ length: 11 }, (_, offset) => mixedOffset(offset)), [0, 1, 3, 5, 6, 7, 9, 10, 11, 12, 12]);
+assert.equal(mixedOffset(2), 3, 'cached mappings must also support earlier offsets in the same batch');
+const crlfSource = 'paragraph\r\n'.repeat(5_000);
+const indexOf = String.prototype.indexOf;
+let newlineSearches = 0;
+String.prototype.indexOf = function(search, from) {
+  if (String(this) === crlfSource && search === '\r\n') newlineSearches++;
+  return indexOf.call(this, search, from);
+};
+try {
+  const offset = createDocumentOffsetMapper(crlfSource);
+  assert.equal(offset(3), 3);
+  assert.equal(offset(12), 13);
+} finally { String.prototype.indexOf = indexOf; }
+assert.ok(newlineSearches <= 2, 'small edits near the start must not index later line endings');
 for (const eol of ['\n', '\r\n']) {
   document.text = 'paragraph 😀\n'.repeat(65_536).replaceAll('\n', eol);
   document.version = 1;
   posted.length = 0;
   let recovered = '';
-  const recovery = createPendingDraftRecovery({ readCurrentText: () => document.text,
-    applyDraft: async (_base, text) => { recovered = text; return true; } });
+  const recovery = createPendingDraftRecovery({
+    readCurrentRevision: () => ({ version: document.version, text: document.text }),
+    applyDraft: async (_base, text) => { recovered = text; return true; },
+    preserveConflict: async () => false
+  });
   const controller = createPanelSessionController(createPanelSessionControllerParams({
     panel, document, readDiskText: () => document.text,
     pendingDraftRecovery: recovery
   }) as never);
+  const pageId = `change-echo-page-${eol === '\n' ? 'lf' : 'crlf'}`;
   try {
+    await controller.handleMessage({ type: 'ready', pageId });
     for (let index = 0; index < 12; index += 1) {
       await controller.handleMessage({ type: 'applyChanges', baseVersion: document.version,
         changes: [{ from: 25, to: 25, insert: index % 2 ? '😁\n' : 'x' }] });
@@ -63,6 +86,29 @@ for (const eol of ['\n', '\r\n']) {
     assert.equal(posted.filter(message => message.type === 'applied').length, 12);
     assert.equal(posted.filter(message => message.type === 'docChanged').length, 0,
       'accepted editor changes must not echo the complete document back through the workbench');
+    const beforeBatch = document.text;
+    const normalizedBatchSource = normalizeDocumentText(beforeBatch);
+    const changes = Array.from({ length: 20 }, (_, index) => {
+      const from = normalizedBatchSource.indexOf('paragraph', Math.floor(normalizedBatchSource.length * (index + 1) / 21));
+      return { from, to: from + 'paragraph'.length, insert: 'reviewed' };
+    });
+    let expected = normalizedBatchSource;
+    for (const change of [...changes].reverse()) expected = expected.slice(0, change.from) + change.insert + expected.slice(change.to);
+    const charCodeAt = String.prototype.charCodeAt;
+    let sourceReads = 0;
+    String.prototype.charCodeAt = function(index) {
+      if (String(this) === beforeBatch) sourceReads++;
+      return charCodeAt.call(this, index);
+    };
+    try {
+      await controller.handleMessage({ type: 'applyChanges', baseVersion: document.version, changes });
+      await settle();
+    } finally { String.prototype.charCodeAt = charCodeAt; }
+    assert.equal(document.text, expected.replaceAll('\n', eol), 'distant replacements must retain the exact physical line endings');
+    assert.ok(sourceReads <= beforeBatch.length * 2,
+      `a Host batch must not rescan the source for each offset (${sourceReads} reads for ${beforeBatch.length} characters)`);
+    assert.equal(posted.filter(message => message.type === 'applied').length, 13);
+    assert.equal(posted.filter(message => message.type === 'docChanged').length, 0);
     foreignDuringApply = true;
     const base = document.version;
     await controller.handleMessage({ type: 'applyChanges', baseVersion: base,
@@ -85,14 +131,15 @@ for (const eol of ['\n', '\r\n']) {
     assert.equal(posted.filter(message => message.type === 'applied').length, 0);
     assert.ok(posted.some(message => message.type === 'docChanged'), 'failed apply must restore a complete revision');
     failApply = false;
-    await controller.handleMessage({ type: 'draftChanged', receiptVersion: 1, text: 'full checkpoint 😀' });
-    await controller.handleMessage({ type: 'draftPatched', baseReceiptVersion: 1, receiptVersion: 2,
+    await controller.handleMessage({ type: 'draftChanged', pageId, receiptVersion: 1, baseVersion: document.version, text: 'full checkpoint 😀' });
+    await controller.handleMessage({ type: 'draftPatched', pageId, baseVersion: document.version, baseReceiptVersion: 1, receiptVersion: 2,
       change: { from: 0, to: 4, insert: 'latest' } });
     assert.equal(await recovery.recover(), true);
     assert.equal(recovered, 'latest checkpoint 😀', 'the production Host route must recover the reconstructed draft');
-    await controller.handleMessage({ type: 'draftPatched', baseReceiptVersion: 99, receiptVersion: 100,
+    await controller.handleMessage({ type: 'draftPatched', pageId, baseVersion: document.version, baseReceiptVersion: 99, receiptVersion: 100,
       change: { from: 0, to: 0, insert: 'bad' } });
     assert.equal(posted.at(-1)?.type, 'requestDraftRecoverySnapshot');
+    assert.equal(posted.at(-1)?.pageId, pageId, 'recovery requests must stay bound to the ready page');
   } finally { controller.dispose(); }
 }
 console.log('Panel local-echo budget, foreign edit, stale apply and failure checks passed (LF/CRLF)');

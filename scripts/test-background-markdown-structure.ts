@@ -19,6 +19,15 @@ const build = await Bun.build({ entrypoints: ['scripts/test-live-decoration-hist
         + '            if ((globalThis as any).__pauseSyntaxReceive) { (globalThis as any).__pauseSyntaxReceive = false; await new Promise<void>(resolve => { (globalThis as any).__releaseSyntaxReceive = resolve; }); }\n'
         + marker) };
     });
+    builder.onLoad({ filter: /webview[\\/]src[\\/]editor[\\/]liveSyntaxPreparation\.ts$/ }, async ({ path }) => {
+      const source = await Bun.file(path).text();
+      const wait = '      await new Promise(resolve => setTimeout(resolve, 16));';
+      assert.equal(source.split(wait).length, 2);
+      return { loader: 'ts', contents: source
+        .replaceAll('performance.now()', '(performance.now() + ((globalThis as any).__livePreparationClockOffset ?? 0))')
+        .replace(wait, '      (globalThis as any).__livePreparationWaitTicks = ((globalThis as any).__livePreparationWaitTicks ?? 0) + 1;\n' + wait)
+        .replace('    await yieldForPresentation();', '    (globalThis as any).__livePreparationForegroundTicks = ((globalThis as any).__livePreparationForegroundTicks ?? 0) + 1;\n    await yieldForPresentation();') };
+    });
     for (const [file, marker, guard] of [
       ['displayMathBlocks', '  const literalRanges = collectMarkdownLiteralRanges(state, tree, scope);', '!scope && excludedRanges.length === 0'],
       ['markdownLiteralRanges', '  const ranges: SourceRange[] = [];', '!scope'],
@@ -68,7 +77,8 @@ const build = await Bun.build({ entrypoints: ['scripts/test-live-decoration-hist
       const marker = '  if (!result.tree || !backend.canPublish(context.state.doc)) return ParseContext.getSkippingParser(result.ready).startParse(input, fragments, ranges);';
       assert.equal(source.split(marker).length, 2);
       return { loader: 'ts', contents: source.replace(marker,
-        '  if (!result.tree || !backend.canPublish(context.state.doc)) { (globalThis as any).__backgroundWaiterStarts = ((globalThis as any).__backgroundWaiterStarts ?? 0) + 1; return ParseContext.getSkippingParser(result.ready).startParse(input, fragments, ranges); }') };
+        '  if (!result.tree || !backend.canPublish(context.state.doc)) { (globalThis as any).__backgroundWaiterStarts = ((globalThis as any).__backgroundWaiterStarts ?? 0) + 1; return ParseContext.getSkippingParser(result.ready).startParse(input, fragments, ranges); }')
+        .replace("20_000);", "((globalThis as any).__markdownWorkerDeadlineMs ?? 20_000));") };
     });
     builder.onLoad({ filter: /webview[\\/]src[\\/]editor[\\/]markdownLanguageHosts\.ts$/ }, async ({ path }) => {
       const source = await Bun.file(path).text();
@@ -92,7 +102,7 @@ const workerBuild = await Bun.build({ entrypoints: ['webview/src/markdownParseWo
     builder.onLoad({ filter: /[\\/]katex[\\/]dist[\\/]katex\.(?:js|mjs)$/ }, () => ({ loader: 'js', contents:
       'throw new Error("Source structure must not initialize the formula renderer"); export default {};' }));
     builder.onLoad({ filter: /webview[\\/]src[\\/]markdownDocumentContext\.ts$/ }, async ({ path }) => {
-      const source = await Bun.file(path).text(), marker = '  const state = EditorState.create({ doc, extensions: EditorState.tabSize.of(tabSize) });';
+      const source = await Bun.file(path).text(), marker = '  const state = EditorState.create({ doc, extensions: [EditorState.tabSize.of(tabSize), latexDelimitersFacet.of(latexDelimiters)] });';
       assert.equal(source.split(marker).length, 2);
       return { loader: 'ts', contents: source.replace(marker,
         '  (globalThis as any).__contextPreparations = ((globalThis as any).__contextPreparations ?? 0) + 1;\n' + marker) };
@@ -113,7 +123,13 @@ const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
   const path = new URL(request.url).pathname;
   if (path === '/bundle.js') return new Response(bundle, { headers: { 'content-type': 'text/javascript; charset=utf-8' } });
   if (path === '/worker.js') return new Response(workerBundle, { headers: { 'content-type': 'text/javascript' } });
+  if (path === '/cold-worker-headers.js') return Bun.sleep(100).then(() => new Response(workerBundle, { headers: { 'content-type': 'text/javascript' } }));
+  if (path === '/cold-worker-body.js' || path === '/cold-worker-stalled.js') return new Response(new ReadableStream({ start(controller) {
+    const encoder = new TextEncoder(); controller.enqueue(encoder.encode('/* cold worker source */'));
+    if (path.endsWith('body.js')) setTimeout(() => { try { controller.enqueue(encoder.encode(workerBundle)); controller.close(); } catch {} }, 100);
+  } }), { headers: { 'content-type': 'text/javascript' } });
   if (path === '/bad-worker.js') return new Response('throw new Error("deliberate parser fixture failure")', { headers: { 'content-type': 'text/javascript' } });
+  if (path === '/stall-worker.js') return new Response('self.onmessage = () => {};', { headers: { 'content-type': 'text/javascript' } });
   if (path === '/styles.css') return new Response(Bun.file('webview/src/styles.css'), { headers: { 'content-type': 'text/css' } });
   return new Response('<link rel="stylesheet" href="/styles.css"><style>html,body,#editor{height:100%;margin:0}</style>'
     + '<body data-meo-markdown-worker-src="/worker.js"><div id="editor"></div><script src="/bundle.js"></script></body>', { headers: {
@@ -434,6 +450,42 @@ try {
   assert.ok(incrementalCodeSteps < 5_000, `a code edit must reuse existing inner-language fragments: ${incrementalCodeSteps} LR steps`);
   await page.evaluate(() => (window as any).__codeEditor.destroy());
 
+  stage = 'ordered-list numbering waits for pending background syntax';
+  const numberedCode = '\n```text\n10. START\n20. WAIT\n30. STOP\n```\n\n1. one\n1. two\n';
+  await page.evaluate(numberedCode => {
+    const scope = window as any;
+    scope.__numberedEditor = scope.__liveHistory.create({ parent: document.getElementById('editor'),
+      text: scope.__original + numberedCode, initialMode: 'source' });
+  }, numberedCode);
+  await page.waitForFunction(() => (window as any).__liveHistory.markdownReady((window as any).__numberedEditor));
+  const numbering = await page.evaluate(() => {
+    const scope = window as any, editor = scope.__numberedEditor, api = scope.__liveHistory;
+    const tail = () => editor.getText().slice(scope.__original.length);
+    const type = (after: string, text: string) => api.input(editor, editor.getText().lastIndexOf(after) + after.length, text);
+    scope.__holdParseReplies = true;
+    type('START', 'a');
+    const pending = !api.markdownReady(editor);
+    type('STARTa', 'b');
+    const code = tail();
+    type('one', '!');
+    return { pending, code, list: tail() };
+  });
+  assert.equal(numbering.pending, true, 'the second and third edits must precede the Worker reply');
+  assert.equal(numbering.code, numberedCode.replace('START', 'STARTab'), 'pending syntax must not renumber code');
+  assert.equal(numbering.list, numbering.code.replace('one', 'one!'), 'pending syntax does not prove a list');
+  await page.evaluate(() => {
+    const scope = window as any; scope.__holdParseReplies = false;
+    for (const { worker, data } of scope.__heldParseReplies.splice(0)) worker.dispatchEvent(new MessageEvent('message', { data }));
+  });
+  await page.waitForFunction(() => (window as any).__liveHistory.markdownReady((window as any).__numberedEditor));
+  assert.equal(await page.evaluate(() => {
+    const scope = window as any, editor = scope.__numberedEditor;
+    scope.__liveHistory.input(editor, editor.getText().lastIndexOf('one!') + 4, '!');
+    const text = editor.getText().slice(scope.__original.length);
+    editor.destroy();
+    return text;
+  }), numbering.list.replace('1. one!', '1. one!!').replace('1. two', '2. two'), 'the next confirmed edit renumbers the list only');
+
   for (const dispose of [false, true]) {
     stage = dispose ? 'dispose during syntax reception' : 'input during syntax reception';
     await page.evaluate(() => {
@@ -461,6 +513,59 @@ try {
       }), true, 'only the latest exact revision may finish after reception resumes');
       await page.evaluate(() => (window as any).__receivingEditor.destroy());
     }
+  }
+
+  for (const part of ['syntax', 'blocks']) for (const cancel of [false, true]) {
+    stage = 'background ' + part + ' wait retains foreground budget' + (cancel ? ' and cancels' : '');
+    await page.evaluate(part => {
+      const scope = window as any;
+      scope.__holdParseReplies = part === 'syntax'; scope.__holdBlockReplies = part === 'blocks';
+      scope.__heldParseReplies = []; scope.__livePreparationClockOffset = 0; scope.__livePreparationWaitTicks = 0;
+      scope.__budgetCurrent = true; scope.__budgetOutcome = { status: 'pending' };
+      scope.__budgetEditor = scope.__liveHistory.create({ parent: document.getElementById('editor'), text: scope.__original, initialMode: 'source' });
+    }, part);
+    if (part === 'blocks') await page.waitForFunction(() => (window as any).__liveHistory.markdownReady((window as any).__budgetEditor));
+    await page.evaluate(() => {
+      const scope = window as any;
+      scope.__budgetTask = scope.__budgetEditor.prepareLiveSyntax(() => scope.__budgetCurrent).then(
+        (ready: boolean) => { scope.__budgetOutcome = { status: 'ready', ready }; },
+        (error: unknown) => { scope.__budgetOutcome = { status: 'failed', error: String(error) }; });
+    });
+    await page.waitForFunction(part => (window as any).__heldParseReplies.some((reply: any) => reply.data.kind === part), {}, part);
+    const ticks = await page.evaluate(() => {
+      const scope = window as any;
+      // Advance only Live's local clock. The worker's real deadline and the
+      // exact revision remain owned by the existing background service.
+      scope.__livePreparationClockOffset = 11_000;
+      return scope.__livePreparationWaitTicks;
+    });
+    await page.waitForFunction(ticks => (window as any).__budgetOutcome.status !== 'pending'
+      || (window as any).__livePreparationWaitTicks > ticks, {}, ticks);
+    assert.deepEqual(await page.evaluate(() => (window as any).__budgetOutcome), { status: 'pending' },
+      'waiting for valid background work must not exhaust the independent foreground parser budget');
+    if (cancel) {
+      await page.evaluate(() => { (window as any).__budgetCurrent = false; });
+      await page.waitForFunction(() => (window as any).__budgetOutcome.status !== 'pending');
+      assert.deepEqual(await page.evaluate(() => (window as any).__budgetOutcome), { status: 'ready', ready: false },
+        'a newer intent still cancels while the worker is held');
+    }
+    await page.evaluate(() => {
+      const scope = window as any;
+      scope.__holdParseReplies = scope.__holdBlockReplies = false;
+      for (const reply of scope.__heldParseReplies.splice(0)) reply.worker.dispatchEvent(new MessageEvent('message', { data: reply.data }));
+    });
+    await page.waitForFunction(() => (window as any).__budgetOutcome.status !== 'pending');
+    const settled = await page.evaluate(async cancel => {
+      const scope = window as any, editor = scope.__budgetEditor;
+      const outcome = scope.__budgetOutcome;
+      if (!cancel && outcome.ready) await editor.setMode('live');
+      const value = { outcome, exact: editor.getText() === scope.__original, history: editor.getHistoryDepth(),
+        mode: editor.view.dom.classList.contains('meo-mode-live') ? 'live' : 'source' };
+      editor.destroy(); delete scope.__livePreparationClockOffset;
+      return value;
+    }, cancel);
+    assert.deepEqual(settled, { outcome: { status: 'ready', ready: !cancel }, exact: true,
+      history: { undo: 0, redo: 0 }, mode: cancel ? 'source' : 'live' });
   }
 
   for (const part of ['syntax', 'blocks']) {
@@ -495,6 +600,23 @@ try {
   });
   assert.ok(invalidHosts.consumed && invalidHosts.exact, 'a rejected host index retains exact editable Source');
   assert.match(invalidHosts.error, /Invalid Markdown language hosts/);
+
+  stage = 'background worker retains its own deadline';
+  const stalled = await page.evaluate(async () => {
+    const scope = window as any;
+    document.body.dataset.meoMarkdownWorkerSrc = '/stall-worker.js';
+    scope.__markdownWorkerDeadlineMs = 40;
+    const editor = scope.__liveHistory.create({ parent: document.getElementById('editor'), text: scope.__original, initialMode: 'source' });
+    let error = '';
+    try { await editor.prepareLiveSyntax(() => true); } catch (reason) { error = String(reason); }
+    scope.__liveHistory.input(editor, 4, 'safe');
+    const exact = editor.getText() === 'EDITsafe' + scope.__original.slice(4);
+    editor.destroy(); delete scope.__markdownWorkerDeadlineMs;
+    document.body.dataset.meoMarkdownWorkerSrc = '/worker.js';
+    return { error, exact };
+  });
+  assert.match(stalled.error, /Markdown parser worker timed out/);
+  assert.ok(stalled.exact, 'an expired background request must still retain exact editable Source');
 
   const failure = await page.evaluate(async () => {
     const scope = window as any;
@@ -549,7 +671,72 @@ try {
     scope.__coldEditor.destroy();
     return exact;
   }), 'authoritative cold Live publication retains exact source');
-  console.log(`Background Markdown: CSP worker, no foreground full parse, ${requests.length} jobs/one snapshot, receipt-only prose updates, strict projection bases, CJK input, undo, modes, distant code palette, ${incrementalCodeSteps} incremental code LR steps, disposal, failure and authoritative cold Live passed`);
+  stage = 'foreground parser retains its own deadline';
+  await page.evaluate(() => {
+    const scope = window as any;
+    delete document.body.dataset.meoMarkdownWorkerSrc;
+    scope.__meoSyntaxParseControls = { backgroundLimit: 0, ensure: 'partial', force: 'false' };
+    scope.__livePreparationClockOffset = 0; scope.__livePreparationForegroundTicks = 0;
+    scope.__foregroundBudgetEditor = scope.__liveHistory.create({ parent: document.getElementById('editor'), text: scope.__original, initialMode: 'source' });
+    scope.__foregroundBudgetOutcome = { status: 'pending' };
+    scope.__foregroundBudgetTask = scope.__foregroundBudgetEditor.prepareLiveSyntax(() => true).then(
+      (ready: boolean) => { scope.__foregroundBudgetOutcome = { status: 'ready', ready }; },
+      (error: unknown) => { scope.__foregroundBudgetOutcome = { status: 'failed', error: String(error) }; });
+  });
+  await page.waitForFunction(() => (window as any).__livePreparationForegroundTicks > 0);
+  await page.evaluate(() => { (window as any).__livePreparationClockOffset = 11_000; });
+  await page.waitForFunction(() => (window as any).__foregroundBudgetOutcome.status !== 'pending');
+  const foregroundDeadline = await page.evaluate(() => {
+    const scope = window as any, editor = scope.__foregroundBudgetEditor;
+    scope.__liveHistory.input(editor, 4, 'safe');
+    const result = { outcome: scope.__foregroundBudgetOutcome, exact: editor.getText() === 'EDITsafe' + scope.__original.slice(4) };
+    editor.destroy(); delete scope.__livePreparationClockOffset; delete scope.__meoSyntaxParseControls;
+    document.body.dataset.meoMarkdownWorkerSrc = '/worker.js';
+    return result;
+  });
+  assert.deepEqual(foregroundDeadline, { outcome: { status: 'failed', error: 'Error: Live syntax preparation timed out' }, exact: true },
+    'foreground parsing still fails at its original local budget without discarding Source');
+  assert.deepEqual(errors, []);
+
+  for (const part of ['headers', 'body']) {
+    stage = 'cold worker ' + part + ' completes without losing Source input';
+    const cold = await page.evaluate(async part => {
+      const scope = window as any, nativeTimeout = AbortSignal.timeout, budgets: number[] = [];
+      AbortSignal.timeout = milliseconds => { budgets.push(milliseconds); return nativeTimeout(milliseconds === 5_000 ? 50 : milliseconds === 20_000 ? 500 : milliseconds); };
+      document.body.dataset.meoMarkdownWorkerSrc = '/cold-worker-' + part + '.js';
+      const editor = scope.__liveHistory.create({ parent: document.getElementById('editor'), text: scope.__original, initialMode: 'source' });
+      try {
+        scope.__liveHistory.input(editor, 4, 'safe');
+        let ready = false;
+        for (let attempt = 0; attempt < 1000; attempt++) {
+          const error = scope.__liveHistory.parseFailure(editor); if (error) throw new Error(error);
+          if (scope.__liveHistory.markdownReady(editor)) { ready = true; break; }
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        return { ready, exact: editor.getText() === 'EDITsafe' + scope.__original.slice(4), history: editor.getHistoryDepth(), budget: budgets[0] };
+      } finally { editor.destroy(); AbortSignal.timeout = nativeTimeout; document.body.dataset.meoMarkdownWorkerSrc = '/worker.js'; }
+    }, part);
+    assert.deepEqual(cold, { ready: true, exact: true, history: { undo: 1, redo: 0 }, budget: 20_000 },
+      'healthy packaged source can outlast the former loader cutoff while retaining the edited revision');
+  }
+  stage = 'stalled cold worker source retains a finite loading deadline';
+  const assetFailure = await page.evaluate(async () => {
+    const scope = window as any, nativeTimeout = AbortSignal.timeout, budgets: number[] = [];
+    AbortSignal.timeout = milliseconds => { budgets.push(milliseconds); return nativeTimeout(milliseconds === 5_000 ? 50 : milliseconds === 20_000 ? 500 : milliseconds); };
+    document.body.dataset.meoMarkdownWorkerSrc = '/cold-worker-stalled.js';
+    const editor = scope.__liveHistory.create({ parent: document.getElementById('editor'), text: scope.__original, initialMode: 'source' });
+    try {
+      let error = '';
+      for (let attempt = 0; attempt < 1000; attempt++) { error = scope.__liveHistory.parseFailure(editor) ?? ''; if (error) break; await new Promise(resolve => setTimeout(resolve, 10)); }
+      scope.__liveHistory.input(editor, 4, 'safe');
+      return { error, exact: editor.getText() === 'EDITsafe' + scope.__original.slice(4), budget: budgets[0] };
+    } finally { editor.destroy(); AbortSignal.timeout = nativeTimeout; document.body.dataset.meoMarkdownWorkerSrc = '/worker.js'; }
+  });
+  assert.match(assetFailure.error, /AbortError|TimeoutError|aborted|timed out/i);
+  assert.ok(assetFailure.exact && assetFailure.budget === 20_000, 'loading failure keeps exact editable Source without an unlimited wait');
+  assert.deepEqual(errors, []);
+
+  console.log(`Background Markdown: CSP worker, no foreground full parse, ${requests.length} jobs/one snapshot, receipt-only prose updates, strict projection bases, CJK input, undo, modes, distant code palette, ${incrementalCodeSteps} incremental code LR steps, disposal, independent preparation deadlines, cold worker assets, failure and authoritative cold Live passed`);
 } catch (error) {
   console.error(JSON.stringify({ stage, browserErrors, details: await activePage?.evaluate(() => {
     const scope = window as any;

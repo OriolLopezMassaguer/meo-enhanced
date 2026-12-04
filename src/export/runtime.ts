@@ -1,4 +1,7 @@
-import { prepareMarkdownPresentation, renderMarkdownToHtml } from './renderMarkdown';
+import { prepareMarkdownPresentation, renderMarkdownToHtml, type ExportContentsEntry } from './renderMarkdown';
+import { readFile } from 'node:fs/promises';
+import { materializeContributedBlocks } from './contributedBlocks';
+import { renderDocumentContent } from './documentContent';
 import { buildExportHtmlDocument as buildStandaloneExportHtmlDocument } from './exportHtmlTemplate';
 import { buildExportStyles, type ExportStyleEnvironment } from './exportStyles';
 import { writeHtmlExport } from './htmlExport';
@@ -14,6 +17,8 @@ import { buildPresetPreviewStyles } from '../preview/presetStyles';
 import type { ResolvedWikiResources } from '../foundation/wikiReference';
 import { githubPictureMedia } from '../shared/githubPicture';
 import { assessLargeDocument } from '../foundation/largeDocument';
+import { resolveExportHtmlStyles } from './htmlStyles';
+import { buildPortableMermaidPayload } from './portableMermaidRuntime';
 
 export type ExportRuntimeBuildHtmlOptions = {
   wikiResources?: ResolvedWikiResources;
@@ -25,16 +30,25 @@ export type ExportRuntimeBuildHtmlOptions = {
   outputFilePath: string;
   target: 'html' | 'pdf' | 'docx';
   mermaidRuntimeSrc: string;
+  mermaidRuntimeDirectory?: string;
   katexStylesHref?: string;
+  embeddedKatexStylesPath?: string;
   baseHref: string;
   title: string;
   includeTableOfContents?: boolean;
   shikiLanguageAssetsRoot: string;
 };
 
+export type ExportRuntimeHtmlResult = {
+  htmlDocument: string;
+  hasMermaid: boolean;
+  hasMath: boolean;
+  pdfOutline?: readonly ExportContentsEntry[];
+};
+
 async function renderExportHtmlDocument(
   options: ExportRuntimeBuildHtmlOptions
-): Promise<{ htmlDocument: string; hasMermaid: boolean; hasMath: boolean }> {
+): Promise<ExportRuntimeHtmlResult> {
   const snapshot = options.readingSnapshot;
   const preset = options.target === 'docx' ? 'default' : snapshot.preset ?? 'default';
   // Capture the definition before asynchronous highlighting; updates cannot change this export.
@@ -60,6 +74,8 @@ async function renderExportHtmlDocument(
     rendered = renderMarkdownToHtml({
       wikiResources: options.wikiResources,
       markdownText: snapshot.text,
+      latexDelimiters: snapshot.latexDelimiters,
+      exportBlockLanguages: snapshot.blockRenderers?.flatMap(view => view.codeBlockLanguages ?? []),
       markdownFilePath: options.sourceDocumentPath,
       imageSearchRoots: options.imageSearchRoots,
       workspaceRootPath: options.workspaceRootPath,
@@ -76,12 +92,20 @@ async function renderExportHtmlDocument(
   } finally {
     highlighter?.dispose();
   }
-  const { html: bodyHtml, hasMermaid, hasMath } = rendered;
+  const { hasMermaid, hasMath } = rendered;
+  const bodyHtml = await resolveExportHtmlStyles(rendered.html, {
+    markdownFilePath: options.sourceDocumentPath, target: options.target,
+    outputFilePath: options.outputFilePath, workspaceRootPath: options.workspaceRootPath
+  });
 
   const stylesCss = options.target === 'docx'
     ? buildExportStyles(environment, 'light')
     : buildPresetPreviewStyles(preset, environment, exportAppearance, 'responsive', definition);
 
+  const portableMermaidPayload = hasMermaid && options.target === 'html' && options.mermaidRuntimeDirectory
+    ? await buildPortableMermaidPayload(options.mermaidRuntimeDirectory) : undefined;
+  const katexStylesCss = hasMath && options.target === 'html' && options.embeddedKatexStylesPath
+    ? await readFile(options.embeddedKatexStylesPath, 'utf8') : undefined;
   const htmlDocument = buildStandaloneExportHtmlDocument({
     title: options.title,
     bodyHtml: definition.renderer === 'github-readme'
@@ -94,16 +118,23 @@ async function renderExportHtmlDocument(
     hasMermaid,
     hasMath,
     mermaidRuntimeSrc: options.mermaidRuntimeSrc,
+    portableMermaidPayload,
     katexStylesHref: options.katexStylesHref,
+    katexStylesCss,
+    uiLanguage: snapshot.uiLanguage,
+    hasTableOfContents: rendered.hasTableOfContents,
     baseHref: options.baseHref
   });
 
-  return { htmlDocument, hasMermaid, hasMath };
+  return rendered.pdfOutline ? { htmlDocument, hasMermaid, hasMath, pdfOutline: rendered.pdfOutline }
+    : { htmlDocument, hasMermaid, hasMath };
 }
 
 export type PreviewDocumentOptions = {
+  layout?: 'side' | 'full';
   wikiResources?: ResolvedWikiResources;
   markdownText: string;
+  latexDelimiters?: boolean;
   sourceDocumentPath: string;
   uiLanguage: ReadingSnapshot['uiLanguage'];
   styleEnvironment?: ExportStyleEnvironment;
@@ -125,15 +156,19 @@ export function preparePreviewDocument(options: PreviewDocumentOptions, windowed
     ...resolvePreviewPresetSettings(preset, options.styleEnvironment ?? { previewFontFamily: '' }, definition)
   };
   const prepared = prepareMarkdownPresentation({
+    sourceFootnotes: options.layout === 'side',
     wikiResources: options.wikiResources,
     markdownText: options.markdownText,
+    latexDelimiters: options.latexDelimiters,
     markdownFilePath: options.sourceDocumentPath,
     target: 'html',
     uiLanguage: options.uiLanguage,
     showComments: environment.previewShowComments === true,
     deferImages: true,
-    deferDisplayMath: assessLargeDocument(options.markdownText).windowedPreview,
+    deferStyles: true,
+    deferDisplayMath: assessLargeDocument(options.markdownText).boundedEditorWork,
     windowedPresentation: windowed,
+    deferCodeHighlight: true,
     deferLocalLinks: true,
     allowLocalLinks: true,
     preset,
@@ -144,9 +179,9 @@ export function preparePreviewDocument(options: PreviewDocumentOptions, windowed
     ...(definition.custom ? { presetRevision: definition.custom.revision } : {}),
     styles: {
       dark: buildPresetPreviewStyles(preset, environment, 'dark', options.contentWidth, definition)
-        + (windowed ? windowedPreviewStyles : ''),
+        + previewCodeStyles + (windowed ? windowedPreviewStyles : '') + (options.layout === 'side' ? sourceFootnoteStyles : '') + prepared.authorStyles,
       light: buildPresetPreviewStyles(preset, environment, 'light', options.contentWidth, definition)
-        + (windowed ? windowedPreviewStyles : '')
+        + previewCodeStyles + (windowed ? windowedPreviewStyles : '') + (options.layout === 'side' ? sourceFootnoteStyles : '') + prepared.authorStyles
     }
   };
   return {
@@ -155,6 +190,7 @@ export function preparePreviewDocument(options: PreviewDocumentOptions, windowed
     hasMermaid: prepared.hasMermaid,
     headings: prepared.headings,
     codeSources: prepared.codeSources,
+    anchors: prepared.anchors,
     renderBlock: prepared.renderBlock,
     renderAll: (): PreviewRenderResult => {
       const rendered = prepared.renderAll();
@@ -162,6 +198,34 @@ export function preparePreviewDocument(options: PreviewDocumentOptions, windowed
     }
   };
 }
+
+// Full-document accessibility still mounts every code row. One source element
+// per row avoids two decorative DOM nodes and a grid layout for every line.
+// The empty CSS alternative text keeps generated numbers out of the AX tree.
+const previewCodeStyles = `
+.meo-export-code-line.meo-preview-code-line {
+  display: block;
+  position: relative;
+  padding-left: calc(var(--meo-preview-code-digits) * 1ch + 1.25ch);
+}
+.meo-preview-code-line::before {
+  content: attr(data-line-number) / "";
+  position: absolute;
+  left: 0;
+  width: calc(var(--meo-preview-code-digits) * 1ch);
+  color: var(--meo-muted);
+  text-align: right;
+  white-space: nowrap;
+  user-select: none;
+}
+`;
+
+const sourceFootnoteStyles = `
+.meo-export-doc section.footnotes.meo-preview-source-footnote{margin:1em 0;padding:.5em 0;border-top:0}
+.meo-export-doc section.meo-preview-source-footnote:has(+section.meo-preview-source-footnote){margin-bottom:0;padding-bottom:0}
+.meo-export-doc section.meo-preview-source-footnote+section.meo-preview-source-footnote{margin-top:.45em;padding-top:0}
+.meo-export-doc section.meo-preview-source-footnote>.footnotes-list{margin-block:0}
+`;
 
 const windowedPreviewStyles = `
 .meo-export-doc [data-meo-container-part]:not([data-meo-container-part="end"]){margin-bottom:0}
@@ -193,6 +257,8 @@ async function importPresetCodeTheme(name: string): Promise<CodeThemeDto> {
 }
 
 const exportRuntime = {
+  materializeContributedBlocks,
+  renderDocumentContent,
   renderExportHtmlDocument,
   renderPreviewDocument,
   writeHtmlExport,

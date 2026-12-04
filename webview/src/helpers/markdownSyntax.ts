@@ -1,10 +1,40 @@
-import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
+import { syntaxTree } from '@codemirror/language';
 import { EditorState, type Transaction } from '@codemirror/state';
+import { markdownLanguage } from '@codemirror/lang-markdown';
 import { IterMode, type SyntaxNode, type Tree } from '@lezer/common';
 import { isInsideFrontmatter, parseFrontmatter } from './frontmatter';
-import { isCompleteMarkdownStructure, markdownStructureIdentity } from '../editor/markdownStructure';
-import { completedBackgroundMarkdownStructure, isBackgroundMarkdownPreparationPending } from '../editor/backgroundMarkdownStructure';
+import { markdownStructureIdentity } from '../editor/markdownStructure';
+import { resolveMarkdownStructureAt } from '../editor/backgroundMarkdownStructure';
 import type { MarkdownDetailsBlock } from '../../../src/foundation/markdownDocumentContext';
+
+type OwnedMarkdownSpan = { state: EditorState; tree: Tree; indentation: string; originalPosition(position: number): number };
+const ownedSpanCache = new WeakMap<EditorState['doc'], { from: number; to: number; tabSize: number; value: OwnedMarkdownSpan | null }>();
+
+/** A bounded editing projection, never published as document syntax. Shared
+ * CommonMark parsing preserves whole indentation units and physical tab stops. */
+export function parseOwnedMarkdownSpan(state: EditorState, from: number, to: number): OwnedMarkdownSpan | null {
+  if (from < 0 || to > state.doc.length || to <= from || to - from > 32_768) return null;
+  const cached = ownedSpanCache.get(state.doc);
+  if (cached?.from === from && cached.to === to && cached.tabSize === state.tabSize) return cached.value;
+  let value: OwnedMarkdownSpan | null = null;
+  const opening = state.doc.lineAt(from), closing = state.doc.lineAt(to - 1);
+  if (opening.from === from && closing.to === to) {
+    const leading = /^ */.exec(opening.text)![0], indentation = leading.slice(0, Math.floor(leading.length / 4) * 4);
+    const lines = state.doc.sliceString(from, to).split('\n');
+    if ((!indentation || indentation.length % state.tabSize === 0 || !lines.some(line => line.includes('\t')))
+      && lines.every(line => line.startsWith(indentation) || !line.trim())) {
+      const text = lines.map(line => line.startsWith(indentation) ? line.slice(indentation.length) : '').join('\n');
+      const local = EditorState.create({ doc: text, extensions: EditorState.tabSize.of(state.tabSize) });
+      value = { state: local, tree: markdownLanguage.parser.parse(text), indentation, originalPosition(position) {
+        const line = local.doc.lineAt(position), original = state.doc.line(opening.number + line.number - 1);
+        const removed = original.text.startsWith(indentation) ? indentation.length : original.length;
+        return original.from + removed + position - line.from;
+      } };
+    }
+  }
+  ownedSpanCache.set(state.doc, { from, to, tabSize: state.tabSize, value });
+  return value;
+}
 
 /** Returns CodeMirror's published, possibly partial tree without extending the parse synchronously. */
 export function currentSyntaxTree(state: EditorState): ReturnType<typeof syntaxTree> {
@@ -57,18 +87,8 @@ export function resolvedSyntaxTree(state: EditorState, timeout: number = 50): Tr
   return resolvedSyntaxTreeAt(state, state.doc.length, timeout);
 }
 
-/** Structural input guards need only the caret's block on synchronous documents. */
 export function resolvedSyntaxTreeAt(state: EditorState, upto: number, timeout: number = 50): Tree {
-  const snapshot = syntaxSnapshots.get(state);
-  if (snapshot) return snapshot;
-  const published = syntaxTree(state);
-  if (isCompleteMarkdownStructure(published, state.doc.length)) return published;
-  const completed = completedBackgroundMarkdownStructure(state);
-  if (completed) return completed;
-  // Synchronous parser work cannot make another thread's pending reply arrive.
-  // Keep the current projection until the existing publication path wakes it.
-  if (isBackgroundMarkdownPreparationPending(state)) return published;
-  return ensureSyntaxTree(state, upto, timeout) ?? syntaxTree(state);
+  return syntaxSnapshots.get(state) ?? resolveMarkdownStructureAt(state, upto, timeout);
 }
 export function headingLevelFromName(name: string): number | null {
   const match = /^(?:ATXHeading([1-6])|SetextHeading([12]))$/.exec(name);
@@ -173,7 +193,11 @@ export function extractHeadings(state: EditorState, tree: Tree = resolvedSyntaxT
   const frontmatter = parseFrontmatter(state);
 
   tree.iterate({
+    mode: IterMode.IgnoreMounts,
     enter(node: any) {
+      // Paragraph tokens and code-language trees cannot own Markdown block
+      // headings. Walking them makes a metadata receipt scale with all text.
+      if (node.name === 'Paragraph' || node.name === 'FencedCode' || node.name === 'CodeBlock') return false;
       const headingLevel = headingLevelFromName(node.name);
       if (headingLevel !== null && !isInsideFrontmatter(frontmatter, node.from)) {
         const line = state.doc.lineAt(node.from);
@@ -188,6 +212,7 @@ export function extractHeadings(state: EditorState, tree: Tree = resolvedSyntaxT
           from: node.from
         });
       }
+      if (headingLevel !== null) return false;
     }
   });
 

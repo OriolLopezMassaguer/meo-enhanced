@@ -1,10 +1,241 @@
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Page } from 'puppeteer-core';
 import { launchTestBrowser } from './browser-test-helpers';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meo-table-colors-'));
+
+async function checkHashTokenClassification(page: Page): Promise<void> {
+  const line = '颜色：#122321，#33669988。 #AABBCC项目 #33669988𐐀 #AABBCC\u0301 #AABBCC/任务 #工作 #635 #875';
+  const expected = {
+    colors: ['#122321', '#33669988'],
+    tags: ['#AABBCC项目', '#33669988𐐀', '#AABBCC\u0301', '#AABBCC/任务', '#工作']
+  };
+  for (const large of [false, true]) {
+    const text = [line, '', '| Color |', '| --- |', `| ${line} |`, '', 'After.'].join('\n')
+      + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
+    await page.evaluate(text => {
+      const harness = (window as any).TableStabilityHarness;
+      const editor = (window as any).hashTokenEditor = harness.createEditor({
+        parent: document.getElementById('app')!, initialMode: 'live', text, onApplyChanges() {}
+      });
+      editor.view.dispatch({ selection: { anchor: text.indexOf('After.') } });
+    }, text);
+    await page.waitForFunction(large => {
+      const { TableStabilityHarness, hashTokenEditor } = window as any;
+      return TableStabilityHarness.usesLargeDocumentDerivedWorkBudget(hashTokenEditor.view.state) === large
+        && !!document.querySelector('tbody .meo-md-html-table-cell-preview [data-color-value="#122321"]');
+    }, {}, large);
+    const rendered = await page.evaluate(() => {
+      const read = (root: Element) => ({
+        colors: Array.from(root.querySelectorAll<HTMLElement>('[data-color-value]'), swatch => swatch.dataset.colorValue),
+        tags: Array.from(root.querySelectorAll('.meo-md-tag'), tag => tag.textContent)
+      });
+      const prose = document.querySelector('.cm-line:has([data-color-value="#122321"])')!;
+      const table = document.querySelector('tbody .meo-md-html-table-cell-preview')!;
+      return { prose: read(prose), table: read(table) };
+    });
+    assert.deepEqual(rendered, { prose: expected, table: expected },
+      `${large ? 'optimized' : 'ordinary'} Live rendering agrees on complete HEX and tag tokens`);
+    await page.evaluate(() => {
+      const { hashTokenEditor: editor } = window as any;
+      editor.view.dispatch({ selection: { anchor: '颜色：#122321'.length } });
+      editor.view.focus();
+    });
+    await page.keyboard.type('项目');
+    await page.waitForFunction(() => {
+      const prose = document.querySelector('.cm-line:has([data-color-value="#33669988"])');
+      return !!prose && !prose.querySelector('[data-color-value="#122321"]')
+        && Array.from(prose.querySelectorAll('.meo-md-tag')).some(tag => tag.textContent === '#122321项目');
+    });
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Backspace');
+    await page.waitForFunction(() => {
+      const prose = document.querySelector('.cm-line:has([data-color-value="#33669988"])');
+      return !!prose?.querySelector('[data-color-value="#122321"]')
+        && !Array.from(prose.querySelectorAll('.meo-md-tag')).some(tag => tag.textContent?.startsWith('#122321'));
+    });
+    await page.evaluate(() => (window as any).hashTokenEditor.destroy());
+  }
+}
+
+async function checkSwatchWrapping(page: Page): Promise<void> {
+  for (const large of [false, true]) for (const table of [false, true]) {
+    const line = 'prefix should stay here #122321 tail';
+    const text = (table ? `| Color |\n| --- |\n| ${line} |` : line) + '\n\nAfter.'
+      + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
+    const label = `${table ? 'table' : 'prose'}/${large ? 'optimized' : 'ordinary'}`;
+    const swatchSelector = '[data-color-value="#122321"]';
+    await page.evaluate(text => {
+      const harness = (window as any).TableStabilityHarness;
+      const editor = (window as any).wrappingColorEditor = harness.createEditor({
+        parent: document.getElementById('app')!, initialMode: 'live', text, onApplyChanges() {}
+      });
+      editor.view.dispatch({ selection: { anchor: text.indexOf('After.') } });
+    }, text);
+    await page.waitForFunction(({ large, swatchSelector }) => {
+      const { TableStabilityHarness, wrappingColorEditor } = window as any;
+      return TableStabilityHarness.usesLargeDocumentDerivedWorkBudget(wrappingColorEditor.view.state) === large
+        && !!document.querySelector(swatchSelector);
+    }, {}, { large, swatchSelector });
+    const lineSelector = table ? 'tbody .meo-md-html-table-cell-preview' : '.cm-line';
+    const rule = await page.$eval(swatchSelector, (swatch, lineSelector) => {
+      const line = swatch.closest(lineSelector)!;
+      const left = line.getBoundingClientRect().left;
+      const right = swatch.getBoundingClientRect().right;
+      return `#app ${lineSelector} { box-sizing: border-box; width: ${right - left + 8}px !important; }`;
+    }, lineSelector);
+    const style = await page.addStyleTag({ content: rule });
+    const measure = () => page.$eval(swatchSelector, (swatch, lineSelector) => {
+      const line = swatch.closest(lineSelector)!;
+      const glyph = (value: string, length: number) => {
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const index = node.textContent!.indexOf(value);
+          if (index < 0) continue;
+          const range = document.createRange();
+          range.setStart(node, index);
+          range.setEnd(node, index + length);
+          return Array.from(range.getClientRects(), rect => rect.toJSON());
+        }
+        throw new Error(`Missing ${value}`);
+      };
+      return { prefix: glyph('prefix', 6)[0]!, color: glyph('#122321', 7), swatch: swatch.getBoundingClientRect().toJSON() };
+    }, lineSelector);
+    const verify = async () => {
+      const geometry = await measure();
+      assert.equal(geometry.color.length, 1, `${label}: the value stays on one visual row`);
+      const color = geometry.color[0]!;
+      assert.ok(color.top > geometry.prefix.top + 5, `${label}: the value wraps to the next row`);
+      assert.ok(Math.abs((color.top + color.bottom - geometry.swatch.top - geometry.swatch.bottom) / 2) <= 1.5,
+        `${label}: the swatch wraps with the value ${JSON.stringify(geometry)}`);
+      return color;
+    };
+    const color = await verify();
+    await page.mouse.click(Math.ceil(color.left + color.width / 2), (color.top + color.bottom) / 2);
+    if (table) await page.waitForSelector(`${lineSelector} .meo-md-table-active-source-line`);
+    const caretInColor = await page.evaluate(table => {
+      const editor = (window as any).wrappingColorEditor;
+      const input = table ? document.querySelector<HTMLTextAreaElement>('tbody .is-editing textarea') : null;
+      const source = table ? input?.value : editor.getText();
+      const offset = table ? input?.selectionStart : editor.view.state.selection.main.head;
+      const start = source?.indexOf('#122321') ?? -1;
+      return start >= 0 && offset !== undefined && offset > start && offset < start + '#122321'.length;
+    }, table);
+    assert.ok(caretInColor, `${label}: clicking the wrapped HEX selects a character position inside it`);
+    await verify();
+    if (!large && process.env.MEO_TEST_SCREENSHOTS) {
+      fs.mkdirSync(process.env.MEO_TEST_SCREENSHOTS, { recursive: true });
+      await page.screenshot({ path: path.join(process.env.MEO_TEST_SCREENSHOTS, `wrapped-swatch-${table ? 'table' : 'prose'}.png`) });
+    }
+    await style.evaluate(style => style.remove());
+    await page.evaluate(() => (window as any).wrappingColorEditor.destroy());
+  }
+}
+
+async function checkSwatchesWhileEditing(page: Page): Promise<void> {
+  await page.setViewport({ width: 1100, height: 700 });
+  for (const large of [false, true]) for (const table of [false, true]) {
+    const line = '#336699 and **#AA4411**';
+    const source = (table ? `| Color |\n| --- |\n| ${line} |` : line) + '\n\nAfter.'
+      + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
+    const label = `${table ? 'table' : 'prose'}/${large ? 'optimized' : 'ordinary'}`;
+    const root = table ? 'tbody .meo-md-html-table-cell-preview' : '.cm-content';
+    await page.evaluate(source => {
+      const harness = (window as any).TableStabilityHarness;
+      const editor = (window as any).editingColorEditor = harness.createEditor({
+        parent: document.getElementById('app')!, initialMode: 'live', text: source, onApplyChanges() {}
+      });
+      editor.view.dispatch({ selection: { anchor: source.indexOf('After.') } });
+    }, source);
+    await page.waitForFunction(({ large, root }) => {
+      const { TableStabilityHarness, editingColorEditor } = window as any;
+      return TableStabilityHarness.usesLargeDocumentDerivedWorkBudget(editingColorEditor.view.state) === large
+        && document.querySelector(`${root} [data-color-value="#AA4411"]`);
+    }, {}, { large, root });
+    const point = await page.$eval(`${root} [data-color-value="#336699"]`, (swatch, root) => {
+      const walker = document.createTreeWalker(swatch.closest(root)!, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const index = node.textContent!.indexOf('#336699');
+        if (index < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, index + 3);
+        range.setEnd(node, index + 4);
+        const rect = range.getBoundingClientRect();
+        return { x: Math.ceil(rect.left + 1), y: rect.top + rect.height / 2 };
+      }
+      throw new Error('Missing HEX text');
+    }, root);
+    const visibleSwatches = () => page.$$eval(`${root} .meo-md-color-swatch`, elements =>
+      elements.filter(element => element.getBoundingClientRect().width > 0 && getComputedStyle(element).visibility === 'visible')
+        .map(element => (element as HTMLElement).style.backgroundColor));
+    const swatchAlignment = () => page.$eval(
+      `${root} .meo-md-color-swatch:is([data-color-value="#AA4411"], [data-tooltip="#AA4411"])`,
+      (swatch, root) => {
+        const walker = document.createTreeWalker(swatch.closest(root)!, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const index = node.textContent!.indexOf('#AA4411');
+          if (index < 0) continue;
+          const range = document.createRange();
+          range.setStart(node, index);
+          range.setEnd(node, index + '#AA4411'.length);
+          const swatchRect = swatch.getBoundingClientRect();
+          const textRect = range.getBoundingClientRect();
+          return { tag: swatch.tagName, offset: swatchRect.y + swatchRect.height / 2 - (textRect.y + textRect.height / 2) };
+        }
+        throw new Error('Missing text next to the swatch');
+      }, root
+    );
+    const reading = await visibleSwatches();
+    assert.deepEqual(reading, ['rgb(51, 102, 153)', 'rgb(170, 68, 17)'], `${label}: both reading swatches are visible`);
+    const readingAlignment = await swatchAlignment();
+    assert.equal(readingAlignment.tag, 'BUTTON');
+    assert(Math.abs(readingAlignment.offset) <= 1.5, `${label}: reading swatch is centered with its HEX text (${readingAlignment.offset}px)`);
+    const assertStableAlignment = async (phase: string, tag: string) => {
+      const alignment = await swatchAlignment();
+      assert.equal(alignment.tag, tag, `${label}: ${phase} measures the intended swatch state`);
+      const shift = alignment.offset - readingAlignment.offset;
+      assert(Math.abs(shift) <= 0.25, `${label}: ${phase} moves the swatch ${shift}px relative to its text`);
+    };
+    await page.mouse.click(point.x, point.y);
+    if (table) await page.waitForSelector(`${root} .meo-md-table-active-source-line`);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.deepEqual(await visibleSwatches(), reading, `${label}: placing the caret in the color keeps both swatches`);
+    await assertStableAlignment('entering the source line', 'BUTTON');
+    await page.keyboard.press('Delete');
+    if (table) await assertStableAlignment('editing ahead of the swatch', 'SPAN');
+    await page.keyboard.type('8');
+    await page.waitForFunction(root => Array.from(document.querySelectorAll<HTMLElement>(`${root} .meo-md-color-swatch`))
+      .some(swatch => swatch.style.backgroundColor === 'rgb(51, 134, 153)' && swatch.getBoundingClientRect().width > 0), {}, root);
+    await assertStableAlignment('returning to the interactive swatch', 'BUTTON');
+    const inBold = table ? `${root} .meo-md-table-inline-source` : `${root} .meo-md-strong-marker-active`;
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
+    await page.waitForSelector(inBold);
+    assert.deepEqual(await visibleSwatches(), ['rgb(51, 134, 153)', 'rgb(170, 68, 17)'],
+      `${label}: revealing emphasis keeps its nested color swatch`);
+    await page.waitForFunction(() => (window as any).editingColorEditor.getText().includes('#338699'));
+    if (!large && process.env.MEO_TEST_SCREENSHOTS) {
+      fs.mkdirSync(process.env.MEO_TEST_SCREENSHOTS, { recursive: true });
+      await page.screenshot({ path: path.join(process.env.MEO_TEST_SCREENSHOTS, `editing-swatch-${table ? 'table' : 'prose'}.png`) });
+    }
+    const nestedControl = `${root} [data-color-value="#AA4411"]`;
+    assert(await page.$eval(nestedControl, swatch => {
+      const rect = swatch.getBoundingClientRect();
+      return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === swatch;
+    }), `${label}: the swatch is the pointer target during editing`);
+    await page.click(nestedControl);
+    const input = await page.waitForSelector('.meo-hex-color-adjustment-value', { timeout: 2000 });
+    assert.equal(await input?.evaluate((element: HTMLInputElement) => element.value), '#AA4411',
+      `${label}: the swatch opens the adjustment for its own color`);
+    await page.evaluate(() => (window as any).editingColorEditor.destroy());
+  }
+}
 
 async function main() {
   const build = await Bun.build({
@@ -34,6 +265,10 @@ async function main() {
       </div>`);
     await page.addStyleTag({ path: path.join(repoRoot, 'webview', 'src', 'styles.css') });
     await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
+
+    await checkHashTokenClassification(page);
+    await checkSwatchWrapping(page);
+    await checkSwatchesWhileEditing(page);
 
     const result = await page.evaluate(async () => {
       const harness = (window as any).TableStabilityHarness;
@@ -76,7 +311,7 @@ async function main() {
 
       const input = document.querySelector<HTMLTextAreaElement>('tbody textarea')!;
       input.focus();
-      input.value = '#00ff00 #todo';
+      input.value = '#00ff00 #00ff00项目 #todo';
       input.dispatchEvent(new Event('input', { bubbles: true }));
       document.getElementById('outside')!.focus();
       for (let index = 0; index < 3; index += 1) {
@@ -101,7 +336,7 @@ async function main() {
     if (JSON.stringify(result.initial) !== JSON.stringify(expectedInitial)) {
       throw new Error(`Table colors were not rendered separately from tags: ${JSON.stringify(result.initial)}`);
     }
-    if (JSON.stringify(result.updated) !== JSON.stringify({ colors: ['#00ff00'], tags: ['#todo'] })) {
+    if (JSON.stringify(result.updated) !== JSON.stringify({ colors: ['#00ff00'], tags: ['#00ff00项目', '#todo'] })) {
       throw new Error(`Edited table colors were not refreshed: ${JSON.stringify(result.updated)}`);
     }
 
@@ -736,6 +971,7 @@ async function main() {
       const convertedToEight = editor.getText().includes('#11223380 and');
       const undone = await editor.undo() && editor.getText().includes('#112233 and');
       const redone = await editor.redo() && editor.getText().includes('#11223380 and');
+      editor.scrollToLine(1, 'top');
       open('#aabbcc80');
       await frame();
       setOpacity(255);
@@ -777,6 +1013,7 @@ async function main() {
         const undone = applied && await editor.undo() && editor.getText() === `Intro\nColor ${testCase.source}`;
         let opaqueAfterSlider = false;
         if (undone) {
+          editor.scrollToLine(1, 'top');
           app.querySelector<HTMLButtonElement>(`.meo-md-color-swatch-interactive[data-color-value="${testCase.source}"]`)!.click();
           await frame();
           const nextInput = app.querySelector<HTMLInputElement>('.meo-hex-color-adjustment-value')!;

@@ -22,6 +22,32 @@ import { mergeConflictSourceExtensions, parseMergeConflicts } from '../webview/s
 import { markdownTagField } from '../webview/src/helpers/tags';
 import { getLivePresentationBand, liveViewportPresentationExtensions } from '../webview/src/helpers/liveViewportPresentation';
 import { livePresentationWindow } from '../webview/src/helpers/livePresentationWindow';
+import { collectRenderableHtmlBlocks } from '../webview/src/helpers/htmlContent';
+import { resolvedSyntaxTree } from '../webview/src/helpers/markdownSyntax';
+import { detailsBlockStateExtensions } from '../webview/src/helpers/detailsBlocks';
+
+{
+  let state = EditorState.create({ doc: Array.from({ length: 2_000 }, (_, index) => `<div>HTML block ${index}</div>\n\n`).join(''),
+    extensions: [editorMarkdownLanguage, detailsBlockStateExtensions()] });
+  ensureSyntaxTree(state, state.doc.length, 2_000);
+  state = state.update({}).state;
+  const tree = resolvedSyntaxTree(state), blocks = collectRenderableHtmlBlocks(state, tree);
+  assert.equal(blocks.length, 2_000);
+  const target = blocks[1_000], scope = { from: target.from, to: target.to };
+  let reads = 0;
+  const restore: Array<() => void> = [];
+  for (const block of blocks) for (const key of ['from', 'to'] as const) {
+    const value = block[key];
+    Object.defineProperty(block, key, { configurable: true, get() { reads++; return value; } });
+    restore.push(() => Object.defineProperty(block, key, { configurable: true, writable: true, value }));
+  }
+  try {
+    const scoped = collectRenderableHtmlBlocks(state, tree, scope);
+    assert.equal(scoped.length, 1);
+    assert.equal(scoped[0], target, 'A reading window reuses its complete accepted HTML block');
+    assert.ok(reads < 100, `one scoped HTML read must skip distant accepted blocks (${reads} bound reads)`);
+  } finally { restore.forEach(operation => operation()); }
+}
 
 {
   class AcceptedBlock extends WidgetType {
@@ -128,8 +154,12 @@ import { livePresentationWindow } from '../webview/src/helpers/livePresentationW
 
 {
   let state = EditorState.create({ doc: 'Ordinary line.\n'.repeat(30_000), extensions: mergeConflictSourceExtensions() });
-  const empty = parseMergeConflicts(state), iterLines = Text.prototype.iterLines;
+  const empty = parseMergeConflicts(state), iterLines = Text.prototype.iterLines, lineAt = Text.prototype.lineAt;
   let requestedLines = 0;
+  Text.prototype.lineAt = function(position) {
+    requestedLines++;
+    return lineAt.call(this, position);
+  };
   Text.prototype.iterLines = function(from = 1, to = this.lines + 1) {
     requestedLines += to - from;
     return iterLines.call(this, from, to);
@@ -139,7 +169,10 @@ import { livePresentationWindow } from '../webview/src/helpers/livePresentationW
       state = state.update({ changes: [{ from: 5, insert: 'x' }, { from: state.doc.length - 5, insert: 'y' }] }).state;
       assert.equal(parseMergeConflicts(state), empty, 'ordinary disjoint edits must reuse proven empty conflict analysis');
     }
-  } finally { Text.prototype.iterLines = iterLines; }
+  } finally {
+    Text.prototype.iterLines = iterLines;
+    Text.prototype.lineAt = lineAt;
+  }
   assert.ok(requestedLines <= 100, `conflict analysis must inspect changed lines rather than the span between edits (${requestedLines} lines)`);
 
   let live = EditorState.create({ doc: 'Ordinary paragraph.\n\n'.repeat(1_000), extensions: liveModeExtensions({ largeDocument: true }) });
@@ -149,6 +182,26 @@ import { livePresentationWindow } from '../webview/src/helpers/livePresentationW
     assert.equal(parseMergeConflicts(live), liveEmpty, 'Live readers must see the proof before building or deferring presentation');
   }
   console.log(`Conflict analysis: 24 disjoint edits in 30,001 lines request ${requestedLines} changed lines`);
+}
+
+{
+  const line = 'needle '.repeat(500);
+  const state = EditorState.create({ doc: line + '\n' + line, extensions: mergeConflictSourceExtensions() });
+  const empty = parseMergeConflicts(state), lineAt = Text.prototype.lineAt;
+  let seeks = 0;
+  Text.prototype.lineAt = function(position) {
+    seeks++;
+    return lineAt.call(this, position);
+  };
+  try {
+    const changes = [0, line.length + 1].flatMap(start => Array.from({ length: 500 }, (_, index) => {
+      const from = start + index * 7;
+      return { from, to: from + 6, insert: 'other' };
+    }));
+    assert.equal(parseMergeConflicts(state.update({ changes }).state), empty);
+  } finally { Text.prototype.lineAt = lineAt; }
+  assert.ok(seeks < 40, `bulk edits must check each touched line once (${seeks} line seeks)`);
+  console.log(`Conflict analysis: 1,000 edits on two lines need ${seeks} line seeks`);
 }
 
 {

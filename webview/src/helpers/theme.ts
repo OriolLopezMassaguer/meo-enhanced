@@ -134,19 +134,20 @@ export const applyBuiltInVisualBaseline = (appearance: Exclude<EditorAppearance,
   };
 
   const rootStyle = document.documentElement.style;
-  const insetBackground = getInsetBackground(resolvedTheme.backgroundColor, resolvedTheme.colors.base03);
   const fallbackBackground = (appearance === 'light' ? lightCssVariableOverrides : darkCssVariableOverrides)['--vscode-editor-background'];
   rootStyle.setProperty('--meo-background', matchesHostAppearance(appearance)
     ? `var(--vscode-editor-background, ${fallbackBackground})`
     : fallbackBackground);
-  rootStyle.setProperty('--meo-inset-background', resolvedTheme.semanticColors.insetBackground || insetBackground);
+  // The probe behind the derived fallback forces a style recalculation; only
+  // pay for it when the baseline has no inset color of its own.
+  rootStyle.setProperty('--meo-inset-background', resolvedTheme.semanticColors.insetBackground
+    || getInsetBackground(resolvedTheme.backgroundColor, resolvedTheme.colors.base03));
   rootStyle.setProperty('--meo-foreground', resolvedTheme.semanticColors.foreground);
   rootStyle.setProperty('--meo-muted-foreground', resolvedTheme.semanticColors.mutedForeground);
   rootStyle.setProperty('--meo-code-background', resolvedTheme.semanticColors.codeBlockBackground);
   rootStyle.setProperty('--meo-code-block-active-line-bg-live', resolvedTheme.semanticColors.codeBlockActiveLineBackground);
   rootStyle.setProperty('--meo-surface-background', resolvedTheme.semanticColors.surfaceBackground);
   rootStyle.setProperty('--meo-selection-bg', resolvedTheme.semanticColors.selectionBackground);
-  rootStyle.setProperty('--meo-caret-color', resolvedTheme.semanticColors.caret);
   rootStyle.setProperty('--meo-active-line-bg', resolvedTheme.semanticColors.activeLineBackground);
   rootStyle.setProperty('--meo-inline-code-background', resolvedTheme.semanticColors.inlineCodeBackground);
 
@@ -162,6 +163,7 @@ export const applyBuiltInVisualBaseline = (appearance: Exclude<EditorAppearance,
     const tokenColor = resolvedTheme.syntaxTokens[spec.id];
     rootStyle.setProperty(`--meo-token-${spec.id}-color`, contentColor(tokenColor));
   }
+  rootStyle.setProperty('--meo-live-comment-color', resolvedTheme.syntaxTokens.comment);
 
   const typography = resolvedTheme.typography;
   const liveFont = sanitizeThemeFontStyle(typography.liveFont);

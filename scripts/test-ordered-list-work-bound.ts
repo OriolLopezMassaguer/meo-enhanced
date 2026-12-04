@@ -10,6 +10,7 @@ import {
 import {
   listMarkerData,
   nextOrderedSequenceNumber,
+  type OrderedListSequence,
   orderedListRenumberTransactionFilter
 } from '../webview/src/helpers/listMarkers';
 
@@ -93,7 +94,7 @@ function fullDocumentOracle(state: EditorState): ListChange[] {
   }
 
   const changes: ListChange[] = [];
-  const counts: Array<number | null> = [];
+  const counts: OrderedListSequence = [];
   for (let lineNumber = 1; lineNumber <= state.doc.lines; lineNumber += 1) {
     const line = state.doc.line(lineNumber);
     const marker = listMarkerData(state.doc.sliceString(line.from, line.to), null, styles.get(lineNumber) ?? twoSpaces);
@@ -101,7 +102,7 @@ function fullDocumentOracle(state: EditorState): ListChange[] {
       counts.length = 0;
       continue;
     }
-    const { expected, isAnchor } = nextOrderedSequenceNumber(counts, marker.indentLevel, marker.orderedNumber);
+    const { expected, isAnchor } = nextOrderedSequenceNumber(counts, marker.indentLevel, marker);
     if (expected === null || isAnchor || marker.orderedNumber === undefined) continue;
     const next = String(expected);
     if (next !== marker.orderedNumber) {
@@ -187,6 +188,11 @@ assertBoundedEquivalent('multiple changes', rawChange(multiState, [
   { from: multiState.doc.line(2).to, insert: '!' },
   { from: multiState.doc.line(8).to, insert: '!' }
 ]), multiState.doc.lines + 12);
+
+const splitMarkers = stateWithFilter('1. first\n2. second\n7) restart\n99) next\n20. restart again');
+const splitEdit = rawChange(splitMarkers, { from: splitMarkers.doc.line(2).to, insert: '!' });
+assert.equal(invokeProductionFilter(splitEdit).final.state.doc.toString(),
+  '1. first\n2. second!\n7) restart\n8) next\n20. restart again', 'changing the delimiter starts a new numbering sequence');
 
 const mappedEffect = StateEffect.define<{ at: number }>({
   map(value, changes) { return { at: changes.mapPos(value.at) }; }

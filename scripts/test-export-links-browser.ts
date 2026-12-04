@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import exportRuntime from '../src/export/runtime';
+import { PDFArray, PDFDict, PDFHexString, PDFName, PDFParser, PDFRef } from 'pdf-lib/es/core';
 import { encodeMarkdownPath } from '../src/foundation/linkDestination';
 import { previewPresets } from '../src/foundation/previewPresets';
 import { createCustomPreviewPreset, parseCustomPreviewPresetManifest } from '../src/foundation/customPreviewPreset';
 import { launchTestBrowser } from './browser-test-helpers';
 
+const { default: exportRuntime } = require('../dist/export-runtime.js') as typeof import('../src/export/runtime');
 const root = path.resolve('tmp/export-links-browser');
 await mkdir(root, { recursive: true });
 const local = path.join(root, 'local target 中文.html');
@@ -25,10 +26,59 @@ const text = [
   '[Web](https://example.com/path?q=a%20b#part%2Fid)', '[Mail](mailto:reader@example.com)',
   '[Section](#target)', '[Chinese](#中文标题)',
   '<span id="raw-id">Raw target</span> <a href="#raw-id">Raw section</a>',
-  'Footnote[^note]', '## Target', '## 中文标题', '[^note]: Footnote body'
+  'Footnote[^note]', '## Target', '#### 安装 (A)',
+  'Cross-page body paragraph. '.repeat(128), '#### 安装 (A)', '## 中文标题', '### Release :rocket:',
+  '<h2 id="raw-heading">Authored heading</h2>', '[^note]: Footnote body\n\n    ### Footnote subheading'
 ].join('\n\n');
 const sameFile = (first: string, second: string) => decodeURIComponent(new URL(first).pathname) === decodeURIComponent(new URL(second).pathname);
 const quotePdfString = (value: string) => value.replace(/[\\()]/g, character => `\\${character}`);
+type Bookmark = { title: string; children: Bookmark[] };
+
+async function checkBookmarks(bytes: Uint8Array, expected: Bookmark[], contentsLinkCount: number): Promise<void> {
+  const context = await PDFParser.forBytesWithOptions(bytes).parseDocument();
+  const catalog = context.lookup(context.trailerInfo.Root, PDFDict);
+  const root = catalog.get(PDFName.of('Outlines'));
+  if (!expected.length) {
+    assert.equal(root, undefined, 'a plain PDF must have no outline');
+    return;
+  }
+  assert.ok(root instanceof PDFRef);
+  assert.equal(catalog.get(PDFName.of('PageMode'))?.toString(), '/UseOutlines');
+  assert.ok(catalog.has(PDFName.of('StructTreeRoot')), 'tagged PDF structure is preserved');
+  const destinations = catalog.lookup(PDFName.of('Dests'), PDFDict);
+  const pages = catalog.lookup(PDFName.of('Pages'), PDFDict).lookup(PDFName.of('Kids'), PDFArray);
+  const annotations = context.lookup(pages.get(0), PDFDict).lookup(PDFName.of('Annots'), PDFArray);
+  const links = annotations.asArray().map(ref => context.lookup(ref, PDFDict).get(PDFName.of('Dest')));
+  const visited = new Set<PDFRef>();
+  const duplicatePages: string[] = [];
+  let linkIndex = 0;
+  function children(parentRef: PDFRef): Bookmark[] {
+    const parent = context.lookup(parentRef, PDFDict);
+    const items: Bookmark[] = [];
+    let previous: PDFRef | undefined;
+    for (let ref = parent.get(PDFName.of('First')); ref !== undefined;) {
+      assert.ok(ref instanceof PDFRef && !visited.has(ref));
+      visited.add(ref);
+      const item = context.lookup(ref, PDFDict);
+      assert.equal(item.get(PDFName.of('Parent')), parentRef);
+      assert.equal(item.get(PDFName.of('Prev')), previous);
+      const title = item.lookup(PDFName.of('Title'), PDFHexString).decodeText();
+      const destination = item.lookup(PDFName.of('Dest'), PDFArray);
+      const link = links[linkIndex++];
+      assert.ok(link instanceof PDFName, 'the printed contents link must be an internal destination');
+      assert.equal(destination.toString(), destinations.lookup(link, PDFArray).toString(), `${title} matches the printed link including its coordinates`);
+      if (title === '安装 (A)') duplicatePages.push(destination.get(0).toString());
+      items.push({ title, children: children(ref) });
+      previous = ref;
+      ref = item.get(PDFName.of('Next'));
+    }
+    assert.equal(parent.get(PDFName.of('Last')), previous);
+    return items;
+  }
+  assert.deepEqual(children(root), expected);
+  assert.equal(linkIndex, contentsLinkCount, 'each printed contents link has a bookmark');
+  assert.equal(new Set(duplicatePages).size, 2, 'both same-name chapters can be reached on different pages');
+}
 const browser = await launchTestBrowser();
 try {
   for (const definition of [...previewPresets, custom]) {
@@ -77,9 +127,10 @@ try {
       assert.ok(sameFile(page.url(), localUri));
     } finally { await page.close(); }
     const pdf = await exportRuntime.renderExportHtmlDocument({ ...base, target: 'pdf', outputFilePath: pdfPath });
-    await exportRuntime.renderPdfFromHtmlExport({ htmlDocument: pdf.htmlDocument, outputPdfPath: pdfPath,
+    await exportRuntime.renderPdfFromHtmlExport({ ...pdf, outputPdfPath: pdfPath,
       puppeteerRuntimeModulePath: path.resolve('dist/puppeteer-runtime.js') });
-    const bytes = (await readFile(pdfPath)).toString('latin1');
+    const pdfBytes = await readFile(pdfPath);
+    const bytes = pdfBytes.toString('latin1');
     // Chromium emits link annotations as ordinary PDF dictionaries. Inspect
     // their URI/destination actions rather than accepting a PDF header alone.
     const annotations = [...bytes.matchAll(/\d+\s+\d+\s+obj\b([\s\S]*?)endobj/g)]
@@ -90,6 +141,22 @@ try {
     for (const id of ['target', definition.renderer === 'github-readme' ? 'user-content-raw-id' : 'raw-id', 'fn-1', 'fnref-1']) {
       assert.ok(annotations.some(object => new RegExp(`/Dest /${id}(?:\\s|>)`).test(object)), `${definition.id}/${id}: PDF anchors must be document destinations`);
     }
-    console.log(`${definition.id}: HTML pointer navigation and final PDF URI/anchor annotations passed`);
+    await checkBookmarks(pdfBytes, [{ title: 'Export links', children: [
+      { title: 'Target', children: [
+        { title: '安装 (A)', children: [] }, { title: '安装 (A)', children: [] }
+      ] },
+      { title: '中文标题', children: [
+        { title: definition.renderer === 'github-readme' ? 'Release 🚀' : 'Release :rocket:', children: [] }
+      ] },
+      ...(definition.renderer === 'github-readme' ? [{ title: 'Authored heading', children: [] }] : [])
+    ] }], [...pdf.htmlDocument.matchAll(/<a class="meo-export-toc-link"/g)].length);
+    if (definition.id === 'default') {
+      const plain = await exportRuntime.renderExportHtmlDocument({ ...base, target: 'pdf', includeTableOfContents: false });
+      const outputPdfPath = path.join(root, 'plain.pdf');
+      await exportRuntime.renderPdfFromHtmlExport({ ...plain, outputPdfPath,
+        puppeteerRuntimeModulePath: path.resolve('dist/puppeteer-runtime.js') });
+      await checkBookmarks(await readFile(outputPdfPath), [], 0);
+    }
+    console.log(`${definition.id}: HTML navigation, PDF links and PDF bookmarks passed`);
   }
 } finally { await browser.close(); }

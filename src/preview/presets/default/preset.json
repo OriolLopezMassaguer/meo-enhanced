@@ -9,7 +9,7 @@
   },
   "renderer": "meo",
   "author": "MEO Enhanced contributors",
-  "version": "1.0.0",
+  "version": "1.0.6",
   "license": "MIT",
   "defaults": { "contentWidth": "responsive" },
   "controls": {

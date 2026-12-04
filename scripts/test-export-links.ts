@@ -55,12 +55,15 @@ for (const definition of [...previewPresets, custom]) {
     }
     check('web', () => assert.equal(href('Web'), 'https://example.com/path?q=a%20b#part%2Fid'));
     check('mail', () => assert.equal(href('Mail'), 'mailto:reader@example.com'));
-    const prefix = target === 'html' ? `./${encodeURIComponent(path.basename(output))}` : '';
+    check('resource base', () => assert.equal(
+      DomUtils.findOne(node => node.type === 'tag' && node.name === 'base', doc.children)?.attribs.href,
+      target === 'pdf' ? 'file:///export/' : undefined
+    ));
     const github = definition.renderer === 'github-readme';
     for (const [label, id] of [['Section', 'target'], ['Chinese', '中文标题'], ['Raw section', github ? 'user-content-raw-id' : 'raw-id']]) {
       check(label, () => {
         const link = href(label);
-        assert.ok(link?.startsWith(`${prefix}#`), `${link} must stay in its exported document`);
+        assert.ok(link?.startsWith('#'), `${link} must stay in its exported document`);
         assert.equal(decodeURIComponent(link!.slice(link!.indexOf('#') + 1)), id);
         assert.ok(DomUtils.findOne(node => node.type === 'tag' && node.attribs.id === id, doc.children));
       });
@@ -68,7 +71,7 @@ for (const definition of [...previewPresets, custom]) {
     for (const anchor of anchors.filter(node => /(?:footnote|meo-export-toc)/.test(node.attribs.class ?? '') || node.attribs.id?.startsWith('fnref-'))) {
       check('generated anchor', () => {
         const link = anchor.attribs.href;
-        assert.ok(target === 'html' ? link.includes(`${encodeURIComponent(path.basename(output))}#`) : link.startsWith('#'));
+        assert.ok(link.startsWith('#'), `${link} must stay in its exported document`);
         const id = decodeURIComponent(link.slice(link.indexOf('#') + 1));
         assert.ok(DomUtils.findOne(node => node.type === 'tag' && node.attribs.id === id, doc.children));
       });

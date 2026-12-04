@@ -2,8 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { HostToWebviewMessage } from '../src/protocol/messages';
-import type { PreviewRenderResponse } from '../src/protocol/previewRender';
+import { decodePreviewRenderRequest, type PreviewRenderResponse } from '../src/protocol/previewRender';
 import { createPreviewWebviewAdapter } from '../webview/src/adapters/previewWebviewAdapter';
+
+{
+  const request = { type: 'requestPreviewRender', requestId: 'layout', text: 'note', uiLanguage: 'en', environment: { previewFontFamily: '' } };
+  for (const layout of ['side', 'full']) assert.equal(decodePreviewRenderRequest({ ...request, layout })?.layout, layout);
+  assert.equal(decodePreviewRenderRequest({ ...request, layout: 'unknown' }), null);
+  assert.equal(decodePreviewRenderRequest(request)?.layout, undefined);
+}
 
 const calls: Array<{ type: string; [key: string]: unknown }> = [];
 let appearance: 'dark' | 'light' = 'dark';
@@ -50,6 +57,24 @@ const surface = {
     calls.push({ type: 'dispose' });
   }
 };
+
+{
+  let delay = Infinity;
+  const pending = new Map<number, () => void>();
+  let id = 0;
+  const responsive = createPreviewWebviewAdapter({ ...surface, preload() {}, dispose() {} }, {
+    scheduleTimeout(callback, milliseconds) { delay = milliseconds; pending.set(++id, callback); return id; },
+    cancelTimeout(timer) { pending.delete(timer as number); }
+  });
+  responsive.start({ text: 'visible', appearance: 'light', fontFamily: '', sourceColoring: true, active: true });
+  for (const text of ['first edit', 'second edit', 'latest edit']) responsive.scheduleVisibleRefresh(text);
+  assert.ok(delay <= 80, 'visible Preview must not add a 300ms pause before rendering accepted input');
+  assert.equal(pending.size, 1, 'responsive Preview still batches consecutive input');
+  pending.values().next().value!();
+  assert.equal(calls.at(-1)?.text, 'latest edit');
+  responsive.dispose();
+  calls.length = 0;
+}
 
 const adapter = createPreviewWebviewAdapter(surface);
 adapter.start({ text: 'hidden', appearance: 'auto', fontFamily: 'MEO Synthetic Sans', sourceColoring: false, showComments: true, active: false });

@@ -2,15 +2,17 @@ import { documentLines } from './documentLines';
 import { language, type Language } from '@codemirror/language';
 import { EditorState, type ChangeDesc } from '@codemirror/state';
 import { IterMode, type SyntaxNodeRef, type Tree } from '@lezer/common';
-import { isThematicBreakLine } from './frontmatter';
+import { canRepairMarkdownTableDelimiter } from '../../../src/shared/markdownContentRules';
 import { parseBlockLinePrefix } from './blockIndent';
 import { getFencedCodeInfo, resolvedSyntaxTree, withMarkdownSyntaxSnapshot } from './markdownSyntax';
 import { resolveFencedDisplayMathInnerLineRange } from './math';
 import { collectDocumentMathRanges } from './displayMathBlocks';
-import { isTableDelimiterLine, getTableSourceBounds } from './tables';
+import { getTableSourceBounds } from './tables';
 import { collectRenderableHtmlBlocks, getHtmlEditingRange } from './htmlContent';
 import { markdownStructureIdentity } from '../editor/markdownStructure';
 import type { MarkdownBlockKind, MarkdownBlock, DiscoveredMarkdownBlock } from '../../../src/foundation/markdownDocumentContext';
+import { documentBlocksFacet, type DocumentBlocksPort } from '../editor/documentBlocks';
+import { readCodeFenceSource } from './codeFenceSource';
 
 type LineFlagLike = {
   added?: boolean;
@@ -34,22 +36,38 @@ export interface LiveCollapsedGitBlock {
 }
 
 const renderedBlockCache = new WeakMap<EditorState, { tree: any; blocks: LiveRenderedBlock[] }>();
+type RenderedSource = {
+  source: DiscoveredMarkdownBlock[]; renderer: DocumentBlocksPort | undefined;
+  rendererRevision: object | undefined; htmlFrom: number | undefined; blocks: LiveRenderedBlock[];
+};
 type DiscoveredBlock = DiscoveredMarkdownBlock;
-// Discovery depends on text and the resolved parse. Selection and HTML editing
-// only filter that discovery; they must not invalidate its whole-document scans.
-const discoveredBlockCache = new WeakMap<EditorState['doc'], {
-  tree: Tree; tabSize: number; blocks: DiscoveredBlock[];
+type DiscoveredSource = { tabSize: number; blocks: DiscoveredBlock[] };
+type LiveBlockSourceCache = {
+  discovered: WeakMap<Tree, DiscoveredSource>;
+  rendered: WeakMap<Tree, RenderedSource>;
   // A proven source projection remains valid while the parser publishes its
   // next tree. This certifies block membership, never parser completeness.
-  projected?: { language: Language | null };
-}>();
+  projected?: DiscoveredSource & { language: Language | null };
+};
+const liveBlockSources = new WeakMap<EditorState['doc'], LiveBlockSourceCache>();
+
+function liveBlockSourceCache(doc: EditorState['doc']): LiveBlockSourceCache {
+  let cache = liveBlockSources.get(doc);
+  if (!cache) {
+    cache = { discovered: new WeakMap(), rendered: new WeakMap() };
+    liveBlockSources.set(doc, cache);
+  }
+  return cache;
+}
 
 export function prepareLiveBlockContext(state: EditorState, tree: Tree): DiscoveredMarkdownBlock[] {
   return withMarkdownSyntaxSnapshot(state, tree, () => discoverRenderedBlocks(state, tree));
 }
 
 export function adoptLiveBlockContext(doc: EditorState['doc'], tree: Tree, tabSize: number, blocks: DiscoveredMarkdownBlock[]): void {
-  discoveredBlockCache.set(doc, { tree, tabSize, blocks });
+  const cache = liveBlockSourceCache(doc);
+  cache.projected = undefined;
+  cache.discovered.set(markdownStructureIdentity(tree), { tabSize, blocks });
 }
 
 /** The caller proves a complete plain-prose projection with unchanged rich
@@ -59,14 +77,15 @@ export function projectUnchangedLiveRenderedBlocks(
   before: EditorState,
   state: EditorState,
   changes: ChangeDesc,
-  oldTree: Tree,
-  newTree: Tree
+  oldTree: Tree
 ): void {
-  const previous = discoveredBlockCache.get(before.doc);
+  const cache = liveBlockSources.get(before.doc);
   const sourceLanguage = state.facet(language);
+  const projected = cache?.projected;
+  const previous = projected?.language === sourceLanguage ? projected
+    : oldTree.length === before.doc.length ? cache?.discovered.get(markdownStructureIdentity(oldTree)) : undefined;
   if (!previous || before.facet(language) !== sourceLanguage || before.tabSize !== state.tabSize
-    || previous.tabSize !== state.tabSize || !(previous.projected?.language === sourceLanguage
-      || markdownStructureIdentity(previous.tree) === markdownStructureIdentity(oldTree) && oldTree.length === before.doc.length)) return;
+    || previous.tabSize !== state.tabSize) return;
   let unchangedLines = true;
   changes.iterChangedRanges((from, to, nextFrom, nextTo) => {
     if (before.doc.lineAt(from).number !== before.doc.lineAt(to).number
@@ -97,7 +116,7 @@ export function projectUnchangedLiveRenderedBlocks(
     }
     return { block: mapped, htmlFrom: htmlFrom === undefined ? undefined : changes.mapPos(htmlFrom, 1) };
   });
-  discoveredBlockCache.set(state.doc, { tree: newTree, tabSize: state.tabSize, blocks, projected: { language: sourceLanguage } });
+  liveBlockSourceCache(state.doc).projected = { tabSize: state.tabSize, blocks, language: sourceLanguage };
 }
 const collapsedBlockCache = new WeakMap<EditorState, {
   lineFlags: readonly LineFlagLike[];
@@ -156,8 +175,7 @@ function detectFallbackTableBlocks(
     const lineNo = delimiterLine.number;
     if (lineNo <= scannedThrough) continue;
     const delimiterText = delimiterLine.text;
-    if (isThematicBreakLine(delimiterText)) continue;
-    if (!isTableDelimiterLine(delimiterText)) continue;
+    if (!canRepairMarkdownTableDelimiter(parseBlockLinePrefix(delimiterText).content)) continue;
     const prefix = parseBlockLinePrefix(delimiterText, state.tabSize).prefix;
 
     const headerLineNo = lineNo - 1;
@@ -229,28 +247,56 @@ function selectionTouchesLineRange(state: EditorState, startLine: number, endLin
 export function getLiveRenderedBlocks(
   state: EditorState,
   options: { includeSelectedMath?: boolean; tree?: Tree } = {}
-): LiveRenderedBlock[] {
+): readonly LiveRenderedBlock[] {
   const tree = options.tree ?? resolvedSyntaxTree(state);
   const cached = renderedBlockCache.get(state);
   if (!options.includeSelectedMath && cached && markdownStructureIdentity(cached.tree) === markdownStructureIdentity(tree)) {
     return cached.blocks;
   }
 
-  let discovered = discoveredBlockCache.get(state.doc);
-  if (!discovered || discovered.tabSize !== state.tabSize
-    || (discovered.projected ? discovered.projected.language !== state.facet(language)
-      : markdownStructureIdentity(discovered.tree) !== markdownStructureIdentity(tree))) {
-    discovered = { tree, tabSize: state.tabSize, blocks: prepareLiveBlockContext(state, tree) };
-    discoveredBlockCache.set(state.doc, discovered);
+  // Gutter and sticky geometry can read the published tree while the Live
+  // viewport uses a completed outer snapshot. Keep both indexes available.
+  const cache = liveBlockSourceCache(state.doc);
+  const structure = markdownStructureIdentity(tree);
+  const projected = cache.projected;
+  let discovered = projected?.tabSize === state.tabSize && projected.language === state.facet(language)
+    ? projected : cache.discovered.get(structure);
+  if (!discovered || discovered.tabSize !== state.tabSize) {
+    discovered = { tabSize: state.tabSize, blocks: prepareLiveBlockContext(state, tree) };
+    cache.discovered.set(structure, discovered);
   }
   const htmlEditingRange = getHtmlEditingRange(state);
-  const blocks = discovered.blocks.filter(({ block, htmlFrom }) => {
-    if (block.kind === 'html' && htmlEditingRange?.from === htmlFrom) return false;
-    return block.kind !== 'math' || options.includeSelectedMath
+  const renderers = state.facet(documentBlocksFacet), rendererRevision = renderers?.revision;
+  const sourceCached = cache.rendered.get(structure);
+  let sourceBlocks: LiveRenderedBlock[];
+  if (sourceCached?.source === discovered.blocks
+    && sourceCached.renderer === renderers && sourceCached.rendererRevision === rendererRevision
+    && (!renderers || rendererRevision !== undefined)
+    && sourceCached.htmlFrom === htmlEditingRange?.from) sourceBlocks = sourceCached.blocks;
+  else {
+    sourceBlocks = discovered.blocks.filter(({ block, htmlFrom }) => block.kind !== 'html' || htmlEditingRange?.from !== htmlFrom)
+      .map(({ block }) => ({ ...block }));
+    if (renderers) {
+      // Availability has a separate receipt from the text/parse. Unversioned
+      // integrations keep their conservative state-local projection.
+      for (const fence of readCodeFenceSource(state, tree)) {
+        if (!renderers.supports(fence.language)) continue;
+        const block = createRenderedBlock('mermaid', state.doc.lineAt(fence.start).number,
+          state.doc.lineAt(Math.max(fence.start, fence.end - 1)).number, null);
+        if (block) sourceBlocks.push(block);
+      }
+      sourceBlocks.sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
+    }
+    cache.rendered.set(structure, { source: discovered.blocks, renderer: renderers,
+      rendererRevision, htmlFrom: htmlEditingRange?.from, blocks: sourceBlocks });
+  }
+  if (options.includeSelectedMath) return sourceBlocks;
+  const blocks = sourceBlocks.filter(block => {
+    return block.kind !== 'math'
       || block.lineNumberHiddenTo < block.lineNumberHiddenFrom
       || !selectionTouchesLineRange(state, block.startLine, block.endLine);
-  }).map(({ block }) => ({ ...block }));
-  if (!options.includeSelectedMath) renderedBlockCache.set(state, { tree, blocks });
+  });
+  renderedBlockCache.set(state, { tree, blocks });
   return blocks;
 }
 

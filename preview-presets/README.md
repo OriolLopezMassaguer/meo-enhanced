@@ -18,15 +18,29 @@ Each built-in style has an importable folder containing `preset.jsonc` and every
 
 | Example folder | Themes | Base styles |
 | --- | --- | --- |
-| [Default](examples/default/) | Light, dark | `default` |
+| [Default](examples/default/) | Light, dark | `default` + `common.css` |
 | [GitHub README](examples/github-readme/) | Light, dark | `github-readme` |
 | [Typora Newsprint](examples/newsprint/) | Light | `default` + `common.css`, `light.css` |
 | [Typora Whitey](examples/whitey/) | Light, dark | `default` + `common.css`, theme CSS |
 | [Obsidian Minimal](examples/obsidian-minimal/) | Light, dark | `default` + `common.css`, theme CSS |
 
-Copy the entire folder, edit `id`, localized `name`, and CSS, then import it using the quick-start steps. This creates a custom copy without replacing a built-in preset. Default and GitHub theme files provide override entry points; the extension supplies their base CSS. The Default copy uses fixed base colors. The GitHub copy inherits reading styles, while Markdown support follows custom preset rules.
+Copy the entire folder, edit `id`, localized `name`, and CSS, then import it using the quick-start steps. This creates a custom copy without replacing a built-in preset. Default and GitHub theme files provide override entry points; the extension supplies their base CSS. The Default copy inherits a single responsive reading column and uses fixed base colors. Its `common.css` adds subtle table stripes and inline code outlines in both themes. The GitHub copy inherits reading styles, while Markdown support follows custom preset rules.
 
 The two floating buttons, options panel, and dropdown lists in Source's side preview follow the preview document colors. Standalone Preview toolbars and menus continue to follow the editor theme. Tooltips use the same style in every location.
+
+### Frontmatter / Properties
+
+Newsprint, Whitey, and Minimal are style adaptations built on MEO's document structure. The configuration's `source` records the typography and palette reference; frontmatter uses MEO's Properties key/value presentation, with the appearance defined by this project's adaptations.
+
+| Style | Properties appearance |
+| --- | --- |
+| Typora Newsprint | Warm gray fill, square outline, horizontal rules, and serif typography. Light only. |
+| Typora Whitey | A paper-colored property area bounded by fine top and bottom rules, with neutral property colors in both themes. |
+| Obsidian Minimal | A subtly filled rounded card, muted keys, and lightweight tags. |
+
+Whitey and Minimal use the same subtle 1px horizontal rule below the Properties heading and between top-level properties, preserving an open two-column layout. Multiline values and arrays remain within one property group without internal dividers; wrapping in narrow panels does not add rules. Colors follow each preset's own light/dark palette, and Preview shares these styles with HTML/PDF exports.
+
+Open the [frontmatter display example](examples/frontmatter.md) and switch between these three presets in Preview to compare them. The importable CSS examples track the built-in styles. To update an older imported copy, import it again with the same ID and confirm the update.
 
 ## Manage presets
 
@@ -158,6 +172,8 @@ Put layout in the common file and colors in the theme files:
 
 `--meo-bg` sets the background of the preview canvas, document, and exported page. `--meo-fg` sets document text, and `--meo-code-bg` sets code block backgrounds for the Default base. Other available variables include `--meo-heading`, `--meo-link`, `--meo-muted`, and `--meo-border`. For the GitHub base, override local styles such as code backgrounds directly with `.meo-export-doc pre` or `.meo-export-doc th`. Its upstream variables are defined on `.markdown-body`, so root variables may not override them.
 
+The Properties area supports `--meo-frontmatter-bg`, `--meo-frontmatter-border`, `--meo-frontmatter-key-bg`, `--meo-frontmatter-key`, `--meo-frontmatter-value`, and `--meo-frontmatter-pill-bg` for its background, border, key-column background, keys, values, and tag fill. Whitey and Minimal mix the property border and background at 70%/30% for their subtle rules, keeping them in the outline's color family.
+
 | Content | Recommended selectors |
 | --- | --- |
 | Document, paragraphs, headings | `.meo-export-doc`, `.meo-export-doc p`, `.meo-export-doc h1` through `h6` |
@@ -165,6 +181,8 @@ Put layout in the common file and colors in the theme files:
 | Inline code, code blocks | `.meo-export-doc code`, `.meo-export-doc pre` |
 | Code line text | `.meo-export-doc .meo-export-code-line-source` |
 | Tables, images | `.meo-export-doc table` / `th` / `td` / `img` |
+| Properties container, heading, top-level rows | `.meo-export-doc .meo-export-frontmatter`, `.meo-export-doc .meo-export-frontmatter-header`, `.meo-export-doc .meo-export-frontmatter-line` |
+| Property keys, value groups, tags | `.meo-export-doc .meo-export-frontmatter-key-cell`, `.meo-export-doc .meo-export-frontmatter-value-group`, `.meo-export-doc .meo-export-frontmatter-pill` |
 | Exported table of contents | `.meo-export-doc .meo-export-toc` / `.meo-export-toc-title` / `.meo-export-toc-link` |
 | Formula and diagram containers | `.meo-export-doc .meo-export-math-display`, `.meo-export-doc .meo-export-mermaid` |
 
@@ -212,6 +230,6 @@ HTML/PDF exports for Default, GitHub, and custom presets use the actual preview 
 
 PDF uses A4 with shared 20 mm page margins by default; presets need no margin configuration. Existing explicit page-margin styles take precedence. Wide tables, long code, and formulas adapt to the paper. Screen and paper widths differ, so long content may still wrap.
 
-**With table of contents** generates a table of contents inside the exported document. The editor's sidebar outline is UI and is not exported. Interactive preview features such as copy buttons and search markers are also excluded. If an HTML reader does not have the requested fonts installed, CSS fallback fonts are used.
+HTML exports **with table of contents** have a left sidebar you can collapse, resize, and use to jump between sections. It highlights the current section. On narrow screens, open it when needed. Printing or disabling scripts shows a static table of contents before the body. The contents and internal links keep working when you move or rename the file. PDF keeps its paginated contents before the body. If the reader does not have the requested fonts installed, HTML uses the CSS fallback fonts.
 
 Check light and dark themes and narrow panels. Export HTML/PDF containing headings, a table of contents, long code, wide tables, Chinese text, formulas, and Mermaid. For multipage PDFs, check margins and content completeness on each page. Also switch back to built-in Default and GitHub to verify their settings are restored.

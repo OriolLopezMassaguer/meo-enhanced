@@ -1,23 +1,16 @@
+import { markdownFrontmatterLineCount } from '../foundation/markdownFrontmatter';
 import { sliceSourceMappedMarkdown, type SourceMappedMarkdown } from './sourceMappedMarkdown';
 import {
-  findYamlMappingSeparator,
   isYamlFrontmatterValid,
-  yamlIndentationWidth
+  parseSimpleYamlFlowArrayValue,
+  yamlFrontmatterFieldOffsets,
+  yamlIndentationWidth,
+  type YamlArrayValue
 } from '../shared/yamlFrontmatter';
 
 export type ExtractedExportFrontmatter = {
   frontmatterHtml: string;
   body: SourceMappedMarkdown;
-};
-
-type YamlFieldOffsets = {
-  keyFromOffset: number;
-  keyToOffset: number;
-  valueFromOffset: number | null;
-};
-
-type YamlArrayItem = {
-  text: string;
 };
 
 type RenderedFrontmatterLine = {
@@ -35,20 +28,13 @@ type FrontmatterValueKind = 'string' | 'number' | 'literal' | 'link' | 'comment'
 
 export function extractExportFrontmatter(source: SourceMappedMarkdown, propertiesLabel: string): ExtractedExportFrontmatter {
   const lines = String(source.markdown ?? '').split(/\r?\n/);
-  if (lines.length < 2) {
-    return { frontmatterHtml: '', body: source };
-  }
-
-  const firstLine = stripLeadingBom(lines[0] ?? '');
-  if (firstLine.trim() !== '---') {
-    return { frontmatterHtml: '', body: source };
-  }
-
-  const closingLineIndex = findFrontmatterClosingLine(lines);
+  const closingLineIndex = markdownFrontmatterLineCount(lines) - 1;
   if (closingLineIndex < 1) {
     return { frontmatterHtml: '', body: source };
   }
-  if (!isYamlFrontmatterValid(lines.slice(1, closingLineIndex).join('\n'))) {
+  const contentLines = lines.slice(1, closingLineIndex);
+  const inlineArrays = parseInlineFrontmatterArrays(contentLines);
+  if (!inlineArrays) {
     return {
       frontmatterHtml: renderInvalidFrontmatterSourceHtml(
         lines.slice(0, closingLineIndex + 1),
@@ -61,7 +47,8 @@ export function extractExportFrontmatter(source: SourceMappedMarkdown, propertie
 
   return {
     frontmatterHtml: renderFrontmatterHtml(
-      lines.slice(1, closingLineIndex),
+      contentLines,
+      inlineArrays,
       source.sourceLines[0] ?? 1,
       source.sourceLines[closingLineIndex] ?? closingLineIndex + 1,
       propertiesLabel
@@ -70,25 +57,49 @@ export function extractExportFrontmatter(source: SourceMappedMarkdown, propertie
   };
 }
 
-function findFrontmatterClosingLine(lines: string[]): number {
-  for (let index = 1; index < lines.length; index += 1) {
-    if ((lines[index] ?? '').trim() === '---') {
-      return index;
+function parseInlineFrontmatterArrays(contentLines: string[]): Map<number, YamlArrayValue> | null {
+  const arrays = new Map<number, YamlArrayValue>();
+  const nodeStarts: number[] = [];
+  const valid = isYamlFrontmatterValid(contentLines.join('\n'), (event, node) => {
+    if (event === 'open') {
+      nodeStarts.push(node.position);
+      return;
     }
-  }
 
-  return -1;
+    const start = nodeStarts.pop();
+    const line = contentLines[node.line];
+    const endOffset = node.position - node.lineStart;
+    if (node.kind !== 'sequence' || start === undefined || start < node.lineStart || line?.[endOffset - 1] !== ']') {
+      return;
+    }
+
+    // Match the parser's range so array-like text inside a scalar stays literal.
+    const startOffset = start - node.lineStart;
+    const offsets = yamlFrontmatterFieldOffsets(line);
+    const array = parseSimpleYamlFlowArrayValue(line, offsets?.valueFromOffset ?? null);
+    if (array?.toOffset === endOffset && array.fromOffset >= startOffset && !line.slice(startOffset, array.fromOffset).trim()) {
+      arrays.set(node.line, array);
+    }
+  });
+  return valid ? arrays : null;
 }
 
-function renderFrontmatterHtml(contentLines: string[], sourceLine: number, sourceEndLine: number, propertiesLabel: string): string {
+function renderFrontmatterHtml(
+  contentLines: string[],
+  inlineArrays: ReadonlyMap<number, YamlArrayValue>,
+  sourceLine: number,
+  sourceEndLine: number,
+  propertiesLabel: string
+): string {
   const renderedBlocks: string[] = [];
   for (let index = 0; index < contentLines.length;) {
     const line = contentLines[index] ?? '';
+    const array = inlineArrays.get(index);
     const property = yamlIndentationWidth(line) === 0
-      ? renderFrontmatterPropertyParts(line)
+      ? renderFrontmatterPropertyParts(line, array)
       : null;
     if (!property) {
-      const renderedLine = renderFrontmatterLineHtml(line);
+      const renderedLine = renderFrontmatterLineHtml(line, array);
       renderedBlocks.push(
         `<div class="meo-export-frontmatter-line is-${renderedLine.kind}">${renderedLine.html || '&nbsp;'}</div>`
       );
@@ -96,18 +107,18 @@ function renderFrontmatterHtml(contentLines: string[], sourceLine: number, sourc
       continue;
     }
 
-    const continuationLines: string[] = [];
+    const continuationHtml: string[] = [];
     let nextIndex = index + 1;
     while (nextIndex < contentLines.length) {
       const nextLine = contentLines[nextIndex] ?? '';
       if (nextLine.trim().length > 0 && yamlIndentationWidth(nextLine) === 0) break;
-      continuationLines.push(nextLine);
+      continuationHtml.push(renderFrontmatterContinuationHtml(nextLine, inlineArrays.get(nextIndex)));
       nextIndex += 1;
     }
     const primaryValue = property.hasValue
       ? `<div class="meo-export-frontmatter-value-line is-primary">${property.valueHtml}</div>`
       : '';
-    const continuationValues = continuationLines.map(renderFrontmatterContinuationHtml).join('');
+    const continuationValues = continuationHtml.join('');
     const emptyValue = !primaryValue && !continuationValues ? '&nbsp;' : '';
     renderedBlocks.push([
       '<div class="meo-export-frontmatter-line is-property">',
@@ -135,8 +146,8 @@ function renderInvalidFrontmatterSourceHtml(lines: string[], sourceLine: number,
   ].join('');
 }
 
-function renderFrontmatterLineHtml(line: string): RenderedFrontmatterLine {
-  const property = renderFrontmatterPropertyParts(line);
+function renderFrontmatterLineHtml(line: string, array: YamlArrayValue | undefined): RenderedFrontmatterLine {
+  const property = renderFrontmatterPropertyParts(line, array);
   if (!property) {
     const listItem = parseYamlScalarListItem(line);
     if (listItem) {
@@ -157,13 +168,12 @@ function renderFrontmatterLineHtml(line: string): RenderedFrontmatterLine {
   };
 }
 
-function renderFrontmatterPropertyParts(line: string): RenderedFrontmatterProperty | null {
+function renderFrontmatterPropertyParts(line: string, array: YamlArrayValue | undefined): RenderedFrontmatterProperty | null {
   const offsets = yamlFrontmatterFieldOffsets(line);
   if (!offsets) return null;
   const beforeKey = line.slice(0, offsets.keyFromOffset);
   const key = line.slice(offsets.keyFromOffset, offsets.keyToOffset - 1).trimEnd();
   const value = offsets.valueFromOffset === null ? '' : line.slice(offsets.valueFromOffset);
-  const arrayItems = parseSimpleYamlFlowArrayItems(line, offsets.valueFromOffset);
   return {
     keyHtml: [
       '<span class="meo-export-frontmatter-key-cell">',
@@ -171,14 +181,18 @@ function renderFrontmatterPropertyParts(line: string): RenderedFrontmatterProper
       `<span class="meo-export-frontmatter-key">${escapeHtml(key)}</span>`,
       '</span>'
     ].join(''),
-    valueHtml: arrayItems
-      ? `<span class="meo-export-frontmatter-value is-string">${renderFrontmatterArrayHtml(arrayItems)}</span>`
+    valueHtml: array
+      ? `<span class="meo-export-frontmatter-value is-string">${renderFrontmatterArrayHtml(array)}</span>`
       : renderFrontmatterValueHtml(value),
     hasValue: value.length > 0
   };
 }
 
-function renderFrontmatterContinuationHtml(line: string): string {
+function renderFrontmatterContinuationHtml(line: string, array: YamlArrayValue | undefined): string {
+  if (array) {
+    const prefix = escapeHtml(line.slice(0, array.fromOffset));
+    return `<div class="meo-export-frontmatter-value-line is-array">${prefix}${renderFrontmatterArrayHtml(array)}</div>`;
+  }
   if (line.trim().length === 0) {
     return '<div class="meo-export-frontmatter-value-line is-empty">&nbsp;</div>';
   }
@@ -224,120 +238,11 @@ function classifyFrontmatterValue(value: string): FrontmatterValueKind {
   return 'string';
 }
 
-function renderFrontmatterArrayHtml(items: YamlArrayItem[]): string {
-  const pills = items
+function renderFrontmatterArrayHtml(array: YamlArrayValue): string {
+  const pills = array.items
     .map((item) => `<span class="meo-export-frontmatter-pill">${escapeHtml(item.text)}</span>`)
     .join('');
   return `<span class="meo-export-frontmatter-array">${pills}</span>`;
-}
-
-function yamlFrontmatterFieldOffsets(lineText: string): YamlFieldOffsets | null {
-  let offset = 0;
-  while (offset < lineText.length && (lineText[offset] === ' ' || lineText[offset] === '\t')) {
-    offset += 1;
-  }
-
-  if (lineText[offset] === '-' && /\s/.test(lineText[offset + 1] ?? '')) {
-    offset += 1;
-    while (offset < lineText.length && (lineText[offset] === ' ' || lineText[offset] === '\t')) {
-      offset += 1;
-    }
-  }
-
-  if (offset >= lineText.length || lineText[offset] === '#') {
-    return null;
-  }
-
-  const colonOffset = findYamlMappingSeparator(lineText, offset);
-  if (colonOffset < 0) {
-    return null;
-  }
-
-  let keyEndOffset = colonOffset;
-  while (keyEndOffset > offset && (lineText[keyEndOffset - 1] === ' ' || lineText[keyEndOffset - 1] === '\t')) {
-    keyEndOffset -= 1;
-  }
-  if (keyEndOffset <= offset) {
-    return null;
-  }
-
-  let valueStartOffset = colonOffset + 1;
-  while (
-    valueStartOffset < lineText.length &&
-    (lineText[valueStartOffset] === ' ' || lineText[valueStartOffset] === '\t')
-  ) {
-    valueStartOffset += 1;
-  }
-
-  return {
-    keyFromOffset: offset,
-    keyToOffset: colonOffset + 1,
-    valueFromOffset: valueStartOffset < lineText.length ? valueStartOffset : null
-  };
-}
-
-function parseSimpleYamlFlowArrayItems(lineText: string, valueFromOffset: number | null): YamlArrayItem[] | null {
-  if (
-    valueFromOffset === null ||
-    valueFromOffset < 0 ||
-    valueFromOffset >= lineText.length ||
-    lineText[valueFromOffset] !== '['
-  ) {
-    return null;
-  }
-
-  let arrayToOffset = lineText.length;
-  while (arrayToOffset > valueFromOffset && (lineText[arrayToOffset - 1] === ' ' || lineText[arrayToOffset - 1] === '\t')) {
-    arrayToOffset -= 1;
-  }
-
-  if (arrayToOffset <= valueFromOffset + 1 || lineText[arrayToOffset - 1] !== ']') {
-    return null;
-  }
-
-  const innerFromOffset = valueFromOffset + 1;
-  const innerToOffset = arrayToOffset - 1;
-  if (innerToOffset <= innerFromOffset) {
-    return null;
-  }
-
-  for (let index = innerFromOffset; index < innerToOffset; index += 1) {
-    const ch = lineText[index];
-    if (ch === '"' || ch === '\'' || ch === '[' || ch === ']' || ch === '{' || ch === '}') {
-      return null;
-    }
-  }
-
-  const items: YamlArrayItem[] = [];
-  let partFromOffset = innerFromOffset;
-  for (let index = innerFromOffset; index <= innerToOffset; index += 1) {
-    const atEnd = index === innerToOffset;
-    if (!atEnd && lineText[index] !== ',') {
-      continue;
-    }
-
-    let itemFromOffset = partFromOffset;
-    let itemToOffset = index;
-    while (itemFromOffset < itemToOffset && (lineText[itemFromOffset] === ' ' || lineText[itemFromOffset] === '\t')) {
-      itemFromOffset += 1;
-    }
-    while (itemToOffset > itemFromOffset && (lineText[itemToOffset - 1] === ' ' || lineText[itemToOffset - 1] === '\t')) {
-      itemToOffset -= 1;
-    }
-
-    if (itemFromOffset >= itemToOffset) {
-      return null;
-    }
-
-    items.push({ text: lineText.slice(itemFromOffset, itemToOffset) });
-    partFromOffset = index + 1;
-  }
-
-  return items.length ? items : null;
-}
-
-function stripLeadingBom(text: string): string {
-  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
 function escapeHtml(value: string): string {

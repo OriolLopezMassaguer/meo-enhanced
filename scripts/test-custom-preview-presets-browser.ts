@@ -1,3 +1,4 @@
+import { installPackagedMermaid } from './mermaid-runtime-test-helpers';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -51,12 +52,31 @@ try {
       } catch (error) { return { type: 'previewRenderResult', requestId: message.requestId, result: { ok: false, error: { code: 'operation-failed', message: String(error) } } }; }
     });
     await page.addScriptTag({ content: `window.__presetState=${JSON.stringify(state ?? {})};window.__presetMessages=[];window.acquireVsCodeApi=()=>({getState(){return window.__presetState},setState(state){window.__presetState=state},postMessage(message){window.__presetMessages.push(message);window.__renderCustomPreset(message).then(response=>{if(response)window.dispatchEvent(new MessageEvent('message',{data:response}));});}});` });
-    await page.addScriptTag({ path: 'webview/dist/mermaid.min.js' });
+    await installPackagedMermaid(page);
     await page.addScriptTag({ content: bundle });
     await page.evaluate(init => window.dispatchEvent(new MessageEvent('message', { data: init })), { ...init, text: markdownText, savedRevision: { version: 1, text: markdownText }, uiLanguage, customPreviewPresets: library.list(), previewPresetDiagnostics: library.diagnostics() });
     await page.waitForFunction(title => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('h1')?.textContent === title, {}, markdownText.split('\n')[0]!.slice(2));
     return page;
   };
+  const defaultExample = await importExample('default');
+  const readingText = '统一文档列宽时，正文和列表共用右边缘。'.repeat(5);
+  const defaultPage = await open(undefined, 'zh-CN', `# 默认示例\n\n${readingText}\n\n1. ${readingText}`);
+  await defaultPage.select('.preview-preset-control select', defaultExample.id);
+  await defaultPage.waitForFunction(id => {
+    const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
+    return doc?.documentElement.dataset.meoPreviewPreset === id && !!doc.querySelector('main > ol > li');
+  }, {}, defaultExample.id);
+  const defaultColumn = await defaultPage.$eval('.preview-frame', frame => {
+    const doc = (frame as HTMLIFrameElement).contentDocument!;
+    const prose = doc.querySelector('main > p')!.getBoundingClientRect();
+    const list = doc.querySelector('main > ol > li')!.getBoundingClientRect();
+    return { paragraphRight: prose.right, listRight: list.right, paragraphLeft: prose.left, listLeft: list.left };
+  });
+  assert.ok(Math.abs(defaultColumn.paragraphRight - defaultColumn.listRight) < 1 &&
+    defaultColumn.listLeft > defaultColumn.paragraphLeft, `Imported Default example shares its reading column: ${JSON.stringify(defaultColumn)}`);
+  await defaultPage.close();
+  await library.remove(defaultExample.id);
+
   const whiteyExample = await importExample('whitey');
   const whiteyText = '# Whitey 行内代码\n\n正文 / Body `SAMPLE-034-01` 与 `03400`。\n\n| `Header` | Example |\n| --- | --- |\n| 参数 | `--preview` |\n\n```typescript\nconst sample = 42;\n```';
   for (const language of ['zh-CN', 'en']) {
@@ -158,8 +178,10 @@ try {
   for (const preset of ['default', dual.id, single.id]) {
     await narrowTablePage.setViewport({ width: 1400, height: 850 });
     if (preset !== 'default') {
-      await narrowTablePage.click('.preview-preset-dropdown');
-      await narrowTablePage.click(`.preview-preset-dropdown-panel [data-value="${preset}"]`);
+      // Resizing relocates toolbar controls on the next layout frame. Admit
+      // stable visible controls before the real gesture in this prepared case.
+      await narrowTablePage.locator('.preview-preset-dropdown').click();
+      await narrowTablePage.locator(`.preview-preset-dropdown-panel [data-value="${preset}"]`).click();
     }
     await narrowTablePage.setViewport({ width: 360, height: 850 });
     await narrowTablePage.waitForFunction(preset => {
@@ -421,7 +443,7 @@ try {
   });
   assert.equal(overflow, false, 'PDF code and tables fit the page');
   await exported.close();
-  await exportRuntime.renderPdfFromHtmlExport({ htmlDocument: pdf.htmlDocument, outputPdfPath: path.resolve('tmp/custom-presets/export.pdf'), puppeteerRuntimeModulePath: path.resolve('dist/puppeteer-runtime.js') });
+  await exportRuntime.renderPdfFromHtmlExport({ ...pdf, outputPdfPath: path.resolve('tmp/custom-presets/export.pdf'), puppeteerRuntimeModulePath: path.resolve('dist/puppeteer-runtime.js') });
   const pdfBytes = readFileSync('tmp/custom-presets/export.pdf');
   assert.ok(pdfBytes.subarray(0, 5).toString() === '%PDF-');
   assert.ok((pdfBytes.toString('latin1').match(/\/Type\s*\/Page\b/g) ?? []).length > 2, 'A real multipage PDF is generated');

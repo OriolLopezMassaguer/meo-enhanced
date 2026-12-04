@@ -6,14 +6,15 @@ import sharp from 'sharp';
 import { installBrowserTimeoutClock } from './browser-timeout-clock';
 import { testBrowserTimeoutClock } from './test-browser-timeout-clock';
 import type { Browser, Page } from 'puppeteer-core';
-import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
+import { closeTestBrowser, installEditorCaretProbe, launchTestBrowser } from './browser-test-helpers';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meo-toolbar-input-viewport-'));
 const text = Array.from({ length: 40 }, (_, index) => `line ${index + 1} ordinary content`).join('\n');
 
-const init = (mode: 'live' | 'source', documentText = text) => ({
+const init = (pageId: string, mode: 'live' | 'source', documentText = text) => ({
   type: 'init',
+  pageId,
   documentId: `file:///toolbar-input-${mode}.md`,
   text: documentText,
   version: 1,
@@ -46,10 +47,11 @@ async function open(browser: Browser, mode: 'live' | 'source', documentText = te
   await page.setViewport({ width: 1000, height: 700, deviceScaleFactor: 1 });
   await page.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column}</style><button id="outside">outside</button><div id="app"><div class="mode-toolbar meo-preload-toolbar"></div><div class="editor-wrapper meo-preload-editor-shell"><div class="editor-host"></div></div></div>');
   await page.addStyleTag({ path: path.join(repoRoot, 'webview', 'src', 'styles.css') });
+  await installEditorCaretProbe(page);
   await page.addScriptTag({ content: `
     window.__hostMessages=[];
     window.acquireVsCodeApi=()=>({
-      postMessage(message){window.__hostMessages.push(message)},
+      postMessage(message){window.__hostMessages.push(message);if(message.type==='ready')window.__hostPageId=message.pageId},
       getState(){return undefined},
       setState(){}
     });
@@ -60,9 +62,11 @@ async function open(browser: Browser, mode: 'live' | 'source', documentText = te
     } };
   });
   await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
+  await page.waitForFunction(() => typeof (window as any).__hostPageId === 'string');
+  const pageId = await page.evaluate(() => (window as any).__hostPageId as string);
   await page.evaluate((message) => {
     window.dispatchEvent(new MessageEvent('message', { data: message }));
-  }, init(mode, documentText));
+  }, init(pageId, mode, documentText));
   await page.waitForSelector('.editor-wrapper:not(.meo-preload-editor-shell) .cm-content');
     await page.waitForFunction(() => !document.querySelector<HTMLElement>('.editor-host')!.inert
       && document.querySelector<HTMLElement>('.editor-loading')?.hidden !== false);
@@ -167,7 +171,7 @@ async function runFocusReturn(browser: Browser, mode: 'live' | 'source'): Promis
       const originalFocus = content.focus.bind(content);
       let visibleOldRestores = 0;
       content.focus = (options?: FocusOptions) => {
-        if (getComputedStyle(content).caretColor !== 'rgba(0, 0, 0, 0)') visibleOldRestores += 1;
+        if (window.readEditorCaretColor(content) !== 'rgba(0, 0, 0, 0)') visibleOldRestores += 1;
         originalFocus(options);
       };
       window.dispatchEvent(new Event('blur'));
@@ -235,7 +239,7 @@ async function runImmediateFocusReturn(browser: Browser, mode: 'live' | 'source'
     await page.keyboard.type('FAST_RETURN', { delay: 2 });
     const firstInput = await page.evaluate(() => ({
       changed: (window as any).__hostMessages.filter((message: any) => message.type === 'draftChanged').at(-1)?.text,
-      caretVisible: getComputedStyle(document.querySelector<HTMLElement>('.cm-content')!).caretColor !== 'rgba(0, 0, 0, 0)'
+      caretVisible: window.readEditorCaretColor(document.querySelector<HTMLElement>('.cm-content')!) !== 'rgba(0, 0, 0, 0)'
     }));
     assert.match(firstInput.changed.split('\n')[2], /FAST_RETURN/, `${mode} window return lost the first input`);
     assert.equal(firstInput.caretVisible, true, `${mode} fast return input kept the caret hidden`);
@@ -249,7 +253,7 @@ async function runImmediateFocusReturn(browser: Browser, mode: 'live' | 'source'
       await new Promise<void>((resolve) => setTimeout(() => resolve(), 70));
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       return { focused: document.activeElement === content,
-        caretVisible: getComputedStyle(content).caretColor !== 'rgba(0, 0, 0, 0)' };
+        caretVisible: window.readEditorCaretColor(content) !== 'rgba(0, 0, 0, 0)' };
     });
     assert.deepEqual(idleReturn, { focused: true, caretVisible: true },
       `${mode} idle return exceeded the short caret display bound`);
@@ -262,7 +266,7 @@ async function runImmediateFocusReturn(browser: Browser, mode: 'live' | 'source'
       document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt', bubbles: true }));
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       return { focused: document.activeElement === content,
-        caretVisible: getComputedStyle(content).caretColor !== 'rgba(0, 0, 0, 0)' };
+        caretVisible: window.readEditorCaretColor(content) !== 'rgba(0, 0, 0, 0)' };
     });
     assert.deepEqual(keyboardReturn, { focused: true, caretVisible: true },
       `${mode} confirmed keyboard return waited for the caret display bound`);
@@ -277,7 +281,7 @@ async function runImmediateFocusReturn(browser: Browser, mode: 'live' | 'source'
       await new Promise<void>((resolve) => setTimeout(() => resolve(), 70));
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       return { focused: document.activeElement === content,
-        caretVisible: getComputedStyle(content).caretColor !== 'rgba(0, 0, 0, 0)' };
+        caretVisible: window.readEditorCaretColor(content) !== 'rgba(0, 0, 0, 0)' };
     });
     assert.deepEqual(nativeReturn, { focused: true, caretVisible: true },
       `${mode} native focusin left the return caret hidden`);
@@ -289,7 +293,7 @@ async function runImmediateFocusReturn(browser: Browser, mode: 'live' | 'source'
     await page.keyboard.type('EARLY_SIGNAL', { delay: 2 });
     const beforeSignal = await page.evaluate(() => ({
       changed: (window as any).__hostMessages.filter((message: any) => message.type === 'draftChanged').at(-1)?.text,
-      caretVisible: getComputedStyle(document.querySelector<HTMLElement>('.cm-content')!).caretColor !== 'rgba(0, 0, 0, 0)'
+      caretVisible: window.readEditorCaretColor(document.querySelector<HTMLElement>('.cm-content')!) !== 'rgba(0, 0, 0, 0)'
     }));
     assert.match(beforeSignal.changed.split('\n')[2], /EARLY_SIGNAL/,
       `${mode} input before return notifications lost characters`);
@@ -303,7 +307,7 @@ async function runImmediateFocusReturn(browser: Browser, mode: 'live' | 'source'
       content.blur();
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       return { focused: document.activeElement === content,
-        hidden: getComputedStyle(content).caretColor === 'rgba(0, 0, 0, 0)' };
+        hidden: window.readEditorCaretColor(content) === 'rgba(0, 0, 0, 0)' };
     });
     assert.deepEqual(rapidBlur, { focused: false, hidden: true },
       `${mode} an old activation frame completed after another blur`);
@@ -312,7 +316,7 @@ async function runImmediateFocusReturn(browser: Browser, mode: 'live' | 'source'
       const content = document.querySelector<HTMLElement>('.cm-content')!;
       window.dispatchEvent(new Event('focus'));
       content.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
-      const visible = getComputedStyle(content).caretColor !== 'rgba(0, 0, 0, 0)';
+      const visible = window.readEditorCaretColor(content) !== 'rgba(0, 0, 0, 0)';
       content.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
       return visible;
     });
@@ -323,7 +327,7 @@ async function runImmediateFocusReturn(browser: Browser, mode: 'live' | 'source'
       await input.send('Input.insertText', { text: '中' });
       await page.waitForFunction(() => (window as any).__hostMessages
         .filter((message: any) => message.type === 'draftChanged').at(-1)?.text?.includes('中'), { timeout: 3000 });
-      assert.equal(await page.$eval('.cm-content', (content) => getComputedStyle(content).caretColor !== 'rgba(0, 0, 0, 0)'), true,
+      assert.equal(await page.$eval('.cm-content', (content) => window.readEditorCaretColor(content) !== 'rgba(0, 0, 0, 0)'), true,
         `${mode} committed composition left the caret hidden`);
     } finally {
       await input.detach();
@@ -373,7 +377,7 @@ async function expectBareAltPreservesInput(page: Page, label: string): Promise<v
         ? active.selectionStart === previous.range[0] && active.selectionEnd === previous.range[1]
         : selection?.anchorNode === previous.anchor && selection?.anchorOffset === previous.anchorOffset
           && selection?.focusNode === previous.focus && selection?.focusOffset === previous.focusOffset,
-      caretVisible: active instanceof HTMLElement && getComputedStyle(active).caretColor !== 'rgba(0, 0, 0, 0)'
+      caretVisible: active instanceof HTMLElement && window.readEditorCaretColor(active) !== 'rgba(0, 0, 0, 0)'
     };
   });
   assert.deepEqual(result, { forwarded: [], focused: true, selectionKept: true, caretVisible: true },
@@ -435,7 +439,7 @@ async function runAltFocusPolicy(browser: Browser, mode: 'live' | 'source'): Pro
     await page.keyboard.up('Alt');
     assert.equal(await page.evaluate(() => (window as any).__forwardedKeys.length), 0,
       mode + ' unmatched Alt release reached Host after window return');
-    assert.equal(await page.$eval('.cm-content', element => getComputedStyle(element).caretColor !== 'rgba(0, 0, 0, 0)'), true,
+    assert.equal(await page.$eval('.cm-content', element => window.readEditorCaretColor(element) !== 'rgba(0, 0, 0, 0)'), true,
       mode + ' Alt return left the caret hidden');
 
     // An OS window switch can hide both Tab and Alt release from the Webview.
@@ -571,7 +575,7 @@ async function runComponentFocusReturn(browser: Browser): Promise<void> {
       const afterInput = await page.evaluate((selector) => {
         const target = document.querySelector<HTMLElement>(selector)!;
         return { focused: document.activeElement === target,
-          caretVisible: getComputedStyle(target).caretColor !== 'rgba(0, 0, 0, 0)' };
+          caretVisible: window.readEditorCaretColor(target) !== 'rgba(0, 0, 0, 0)' };
       }, fixture.selector);
       assert.deepEqual(afterInput, { focused: true, caretVisible: true }, `${fixture.kind} accepted hidden or unfocused input`);
     } finally {
@@ -597,10 +601,10 @@ async function runPassiveControls(browser: Browser, mode: 'live' | 'source'): Pr
     assert.match(afterBlank.line ?? '', /line 3 ordinary content/);
 
     await page.click('[data-action="settings"]');
-    await page.click('[data-action="tableStickyHeader"]');
+    await page.click('[data-action="longCodeBlockFolding"]');
     const afterSwitch = await page.evaluate(() => ({
       focused: document.activeElement === document.querySelector('.cm-content'),
-      switched: document.querySelector('[data-action="tableStickyHeader"]')?.getAttribute('aria-checked'),
+      switched: document.querySelector('[data-action="longCodeBlockFolding"]')?.getAttribute('aria-checked'),
       menuOpen: !document.querySelector<HTMLElement>('.more-tools-panel')?.hidden
     }));
     assert.deepEqual(afterSwitch, { focused: true, switched: 'false', menuOpen: true },
@@ -679,13 +683,13 @@ async function runTableControlFocus(browser: Browser): Promise<void> {
     const focusedAfterOpen = await page.evaluate(() => document.activeElement
       === document.querySelector('tbody textarea[data-table-row="1"][data-table-col="0"]'));
     assert.equal(focusedAfterOpen, true, 'Opening settings lost the Live table cell caret');
-    await page.click('[data-action="tableStickyHeader"]');
+    await page.click('[data-action="longCodeBlockFolding"]');
     const result = await page.evaluate(() => {
       const input = document.querySelector<HTMLTextAreaElement>('tbody textarea[data-table-row="1"][data-table-col="0"]');
       return {
         focused: document.activeElement === input,
         selection: input?.selectionStart,
-        switched: document.querySelector('[data-action="tableStickyHeader"]')?.getAttribute('aria-checked')
+        switched: document.querySelector('[data-action="longCodeBlockFolding"]')?.getAttribute('aria-checked')
       };
     });
     assert.deepEqual(result, { focused: true, selection: 2, switched: 'false' },
@@ -705,7 +709,7 @@ async function runActivationClickPriority(browser: Browser, mode: 'live' | 'sour
       (window as any).__activationPaints = [];
       (window as any).__visibleOldRestores = 0;
       content.focus = (options?: FocusOptions) => {
-        if (getComputedStyle(content).caretColor !== 'rgba(0, 0, 0, 0)') {
+        if (window.readEditorCaretColor(content) !== 'rgba(0, 0, 0, 0)') {
           const line = document.getSelection()?.anchorNode?.parentElement?.closest('.cm-line')?.textContent;
           if (line?.includes('line 3 ordinary content')) (window as any).__visibleOldRestores += 1;
         }
@@ -726,7 +730,7 @@ async function runActivationClickPriority(browser: Browser, mode: 'live' | 'sour
           (window as any).__activationPaints.push({
             line: document.getSelection()?.anchorNode?.parentElement?.closest('.cm-line')?.textContent,
             focused: document.activeElement === content,
-            visible: getComputedStyle(content).caretColor !== 'rgba(0, 0, 0, 0)'
+            visible: window.readEditorCaretColor(content) !== 'rgba(0, 0, 0, 0)'
           });
         });
       }, { once: true });
@@ -773,7 +777,7 @@ async function runClickAfterSettledReturn(browser: Browser, mode: 'live' | 'sour
       await new Promise<void>((resolve) => setTimeout(() => resolve(), 70));
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
       return { focused: document.activeElement === content,
-        caretVisible: getComputedStyle(content).caretColor !== 'rgba(0, 0, 0, 0)' };
+        caretVisible: window.readEditorCaretColor(content) !== 'rgba(0, 0, 0, 0)' };
     });
     assert.deepEqual(beforeClick, { focused: true, caretVisible: true },
       `${mode} settled return left the old input point unavailable`);
@@ -804,7 +808,7 @@ async function runSeparatedActivationClick(browser: Browser, mode: 'live' | 'sou
       let clicking = false;
       const sample = () => ({
         line: document.getSelection()?.anchorNode?.parentElement?.closest('.cm-line')?.textContent,
-        visible: getComputedStyle(content).caretColor !== 'rgba(0, 0, 0, 0)',
+        visible: window.readEditorCaretColor(content) !== 'rgba(0, 0, 0, 0)',
         focused: document.activeElement === content
       });
       const observe = () => {
@@ -857,7 +861,7 @@ async function runPaintedActivationClick(browser: Browser, mode: 'live' | 'sourc
     acknowledgements.push(input.send('Page.screencastFrameAck', { sessionId }).then(() => {}, error => { infrastructureErrors.push(error); }));
   };
   try {
-    await page.$eval('.editor-root', (root, mode) => (root as HTMLElement).style.setProperty(mode === 'source' ? '--meo-source-caret' : '--meo-caret-color', '#ff00ff'), mode);
+    await page.$eval('.editor-root', root => (root as HTMLElement).style.setProperty('--meo-caret-color', '#ff00ff'));
     // Stabilize the existing real caret's blink phase, never draw a substitute.
     await page.addStyleTag({ content: '.cm-content{caret-animation:manual!important}.cm-cursorLayer{animation:none!important}' });
     await page.click('.cm-line:nth-child(3)');
@@ -920,11 +924,16 @@ async function runPaintedActivationClick(browser: Browser, mode: 'live' | 'sourc
       await (window as any).__timeoutClock.advance(34);
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
       document.getElementById('caret-paint-epoch')!.style.background = 'rgb(180,40,60)';
-      return { now: (window as any).__timeoutClock.now(), pending: (window as any).__timeoutClock.pending(), trusted: (window as any).__caretTrusted };
+      return { now: (window as any).__timeoutClock.now(), pending: (window as any).__timeoutClock.pending(), trusted: (window as any).__caretTrusted,
+        statisticsReports: (window as any).__hostMessages.filter((message: any) => message.type === 'documentStatistics').length };
     });
     assert.equal(clock.now, 68, mode + ' timeout clock did not preserve 0\u219234\u219268');
     assert.equal(clock.trusted, true, mode + ' caret click was not trusted');
-    assert.deepEqual(clock.pending, [], mode + ' click left pending fake timeout callbacks');
+    // Live selection also schedules the reading-preparation owner's 40ms turn.
+    // The original activation guard ID was checked above; keep an exact queue
+    // assertion so an unexpected focus callback still fails this contract.
+    assert.deepEqual(clock.pending.map((timer: { due: number }) => timer.due), mode === 'live' ? [214, 74] : [214],
+      mode + ' only selection statistics and Live reading preparation may remain after the cancelled activation guard');
     frames.push({ data: Buffer.from(await page.screenshot({ captureBeyondViewport: false })).toString('base64'), sequence: frames.length });
     await input.send('Page.stopScreencast');
     input.off('Page.screencastFrame', observeFrame);
@@ -950,6 +959,19 @@ async function runPaintedActivationClick(browser: Browser, mode: 'live' | 'sourc
       pixels.push({ epoch, old: count(geometry.old), next: count(geometry.next) });
     }
     assertPaintedCaretFrames(mode, pixels);
+    // The caret's original 0→34→68 timing and every paint sample are complete.
+    // Without a Worker URI, the selection debounce still reports line
+    // position exactly once before leaving the clock empty.
+    await page.evaluate(() => (window as any).__timeoutClock.advance(180));
+    await page.waitForFunction(count => (window as any).__hostMessages.filter((message: any) => message.type === 'documentStatistics').length > count,
+      {}, clock.statisticsReports);
+    const settled = await page.evaluate(() => ({ pending: (window as any).__timeoutClock.pending(),
+      reports: (window as any).__hostMessages.filter((message: any) => message.type === 'documentStatistics') }));
+    assert.deepEqual(settled.pending, [], mode + ' click left pending fake timeout callbacks');
+    assert.equal(settled.reports.length, clock.statisticsReports + 1, mode + ' remaining callback was not the selection statistics report');
+    assert.deepEqual(settled.reports.at(-1).statistics, {
+      lines: text.split('\n').length, line: 5, wordCountStatus: 'limited'
+    });
     console.log(mode + ' activation caret pixels: ' + JSON.stringify({ pixels, clock }));
   } catch (error) { primaryError = error; }
   finally {
@@ -994,7 +1016,12 @@ function testPaintedCaretFrameClassification(): void {
   assert.throws(() => assertPaintedCaretFrames('unattributed', [...valid, { epoch: 5, old: 0, next: 19 }]));
 }
 
-async function runWorkbenchMenuFocus(browser: Browser, mode: 'live' | 'source', loading = false): Promise<void> {
+async function runWorkbenchMenuFocus(
+  browser: Browser,
+  mode: 'live' | 'source',
+  loading = false,
+  coldDocumentLines = 2
+): Promise<void> {
   const page = await browser.newPage();
   try {
     await page.setViewport({ width: 1000, height: 700 });
@@ -1005,7 +1032,16 @@ async function runWorkbenchMenuFocus(browser: Browser, mode: 'live' | 'source', 
     const content = page.frames().find((frame) => frame.parentFrame() === shell)!;
     await content.setContent('<style>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column}</style><div id="app"></div>');
     await content.addStyleTag({ path: path.join(repoRoot, 'webview', 'src', 'styles.css') });
-    await content.addScriptTag({ content: 'window.__hostMessages=[];window.acquireVsCodeApi=()=>({postMessage(message){window.__hostMessages.push(message)},getState(){},setState(){}})' });
+    await content.addScriptTag({ content: 'window.__hostMessages=[];window.acquireVsCodeApi=()=>({postMessage(message){window.__hostMessages.push(message);if(message.type===\'ready\')window.__hostPageId=message.pageId},getState(){},setState(){}})' });
+    await content.evaluate(() => {
+      const events: unknown[] = [];
+      (window as any).__workbenchFocusEvents = events;
+      for (const type of ['focus', 'blur']) window.addEventListener(type, event => {
+        if (event.target !== window || events.length >= 24) return;
+        events.push({ type, trusted: event.isTrusted, focused: document.hasFocus(),
+          active: document.activeElement?.nodeName ?? null });
+      });
+    });
     if (loading) await content.evaluate(() => {
       // Let the real editor mount, then hold its preparation frames until the
       // loading cover is visible and focus has moved to the Workbench menu.
@@ -1029,7 +1065,12 @@ async function runWorkbenchMenuFocus(browser: Browser, mode: 'live' | 'source', 
       };
     });
     await content.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
-    await content.evaluate((message) => window.dispatchEvent(new MessageEvent('message', { data: message })), init(mode, 'alpha\nbeta'));
+    await content.waitForFunction(() => typeof (window as any).__hostPageId === 'string');
+    const pageId = await content.evaluate(() => (window as any).__hostPageId as string);
+    const text = coldDocumentLines > 2
+      ? Array.from({ length: coldDocumentLines }, (_, line) => `cold line ${line + 1}`).join('\n')
+      : 'alpha\nbeta';
+    await content.evaluate((message) => window.dispatchEvent(new MessageEvent('message', { data: message })), init(pageId, mode, text));
     await content.waitForSelector('.cm-content');
     await content.waitForFunction(loading => loading
       ? document.querySelector<HTMLElement>('.editor-loading')?.hidden === false && document.querySelector<HTMLElement>('.editor-host')?.inert
@@ -1050,14 +1091,93 @@ async function runWorkbenchMenuFocus(browser: Browser, mode: 'live' | 'source', 
     }
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'host-menu', `${mode} late Host notification or loading completion dismissed the Workbench menu`);
     assert.equal(await content.evaluate(() => document.hasFocus()), false, `${mode} late Host notification stole frame focus`);
+    let coldViewportBeforeReturn: number | null = null;
+    if (coldDocumentLines > 2) {
+      const bounds = await (await page.$('#webview'))!.boundingBox();
+      assert.ok(bounds, `${mode} cold long-document frame lacks bounds`);
+      await page.mouse.move(bounds.x + 360, bounds.y + 360);
+      await page.mouse.wheel({ deltaY: 1_000_000 });
+      await content.evaluate(async () => {
+        for (let frame = 0; frame < 4; frame += 1) await new Promise(requestAnimationFrame);
+      });
+      coldViewportBeforeReturn = await content.evaluate(() => {
+        const view = (document.querySelector('.cm-content') as HTMLElement & { cmTile: any }).cmTile.root.view;
+        return view.scrollDOM.scrollTop as number;
+      });
+      assert.ok(coldViewportBeforeReturn > 10_000, `${mode} cold long-document wheel did not reach the distant reading position`);
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'host-menu', `${mode} cold wheel stole Workbench menu focus`);
+    }
     // Restoring only the shell is not permission to steal focus. A real return
     // into the content window must still reconnect input at the saved position.
+    const collectFocusTrace = async (stage: string) => ({
+      stage,
+      outer: await page.evaluate(() => ({
+        documentHasFocus: document.hasFocus(),
+        frameHasFocus: document.hasFocus(),
+        activeElement: document.activeElement instanceof HTMLElement
+          ? `${document.activeElement.tagName}.${document.activeElement.id}.${document.activeElement.className}`
+          : document.activeElement?.nodeName ?? null
+      })),
+      shell: await shell.evaluate(() => ({
+        documentHasFocus: document.hasFocus(),
+        frameHasFocus: document.hasFocus(),
+        activeElement: document.activeElement instanceof HTMLElement
+          ? `${document.activeElement.tagName}.${document.activeElement.id}.${document.activeElement.className}`
+          : document.activeElement?.nodeName ?? null
+      })),
+      content: await content.evaluate(() => {
+        const host = document.querySelector<HTMLElement>('.editor-host');
+        const loading = document.querySelector<HTMLElement>('.editor-loading');
+        const active = document.activeElement;
+        return {
+          documentHasFocus: document.hasFocus(), frameHasFocus: document.hasFocus(),
+          activeElement: active instanceof HTMLElement ? `${active.tagName}.${active.id}.${active.className}` : active?.nodeName ?? null,
+          contentFocused: active === document.querySelector('.cm-content'),
+          hostInert: host?.inert ?? null, loadingHidden: loading?.hidden ?? null,
+          events: (window as any).__workbenchFocusEvents,
+          messages: ((window as any).__hostMessages ?? []).slice(-8).map((message: any) => message.type)
+        };
+      })
+    });
     await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#webview')!.focus());
     await shell.evaluate(() => document.querySelector<HTMLIFrameElement>('iframe')!.contentWindow!.focus());
-    await content.waitForFunction(() => document.activeElement === document.querySelector('.cm-content'));
+    if (loading) {
+      // The inert loading cover never established an editor return target.
+      // The trusted native frame return, rather than a Host notification, must
+      // reconnect the initial editor target before the first keystroke.
+      assert.equal(await content.evaluate(() => document.hasFocus()), true,
+        `${mode} cold return did not activate the content document`);
+      console.log('[toolbar-cold-return]', JSON.stringify(await collectFocusTrace(`before-host-return:${mode}`)));
+    }
+    try {
+      await content.waitForFunction(() => document.activeElement === document.querySelector('.cm-content'));
+    } catch (error) {
+      console.error('[toolbar-focus-return]', JSON.stringify(await collectFocusTrace(`wait-content-focus:${mode}:${loading ? 'loading' : 'ready'}`)));
+      throw error;
+    }
+    if (loading) {
+      // A late activation echo must be idempotent: native focus already owns
+      // the selection restored above.
+      await content.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'focusEditor' } })));
+      assert.equal(await content.evaluate(() => document.activeElement === document.querySelector('.cm-content')), true,
+        `${mode} late Host notification changed the cold-return target`);
+    }
+    if (coldViewportBeforeReturn !== null) {
+      const viewportFrames = await content.evaluate(async () => {
+        const view = (document.querySelector('.cm-content') as HTMLElement & { cmTile: any }).cmTile.root.view;
+        const values: number[] = [];
+        for (let frame = 0; frame < 4; frame += 1) {
+          await new Promise(requestAnimationFrame);
+          values.push(view.scrollDOM.scrollTop);
+        }
+        return values;
+      });
+      assert.ok(viewportFrames.every(value => Math.abs(value - coldViewportBeforeReturn!) <= 2),
+        `${mode} cold frame return jumped the distant reading viewport before input: ${JSON.stringify({ coldViewportBeforeReturn, viewportFrames })}`);
+    }
     await page.keyboard.type('MENU_RETURN');
     const after = await content.evaluate(() => (window as any).__hostMessages.filter((message: any) => message.type === 'draftChanged').at(-1)?.text);
-    assert.equal(after, 'alpha\nbeta'.slice(0, before) + 'MENU_RETURN' + 'alpha\nbeta'.slice(before), `${mode} content-window return lost the saved position or first input`);
+    assert.equal(after, text.slice(0, before) + 'MENU_RETURN' + text.slice(before), `${mode} content-window return lost the saved position or first input`);
   } finally {
     await page.close();
   }
@@ -1096,6 +1216,8 @@ async function main(): Promise<void> {
     await runWorkbenchMenuFocus(browser, 'source');
     await runWorkbenchMenuFocus(browser, 'live', true);
     await runWorkbenchMenuFocus(browser, 'source', true);
+    await runWorkbenchMenuFocus(browser, 'live', true, 8100);
+    await runWorkbenchMenuFocus(browser, 'source', true, 8100);
     await runAltFocusPolicy(browser, 'live');
     await runAltFocusPolicy(browser, 'source');
     await runIsolatedPaintedActivationClicks();

@@ -64,6 +64,12 @@ assert.equal(
   '#cf222e',
   'Preview must keep its appearance-matched palette independently from Source'
 );
+assert.equal(resolveFinalCodePalette(undefined, fallbackLight, 'light', sourceFallbackLight), inversePalette,
+  'An absent host theme and an opposite-appearance theme share the same effective fallback palette');
+assert.equal(resolveFinalCodePalette(undefined, fallbackLight, 'light').sourceTokens.keyword, '#cf222e',
+  'Changing the effective Source fallback refreshes Source token colors');
+assert.equal(resolveFinalCodePalette(currentDark, fallbackLight, 'light', sourceFallbackLight).sourceTokens.keyword, '#0000ff',
+  'Restoring a Source fallback restores its token colors');
 
 const sourceVariables = new Map<string, string>();
 const appliedShikiThemes: unknown[] = [];

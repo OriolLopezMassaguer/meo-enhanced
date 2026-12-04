@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { inspectHtmlStyle, sanitizeHtmlStyle } from '../src/shared/htmlPolicy';
+import { inspectHtmlStyle, sanitizeHtmlStyle, sanitizeHtmlStylesheet } from '../src/shared/htmlPolicy';
+import { namespaceHtmlFontFamilies } from '../src/shared/htmlStyleResources';
 
 export function checkHtmlStylePolicy(): void {
   const supported: Record<string, string[]> = {
@@ -12,6 +13,7 @@ export function checkHtmlStylePolicy(): void {
     'margin-block-start': ['-.25em'], padding: ['1cm 2mm 3pt 4px'], 'padding-inline': ['1ch 2%'],
     width: ['80%', '0.0', '20vw', 'max-content'], 'max-width': ['none'], 'min-height': ['auto'],
     'inline-size': ['40ch'], 'min-block-size': ['10lh'], 'box-sizing': ['border-box'],
+    'fill-rule': ['evenodd', 'nonzero'], 'clip-rule': ['evenodd', 'nonzero'],
     'font-family': ['"Noto Sans CJK SC", serif', "'Example; Family', monospace", 'system-ui, sans-serif', '宋体, serif'],
     'font-size': ['large', 'smaller', '12pt'], 'font-weight': ['450', '562.5', 'bolder'],
     'font-variant': ['small-caps'], 'line-height': ['1.6', '150%', 'normal'],
@@ -28,11 +30,19 @@ export function checkHtmlStylePolicy(): void {
     'object-position': ['right top', '25% 75%', 'center'], 'aspect-ratio': ['16 / 9', '1', 'auto 4 / 3'],
     color: ['#1234', 'rgba(10, 20, 30, .5)', 'hsl(120deg 50% 20% / .2)', 'currentColor'],
     'background-color': ['transparent'], background: ['#fff'],
+    display: ['flex', 'grid', 'flow-root'], gap: ['12px', '1em 2em'],
+    'grid-template-columns': ['repeat(2, minmax(0, 1fr))'], 'align-items': ['center'],
+    'flex-wrap': ['wrap'], 'box-shadow': ['0 2px 4px #3338'],
+    'background-image': ['linear-gradient(90deg, red, blue)'],
+    '--custom': ['12px'],
+    transform: ['translateX(7px)'], filter: ['grayscale(1)'], overflow: ['auto'],
+    'writing-mode': ['vertical-rl'], content: ['"Prefix "'],
   };
   let checks = 0;
   for (const [name, values] of Object.entries(supported)) for (const value of [...values, 'inherit', 'initial', 'unset']) {
     const result = inspectHtmlStyle(`${name}:${value}`);
-    assert.equal(result.style, `${name}: ${value}`, `${name}:${value}`);
+    const rendered = name === 'font-family' ? namespaceHtmlFontFamilies(value) : value;
+    assert.equal(result.style, `${name}: ${rendered}`, `${name}:${value}`);
     assert.deepEqual([result.invalid, result.unsupported], [[], []]); checks += 1;
   }
   for (const source of ['border:2px solid dotted', 'border:2px 4px solid', 'border:-1px solid red', 'border-color:imaginarycolor',
@@ -40,14 +50,27 @@ export function checkHtmlStylePolicy(): void {
     'border-width:2%', 'font-weight:1001', 'font-weight:0', 'text-decoration:underline underline',
     'text-decoration:none underline', 'border-spacing:2px -1px', 'aspect-ratio:1/0',
     'object-position:left right', 'font-family:url(https://example.com/font)', 'color:rgb(bad)',
-    'background:url(https://example.com/image)', 'color:var(--vscode-editor-foreground)',
-    'width:calc(100% - 1px)', 'margin:clamp(0px,1vw,10px)', 'color:red !important', 'color:r\\65 d']) {
+    'fill-rule:bad', 'clip-rule:bad',
+    'background:url(http://example.com/image)', 'color:var(--vscode-editor-foreground)',
+    'color:red !bad', 'color:r\\65 d', 'background-image:url(javascript:alert(1))']) {
     const result = inspectHtmlStyle(source);
     assert.equal(result.style, '', source); assert.equal(result.invalid.length, 1, source); checks += 1;
   }
-  for (const name of ['position', 'left', 'z-index', 'animation', 'transition', 'filter', 'background-image', 'table-layout', '--custom', 'constructor', '__proto__']) {
+  for (const name of ['animation', 'transition', 'table-layout', '--vscode-test', '--meo-test', 'constructor', '__proto__']) {
     assert.deepEqual(inspectHtmlStyle(`${name}:bad`).unsupported, [name]); checks += 1;
   }
+  for (const source of ['width:calc(100% - 1px)', 'margin:clamp(0px,1vw,10px)', 'color:var(--custom)']) {
+    assert.ok(inspectHtmlStyle(source).style, source);
+  }
+  assert.equal(inspectHtmlStyle('--Brand:red;color:var(--Brand)').style, '--Brand: red; color: var(--Brand)', 'CSS custom property names are case-sensitive');
+  const sheet = sanitizeHtmlStylesheet('@import "https://example.invalid/leak.css"; @font-face{font-family:Leak;src:url(x)} .note{display:flex;gap:12px;color:red} @media(min-width:1px){.note{padding:4px}} .bad{background:url(javascript:alert(1))}');
+  assert.match(sheet, /@meo-import "https:\/\/example.invalid\/leak.css"/); assert.match(sheet, /display:flex;gap:12px;color:red/); assert.match(sheet, /@media/);
+  assert.match(sheet, /@font-face/); assert.doesNotMatch(sheet, /javascript:/);
+  assert.equal(sanitizeHtmlStyle('color:red !important'), 'color: red !important');
+  assert.equal(inspectHtmlStyle('display:none!important;display:block').properties.display, 'none');
+  assert.equal(sanitizeHtmlStyle('width:50dvw'), 'width: 50dvw');
+  assert.equal(sanitizeHtmlStyle('color:oklch(60% .15 30)'), 'color: oklch(60% .15 30)');
+  assert.match(sanitizeHtmlStylesheet('.body,[data-name="body"]{color:red}'), /\.body,\[data-name="body"\]/, 'root rewriting must retain class and attribute selectors');
   const ordered = 'border: 1px solid red; border-left: 4px dashed blue; border: 2px dotted green; border-top-width: 5px';
   const border = inspectHtmlStyle(ordered);
   assert.equal(border.style, ordered, 'duplicate declarations must retain their cascade position');

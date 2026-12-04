@@ -1,6 +1,7 @@
+import { installPackagedMermaid } from './mermaid-runtime-test-helpers';
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
-import { launchTestBrowser } from './browser-test-helpers';
+import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
 import exportRuntime from '../src/export/runtime';
 import { createCustomPreviewPreset, parseCustomPreviewPresetManifest } from '../src/foundation/customPreviewPreset';
 import type { PreviewPresetDefinition } from '../src/foundation/previewPresets';
@@ -8,14 +9,17 @@ import type { PreviewPresetDefinition } from '../src/foundation/previewPresets';
 const build = await Bun.build({ entrypoints: ['scripts/test-preview-reading-surface-production-entry.ts'], target: 'browser', format: 'iife' });
 if (!build.success) throw new Error(build.logs.map(String).join('\n'));
 const bundle = await build.outputs[0]!.text();
+const readingText = '同一段中文放在正文和列表中，检查实际换行。'.repeat(5);
 const text = [
   '---', '111: aaa', '222: bbb', '333: ccc', '444: ddd', '555: eee', '666: fff', '---', '',
-  '# Preview presets', '', 'first', 'second', '', '<!-- retained default comment -->', '',
+  '# Preview presets', '', readingText, '', '1. ' + readingText, '', '> ' + readingText, '',
+  '## Section heading', '', '### Detail heading', '', '<!-- retained default comment -->', '',
   '> [!NOTE]', '> A GitHub reading style.', '', '- [x] Ready', '- [ ] Pending', '',
   '```typescript', 'const answer = { value: 42 };', 'console.log(answer.value);', '```', '',
   '<kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd>', '',
   'A footnote.[^sample]', '',
   '```mermaid', 'flowchart LR', '  A[Markdown] --> B[Preview]', '```', '',
+  '```mermaid', 'flowchart LR', '  LongAscii[OFFLINE_MERMAID_START] --> Chinese[中文 标签 内容] --> Wrapped[wrapped words remain readable]', '```', '',
   '| Name | Description |', '| --- | --- |', '| GitHub | Repository documentation |', '',
   ...Array.from({ length: 60 }, (_, index) => `## Section ${index}\n\nReading paragraph ${index} with **bold** and a [link](https://example.com).\n`),
   '[^sample]: A footnote with a [link](https://example.com).'
@@ -29,6 +33,7 @@ const init = {
   findOptions: { wholeWord: false, caseSensitive: false }, outlinePosition: 'right', outlineVisible: false, outlineWidth: 260, vscodeTheme: null
 };
 const browser = await launchTestBrowser();
+let primaryError: unknown;
 try {
   let nextDelay = 0;
   const errors: string[] = [];
@@ -50,7 +55,7 @@ try {
       }) } };
     });
     await page.addScriptTag({ content: `window.__presetState=${JSON.stringify(state ?? { sourcePreviewScrollSyncEnabled: false })};window.__presetMessages=[];window.acquireVsCodeApi=()=>({getState(){return window.__presetState},setState(state){window.__presetState=state},postMessage(message){window.__presetMessages.push(message);window.__renderPreset(message).then(response=>{if(response)window.dispatchEvent(new MessageEvent('message',{data:response}));});}});` });
-    await page.addScriptTag({ path: 'webview/dist/mermaid.min.js' });
+    await installPackagedMermaid(page);
     await page.addScriptTag({ content: bundle });
     await page.evaluate(init => window.dispatchEvent(new MessageEvent('message', { data: init })), { ...init, uiLanguage, customPreviewPresets });
     await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.body?.textContent?.includes('Preview presets'));
@@ -72,6 +77,50 @@ try {
     return Math.abs(parseFloat(style.lineHeight) / parseFloat(style.fontSize) - 2.1) < .01;
   });
   assert.equal(await previewLineHeight(), 2.1, 'Default preview follows editor line spacing');
+  for (const width of [1400, 480]) {
+    await page.setViewport({ width, height: 760 });
+    await page.waitForFunction(expected => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentWindow?.innerWidth === expected, {}, width);
+    const typography = await page.evaluate(() => {
+      const frame = document.querySelector<HTMLIFrameElement>('.preview-frame')!;
+      const doc = frame.contentDocument!;
+      const style = (element: Element) => frame.contentWindow!.getComputedStyle(element);
+      const prose = doc.querySelector('main > p')!;
+      const listItem = doc.querySelector('main > ol > li')!;
+      const quote = doc.querySelector('main > blockquote > p')!;
+      const paragraph = style(prose);
+      const table = doc.querySelector<HTMLTableElement>('.meo-table-scroll > table')!;
+      return {
+        bodySize: parseFloat(paragraph.fontSize),
+        bodyLineHeight: paragraph.lineHeight,
+        leftEdges: [prose, listItem, quote].map(block => block.getBoundingClientRect().left),
+        rightEdges: [prose, listItem, quote, table.parentElement!].map(block => block.getBoundingClientRect().right),
+        headingSizes: ['h1', 'h2', 'h3'].map(selector => parseFloat(style(doc.querySelector(selector)!).fontSize)),
+        cells: Array.from(table.querySelectorAll('th, td'), cell => {
+          const computed = style(cell);
+          return {
+            fontSize: parseFloat(computed.fontSize),
+            lineHeight: computed.lineHeight,
+            borderWidths: [computed.borderTopWidth, computed.borderRightWidth, computed.borderBottomWidth, computed.borderLeftWidth],
+            borderStyles: [computed.borderTopStyle, computed.borderRightStyle, computed.borderBottomStyle, computed.borderLeftStyle]
+          };
+        })
+      };
+    });
+    assert.deepEqual(typography.headingSizes, [1.95, 1.55, 1.25].map(scale => Number((typography.bodySize * scale).toFixed(4))));
+    const [proseRight, ...blockRightEdges] = typography.rightEdges;
+    assert.ok(blockRightEdges.every(right => Math.abs(right - proseRight!) < 1),
+      `Default Preview at ${width}px: paragraphs, lists, quotes and tables share the reading column (${typography.rightEdges})`);
+    const [proseLeft, ...indentedLeftEdges] = typography.leftEdges;
+    assert.ok(indentedLeftEdges.every(left => left > proseLeft!), 'List items and quotes retain their indentation');
+    assert.ok(typography.cells.length > 0);
+    for (const cell of typography.cells) {
+      assert.equal(cell.fontSize, typography.bodySize);
+      assert.equal(cell.lineHeight, typography.bodyLineHeight);
+      assert.deepEqual(cell.borderWidths, ['1px', '1px', '1px', '1px']);
+      assert.deepEqual(cell.borderStyles, ['solid', 'solid', 'solid', 'solid']);
+    }
+  }
+  await page.setViewport({ width: 1400, height: 760 });
   await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {data: {type: 'editorLineHeightChanged', value: 1.5}})));
   await page.evaluate(() => {
     (window as any).__sharedPreviewMenu = {
@@ -183,6 +232,39 @@ try {
     assert.ok(actual.scrollbar.endsWith(background), 'The scrollbar track must not expose the differently themed host');
     assert.equal(actual.track, background, 'The WebKit scrollbar fallback also has an opaque track');
     assert.ok(actual.canScroll && !actual.overflow);
+    const labelGeometry = await page.evaluate(() => {
+      const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+      const expected = ['OFFLINE_MERMAID_START', '中文 标签 内容', 'wrapped words remain readable'];
+      return expected.map(text => {
+        const paragraph = Array.from(doc.querySelectorAll<HTMLElement>('.meo-export-mermaid.is-rendered .nodeLabel p'))
+          .find(node => node.textContent === text)!;
+        const container = paragraph.parentElement!;
+        const foreignObject = paragraph.closest('foreignObject')!;
+        const range = doc.createRange();
+        range.selectNodeContents(paragraph);
+        const rangeRect = range.getBoundingClientRect();
+        const containerRect = container.getBoundingClientRect();
+        const foreignObjectRect = foreignObject.getBoundingClientRect();
+        return {
+          text,
+          range: [rangeRect.left, rangeRect.top, rangeRect.right, rangeRect.bottom],
+          container: [containerRect.left, containerRect.top, containerRect.right, containerRect.bottom],
+          foreignObject: [foreignObjectRect.left, foreignObjectRect.top, foreignObjectRect.right, foreignObjectRect.bottom],
+          scroll: [container.scrollWidth, container.scrollHeight, container.clientWidth, container.clientHeight]
+        };
+      });
+    });
+    for (const label of labelGeometry) {
+      const [left, top, right, bottom] = label.range;
+      const [containerLeft, containerTop, containerRight, containerBottom] = label.container;
+      const [foreignLeft, foreignTop, foreignRight, foreignBottom] = label.foreignObject;
+      assert.ok(left >= containerLeft - 1 && top >= containerTop - 1 && right <= containerRight + 1 && bottom <= containerBottom + 1,
+        `GitHub Mermaid label glyph range must fit its effective HTML clipping box: ${JSON.stringify(label)}`);
+      assert.ok(left >= foreignLeft - 1 && top >= foreignTop - 1 && right <= foreignRight + 1 && bottom <= foreignBottom + 1,
+        `GitHub Mermaid label glyph range must fit its Mermaid foreignObject: ${JSON.stringify(label)}`);
+      assert.deepEqual(label.scroll.slice(0, 2), label.scroll.slice(2),
+        `GitHub Mermaid label must not overflow its rendered clipping box: ${JSON.stringify(label)}`);
+    }
   };
   await waitPreset('default');
   const readDiagram = () => page.evaluate(() => {
@@ -513,6 +595,9 @@ try {
   await reopened.close();
   assert.deepEqual(errors, []);
   console.log('Preview preset switching, reading position, settings, split toolbar and persistence browser tests passed.');
+} catch (error) {
+  primaryError = error;
 } finally {
-  await browser.close();
+  if (primaryError === undefined) await closeTestBrowser(browser);
+  else await closeTestBrowser(browser, primaryError);
 }

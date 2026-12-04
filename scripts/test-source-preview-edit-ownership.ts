@@ -1,6 +1,36 @@
 import assert from 'node:assert/strict';
+import type { Page } from 'puppeteer-core';
 import { closeTestBrowser } from './browser-test-helpers';
 import { browser, server, open, frames } from './input-presentation-test-helpers';
+
+async function placeTargetOutsidePreview(page: Page, line: number, edge: 'above' | 'below'): Promise<void> {
+  // Establish the offset a previous minimal reveal can leave between the
+  // panes. Font metrics and rounding can otherwise place the target in view.
+  const moved = await page.evaluate(({ line, edge }) => {
+    const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+    const paragraph = doc.querySelector<HTMLElement>(`p[data-source-line="${line}"]`);
+    if (!paragraph) return false;
+    const rect = paragraph.getBoundingClientRect();
+    const distance = edge === 'above'
+      ? Math.max(0, rect.bottom + 80)
+      : Math.min(0, rect.top - doc.documentElement.clientHeight - 80);
+    if (distance === 0) return false;
+    doc.scrollingElement!.scrollTop += distance;
+    return true;
+  }, { line, edge });
+  if (moved) await frames(page, 8);
+  const position = await page.evaluate(line => {
+    const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+    const rect = doc.querySelector<HTMLElement>(`p[data-source-line="${line}"]`)?.getBoundingClientRect();
+    const first = doc.querySelector<HTMLElement>('p[data-source-line]');
+    return { top: rect?.top, bottom: rect?.bottom, height: doc.documentElement.clientHeight,
+      firstMountedLine: Number(first?.dataset.sourceLine) };
+  }, line);
+  const above = position.bottom === undefined ? position.firstMountedLine > line : position.bottom <= 0;
+  const below = position.top !== undefined && position.top >= position.height;
+  assert.ok(edge === 'above' ? above : below,
+    `The Source click target must start ${edge} the Preview viewport: ${JSON.stringify({ line, ...position })}`);
+}
 
 async function exerciseClickScrollHandoff(count: number, wrapped = false, scale = 1) {
   const page = await browser.newPage();
@@ -28,22 +58,7 @@ async function exerciseClickScrollHandoff(count: number, wrapped = false, scale 
     });
     await page.waitForFunction(line => !!document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument
       ?.querySelector(`p[data-source-line="${line}"]`), {}, target.line);
-    if (wrapped) {
-      // Wrapped Source/Preview lines can have similar density. Establish the
-      // same legitimate offset as a previous minimal reveal before clicking.
-      await page.evaluate(line => {
-        const d = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-        const r = d.querySelector<HTMLElement>(`p[data-source-line="${line}"]`)!.getBoundingClientRect();
-        d.scrollingElement!.scrollTop -= Math.max(0, d.documentElement.clientHeight + 80 - r.top);
-      }, target.line);
-      await frames(page, 8);
-    }
-    const before = await page.evaluate(line => {
-      const d = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-      const r = d.querySelector<HTMLElement>(`p[data-source-line="${line}"]`)!.getBoundingClientRect();
-      return { top: r.top, bottom: r.bottom, height: d.documentElement.clientHeight };
-    }, target.line);
-    assert.ok(before.top >= before.height, `The Source bottom click must need a real Preview reveal: ${JSON.stringify(before)}`);
+    await placeTargetOutsidePreview(page, target.line, 'below');
     await page.mouse.click(target.x, target.y);
     await page.waitForFunction(line => {
       const d = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
@@ -92,19 +107,17 @@ async function exerciseClickScrollHandoff(count: number, wrapped = false, scale 
     const returned = await page.evaluate(() => (window as any).__handoffRead());
     assert.ok(Math.abs(returned.source - initial.source) <= 2 && Math.abs(returned.y - initial.y!) <= 2,
       `Alternating owners and directions must not accumulate reading drift: ${JSON.stringify({ count, initial, returned })}`);
-    const upper = await page.evaluate(() => {
-      const v = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
-      const bounds = v.scrollDOM.getBoundingClientRect();
-      const e = [...document.querySelectorAll<HTMLElement>('.editor-host .cm-line')]
-        .filter(e => e.textContent?.startsWith('Short paragraph')).find(e => e.getBoundingClientRect().top > bounds.top + 5)!;
-      const r = e.getBoundingClientRect(), x = r.left + 24, y = r.top + 10;
-      const line = v.state.doc.lineAt(v.posAtCoords({ x, y })).number;
-      const d = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-      const p = d.querySelector<HTMLElement>(`p[data-source-line="${line}"]`);
-      return { x, y, line, hidden: !p || p.getBoundingClientRect().bottom <= 0 };
-    });
     if (count > 180) {
-      if (!wrapped) assert.ok(upper.hidden, 'The second Source click must reveal content above the current Preview');
+      const upper = await page.evaluate(() => {
+        const v = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+        const bounds = v.scrollDOM.getBoundingClientRect();
+        const element = [...document.querySelectorAll<HTMLElement>('.editor-host .cm-line')]
+          .filter(e => e.textContent?.startsWith('Short paragraph')).find(e => e.getBoundingClientRect().top > bounds.top + 5)!;
+        const rect = element.getBoundingClientRect(), x = rect.left + 24, y = rect.top + 10;
+        const line = v.state.doc.lineAt(v.posAtCoords({ x, y })).number;
+        return { x, y, line };
+      });
+      await placeTargetOutsidePreview(page, upper.line, 'above');
       await page.mouse.click(upper.x, upper.y);
       await page.waitForFunction(line => {
         const d = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
@@ -287,20 +300,22 @@ async function exercise(count: number) {
   await new Promise(resolve => setTimeout(resolve, 350));
   const positions = () => page.evaluate(() => ({ source: document.querySelector('.editor-host .cm-scroller')!.scrollTop,
     preview: document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!.scrollTop }));
+  const assertPageScroll = async (owner: 'Source' | 'Preview', key: 'PageDown' | 'PageUp') => {
+    const before = await positions();
+    await page.keyboard.press(key); await new Promise(resolve => setTimeout(resolve, 350)); await frames(page, 12);
+    const after = await positions();
+    const direction = key === 'PageDown' ? 1 : -1;
+    assert.ok(direction * (after.source - before.source) > 10 && direction * (after.preview - before.preview) > 10,
+      `${owner} ${key} must drive both panes: ${JSON.stringify({ before, after })}`);
+  };
   await page.$eval('.editor-host .cm-content', el => (el as HTMLElement).focus({ preventScroll: true }));
-  const sourcePageBefore = await positions();
-  await page.keyboard.press('PageDown'); await new Promise(resolve => setTimeout(resolve, 350)); await frames(page, 12);
-  const sourcePageAfter = await positions();
-  assert.ok(sourcePageAfter.source - sourcePageBefore.source > 10 && sourcePageAfter.preview - sourcePageBefore.preview > 10,
-    `Source PageDown must release its input hold and drive Preview: ${JSON.stringify({ sourcePageBefore, sourcePageAfter })}`);
+  await assertPageScroll('Source', 'PageDown');
+  await assertPageScroll('Source', 'PageUp');
   const previewPoint = await page.$eval('.preview-frame', el => { const r = el.getBoundingClientRect();
     return { x: r.right - 12, y: r.top + r.height / 2 }; });
   await page.mouse.click(previewPoint.x, previewPoint.y);
-  const previewPageBefore = await positions();
-  await page.keyboard.press('PageDown'); await new Promise(resolve => setTimeout(resolve, 350)); await frames(page, 12);
-  const previewPageAfter = await positions();
-  assert.ok(previewPageAfter.preview - previewPageBefore.preview > 10 && previewPageAfter.source - previewPageBefore.source > 10,
-    `Preview PageDown must take ownership without a Source echo: ${JSON.stringify({ previewPageBefore, previewPageAfter })}`);
+  await assertPageScroll('Preview', 'PageDown');
+  await assertPageScroll('Preview', 'PageUp');
 
   await page.evaluate(() => { (window as any).__ownershipGate = true; (window as any).__ownershipPending = false; });
   await host.replaceHostText('<!-- upstream revision -->\n' + host.readHost());
@@ -337,12 +352,229 @@ async function exercise(count: number) {
     throw error;
   } finally { host.dispose(); await page.close(); }
 }
+async function exerciseScrollBeyondLastLine(large: boolean) {
+  const page = await browser.newPage();
+  const last = 'End of the scroll fixture.';
+  const text = Array.from({ length: large ? 4_250 : 75 }, (_, index) =>
+    `Paragraph ${index} with **formatted text** and ` + 'some wrapping words. '.repeat(index % 5 + 1) + '\n\n'
+  ).join('') + last;
+  const host = await open(page, text, false, 'source', { scrollBeyondLastLine: true });
+  try {
+    await page.setViewport({ width: 1250, height: 540 });
+    await frames(page, 8);
+    const read = () => page.evaluate(last => {
+      const scroller = document.querySelector<HTMLElement>('.editor-host .cm-scroller')!;
+      const view = (scroller.querySelector('.cm-content') as any).cmTile.root.view;
+      const source = [...scroller.querySelectorAll('.cm-line')].find(line => line.textContent === last);
+      const preview = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
+      const right = preview?.scrollingElement;
+      const target = [...(preview?.querySelectorAll('p') ?? [])].find(line => line.textContent === last);
+      return { left: scroller.scrollTop, leftEnd: scroller.scrollHeight - scroller.clientHeight,
+        lineHeight: view.defaultLineHeight as number,
+        leftHeight: scroller.clientHeight, leftPadding: view.contentDOM.style.paddingBottom as string,
+        leftY: source ? source.getBoundingClientRect().top - scroller.getBoundingClientRect().top : null,
+        right: right?.scrollTop ?? 0, rightEnd: right ? right.scrollHeight - right.clientHeight : 0,
+        rightHeight: right?.clientHeight ?? 0,
+        rightY: target?.getBoundingClientRect().top ?? null,
+        windowed: preview?.documentElement.dataset.meoPreviewWindowed === 'true' };
+    }, last);
+    const wheel = async (pane: 'left' | 'right', deltaY: number) => {
+      const point = await page.$eval(pane === 'left' ? '.editor-host .cm-scroller' : '.preview-frame', element => {
+        const rect = element.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      });
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.wheel({ deltaY });
+      await frames(page, 8);
+    };
+    await wheel('left', 2_000_000);
+    const end = await read();
+    assert.ok(Math.abs(end.leftEnd - end.left) <= 1 && end.leftY !== null && end.leftY >= -1 && end.leftY < end.lineHeight * 2,
+      `The last line can reach the top of the single pane: ${JSON.stringify(end)}`);
+    await wheel('left', -120);
+    const beforeSplit = await read();
+    assert.ok(end.left - beforeSplit.left >= 119, 'The editor starts part-way through its extra scroll range');
+    await page.click('.source-preview-button');
+    await page.waitForFunction(() => !document.querySelector<HTMLElement>('.preview-host')?.inert
+      && !!document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('main.meo-export-doc'));
+    await page.waitForFunction(() => [...document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.querySelectorAll('p')]
+      .some(line => line.textContent === 'End of the scroll fixture.'));
+    await frames(page, 12);
+    const split = await read();
+    assert.equal(split.windowed, large);
+    assert.ok(split.leftY !== null && beforeSplit.leftY !== null && Math.abs(split.leftY - beforeSplit.leftY) <= 2,
+      `Opening split preserves the last line's position: ${JSON.stringify({ beforeSplit, split })}`);
+    await wheel('left', 2_000_000);
+    await page.waitForFunction(() => {
+      const scroller = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!;
+      return Math.abs(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) <= 1;
+    });
+    await new Promise(resolve => setTimeout(resolve, 450));
+    const linkedEnd = await read();
+    assert.ok(linkedEnd.rightY !== null && linkedEnd.rightY >= -1 && linkedEnd.rightY < linkedEnd.lineHeight * 2,
+      `The Preview keeps its last line at the top of its own extra scroll range: ${JSON.stringify(linkedEnd)}`);
+    await wheel('right', -32);
+    await new Promise(resolve => setTimeout(resolve, 450));
+    await frames(page, 8);
+    const moved = await read();
+    assert.ok(Math.abs((linkedEnd.right - moved.right) - 32) <= 2 &&
+      linkedEnd.left - moved.left > 10 && linkedEnd.left - moved.left < 48,
+      `A small Preview gesture should move both panes smoothly: ${JSON.stringify({ linkedEnd, moved })}`);
+    await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {
+      data: { type: 'scrollBeyondLastLineChanged', enabled: false }
+    })));
+    await wheel('left', 2_000_000);
+    const disabledEditor = await read();
+    assert.ok(disabledEditor.leftPadding === '' && disabledEditor.leftY !== null
+      && disabledEditor.leftY > disabledEditor.leftHeight / 2 && disabledEditor.leftY < disabledEditor.leftHeight,
+      `When disabled, the editor stops with its last line near the bottom: ${JSON.stringify(disabledEditor)}`);
+    await wheel('right', 2_000_000);
+    const disabledPreview = await read();
+    assert.ok(disabledPreview.rightY !== null && disabledPreview.rightY > disabledPreview.rightHeight / 2
+      && disabledPreview.rightY < disabledPreview.rightHeight,
+      `When disabled, the preview stops with its last line near the bottom: ${JSON.stringify(disabledPreview)}`);
+    assert.equal(host.readHost(), text);
+    assert.deepEqual(host.errors, []);
+    console.log(`Linked scroll beyond last line passed (${large ? 'windowed' : 'ordinary'})`);
+  } finally { host.dispose(); await page.close(); }
+}
+
+async function exerciseScrollEndEditing(large: boolean) {
+  const page = await browser.newPage();
+  const text = '# Scroll end editing\n\nReference[^item].\n\n[^item]: This appendix renders after the document body.\n\n'
+    + Array.from({ length: large ? 4_250 : 75 }, (_, index) =>
+      `Paragraph ${index} with **formatted text** and ${'some wrapping words. '.repeat(5)}\n\n`).join('')
+    + 'Existing last paragraph.\n';
+  const appended = 'New body text at the end.';
+  const host = await open(page, text, false, 'source', { scrollBeyondLastLine: true });
+  try {
+    await page.click('.source-preview-button');
+    await page.waitForFunction(() => !document.querySelector<HTMLElement>('.preview-host')?.inert
+      && !!document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('main.meo-export-doc'));
+    const point = await page.$eval('.editor-host .cm-scroller', element => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.left + 48, y: rect.top + rect.height / 2 };
+    });
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.wheel({ deltaY: 2_000_000 });
+    await page.waitForFunction(() => {
+      const editor = document.querySelector('.editor-host .cm-scroller')!;
+      const preview = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+      return Math.abs(editor.scrollHeight - editor.clientHeight - editor.scrollTop) <= 1
+        && [...preview.querySelectorAll('p')].some(paragraph => paragraph.textContent === 'Existing last paragraph.');
+    });
+    await page.$eval('.editor-host .cm-content', element => {
+      const view = (element as any).cmTile.root.view;
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+      view.focus();
+    });
+    await page.keyboard.press('Enter');
+    await page.keyboard.type(appended);
+    await page.waitForFunction(appended => document.querySelector<HTMLIFrameElement>('.preview-frame')!
+      .contentDocument!.querySelector('main')?.textContent?.includes(appended), {}, appended);
+    const position = await page.evaluate(appended => {
+      const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+      const target = [...doc.querySelectorAll('p')].find(paragraph => paragraph.textContent === appended);
+      return { top: target?.getBoundingClientRect().top, bottom: target?.getBoundingClientRect().bottom,
+        height: doc.scrollingElement!.clientHeight, windowed: doc.documentElement.dataset.meoPreviewWindowed };
+    }, appended);
+    assert.equal(position.windowed, String(large));
+    assert.ok(position.top !== undefined && position.bottom !== undefined && position.top >= -1 && position.bottom <= position.height + 1,
+      `Typing in the scroll-past-end area must show the appended body text in Preview: ${JSON.stringify(position)}`);
+    const scrollTops = () => page.evaluate(() => ({
+      source: document.querySelector('.editor-host .cm-scroller')!.scrollTop,
+      preview: document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!.scrollTop
+    }));
+    const before = await scrollTops();
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.wheel({ deltaY: -32 });
+    await new Promise(resolve => setTimeout(resolve, 450));
+    const after = await scrollTops();
+    assert.ok(Math.abs(before.source - after.source - 32) <= 2
+      && before.preview - after.preview > 8 && before.preview - after.preview < 55,
+      `A small wheel gesture must continue from the edited Preview position: ${JSON.stringify({ before, after })}`);
+    assert.ok(host.readHost() === text + '\n' + appended, 'The new paragraph must reach the host');
+    assert.deepEqual(host.errors, []);
+    console.log(`Appended text stays visible in split Preview (${large ? 'windowed' : 'ordinary'})`);
+  } finally { host.dispose(); await page.close(); }
+}
+
+async function exerciseScrollEndBlockInsertion(large: boolean, action: 'codeBlock' | 'hr' | 'math') {
+  const page = await browser.newPage();
+  const witness = 'Paragraph before inserted block.';
+  const text = 'Earlier paragraph with **formatted text**.\n\n'.repeat(large ? 8_200 : 80) + witness + '\n\n';
+  const expected = text + (action === 'codeBlock' ? '```\n\n```' : action === 'hr' ? '---\n\n' : '$$\n\n$$');
+  const host = await open(page, text, false, 'source', { scrollBeyondLastLine: true, uiLanguage: 'zh-CN' });
+  try {
+    await page.setViewport({ width: 1200, height: 565 });
+    await page.click('.source-preview-button');
+    await page.waitForFunction(() => !!document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('main.meo-export-doc'));
+    await page.$eval('.editor-host .cm-content', (element) => {
+      const view = (element as any).cmTile.root.view;
+      view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true }); view.focus();
+    });
+    await frames(page, 8);
+    const point = await page.$eval('.editor-host .cm-scroller', (element) => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.left + 65, y: rect.top + rect.height / 2 };
+    });
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.wheel({ deltaY: 2_000_000 });
+    await page.waitForFunction(witness => [...document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.querySelectorAll('p')]
+      .some(element => element.textContent === witness && Math.abs(element.getBoundingClientRect().top) <= 2), {}, witness);
+    if (action === 'math') {
+      await page.keyboard.type('/equation');
+      await page.waitForSelector('.meo-input-suggestions:not([hidden]) [data-command="blockMath"]');
+    }
+    const before = await page.evaluate(witness => {
+      const read = () => {
+        const documentInPreview = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+        return [...documentInPreview.querySelectorAll('p')].find(element => element.textContent === witness)?.getBoundingClientRect().top ?? null;
+      };
+      const results: Array<number | null> = [];
+      const measure = () => { results.push(read()); sample.id = requestAnimationFrame(measure); };
+      const sample = { results, id: requestAnimationFrame(measure) };
+      (window as any).endBlockPreviewSample = sample;
+      return read();
+    }, witness);
+    if (action === 'math') await page.keyboard.press('Enter');
+    else await page.click(`button[data-action="${action}"]`);
+    const deadline = Date.now() + 8_000;
+    while (host.readPresentation().text !== expected && Date.now() < deadline) await frames(page, 3);
+    assert.equal(host.readPresentation().text?.slice(text.length), expected.slice(text.length));
+    await frames(page, 22);
+    const sample = await page.evaluate(() => {
+      const sample = (window as any).endBlockPreviewSample;
+      cancelAnimationFrame(sample.id);
+      return sample.results as Array<number | null>;
+    });
+    assert.ok(before !== null && sample.length > 0 && sample.every(top => top !== null && Math.abs(top - before) <= 2),
+      `Inserting ${action} leaves the previous Preview paragraph at the same screen position: ${JSON.stringify({ before, sample })}`);
+    assert.deepEqual(host.errors, []);
+    console.log(`${action} stays below the existing text in split Preview (${large ? 'windowed' : 'ordinary'})`);
+  } finally { host.dispose(); await page.close(); }
+}
+
 let primaryError: unknown;
 try {
-  for (const [count, wrapped, scale] of [[180, false, 1], [5000, false, 1], [180, true, 1], [1800, true, 1.25]] as const) {
-    await exerciseClickScrollHandoff(count, wrapped, scale);
+  const blockInsertionsOnly = process.argv.includes('--end-block-only');
+  if (!process.argv.includes('--handoff-only') && !blockInsertionsOnly) {
+    await exerciseScrollBeyondLastLine(false);
+    await exerciseScrollBeyondLastLine(true);
+    await exerciseScrollEndEditing(false);
+    await exerciseScrollEndEditing(true);
   }
-  if (!process.argv.includes('--handoff-only')) for (const count of process.argv.includes('--ordinary-only') ? [180] : [180, 2500]) await exercise(count);
+  if (!process.argv.includes('--handoff-only')) {
+    await exerciseScrollEndBlockInsertion(false, 'codeBlock');
+    await exerciseScrollEndBlockInsertion(false, 'hr');
+    await exerciseScrollEndBlockInsertion(true, 'math');
+  }
+  if (!process.argv.includes('--scroll-end-only') && !blockInsertionsOnly) {
+    for (const [count, wrapped, scale] of [[180, false, 1], [5000, false, 1], [180, true, 1], [1800, true, 1.25]] as const) {
+      await exerciseClickScrollHandoff(count, wrapped, scale);
+    }
+    if (!process.argv.includes('--handoff-only')) for (const count of process.argv.includes('--ordinary-only') ? [180] : [180, 2500]) await exercise(count);
+  }
 }
 catch (error) { primaryError = error; }
 finally { server.stop(true); if (primaryError === undefined) await closeTestBrowser(browser); else await closeTestBrowser(browser, primaryError); }

@@ -243,16 +243,25 @@ async function main() {
     ` });
     await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
 
-    await waitForFrames(page, 4);
-    const preInitAppearance = await page.evaluate(() => ({
-      background: getComputedStyle(document.body).backgroundColor,
-      rootAppearance: document.documentElement.dataset.editorAppearance ?? null
-    }));
-    if (
-      preInitAppearance.background !== 'rgb(255, 255, 255)'
-      || preInitAppearance.rootAppearance !== 'light'
-    ) {
-      throw new Error(`Light VS Code startup painted a dark pre-init frame: ${JSON.stringify(preInitAppearance)}`);
+    const preInitFrames = await page.evaluate(async () => {
+      const frames = [];
+      for (let frame = 0; frame < 4; frame++) {
+        await new Promise(requestAnimationFrame);
+        const cover = document.querySelector<HTMLElement>('.meo-startup-loading')!;
+        const surface = document.querySelector<HTMLElement>('.editor-wrapper')!.getBoundingClientRect();
+        const bounds = cover.getBoundingClientRect(), style = getComputedStyle(cover);
+        const hit = document.elementFromPoint(surface.left + surface.width / 2, surface.top + surface.height / 2);
+        frames.push({ background: getComputedStyle(document.body).backgroundColor,
+          coverBackground: style.backgroundColor, opacity: style.opacity,
+          covered: bounds.left <= surface.left + 0.5 && bounds.top <= surface.top + 0.5
+            && bounds.right >= surface.right - 0.5 && bounds.bottom >= surface.bottom - 0.5,
+          ownsHit: !!hit && cover.contains(hit) });
+      }
+      return frames;
+    });
+    if (!preInitFrames.every(frame => frame.background === 'rgb(255, 255, 255)'
+      && frame.coverBackground === 'rgb(255, 255, 255)' && frame.opacity === '1' && frame.covered && frame.ownsHit)) {
+      throw new Error(`Light VS Code startup painted an uncovered or dark pre-init frame: ${JSON.stringify(preInitFrames)}`);
     }
     const pendingLanguageProjection = await page.evaluate(() => {
       const toolbar = document.querySelector<HTMLElement>('.mode-toolbar')!;
@@ -485,7 +494,8 @@ async function main() {
       };
       return {
         left: Array.from(document.querySelector<HTMLElement>('.format-group')!.children).map(label),
-        right: Array.from(document.querySelector<HTMLElement>('.right-group')!.children).map(label),
+        right: Array.from(document.querySelector<HTMLElement>('.right-group')!.children)
+          .flatMap(element => (element as HTMLElement).style.display === 'contents' ? Array.from(element.children) : [element]).map(label),
         changes: Array.from(document.querySelector<HTMLElement>('.changes-controls')!.children).map(label)
       };
     });
@@ -635,8 +645,8 @@ async function main() {
         labels: labels.map((label) => label.textContent),
         headerText: header.textContent,
         settingsHeading: document.querySelector<HTMLElement>('.more-tools-section-label')?.textContent,
-        stickyHeaderLabel: document.querySelector<HTMLElement>(
-          '[data-action="tableStickyHeader"] .more-tools-option-label'
+        latexMathLabel: document.querySelector<HTMLElement>(
+          '[data-action="latexDelimiters"] .more-tools-option-label'
         )?.textContent,
         clipped: labels.some((label) => label.scrollWidth > label.clientWidth)
           || header.scrollWidth > header.clientWidth
@@ -653,25 +663,27 @@ async function main() {
         'Show Original · Source Only'
       ],
       headerText: 'No Changes·vs. Last Saved Version',
-      settingsHeading: 'Document display',
-      stickyHeaderLabel: 'Keep table headers visible',
+      settingsHeading: 'Quick settings',
+      latexMathLabel: 'LaTeX math delimiters',
       clipped: false
     })) {
       throw new Error(`English change review labels did not fit the shared menu width: ${JSON.stringify(englishReviewMenu)}`);
     }
+    await page.evaluate(() => document.querySelector<HTMLButtonElement>('.more-tools-settings-button')!.click());
+    await page.waitForSelector('.settings-window[open]');
+    await page.click('.settings-tab[data-tab="general"]');
     const stickyHeaderSetting = await page.evaluate(() => {
       const messages = (window as typeof window & { __hostMessages?: Array<Record<string, unknown>> })
         .__hostMessages ?? [];
-      const button = document.querySelector<HTMLButtonElement>('[data-action="tableStickyHeader"]')!;
+      const button = document.querySelector<HTMLButtonElement>('[data-setting="stickyHeader"] .settings-switch')!;
       button.click();
+      const current = document.querySelector<HTMLButtonElement>('[data-setting="stickyHeader"] .settings-switch')!;
       return {
-        active: button.classList.contains('is-active'),
-        checked: button.getAttribute('aria-checked'),
+        checked: current.getAttribute('aria-checked'),
         message: messages.at(-1)
       };
     });
     if (JSON.stringify(stickyHeaderSetting) !== JSON.stringify({
-      active: false,
       checked: 'false',
       message: { type: 'setTableStickyHeader', enabled: false }
     })) {
@@ -681,27 +693,26 @@ async function main() {
       data: { type: 'tableStickyHeaderChanged', enabled: true }
     })));
     await waitForFrames(page, 2);
-    const restoredStickyHeaderSetting = await page.$eval<HTMLElement, [boolean, string | null]>(
-      '[data-action="tableStickyHeader"]',
-      (button) => [button.classList.contains('is-active'), button.getAttribute('aria-checked')]
+    const restoredStickyHeaderSetting = await page.$eval<HTMLElement, string | null>(
+      '[data-setting="stickyHeader"] .settings-switch',
+      (button) => button.getAttribute('aria-checked')
     );
-    if (JSON.stringify(restoredStickyHeaderSetting) !== JSON.stringify([true, 'true'])) {
+    if (restoredStickyHeaderSetting !== 'true') {
       throw new Error(`Sticky table header host update was not applied: ${JSON.stringify(restoredStickyHeaderSetting)}`);
     }
     const boldHeadingSetting = await page.evaluate(() => {
       const messages = (window as typeof window & { __hostMessages?: Array<Record<string, unknown>> })
         .__hostMessages ?? [];
-      const button = document.querySelector<HTMLButtonElement>('[data-action="boldHeadings"]')!;
+      const button = document.querySelector<HTMLButtonElement>('[data-setting="boldHeadings"] .settings-switch')!;
       button.click();
+      const current = document.querySelector<HTMLButtonElement>('[data-setting="boldHeadings"] .settings-switch')!;
       return {
-        active: button.classList.contains('is-active'),
-        checked: button.getAttribute('aria-checked'),
+        checked: current.getAttribute('aria-checked'),
         weight: document.documentElement.style.getPropertyValue('--meo-editor-heading-weight'),
         message: messages.at(-1)
       };
     });
     if (JSON.stringify(boldHeadingSetting) !== JSON.stringify({
-      active: false,
       checked: 'false',
       weight: '400',
       message: { type: 'setBoldHeadings', enabled: false }
@@ -711,40 +722,44 @@ async function main() {
     await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {
       data: { type: 'boldHeadingsChanged', enabled: true }
     })));
-    const restoredBoldHeadingSetting = await page.$eval<HTMLElement, [boolean, string | null]>(
-      '[data-action="boldHeadings"]',
-      (button) => [button.classList.contains('is-active'), button.getAttribute('aria-checked')]
+    await waitForFrames(page, 2);
+    const restoredBoldHeadingSetting = await page.$eval<HTMLElement, string | null>(
+      '[data-setting="boldHeadings"] .settings-switch',
+      (button) => button.getAttribute('aria-checked')
     );
-    if (JSON.stringify(restoredBoldHeadingSetting) !== JSON.stringify([true, 'true'])) {
+    if (restoredBoldHeadingSetting !== 'true') {
       throw new Error(`Bold heading host update was not applied: ${JSON.stringify(restoredBoldHeadingSetting)}`);
     }
-    const recentSaveHeaders = await page.evaluate(() => {
-      const read = () => {
-        const header = document.querySelector<HTMLElement>('.changes-review-header')!;
-        const baseline = header.querySelector<HTMLElement>('.changes-review-header-baseline')!;
-        return {
-          text: header.textContent,
-          clipped: header.scrollWidth > header.clientWidth || baseline.scrollWidth > baseline.clientWidth
-        };
+    await page.click('.settings-close');
+    const readRecentSaveHeader = () => page.evaluate(() => {
+      const header = document.querySelector<HTMLElement>('.changes-review-header')!;
+      const baseline = header.querySelector<HTMLElement>('.changes-review-header-baseline')!;
+      return {
+        text: header.textContent,
+        clipped: header.scrollWidth > header.clientWidth || baseline.scrollWidth > baseline.clientWidth
       };
-      window.dispatchEvent(new MessageEvent('message', { data: {
-        type: 'diffBaselineModeChanged', mode: 'recent-save'
-      }}));
-      const english = read();
-      document.querySelector<HTMLButtonElement>('[data-ui-language="zh-CN"]')!.click();
-      const chinese = read();
-      window.dispatchEvent(new MessageEvent('message', { data: {
-        type: 'diffBaselineModeChanged', mode: 'current-edit'
-      }}));
-      return { english, chinese };
     });
+    // Settings closes transient menus; observe the accepted visible comparison surface.
+    await page.click('.changes-review-trigger');
+    await page.waitForSelector('.changes-review-panel:not([hidden])');
+    await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: {
+      type: 'diffBaselineModeChanged', mode: 'recent-save'
+    }})));
+    const englishRecentSaveHeader = await readRecentSaveHeader();
+    await page.click('.more-tools-wrapper > button');
+    await page.click('[data-ui-language="zh-CN"]');
+    await page.click('.changes-review-trigger');
+    await page.waitForSelector('.changes-review-panel:not([hidden])');
+    const recentSaveHeaders = { english: englishRecentSaveHeader, chinese: await readRecentSaveHeader() };
+    await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: {
+      type: 'diffBaselineModeChanged', mode: 'current-edit'
+    }})));
     if (JSON.stringify(recentSaveHeaders) !== JSON.stringify({
       english: { text: 'No Changes·vs. Before Agent Edits', clipped: false },
       chinese: { text: '无更改·与Agent 编辑前版本对比', clipped: false }
     })) {
       throw new Error(`Recent-save headers did not fit both languages: ${JSON.stringify(recentSaveHeaders)}`);
     }
-    await page.evaluate(() => document.querySelector<HTMLButtonElement>('[data-ui-language="zh-CN"]')!.click());
     await waitForFrames(page, 2);
     await page.click('[data-baseline="git-head"]');
     await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: {
@@ -891,13 +906,14 @@ async function main() {
       const panel = document.querySelector<HTMLElement>('.more-tools-panel')!;
       const options = Array.from(panel.querySelectorAll<HTMLElement>(':scope > .more-tools-option'));
       return {
-        labels: options.map((option) => option.querySelector('.more-tools-option-label')?.textContent),
+        labels: options.map((option) => option.querySelector('.more-tools-option-label, .more-tools-preferences-label')?.textContent),
         topHeading: panel.querySelector<HTMLElement>(':scope > .more-tools-section-label')?.textContent,
         languageAutoLabel: panel.querySelector<HTMLElement>('[data-ui-language="auto"] .segmented-control-button-label')?.textContent,
         directChildren: options.every((option) => option.parentElement === panel),
         separatorCount: panel.querySelectorAll(':scope > .more-tools-separator').length,
+        supportHeading: panel.querySelector<HTMLElement>('.more-tools-support-heading')?.textContent,
         feedbackPrompt: panel.querySelector<HTMLElement>('.more-tools-feedback-prompt')?.textContent,
-        feedbackLabel: panel.querySelector<HTMLElement>('.more-tools-feedback-link')?.textContent?.trim(),
+        feedbackLabel: panel.querySelector<HTMLElement>('.more-tools-feedback-action')?.textContent?.trim(),
         width: panel.getBoundingClientRect().width,
         clientWidth: panel.clientWidth,
         scrollWidth: panel.scrollWidth,
@@ -909,15 +925,16 @@ async function main() {
     });
     if (
       JSON.stringify(moreToolsLayout.labels) !== JSON.stringify([
-        '显示行号', '折叠长代码块', '限制宽度', '粗体文字着色', '标题加粗',
-        '高亮 CriticMarkup', '修订批注', '表格浮动表头'
+        '显示行号', '折叠长代码块', '限制文档宽度', 'LaTeX 风格公式', '高亮 CriticMarkup', '修订批注',
+        '外观 · 输入 · 快捷键 · 其他', '遇到问题或有建议？', '支持项目'
       ]) ||
-      moreToolsLayout.topHeading !== '文档显示' ||
+      moreToolsLayout.topHeading !== '快速设置' ||
       moreToolsLayout.languageAutoLabel !== '自动' ||
       !moreToolsLayout.directChildren ||
-      moreToolsLayout.separatorCount !== 1 ||
-      moreToolsLayout.feedbackPrompt !== '使用中遇到问题？' ||
-      moreToolsLayout.feedbackLabel !== '欢迎反馈' ||
+      moreToolsLayout.separatorCount !== 0 ||
+      moreToolsLayout.supportHeading !== '反馈与支持' ||
+      moreToolsLayout.feedbackPrompt !== '遇到问题或有建议？' ||
+      moreToolsLayout.feedbackLabel !== '去反馈' ||
       moreToolsLayout.width > 288 ||
       moreToolsLayout.scrollWidth > moreToolsLayout.clientWidth ||
       moreToolsLayout.fontSizeModeHeight !== 26 ||
@@ -977,7 +994,7 @@ async function main() {
     );
     await page.mouse.move(0, 0);
     await page.evaluate(() => {
-      window.dispatchEvent(new MessageEvent('message', { data: { type: 'contentMaxWidthChanged', enabled: true } }));
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'contentMaxWidthChanged', enabled: true, width: 800 } }));
     });
     await waitForFrames(page);
     const toggledToolbarStart = await measureToolbarStart();
@@ -1638,10 +1655,10 @@ async function main() {
         };
       });
       const before = await readHeadingWeight();
-      await page.evaluate(() => document.querySelector<HTMLButtonElement>('[data-action="boldHeadings"]')!.click());
+      await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'boldHeadingsChanged', enabled: false } })));
       await waitForFrames(page, 2);
       const off = await readHeadingWeight();
-      await page.evaluate(() => document.querySelector<HTMLButtonElement>('[data-action="boldHeadings"]')!.click());
+      await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'boldHeadingsChanged', enabled: true } })));
       await waitForFrames(page, 2);
       const restored = await readHeadingWeight();
       const headingWeights = { before, off, restored };
@@ -2182,11 +2199,19 @@ async function main() {
       panel.style.setProperty('--vscode-editor-foreground', 'rgb(255, 255, 255)');
       const findInput = panel.querySelector<HTMLInputElement>('.find-row:first-child .find-input')!;
       const replaceInput = panel.querySelector<HTMLInputElement>('.find-replace-row .find-input')!;
+      const roleColor = (role: 'text-placeholder' | 'text') => {
+        const probe = document.createElement('span');
+        probe.style.color = `var(--meo-ui-${role})`;
+        panel.appendChild(probe);
+        const color = getComputedStyle(probe).color;
+        probe.remove();
+        return color;
+      };
       findInput.value = 'Tall Mermaid';
       findInput.dispatchEvent(new Event('input', { bubbles: true }));
       return {
-        mutedText: (() => { const probe = document.createElement('span'); probe.style.color = 'var(--meo-ui-text-muted)'; document.body.appendChild(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; })(),
-        mainText: (() => { const probe = document.createElement('span'); probe.style.color = 'var(--meo-ui-text)'; document.body.appendChild(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; })(),
+        placeholderText: roleColor('text-placeholder'),
+        mainText: roleColor('text'),
         findPlaceholder: getComputedStyle(findInput, '::placeholder').color,
         replacePlaceholder: getComputedStyle(replaceInput, '::placeholder').color,
         findClear: getComputedStyle(panel.querySelector<HTMLElement>('.find-row:first-child .find-clear-button')!).color,
@@ -2199,7 +2224,7 @@ async function main() {
       (element) => getComputedStyle(element).color
     );
     if (
-      findClearColors.findPlaceholder !== findClearColors.mutedText ||
+      findClearColors.findPlaceholder !== findClearColors.placeholderText ||
       findClearColors.replacePlaceholder !== findClearColors.findPlaceholder ||
       findClearColors.findClear !== findClearColors.replaceClear ||
       findClearColors.findClear === hoveredFindClearColor ||

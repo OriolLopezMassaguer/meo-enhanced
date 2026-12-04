@@ -5,7 +5,8 @@ import type { PreviewSourceLineMapper } from './previewSourceIdentity';
  * This changes neither the reading root's formatting nor its containing block. */
 export function restoreFullPreviewReadingScrollTop(document: Document, top: number): boolean {
   const scroll = document.scrollingElement, window = document.defaultView;
-  if (!scroll || !window) return false;
+  // Chromium can cancel native scroll momentum even if the assigned value is unchanged.
+  if (!scroll || !window || scroll.scrollTop === top) return false;
   scroll.scrollTop = top;
   const error = scroll.scrollTop - top;
   if (!Number.isFinite(error) || Math.abs(error) > 1 || Math.abs(error) < 0.001
@@ -21,7 +22,7 @@ export function restoreFullPreviewReadingScrollTop(document: Document, top: numb
 /** Retain an actual painted text position across a synchronous presentation
  * mutation. Estimated blocks and relocated footnotes cannot serve as witnesses. */
 export function capturePreviewReadingAnchor(document: Document, restore: (top: number) => void, viewportRatio = 0,
-  mapSourceLine?: PreviewSourceLineMapper): (() => boolean) | null {
+  mapSourceLine?: PreviewSourceLineMapper, preferReadingBand = false): (() => boolean) | null {
   const window = document.defaultView, scroll = document.scrollingElement;
   const root = document.querySelector<HTMLElement>('main.meo-export-doc');
   if (!window || !scroll || !root) return null;
@@ -32,7 +33,7 @@ export function capturePreviewReadingAnchor(document: Document, restore: (top: n
   const atTop = scroll.scrollTop <= .5;
   const atEnd = scroll.scrollHeight > scroll.clientHeight
     && scroll.scrollTop >= scroll.scrollHeight - scroll.clientHeight - 1;
-  if (viewportRatio > 0 && atTop) {
+  if (viewportRatio > 0 && atTop && !preferReadingBand) {
     return () => {
       if (!root.isConnected || root.ownerDocument !== document) return false;
       restore(0);

@@ -626,11 +626,19 @@ try {
           restore((retainedStyles as Record<string, string[][]>)[selector]!, previous as [number, string][][]);
         }
       } else {
-        restore(retainedStyles as string[][], previousSurfaces[profile]);
+        const previewRows = retainedStyles as string[][];
+        restore(previewRows, previousSurfaces[profile]);
+        // Default Preview scales h1 to 1.95em on this 15px editor fixture.
+        const heading = previewRows.find(row => row[0] === 'H1');
+        assert.ok(heading, `${profile}: Preview keeps the fixture heading`);
+        assert.equal(heading[5], '29.25px', `${profile}: Preview heading uses the default reading size`);
+        assert.equal(heading[6], '700', `${profile}: Preview heading uses the default reading weight`);
+        heading[5] = '24px';
+        heading[6] = '600';
         // The 15px fixture keeps a readable container and derives code lines at 88%.
         // Restore only those approved font fields for the immutable color/content oracle.
         for (const { index, previousSize } of previewCodeFontRows[profile]!) {
-          const row = (retainedStyles as string[][])[index]!;
+          const row = previewRows[index]!;
           row[5] = previousSize;
         }
       }

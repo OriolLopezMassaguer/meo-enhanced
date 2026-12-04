@@ -2,8 +2,9 @@ import { StateEffect, StateField, type EditorState, type Range, type Transaction
 import { Decoration, ViewPlugin, WidgetType } from '@codemirror/view';
 import { mapLiveWidgetPositions, liveWidgetPositionsIndependent } from '../editor/liveWidgetPositions';
 import { renderedBlockPreviewHeight, renderedBlockPreview } from './renderedBlockPreview';
-import { isLiveInputDerivedWorkPending } from '../editor/liveInputDerivedWork';
+import { isLiveInputDerivedWorkPending, requestLiveInputDerivedWorkOnFrame, usesLargeDocumentDerivedWorkBudget } from '../editor/liveInputDerivedWork';
 import { getViewportController } from './viewportController';
+import { commitObservedEditorSize } from '../editor/layoutMeasurement';
 
 type Band = { from: number; to: number };
 const overscanLines = 80;
@@ -59,6 +60,10 @@ class ViewportWidgetPlaceholder extends WidgetType {
   ignoreEvent() { return true; }
 }
 
+export function isLiveViewportPlaceholder(widget: WidgetType | undefined): boolean {
+  return widget instanceof ViewportWidgetPlaceholder;
+}
+
 /** Structural geometry can be retained without constructing the rich widget. */
 export function createLiveViewportPlaceholder(estimatedHeight: number, previous?: WidgetType, preview = false): WidgetType {
   return new ViewportWidgetPlaceholder(previous ?? {
@@ -82,7 +87,24 @@ export function restrictLiveWidgetPresentation(ranges: Range<Decoration>[], stat
 export function liveViewportPresentationExtensions() {
   return [presentationBand, ViewPlugin.define(view => {
     let disposed = false, queued = false;
+    const readingConsumer = {};
     let compositionFrame: number | null = null;
+    const present = () => {
+      if (disposed || view.composing || isLiveInputDerivedWorkPending(view.state)
+        || getViewportController(view)?.hasNativeInputViewportOwner()) return;
+      const band = getLivePresentationBand(view.state)!;
+      const first = view.state.doc.lineAt(view.viewport.from).number, last = view.state.doc.lineAt(view.viewport.to).number;
+      if (view.state.doc.line(Math.max(1, first - 20)).from >= band.from
+        && view.state.doc.line(Math.min(view.state.doc.lines, last + 20)).to <= band.to) return;
+      view.dispatch({ effects: setPresentationBand.of({
+        from: view.state.doc.line(Math.max(1, first - overscanLines)).from,
+        to: view.state.doc.line(Math.min(view.state.doc.lines, last + overscanLines)).to
+      }) });
+      // Prepared offscreen geometry can change the leading virtual gap without
+      // mounting a block/ResizeObserver. Finish CodeMirror's anchoring in this
+      // paint, rather than showing the new gap before its next-frame correction.
+      commitObservedEditorSize(view);
+    };
     const schedule = () => {
       if (queued || disposed) return;
       queued = true;
@@ -107,10 +129,23 @@ export function liveViewportPresentationExtensions() {
         const innerFrom = view.state.doc.line(Math.max(1, first - 20)).from;
         const innerTo = view.state.doc.line(Math.min(view.state.doc.lines, last + 20)).to;
         if (innerFrom >= band.from && innerTo <= band.to) return;
-        view.dispatch({ effects: setPresentationBand.of({
-          from: view.state.doc.line(Math.max(1, first - overscanLines)).from,
-          to: view.state.doc.line(Math.min(view.state.doc.lines, last + overscanLines)).to
-        }) });
+        // CodeMirror's viewport includes offscreen buffers. Their crossing must
+        // not force another presentation into the native scroll task while the
+        // actual reading surface is still covered by accepted content.
+        if (usesLargeDocumentDerivedWorkBudget(view.state)) {
+          let covered = from >= band.from && to <= band.to;
+          if (!covered) {
+            const bounds = view.scrollDOM.getBoundingClientRect(), top = view.documentTop;
+            covered = view.lineBlockAtHeight(bounds.top - top).from >= band.from
+              && view.lineBlockAtHeight(bounds.bottom - top).to <= band.to;
+          }
+          if (covered) {
+            requestLiveInputDerivedWorkOnFrame(view, readingConsumer, present);
+            return;
+          }
+        }
+        // A real jump beyond accepted visible content remains immediate.
+        present();
       });
     };
     schedule();

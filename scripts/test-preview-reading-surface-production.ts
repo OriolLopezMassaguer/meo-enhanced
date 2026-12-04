@@ -35,7 +35,8 @@ const longInlineFormula = `\\mathrm{${Array.from(
   (_, index) => `INLINE${String(index).padStart(3, '0')}`
 ).join('')}}`;
 const mediumInlineFormula = `\\mathrm{${Array.from(
-  { length: 8 },
+  // Fit beside the prefix in the wide view and still overflow the narrow pane.
+  { length: 6 },
   (_, index) => `MEDIUM${String(index).padStart(2, '0')}`
 ).join('')}}`;
 const codeSource = `/* comment\n${longToken}\ncontinues */\n`;
@@ -946,6 +947,18 @@ async function main(): Promise<void> {
         };
         const block = document.querySelector('pre')!;
         window.scrollTo(0, 300);
+        const scroll = document.scrollingElement!;
+        const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
+        let unchangedWrites = 0;
+        Object.defineProperty(scroll, 'scrollTop', { configurable: true,
+          get() { return scrollTop.get!.call(this); },
+          set(value) { unchangedWrites++; scrollTop.set!.call(this, value); }
+        });
+        try {
+          api.restoreFullPreviewReadingScrollTop(document, scroll.scrollTop);
+        } finally {
+          Reflect.deleteProperty(scroll, 'scrollTop');
+        }
         const top = block.getBoundingClientRect().top;
         const capture = () => api.capturePreviewReadingAnchor(document,
           value => { api.restoreFullPreviewReadingScrollTop(document, value); }, 1 / 3);
@@ -959,9 +972,11 @@ async function main(): Promise<void> {
         (block as HTMLElement).style.width = '';
         const detached = capture();
         block.remove();
-        return { restored, drift, rejectsReflow, rejectsDetached: detached?.() === false };
+        return { unchangedWrites, restored, drift, rejectsReflow, rejectsDetached: detached?.() === false };
       });
-      assert.deepEqual(result, { restored: true, drift: 0, rejectsReflow: true, rejectsDetached: true },
+      assert.equal(result.unchangedWrites, 0, 'Restoring the current offset must leave native scrolling untouched');
+      const { unchangedWrites, ...geometry } = result;
+      assert.deepEqual(geometry, { restored: true, drift: 0, rejectsReflow: true, rejectsDetached: true },
         'Blank space inside an unchanged reading block must retain its physical position');
       const endText = await anchorPage.evaluate(() => {
         const api = window as any;
@@ -1209,21 +1224,6 @@ async function main(): Promise<void> {
       tableHeader: initialPreviewSurfaceColors.tableHeader,
       codeBlock: initialPreviewSurfaceColors.codeBlock
     }, 'Preview reading-surface colors must stay on the selected Preview theme');
-    const darkLiveFrontmatterColors = await page.evaluate(() => {
-      const probe = (property: 'color' | 'backgroundColor', value: string): string => {
-        const element = document.createElement('span');
-        element.style[property] = value;
-        document.body.append(element);
-        const resolved = getComputedStyle(element)[property];
-        element.remove();
-        return resolved;
-      };
-      return {
-        key: probe('color', 'var(--meo-semantic-frontmatterKey)'),
-        value: probe('color', 'var(--meo-semantic-frontmatterValue)'),
-        pill: probe('backgroundColor', 'var(--meo-semantic-frontmatterPillBackground)')
-      };
-    });
     const propertiesGeometry = await page.evaluate(() => {
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
       const properties = doc.createElement('section');
@@ -1447,9 +1447,10 @@ async function main(): Promise<void> {
         editorBackground: getComputedStyle(document.querySelector<HTMLElement>('.cm-editor')!).backgroundColor,
         tableHeader: getComputedStyle(doc.querySelector<HTMLTableCellElement>('thead th')!).backgroundColor,
         codeBlock: getComputedStyle(doc.querySelector<HTMLElement>('pre.meo-export-code-block')!).backgroundColor,
+        foreground: getComputedStyle(doc.querySelector('main')!).color,
         frontmatterKey: getComputedStyle(properties.querySelector<HTMLElement>('.meo-export-frontmatter-key')!).color,
         frontmatterValue: getComputedStyle(properties.querySelector<HTMLElement>('.meo-export-frontmatter-value')!).color,
-        frontmatterPill: getComputedStyle(properties.querySelector<HTMLElement>('.meo-export-frontmatter-pill')!).backgroundColor
+        frontmatterPillText: getComputedStyle(properties.querySelector<HTMLElement>('.meo-export-frontmatter-pill')!).color
       };
       properties.remove();
       return result;
@@ -1460,11 +1461,14 @@ async function main(): Promise<void> {
       `Dark Preview code colors must be owned by the Preview theme: ${JSON.stringify(darkPreviewSurfaceColors)}`
     );
     assert.deepEqual({
-      key: darkPreviewSurfaceColors.frontmatterKey,
       value: darkPreviewSurfaceColors.frontmatterValue,
-      pill: darkPreviewSurfaceColors.frontmatterPill
-    }, darkLiveFrontmatterColors,
-    `Dark Live and Preview Front Matter colors must match: ${JSON.stringify({ darkLiveFrontmatterColors, darkPreviewSurfaceColors })}`);
+      pillText: darkPreviewSurfaceColors.frontmatterPillText
+    }, {
+      value: darkPreviewSurfaceColors.foreground,
+      pillText: darkPreviewSurfaceColors.foreground
+    }, 'Default dark Preview uses reading text for values and tags');
+    assert.notEqual(darkPreviewSurfaceColors.frontmatterKey, darkPreviewSurfaceColors.foreground,
+      'Default dark Preview keys retain a quieter reading foreground');
     assert.equal(
       darkPreviewSurfaceColors.body,
       darkPreviewSurfaceColors.editorBackground,
@@ -1766,6 +1770,9 @@ async function main(): Promise<void> {
         className: root.className,
         canvasCount: root.querySelectorAll(':scope > .meo-latex-math-canvas').length,
         baselineDelta: Math.abs(before.getBoundingClientRect().bottom - after.getBoundingClientRect().bottom),
+        lineHeight: doc.defaultView!.getComputedStyle(paragraph).lineHeight,
+        paragraphWidth: paragraph.clientWidth,
+        formulaWidth: root.getBoundingClientRect().width,
         scrollTop: doc.scrollingElement!.scrollTop
       };
     });
@@ -2565,7 +2572,7 @@ async function main(): Promise<void> {
         && diagram.graphicsWithinViewport && diagram.graphicsWithinPage
         && diagram.preserveAspectRatio !== 0
         && diagram.draggable === null
-        && diagram.cursor === 'auto'
+        && diagram.cursor === 'default'
       )), JSON.stringify({ width, zoom, deviceScaleFactor, mermaidSuccess: result.mermaidSuccess }));
       assert.deepEqual(result.table.semanticCounts, { table: 2, thead: 2, tbody: 2, tr: 5, th: 10, td: 18 });
       assert.equal(result.table.resizeHandleCount, 0);

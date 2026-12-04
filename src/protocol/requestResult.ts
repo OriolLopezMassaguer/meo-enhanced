@@ -1,4 +1,4 @@
-export type ProtocolErrorCode = 'operation-failed' | 'timeout';
+export type ProtocolErrorCode = 'operation-failed' | 'timeout' | 'stale-revision';
 
 export type ProtocolError = {
   readonly code: ProtocolErrorCode;
@@ -15,7 +15,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function decodeProtocolError(value: unknown): ProtocolError | null {
   if (!isRecord(value)
-    || (value.code !== 'operation-failed' && value.code !== 'timeout')
+    || (value.code !== 'operation-failed' && value.code !== 'timeout' && value.code !== 'stale-revision')
     || typeof value.message !== 'string'
     || value.message.length === 0) {
     return null;

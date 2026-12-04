@@ -59,8 +59,9 @@ const panel = {
   onDidDispose: () => panelSessionDisposable()
 };
 const pendingDraftRecovery = createPendingDraftRecovery({
-  readCurrentText: () => document.text,
-  applyDraft: async () => true
+  readCurrentRevision: () => ({ version: document.version, text: document.text }),
+  applyDraft: async () => true,
+  preserveConflict: async () => false
 });
 const immediateTimer = {
   schedule(_delayMs: number, run: () => void) {
@@ -69,7 +70,7 @@ const immediateTimer = {
     return { cancel: () => { canceled = true; } };
   }
 };
-const controller = createPanelSessionController(createPanelSessionControllerParams({
+const makeController = () => createPanelSessionController(createPanelSessionControllerParams({
   panel,
   document,
   pendingDraftRecovery,
@@ -82,6 +83,8 @@ const controller = createPanelSessionController(createPanelSessionControllerPara
     gitBaselineRefreshTimer: { schedule: () => panelSessionCancelable() }
   }
 }) as never);
+const controller = makeController();
+const firstPageId = 'external-file-page-1';
 
 const flushMicrotasks = async (): Promise<void> => {
   for (let index = 0; index < 20; index += 1) await Promise.resolve();
@@ -90,7 +93,7 @@ const statuses = (): string[] => posted
   .filter((message) => message.type === 'externalFileStatusChanged')
   .map((message) => String(message.status));
 
-await controller.handleMessage({ type: 'ready' });
+await controller.handleMessage({ type: 'ready', pageId: firstPageId });
 posted.length = 0;
 
 document.text = 'local edit';
@@ -158,4 +161,19 @@ fileChanged();
 await flushMicrotasks();
 assert.equal(statuses().at(-1), 'current', 'a successful disk read must clear the unavailable state');
 controller.dispose();
+// A workspace edit can dirty a TextDocument before its first MEO panel opens.
+// Reading its existing disk revision is initialization, not an external change.
+posted.length = 0;
+document.text = 'task checked by WorkspaceEdit';
+document.isDirty = true;
+document.version += 1;
+diskText = 'original unchecked task';
+const reopened = makeController();
+await reopened.handleMessage({ type: 'ready', pageId: 'external-file-page-2' });
+await flushMicrotasks();
+assert(!statuses().includes('modified-while-dirty'), 'Opening an already dirty document must not report an unchanged disk as modified');
+diskText = 'a genuinely newer disk revision';
+fileChanged(); await flushMicrotasks();
+assert.equal(statuses().at(-1), 'modified-while-dirty', 'A subsequent real disk change still warns');
+reopened.dispose();
 console.log('Panel Session external file notice checks passed');

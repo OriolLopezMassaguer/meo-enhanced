@@ -222,6 +222,11 @@ async function checkTableActivationClick(page: Page, frame: Frame): Promise<void
 }
 
 async function checkTableActivationBoundaries(page: Page, frame: Frame): Promise<void> {
+  // These cycles stay inside the focused Workbench. The earlier activation
+  // cases separately retain the unknown-window paint guard and late Host hint.
+  await frame.evaluate(() => window.dispatchEvent(new MessageEvent('message', {
+    data: { type: 'hostWindowFocusChanged', focused: true }
+  })));
   const original = (await readEditor(frame)).text;
   for (const large of [false, true]) for (const origin of ['cell', 'document'] as const) {
     for (const target of ['same', 'other', 'left-border', 'bottom-border', 'row-border', 'column-border', 'chrome'] as const)
@@ -238,6 +243,8 @@ async function checkTableActivationBoundaries(page: Page, frame: Frame): Promise
       if (origin === 'cell') await (await frame.$('tbody td .meo-md-html-table-cell-preview'))!.click();
       if (origin === 'cell') await frame.evaluate(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 5, 'backward'));
       await settle(frame, 3);
+      assert.equal(await frame.evaluate(() => document.querySelector('.editor-root')?.classList.contains('meo-editor-focus-owned')), true,
+        'activation boundary fixture must establish the real focused Host before internal handoffs');
       const point = await frame.evaluate(target => {
         const table = document.querySelector<HTMLTableElement>('.meo-md-html-table:not(.meo-md-html-table-sticky-table)')!;
         const cells = [...table.querySelectorAll<HTMLTableCellElement>('tbody td')];
@@ -599,6 +606,7 @@ async function checkOffscreenReturn(page: Page, frame: Frame, target: 'table' | 
 
 try {
   const onlyInactiveScroll = process.argv.includes('--only=inactive-scroll');
+  const onlyInputs = process.argv.includes('--only=inputs');
   const onlyTable = onlyInactiveScroll || process.argv.includes('--only=table-activation') || process.argv.includes('--only=table-boundaries');
   for (const mode of (onlyTable ? ['live'] : ['live', 'source', 'preview']) as ('live' | 'source' | 'preview')[]) {
     const page = await browser.newPage();
@@ -629,7 +637,7 @@ try {
         restoreReadingPositionOnOpen: false, vscodeTheme: null
       } })), { text, mode });
       await frame.waitForSelector('.editor-wrapper:not(.meo-preload-editor-shell) .cm-content');
-      if (mode === 'live') {
+      if (mode === 'live' && !onlyInputs) {
         if (!onlyInactiveScroll) {
           if (!process.argv.includes('--only=table-boundaries')) await checkTableActivationClick(page, frame);
           await checkTableActivationBoundaries(page, frame);
@@ -718,6 +726,9 @@ try {
       await frame.evaluate(() => {
         const input = document.querySelector<HTMLInputElement>('.find-row .find-input')!;
         input.value = 'old range'; input.setSelectionRange(2, 5, 'backward');
+        // Search/replace content survives closing. Establish an explicit next
+        // target so this tests recovery ownership, independently of prior cases.
+        document.querySelector<HTMLInputElement>('.find-replace-row .find-input')!.value = 'next target';
       });
       await leave(page, frame, '.find-row .find-input');
       const nextInput = mode === 'preview' ? '.find-row .find-input' : '.find-replace-row .find-input';
@@ -728,7 +739,7 @@ try {
       }, nextInput);
       await page.keyboard.type('NEW');
       await frame.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'focusEditor' } })));
-      assert.equal((await readInput(frame, nextInput)).value, mode === 'preview' ? 'NEWold range' : 'NEW');
+      assert.equal((await readInput(frame, nextInput)).value, mode === 'preview' ? 'NEWold range' : 'NEWnext target');
       assert.equal((await readInput(frame, nextInput)).focused, true);
       await frame.focus('[data-action="find"]');
       await chord(page, 'f');

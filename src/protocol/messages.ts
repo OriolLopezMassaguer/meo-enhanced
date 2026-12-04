@@ -1,3 +1,10 @@
+import { decodeWorkspaceDocumentsRequest, decodeWorkspaceDocumentsResponse, decodeDocumentOperationRequest, decodeDocumentOperationResponse, type WorkspaceDocumentsRequest, type WorkspaceDocumentsClose, type WorkspaceDocumentsResponse, type WorkspaceDocumentsChanged, type DocumentOperationRequest, type DocumentOperationResponse } from './workspaceDocuments';
+import { decodeBlockExportRequest, decodeBlockExportResponse, type BlockExportRequest, type BlockExportResponse } from './blockExport';
+import { decodeDocumentViewsChanged, type DocumentViewsChanged } from './documentViews';
+import { decodeExtensionFeaturesRequest, decodeExtensionFeaturesEvent, type ExtensionFeaturesRequest, type ExtensionFeaturesEvent } from './extensionFeatures';
+import { decodeDocumentContentRequest, decodeDocumentContentResponse, type DocumentContentRequest, type DocumentContentResponse } from './documentContent';
+import { decodeDocumentStatistics, type DocumentStatisticsMessage } from './documentStatistics';
+import { decodeSidebarOutlineHostEvent, decodeSidebarOutlineMessage, type SidebarOutlineHostEvent, type SidebarOutlineMessage } from './sidebarOutline';
 import { decodePreviewFontsRequest, decodePreviewFontsResponse, type PreviewFontsRequest, type PreviewFontsResponse } from './previewFonts';
 import { decodeImageIntrinsicSizesEvent, type ImageIntrinsicSizesEvent } from './imageDimensions';
 import { decodeEditorServiceRequest, decodeEditorServiceResponse, type EditorServiceRequest, type EditorServiceResponse } from './editorServices';
@@ -26,8 +33,15 @@ import { decodePreviewPresetsChanged, decodePreviewPresetRequest, decodePreviewP
 
 import { decodeImageLocationRequest, decodeImageLocationResponse, decodeImageStorageChangedEvent, type ImageLocationRequest, type ImageLocationResponse, type ImageStorageChangedEvent } from './imageStorage';
 import { decodeUpdateUiColorsRequest, decodeUiColorsResult, type UpdateUiColorsRequest, type UiColorsResult } from './uiColors';
+import { decodeResolveHtmlStylesRequest, decodeResolvedHtmlStylesResponse, decodeHtmlStylesChanged, type ResolveHtmlStylesRequest, type ResolvedHtmlStylesResponse, type HtmlStylesChanged } from './htmlStyles';
 
 export type WebviewToHostMessage =
+  | ResolveHtmlStylesRequest
+  | WorkspaceDocumentsRequest | WorkspaceDocumentsClose | DocumentOperationResponse
+  | ExtensionFeaturesRequest
+  | DocumentContentRequest
+  | DocumentStatisticsMessage
+  | SidebarOutlineMessage
   | PreviewFontsRequest
   | WebviewVisibilityRequest
   | UpdateUiColorsRequest
@@ -50,9 +64,16 @@ export type WebviewToHostMessage =
   | SaveDocumentAsRequest
   | PreviewRenderRequest
   | PreviewDocumentRequest
-  | ExportSnapshotResponse;
+  | ExportSnapshotResponse
+  | BlockExportResponse;
 
 export type HostToWebviewMessage =
+  | ResolvedHtmlStylesResponse
+  | HtmlStylesChanged
+  | WorkspaceDocumentsResponse | WorkspaceDocumentsChanged | DocumentOperationRequest
+  | ExtensionFeaturesEvent
+  | DocumentContentResponse
+  | DocumentViewsChanged
   | ImageIntrinsicSizesEvent
   | PreviewFontsResponse
   | WebviewVisibilityResponse
@@ -69,6 +90,7 @@ export type HostToWebviewMessage =
   | DocumentRevisionResponse
   | FlushDocumentEditsRequest
   | HostEditorEvent
+  | SidebarOutlineHostEvent
   | HostConfigurationEvent
   | UpdatedEditingPreferencesResponse
   | EditingPreferencesChangedEvent
@@ -82,10 +104,18 @@ export type HostToWebviewMessage =
   | PreviewRenderResponse
   | PreviewDocumentResponse
   | ExportSnapshotRequest
+  | BlockExportRequest
   | GitBaselineChangedEvent;
 
 export function decodeWebviewToHostMessage(value: unknown): WebviewToHostMessage | null {
-  return decodePreviewFontsRequest(value)
+  return decodeResolveHtmlStylesRequest(value)
+    ?? decodeWorkspaceDocumentsRequest(value)
+    ?? decodeDocumentOperationResponse(value)
+    ?? decodeDocumentContentRequest(value)
+    ?? decodeExtensionFeaturesRequest(value)
+    ?? decodeDocumentStatistics(value)
+    ?? decodeSidebarOutlineMessage(value)
+    ?? decodePreviewFontsRequest(value)
     ?? decodeWebviewVisibilityRequest(value)
     ?? decodePreviewPresetRequest(value)
     ?? decodeImageLocationRequest(value)
@@ -107,14 +137,22 @@ export function decodeWebviewToHostMessage(value: unknown): WebviewToHostMessage
     ?? decodeSaveDocumentAsRequest(value)
     ?? decodePreviewRenderRequest(value)
     ?? decodePreviewDocumentRequest(value)
-    ?? decodeExportSnapshotResponse(value);
+    ?? decodeExportSnapshotResponse(value)
+    ?? decodeBlockExportResponse(value);
 }
 
 export function decodeHostToWebviewMessage(value: unknown): HostToWebviewMessage | null {
   const imageDimensions = decodeImageIntrinsicSizesEvent(value);
   if (imageDimensions) return imageDimensions;
   if (value && typeof value === 'object' && 'type' in value && value.type === 'openPreviewPresetSettings') return { type: 'openPreviewPresetSettings' };
-  return decodePreviewFontsResponse(value)
+  return decodeHtmlStylesChanged(value)
+    ?? decodeResolvedHtmlStylesResponse(value)
+    ?? decodeWorkspaceDocumentsResponse(value)
+    ?? decodeDocumentOperationRequest(value)
+    ?? decodeDocumentContentResponse(value)
+    ?? decodeExtensionFeaturesEvent(value)
+    ?? decodeDocumentViewsChanged(value)
+    ?? decodePreviewFontsResponse(value)
     ?? decodeWebviewVisibilityResponse(value)
     ?? decodePreviewPresetsChanged(value)
     ?? decodeUiColorsResult(value)
@@ -128,6 +166,7 @@ export function decodeHostToWebviewMessage(value: unknown): HostToWebviewMessage
     ?? decodeDocumentRevisionResponse(value)
     ?? decodeFlushDocumentEditsRequest(value)
     ?? decodeHostEditorEvent(value)
+    ?? decodeSidebarOutlineHostEvent(value)
     ?? decodeHostConfigurationEvent(value)
     ?? decodeUpdatedEditingPreferencesResponse(value)
     ?? decodeEditingPreferencesChangedEvent(value)
@@ -141,5 +180,6 @@ export function decodeHostToWebviewMessage(value: unknown): HostToWebviewMessage
     ?? decodePreviewRenderResponse(value)
     ?? decodePreviewDocumentResponse(value)
     ?? decodeExportSnapshotRequest(value)
+    ?? decodeBlockExportRequest(value)
     ?? decodeGitBaselineChangedEvent(value);
 }

@@ -4,9 +4,12 @@ export type InlineBoundaryFixture = {
   name: string;
   markdown: string;
   styles: readonly InlineBoundaryStyle[];
+  activeStyles?: readonly InlineBoundaryStyle[];
+  activeLiteral?: string;
   literal?: string;
   forbiddenLiteral?: string;
   mathCount?: number;
+  checkOptimized?: true;
   href?: string;
   witnesses?: readonly { text: string; styles: readonly InlineBoundaryStyle[] }[];
 };
@@ -51,6 +54,10 @@ const proseFixtures: readonly InlineBoundaryFixture[] = [
   { name: 'math-after-style', markdown: '**TARGET：**后续 $x$', styles: ['strong'], mathCount: 1 },
   { name: 'math-inside-style', markdown: '**TARGET $x$：**后续', styles: ['strong'], mathCount: 1 },
   { name: 'math-powers', markdown: 'TARGET $E=mc^2$，$a^2+b^2=c^2$', styles: [], mathCount: 2 },
+  { name: 'math-link-shaped-delimiters', markdown: String.raw`Formula $F\left[1+\left(\frac{1}{x}\right)\right](1+x)$ [TARGET](https://example.com)`,
+    styles: [], mathCount: 1, forbiddenLiteral: '(1+x)', href: 'https://example.com', checkOptimized: true },
+  { name: 'math-tex-content-boundaries', markdown: String.raw`Formulas $A^{**}$, $n![x]$, $ABC=DEF$, and $\verb+$HOME+$ [TARGET](https://example.com)`,
+    styles: [], mathCount: 4, forbiddenLiteral: '$HOME+$', href: 'https://example.com', checkOptimized: true },
   { name: 'html-code-stars', markdown: '<code>*TARGET*</code>', styles: ['code'], literal: '*TARGET*' },
   { name: 'triple-highlight', markdown: 'x===TARGET===y', styles: [], literal: 'x===TARGET===y' },
   { name: 'normal-nesting', markdown: '***TARGET***', styles: ['strong', 'emphasis'] },
@@ -89,7 +96,8 @@ const proseFixtures: readonly InlineBoundaryFixture[] = [
   { name: 'image-label-style', markdown: '**outer ![*ALT：*AFTER](https://example.com/image.png) TARGET** OUTSIDE', styles: ['strong'], witnesses: [{ text: 'OUTSIDE', styles: [] }] },
   { name: 'table-style-nested', markdown: '| Header |\n| --- |\n| **outer *TARGET：*AFTER** OUTSIDE |', styles: ['strong', 'emphasis'], literal: 'outer TARGET：AFTER', witnesses: [{ text: 'AFTER', styles: ['strong'] }, { text: 'OUTSIDE', styles: [] }] },
   { name: 'link-label', markdown: '[*TARGET：*后续](https://example.com)', styles: ['emphasis'], href: 'https://example.com' },
-  { name: 'normal-html', markdown: 'before <b>TARGET</b> after', styles: ['strong'] },
+  { name: 'normal-html', markdown: 'before <b>TARGET</b> after', styles: ['strong'],
+    activeStyles: [], activeLiteral: '<b>TARGET</b>' },
   ...(['*', '**', '~~', '=='] as const).map((marker, index) => ({
     name: `table-style-${index}`, markdown: `| Header |\n| --- |\n| ${marker}TARGET：${marker}后续 |`,
     styles: [(['emphasis', 'strong', 'strikethrough', 'highlight'] as const)[index]!]

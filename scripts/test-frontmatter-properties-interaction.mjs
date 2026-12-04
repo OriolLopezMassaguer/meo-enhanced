@@ -199,8 +199,8 @@ try {
     }
     const homepageLine = lineElement(8);
     const homepageLink = homepageLine?.querySelector('.meo-md-link');
-    const homepageIcon = homepageLine?.querySelector('.meo-md-link-open-btn');
-    if (homepageLink instanceof HTMLElement && homepageIcon instanceof HTMLElement) {
+    const homepageIcon = homepageLine?.querySelector('.meo-md-link-open-btn svg');
+    if (homepageLink instanceof HTMLElement && homepageIcon instanceof SVGElement) {
       const range = document.createRange();
       range.selectNodeContents(homepageLink);
       const textRects = Array.from(range.getClientRects());
@@ -231,6 +231,12 @@ try {
     const aliasesPills = lineElement(3)?.querySelector('.meo-md-frontmatter-array-pills');
     if (aliasesPills instanceof HTMLElement) {
       aliasesPills.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+      await wait();
+      if (!aliasesPills.isConnected) {
+        failures.push({ source: sourceLines[2], lineNumber: 3, symptom: 'array-pill-expanded-before-release' });
+      }
+      aliasesPills.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0 }));
+      aliasesPills.click();
       await wait();
       const aliasesLine = lineElement(3);
       if (aliasesLine?.querySelector('.meo-md-frontmatter-array-pills') || !aliasesLine?.textContent?.includes('[Properties Test, YAML Test]')) {

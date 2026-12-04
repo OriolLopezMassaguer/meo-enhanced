@@ -9,7 +9,7 @@ try {
   const build = await Bun.build({ entrypoints: ['src/host/previewRenderWorker.ts'], target: 'node', format: 'cjs', minify: true });
   assert.ok(build.success, build.logs.map(String).join('\n'));
   await Bun.write(path.join(root, 'owner.cjs'), build.outputs[0]!);
-  for (const file of ['preview-render-worker.js', 'fallback-code-highlighter.js']) {
+  for (const file of ['preview-render-worker.js', 'preview-math.js', 'fallback-code-highlighter.js']) {
     fs.copyFileSync(path.join('dist', file), path.join(root, file));
   }
   fs.writeFileSync(path.join(root, 'run.cjs'), `
@@ -40,6 +40,13 @@ try {
         })]);
         assert.match(first.html, /<strong>prose<\\/strong>/); assert.match(second.html, /<table/);
         assert.match(second.html, /katex/); assert.match(second.html, /hljs-keyword/);
+        const bracketSource = String.fromCharCode(92) + '( a+b ' + String.fromCharCode(92) + ')';
+        assert.doesNotMatch((await reader.render('panel-a', { ...options, markdownText: bracketSource })).html, /class="katex"/);
+        assert.match((await reader.render('panel-a', { ...options, markdownText: bracketSource, latexDelimiters: true })).html, /class="katex"/);
+        assert.doesNotMatch((await reader.render('panel-a', { ...options, markdownText: bracketSource, latexDelimiters: false })).html, /class="katex"/);
+        const content = await reader.renderContent('# Shared\\n\\n| Cell |\\n| --- |\\n| > Outer<br>> > Inner |');
+        assert.match(content.html, /<blockquote>/); assert.match(content.html, /Inner/);
+        assert.equal((content.html.match(/<blockquote>/g) || []).length, 2);
         assert.equal(creates, 1, 'full Preview panels share the existing renderer');
         await pause(120); assert.equal(live.size, 1, 'full Preview ownership survives the idle deadline');
         await reader.release('panel-a'); await pause(120); assert.equal(live.size, 1, 'releasing one panel preserves its peer');

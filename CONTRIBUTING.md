@@ -6,9 +6,8 @@ that changed.
 
 ## Prerequisites and setup
 
-- Install [Bun](https://bun.sh/). The repository uses Bun for dependency
-  installation, scripts, tests, and builds, but does not currently pin a Bun
-  version in `package.json`.
+- Install [Bun](https://bun.sh/) at the version in [`.bun-version`](.bun-version).
+  Dependency installation, scripts, tests, builds and CI use that toolchain.
 - Use VS Code `^1.94.0`, the compatibility range declared by the extension.
 - The repository does not declare a separate Node.js engine range. Do not infer
   a project-specific Node.js minimum from a local environment.
@@ -44,9 +43,18 @@ contract for the live style path is `bun scripts/test-development-style-refresh.
 ## Develop and verify
 
 Use the tiered workflow in [docs/testing-workflow.md](docs/testing-workflow.md).
+`bun run typecheck` covers the extension (including its `.mts` entry), Webview,
+and shared test infrastructure. The infrastructure entry points are listed in
+`scripts/tsconfig.json`; their imported dependencies are checked too. Browser
+fixtures and individual test scripts retain their runtime behavior checks.
 When adding, moving or changing tests, follow the guide's
 [test registration procedure](docs/testing-workflow.md#adding-or-changing-tests)
 and run `bun run test:inventory`. Agents own this step without a user reminder.
+When adding, changing or removing a user-facing capability, update its expected
+behavior, test links and native/manual boundary in
+[the feature coverage catalog](docs/testing-feature-coverage.md). The inventory
+checks public IDs and references; use `bun run capabilities:report` to derive a
+catalog with optional historical workflow evidence, without executing tests.
 For copy, existing icon replacements and local visual style changes, use the
 guide's Light UI path: `bun run test:ui-light` builds the Webview, then complete
 the scoped bilingual light/dark visual and affected-control functional smoke.
@@ -116,6 +124,16 @@ green run; investigate and fix the underlying regression instead.
 
 ## Architecture boundaries
 
+When developing or reviewing companion extensions, extension interfaces, or host
+changes prompted by an extension feature, follow
+[the host and extension ownership rules](docs/extension-boundaries.md). Identify
+host-owned behavior, extension-owned behavior, and the contract between them
+before implementation; report changes and validation by ownership.
+These rules also apply to runtime language changes, UI themes and document
+palettes: verify an already-open view updates without resetting its state.
+For the currently supported read-only document view integration, see
+[the document view API guide](docs/document-view-api.md).
+
 When a change affects input, rendering, layout, scrolling, focus, history, mode
 transitions, or background work, apply the
 [editor performance contracts](docs/editor-performance-contracts.md). Assess
@@ -137,10 +155,8 @@ that affect those behaviors.
   or double-write paths, and delete the superseded Legacy owner and obsolete
   tests once the replacement is proven.
 
-`.codegraph` is an optional local navigation aid for ownership and impact
-analysis. It is derived data, is not required for contributors, and must not
-become a CI, build, or release dependency. Dynamic Protocol, DOM, and lifecycle
-behavior still requires source inspection and observable contracts.
+Use source inspection to trace ownership, call paths, and dependencies. Verify
+dynamic Protocol, DOM, and lifecycle behavior against observable contracts.
 
 ## Change hygiene
 

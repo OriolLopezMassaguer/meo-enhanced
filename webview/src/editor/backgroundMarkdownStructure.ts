@@ -1,4 +1,4 @@
-import { ParseContext, syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, ParseContext, syntaxTree } from '@codemirror/language';
 import { ChangeSet, Facet, type EditorState, type Extension, type Text } from '@codemirror/state';
 import { ViewPlugin } from '@codemirror/view';
 import { TreeFragment, type NodeSet, type ParseWrapper, type Tree } from '@lezer/common';
@@ -24,7 +24,7 @@ type Result = { readonly doc: Text; readonly ready: Promise<void>; resolve(): vo
   languageHosts?: Float64Array;
   footnotesTab?: number; blocksTab?: number; blocksRequested?: true };
 
-function createBackgroundMarkdownStructure(uri: string, nodeSet: NodeSet, context: DocumentContextAdapter) {
+function createBackgroundMarkdownStructure(uri: string, nodeSet: NodeSet, context: DocumentContextAdapter, latexDelimiters: boolean) {
   const receiver = createMarkdownTreeReceiver(nodeSet), cache = new WeakMap<Text, Result>(), waiting = new Set<Result>();
   const grammar = nodeSet.types.map(type => type.name).join('\0');
   let mixedFragments: readonly TreeFragment[] = [];
@@ -127,7 +127,8 @@ function createBackgroundMarkdownStructure(uri: string, nodeSet: NodeSet, contex
                 const value = data.projectedFrom === undefined ? data.value : sourceContext.value.blocks;
                 if (data.projectedFrom !== undefined && (!flight.projected || data.projectedFrom !== flight.base || data.value !== undefined)
                   || !value || !Array.isArray(value.blocks) || !Array.isArray(value.math)
-                  || !Array.isArray(value.literals) || !Array.isArray(value.details)) throw new Error('Invalid Markdown block context');
+                  || !Array.isArray(value.literals) || !Array.isArray(value.details)
+                  || value.htmlStyles !== undefined && typeof value.htmlStyles !== 'string') throw new Error('Invalid Markdown block context');
                 sourceContext.value.blocks = value;
                 context.receive(accepted.doc, accepted.tree, flight.tabSize, { kind: 'blocks', value });
                 accepted.blocksTab = flight.tabSize;
@@ -156,11 +157,15 @@ function createBackgroundMarkdownStructure(uri: string, nodeSet: NodeSet, contex
       flight = { id, base: request.base, before: posted, update, result, tabSize, blocks, syntaxReceived: false };
       posted = doc; postedRevision = id; changes = null;
       timeout = setTimeout(() => fail(new Error('Markdown parser worker timed out')), 20_000);
-      worker.send(request);
+      worker.send({ ...request, latexDelimiters });
     } catch (error) { fail(error); }
   };
   return {
     read,
+    previousFootnoteNumbers(doc: Text, value: number): ReadonlyMap<string, number> | undefined {
+      const accepted = sourceContext?.value;
+      if (latest === doc && accepted && accepted.doc !== doc && accepted.tabSize === value) return accepted.footnotes.numberByLabel;
+    },
     configure(value: number) { if (tabSize !== value) { tabSize = value; schedule(); } },
     presentationReady(doc: Text, value: number) {
       const result = cache.get(doc);
@@ -216,9 +221,9 @@ export const backgroundMarkdownParser: { wrap: ParseWrapper } = { wrap(inner, in
     stopAt(position) { stoppedAt = stoppedAt === null ? position : Math.min(stoppedAt, position); }, advance: () => tree };
 } };
 
-export function backgroundMarkdownStructureExtensions(uri: string | undefined, nodeSet: NodeSet, context: DocumentContextAdapter): Extension {
+export function backgroundMarkdownStructureExtensions(uri: string | undefined, nodeSet: NodeSet, context: DocumentContextAdapter, latexDelimiters = false): Extension {
   if (!uri) return [];
-  const backend = createBackgroundMarkdownStructure(uri, nodeSet, context);
+  const backend = createBackgroundMarkdownStructure(uri, nodeSet, context, latexDelimiters);
   return [runtime.of(backend), liveInputDerivedWorkReadiness.of(state => !!backend.error
     || !usesLargeDocumentDerivedWorkBudget(state) || isCompleteMarkdownStructure(syntaxTree(state), state.doc.length)
       && (!context.enabled() || backend.presentationReady(state.doc, state.tabSize))), ViewPlugin.define(view => {
@@ -263,6 +268,27 @@ export function isBackgroundMarkdownPreparationPending(state: EditorState): bool
 export function completedBackgroundMarkdownStructure(state: EditorState): Tree | undefined {
   const backend = state.facet(runtime);
   return backend && usesLargeDocumentDerivedWorkBudget(state) ? backend.read(state.doc).tree : undefined;
+}
+
+/** Structural input guards need only the caret's block on synchronous documents. */
+export function resolveMarkdownStructureAt(state: EditorState, upto: number, timeout: number): Tree {
+  const published = syntaxTree(state);
+  if (isCompleteMarkdownStructure(published, state.doc.length)) return published;
+  const completed = completedBackgroundMarkdownStructure(state);
+  if (completed) return completed;
+  // Extending a synchronous parse cannot make a pending worker reply arrive.
+  if (isBackgroundMarkdownPreparationPending(state)) return published;
+  return ensureSyntaxTree(state, upto, timeout) ?? syntaxTree(state);
+}
+
+export function usesBackgroundMarkdownStructure(state: EditorState): boolean {
+  return state.facet(runtime) !== null && usesLargeDocumentDerivedWorkBudget(state);
+}
+
+/** A local editing preview can retain already assigned numbers while the
+ * Worker processes the next revision. Old absolute coordinates cannot be reused. */
+export function previousBackgroundFootnoteNumbers(state: EditorState): ReadonlyMap<string, number> | undefined {
+  if (usesLargeDocumentDerivedWorkBudget(state)) return state.facet(runtime)?.previousFootnoteNumbers(state.doc, state.tabSize);
 }
 
 /** The index is accepted with the same revision and immutable outer tree. */

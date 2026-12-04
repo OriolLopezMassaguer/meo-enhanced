@@ -5,6 +5,7 @@ import { collectRenderableHtmlBlocks } from '../webview/src/helpers/htmlContent'
 import { getDetailsBlocks, detailsBlockStateExtensions, detailsBlockLiveExtensions, toggleDetailsBlock } from '../webview/src/helpers/detailsBlocks';
 
 import assert from 'node:assert/strict';
+import { checkHtmlContentLifecycle } from './html-content-lifecycle';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +14,7 @@ import { launchTestBrowser } from './browser-test-helpers';
 import { renderMarkdownToHtml } from '../src/export/renderMarkdown';
 import { formatHtmlFragment } from '../webview/src/editor/htmlFormatting';
 import { checkHtmlStyleRendering } from './test-html-styles-browser';
+import { checkHtmlReadingPointer, checkAtomicWidgetPointer } from './rendered-widget-pointer';
 
 {
 // HTML discovery also depends on the runtime details owner, even with the
@@ -39,6 +41,62 @@ console.log('HTML cache context probe passed');
 }
 
 const repoRoot = path.resolve(import.meta.dir, '..');
+{
+  const collect = (doc: string) => {
+    const state = EditorState.create({ doc, extensions: [editorMarkdownLanguage, detailsBlockStateExtensions()] });
+    ensureSyntaxTree(state, state.doc.length, 1000);
+    return collectRenderableHtmlBlocks(state).map(block => block.source);
+  };
+  for (const body of ['**Markdown body 中😀**', '```html\n</details>\n```']) {
+    const block = `<details>\n<summary>Hybrid</summary>\n\n${body}\n\n</details>`;
+    assert.deepEqual(collect(`Before\n${block}\nAfter 1\nAfter 2`), [block],
+      'A bridged HTML root ends at its real closing tag, before following prose');
+    const next = '<div>Independent root</div>';
+    assert.deepEqual(collect(`Before\n${block}\n**Intervening prose**\n${next}\nTrailing prose`), [block, next],
+      'Separate balanced roots retain their own source ranges across Markdown gaps');
+  }
+  const sameLine = '<div>First</div><div>Second</div>';
+  assert.deepEqual(collect(`Before\n${sameLine}\nAfter`), [sameLine],
+    'Roots on one source line still share one block widget');
+  assert.deepEqual(collect('<details>\n<summary>Unclosed</summary>\n\n```html\n</details>\n```\n\n<div>Inner</div>'), [],
+    'A fenced closing tag cannot complete an unclosed HTML root');
+  for (const fragment of [
+    '<svg height="190"><polygon points="100,10 40,180 190,60 10,60 160,180" style="fill:lime;fill-rule:evenodd"></svg>',
+    '<div><p>Omitted paragraph end</div>',
+    '<ul><li>First<li>Second</ul>',
+    '<svg><g><svg><path d="M0 0h10"></svg></svg>',
+    '<div><span>Nested\n\n**Literal body**\n\n</div>'
+  ]) {
+    assert.deepEqual(collect(`${fragment}\n\nFollowing Markdown.\n\n<div>Separate</div>`),
+      [fragment, '<div>Separate</div>'], 'An explicit root end bounds tolerant HTML without consuming following content');
+  }
+  for (const fragment of ['<svg><polygon points="0,0 10,0 0,10">', '<div><span>Unclosed</span>']) {
+    assert.deepEqual(collect(fragment), [], 'A missing root end must not be invented');
+  }
+  const backgroundImage = `url(' //example.invalid/logo.png ')`;
+  for (const [style, visible] of [
+    [`width:120px;height:64px;background-image:${backgroundImage}`, true],
+    [`width:120px;height:64px;background:${backgroundImage} center / contain no-repeat`, true],
+    ['width:120px;height:64px;background-image:linear-gradient(red, blue)', true],
+    [`width:120px;height:64px;background-image:${backgroundImage};background:transparent`, false],
+    [`width:120px;height:64px;background-image:${backgroundImage} !important;background:transparent`, true],
+    [`width:120px;background-image:${backgroundImage}`, false],
+    [`width:120px;height:64px;background-image:${backgroundImage};display:none`, false],
+    ['width:120px;height:64px;background-image:url(javascript:bad)', false]
+  ] as const) {
+    const fragment = `<div style="${style}"></div>`;
+    const state = EditorState.create({ doc: fragment, extensions: [editorMarkdownLanguage, detailsBlockStateExtensions()] });
+    ensureSyntaxTree(state, state.doc.length, 1000);
+    assert.equal(collectRenderableHtmlBlocks(state)[0]?.visible, visible, `Background paint: ${style}`);
+  }
+}
+{
+  const doc = '<hr>\nRaw text\n\n**Markdown paragraph**\n\n<div>Separate HTML</div>';
+  const state = EditorState.create({doc,extensions:[editorMarkdownLanguage,detailsBlockStateExtensions()]});
+  ensureSyntaxTree(state,state.doc.length,1000);
+  assert.deepEqual(collectRenderableHtmlBlocks(state).map(block=>block.source), ['<hr>','<div>Separate HTML</div>'],
+    'A complete void HTML root must not absorb intervening Markdown into the next HTML block');
+}
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meo-html-content-'));
 const artifacts = path.join(repoRoot, '.local', 'html-fragment-acceptance');
 fs.mkdirSync(artifacts, { recursive: true });
@@ -46,7 +104,7 @@ const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAw
 const source = [
   'HTML fragment acceptance', '', 'Prelude paragraph.', '',
   'Inline <span style="color:red">**bold** <span>nested</span></span>, <u>underlined</u>, <kbd>Ctrl</kbd>, and <ruby>字<rt>zi</rt></ruby>.', '',
-  '<p id="center" align="center" style="color:red;position:fixed;background-image:url(https://example.com/x)" onclick="alert(1)">',
+  '<p id="center" align="center" style="color:red;position:fixed;background-image:url(http://example.com/x)" onclick="alert(1)">',
   '  <a href="#target">English</a> · <strong>简体中文</strong>',
   '  <a href="https://example.com/docs">Docs</a>',
   '</p>', '',
@@ -79,7 +137,7 @@ const source = [
   '<div><p>First raw paragraph.</p>', '', '<p>Second raw paragraph.</p></div>', '',
   '<script>window.__htmlExecuted=1;const raw="<div>";</script>', '',
   '<p id="after-script">After unsupported script</p>', '',
-  '<custom-html>Unsupported source remains visible</custom-html>', '',
+  '<unsupportedhtml>Unsupported source remains visible</unsupportedhtml>', '',
   '<!-- visible comment -->', '', 'Tail paragraph.', '', '$$', 'x^2 + 1', '$$'
 ].join('\n');
 
@@ -104,13 +162,13 @@ function checkExport(): void {
     assert.match(html, /<p[^>]*id="center"[^>]*style="color:red"/);
     assert.match(html, /<h2>HTML heading<\/h2>/);
     assert.match(html, /<section><p>Semantic section<\/p><\/section>/);
-    assert.match(html, /<ruby>字<rt>zi<\/rt><\/ruby>/);
+    assert.match(html, /<ruby\b[^>]*>字<rt\b[^>]*>zi<\/rt><\/ruby>/);
     assert.match(html, /<caption>HTML table caption<\/caption>/);
     assert.match(html, /<strong>bold<\/strong>/);
     assert.match(html, /<code>\*\*literal\*\* &lt;tag&gt;<\/code>/);
     assert.match(html, /<div id="html-test-top"><\/div>/);
     assert.match(html, /<div hidden="hidden">Hidden content<\/div>/);
-    assert.match(html, /&lt;custom-html&gt;/);
+    assert.match(html, /&lt;unsupportedhtml&gt;/);
     assert.doesNotMatch(html, /onclick=|position:fixed|background-image|meo-md-html-invisible-source/);
     assert.doesNotMatch(html, /visible comment/);
   }
@@ -414,21 +472,88 @@ async function checkHtmlCrossBlockSelection(page: Page): Promise<void> {
   await page.evaluate(text => (window as any).__htmlEditor.setText(text, true), source);
 }
 
+async function resetHtmlEditor(page: Page, text: string): Promise<void> {
+  await page.evaluate(text => {
+    (window as any).__htmlEditor?.destroy();
+    document.getElementById('app')!.replaceChildren();
+    (window as any).__htmlLinks = [];
+    (window as any).__htmlEditor = (window as any).HtmlContentHarness.createEditor({ parent: document.getElementById('app'),
+      text, initialMode: 'live', uiLanguage: 'zh-CN', onApplyChanges() {},
+      onOpenLink(href: string) { (window as any).__htmlLinks.push(href); } });
+  }, text);
+  await frames(page, 12);
+}
+
+async function checkInlineHtmlLinkClick(page: Page): Promise<void> {
+  const href = 'https://example.com/';
+  const text = `First paragraph.\n\n<a href="${href}" title="A > B">HTML link label</a> · <kbd title="A > B">Ctrl</kbd>`;
+  const selector = 'a[title="A > B"]';
+  await resetHtmlEditor(page, text);
+  await page.evaluate(() => {
+    // The VS Code Webview forwards trusted anchor clicks from Window even if
+    // a listener has already canceled the browser's default action.
+    (window as any).__hostAnchorClicks = [];
+    window.addEventListener('click', event => {
+      const anchor = event.composedPath().find(node => node instanceof HTMLAnchorElement && node.href);
+      if (event.isTrusted && anchor instanceof HTMLAnchorElement) (window as any).__hostAnchorClicks.push(anchor.href);
+    }, { once: true });
+  });
+  const location = page.url();
+  const opened = () => page.evaluate(() => (window as any).__htmlLinks as string[]);
+  await page.click(selector);
+  await frames(page);
+  assert.deepEqual(await page.evaluate(() => (window as any).__hostAnchorClicks), [],
+    'Plain Live click cannot reach the VS Code Webview native link forwarder');
+  assert.equal(page.url(), location, 'Plain Live click does not invoke native anchor navigation');
+  assert.deepEqual(await opened(), [], 'Plain Live click does not open a rendered HTML link');
+  assert.equal(await page.$(selector), null, 'Plain Live click expands the HTML link source');
+  assert.ok(await page.$eval('.cm-activeLine', line => line.textContent?.includes('<a href=')),
+    'The source owning the link gets the editing caret');
+  assert.ok(await page.$('kbd[title="A > B"]'), 'The adjacent HTML fragment stays rendered');
+  await select(page, 'First paragraph.');
+  await page.keyboard.down(process.platform === 'darwin' ? 'Meta' : 'Control');
+  await page.click(selector);
+  await page.keyboard.up(process.platform === 'darwin' ? 'Meta' : 'Control');
+  await frames(page);
+  assert.deepEqual(await opened(), [href], 'Modifier click opens the HTML link exactly once');
+  await page.click('.meo-md-html-inline-link-button');
+  await frames(page);
+  assert.deepEqual(await opened(), [href, href], 'The explicit open-link button is a separate action');
+}
+
 async function checkHtmlPasteEditing(page: Page): Promise<void> {
   const before = 'Before.\n\n\n\nAfter.';
   const insertAt = before.indexOf('\n\n') + 2;
   const fragment = '<div id="pasted-html"><p>First</p><p>Second</p></div>';
-  for (const [name, pasted, plain] of [
+  const readCaret = () => page.evaluate(() => {
+    const view = (window as any).__htmlEditor.view;
+    const selection = document.getSelection();
+    const posAt = (node: Node | null, offset: number) => node && view.contentDOM.contains(node)
+      ? view.posAtDOM(node, offset) : null;
+    return {
+      state: view.state.selection.main.head,
+      dom: {
+        active: document.activeElement === view.contentDOM,
+        anchor: posAt(selection?.anchorNode ?? null, selection?.anchorOffset ?? 0),
+        head: posAt(selection?.focusNode ?? null, selection?.focusOffset ?? 0)
+      }
+    };
+  });
+  for (const large of [false, true]) for (const [name, pasted, plain] of [
     ['block', fragment, false], ['trailing-lines', fragment + '\n\n', false],
     ['plain-paste', fragment + '\n', true],
     ['invisible', '<div id="pasted-html"></div>', false],
     ['siblings', '<p>Earlier sibling</p>\n\n' + fragment, false]
   ] as const) {
+    const initial = before + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
     await page.evaluate(({ before, insertAt }) => {
       const editor = (window as any).__htmlEditor;
       editor.setText(before, true); editor.view.dispatch({ selection: { anchor: insertAt } }); editor.view.focus();
-    }, { before, insertAt });
+      editor.restoreTopLine(1, 0, { syncCursor: false, force: true });
+    }, { before: initial, insertAt });
     await frames(page);
+    await page.waitForFunction(large => (window as any).HtmlContentHarness.usesLargeDocumentDerivedWorkBudget(
+      (window as any).__htmlEditor.view.state) === large, {}, large);
     const top = await page.$eval('.cm-line', e => e.getBoundingClientRect().top);
     await page.evaluate(({ pasted, plain }) => {
       const editor = (window as any).__htmlEditor;
@@ -439,12 +564,14 @@ async function checkHtmlPasteEditing(page: Page): Promise<void> {
       }
     }, { pasted, plain });
     await frames(page);
-    const expected = before.slice(0, insertAt) + pasted + before.slice(insertAt);
+    const expected = initial.slice(0, insertAt) + pasted + initial.slice(insertAt);
     assert.equal(await page.evaluate(() => (window as any).__htmlEditor.getText()), expected, `${name}: paste retains the original text`);
     assert.equal(await page.evaluate(() => (window as any).__htmlEditor.view.state.selection.main.head), insertAt + pasted.length, `${name}: paste retains the native caret`);
-    assert.ok(await page.$('.meo-md-html-source-range-start'), `${name}: pasted HTML stays in source editing`);
+    if (large) await page.waitForSelector('.meo-md-html-source-range-start');
+    assert.ok(await page.$('.meo-md-html-source-range-start'), `${large ? 'optimized' : 'ordinary'}/${name}: pasted HTML stays in source editing`);
     assert.equal(await page.$$eval('.meo-md-html-live-result', nodes => nodes.length), name === 'invisible' ? 0 : 1);
-    assert.ok(Math.abs(await page.$eval('.cm-line', e => e.getBoundingClientRect().top) - top) <= 1, `${name}: content above stays fixed`);
+    const above = await page.$eval('.cm-line', e => e.getBoundingClientRect().top);
+    assert.ok(Math.abs(above - top) <= 1, `${large ? 'optimized' : 'ordinary'}/${name}: content above stays fixed (${top} → ${above})`);
     if (name === 'trailing-lines') {
       await page.click('.meo-format-html-btn');
       await page.waitForFunction(() => !(document.querySelector('.meo-format-html-btn') as HTMLButtonElement)?.disabled);
@@ -455,20 +582,53 @@ async function checkHtmlPasteEditing(page: Page): Promise<void> {
       assert.equal(caret, '\n\n', 'Explicit formatting preserves the caret after pasted trailing lines');
       await page.keyboard.down('Control'); await page.keyboard.press('z'); await page.keyboard.up('Control'); await frames(page);
       assert.equal(await page.evaluate(() => (window as any).__htmlEditor.getText()), expected);
+      assert.deepEqual(await readCaret(), {
+        state: insertAt + pasted.length,
+        dom: { active: true, anchor: insertAt + pasted.length, head: insertAt + pasted.length }
+      }, `${large ? 'optimized' : 'ordinary'}: undoing HTML format restores the trailing-lines source caret`);
     }
     await page.keyboard.down('Control'); await page.keyboard.press('z'); await page.keyboard.up('Control'); await frames(page);
-    assert.equal(await page.evaluate(() => (window as any).__htmlEditor.getText()), before, `${name}: one undo removes the paste`);
+    assert.equal(await page.evaluate(() => (window as any).__htmlEditor.getText()), initial, `${name}: one undo removes the paste`);
     await page.keyboard.down('Control'); await page.keyboard.press('y'); await page.keyboard.up('Control'); await frames(page);
     assert.equal(await page.evaluate(() => (window as any).__htmlEditor.getText()), expected);
+    if (large) await page.waitForSelector('.meo-md-html-source-range-start');
     assert.ok(await page.$('.meo-md-html-source-range-start'), `${name}: redo restores source editing`);
     if (name === 'trailing-lines') {
+      assert.deepEqual(await readCaret(), {
+        state: insertAt + pasted.length,
+        dom: { active: true, anchor: insertAt + pasted.length, head: insertAt + pasted.length }
+      }, `${large ? 'optimized' : 'ordinary'}: redoing HTML paste restores the trailing-lines source caret`);
       await page.keyboard.type('Following prose'); await frames(page);
+      assert.equal(await page.evaluate(() => (window as any).HtmlContentHarness.getHtmlEditingRange(
+        (window as any).__htmlEditor.view.state)), null, 'New input retires pasted HTML source intent');
+      if (large) await page.waitForSelector('.meo-md-html-source-range-start', { hidden: true });
       assert.equal(await page.$('.meo-md-html-source-range-start'), null, 'Typing after trailing blank lines leaves the pasted block');
     }
+    if (large && name === 'siblings') {
+      await page.evaluate(() => {
+        const view = (window as any).__htmlEditor.view, harness = (window as any).HtmlContentHarness;
+        const previous = harness.getHtmlEditingRange(view.state);
+        const at = view.state.doc.toString().indexOf('After.') + 'After.'.length;
+        const insert = '\n\n<div id="new-paste-intent">New paste</div>\n\n';
+        view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, userEvent: 'input.paste' });
+        const current = harness.getHtmlEditingRange(view.state);
+        if (current?.from === previous?.from) throw Error('A new paste retained an unrelated HTML source range');
+        view.dispatch({ selection: { anchor: 0 } });
+        if (harness.getHtmlEditingRange(view.state)) throw Error('A newer selection must retire pending HTML source intent');
+      });
+      await page.waitForSelector('#new-paste-intent');
+      assert.equal(await page.$('.meo-md-html-source-range-start'), null, 'Late parsing cannot reopen a retired paste');
+    }
     await select(page, 'After.', 2);
+    assert.equal(await page.evaluate(() => (window as any).HtmlContentHarness.getHtmlEditingRange(
+      (window as any).__htmlEditor.view.state)), null, 'A newer selection retires pasted HTML source intent');
+    if (large) await page.waitForSelector('.meo-md-html-source-range-start', { hidden: true });
     assert.equal(await page.$('.meo-md-html-source-range-start'), null, `${name}: moving away collapses source`);
     if (name === 'invisible') assert.ok(await page.$('.meo-md-html-invisible-source-text'));
   }
+  // Large-document budgets latch for an editor session. Start a fresh ordinary
+  // session before the remaining inline/Source checks and reading interactions.
+  await resetHtmlEditor(page, before);
   for (const literal of ['<span>Inline</span>', '```html\n' + fragment + '\n```']) {
     await page.evaluate(({ before, insertAt, literal }) => {
       const editor = (window as any).__htmlEditor;
@@ -503,7 +663,7 @@ async function checkHtmlEditingTools(page: Page): Promise<void> {
       platform: 'other', requestSave() {}, openFindPanel() {}, requestMode() {}
     }), true);
   });
-  const fragment = '<div id="format-target" class="custom" onclick="alert(1)" style="color:red;padding:8px;border:1px solid red;opacity:2"><p>Hello <strong>world</strong>.</p><a href="javascript:alert(1)">link</a></div>';
+  const fragment = '<div id="format-target" class="custom" data-meo-reserved="invalid" onclick="alert(1)" style="color:red;padding:8px;border:1px solid red;opacity:2"><p>Hello <strong>world</strong>.</p><a href="javascript:alert(1)">link</a></div>';
   const text = `Intro.\n\n${fragment}\n\nAfter unchanged.`;
   for (const language of ['zh-CN', 'en']) {
     await page.evaluate(({ text, language }) => {
@@ -521,8 +681,9 @@ async function checkHtmlEditingTools(page: Page): Promise<void> {
       hidden: (element as HTMLElement).hidden, label: (element as HTMLElement).dataset.tooltip
     }));
     assert.equal(tooltip.hidden, false);
-    for (const name of ['class', 'onclick', 'opacity', 'href']) assert.ok(tooltip.label?.includes(name), name);
-    assert.doesNotMatch(tooltip.label!, /\b(?:padding|border)\b/, 'accepted formatting must not be reported as filtered');
+    for (const name of ['data-meo-reserved', 'onclick', 'opacity', 'href']) assert.ok(tooltip.label?.includes(name), name);
+    assert.doesNotMatch(tooltip.label!, /\b(?:class|padding|border)\b/, 'accepted attributes and formatting must not be reported as filtered');
+    assert.ok(await page.$eval('#format-target', node=>node.classList.contains('custom')), 'An author class remains in the rendered result');
     assert.deepEqual(await page.$eval('#format-target', node => {
       const style = getComputedStyle(node); return { padding: style.paddingTop, border: style.borderTopWidth };
     }), { padding: '8px', border: '1px' });
@@ -641,7 +802,7 @@ async function checkHtmlEditingTools(page: Page): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  if (!['--format-only', '--expansion-only', '--pointer-only', '--selection-only'].some(flag => process.argv.includes(flag))) await checkHtmlStyleRendering();
+  if (!['--format-only', '--expansion-only', '--pointer-only', '--selection-only', '--lifecycle-only', '--paste-only'].some(flag => process.argv.includes(flag))) await checkHtmlStyleRendering();
   if (process.argv.includes('--styles-only')) return;
   checkExport();
   const plain = '<div id="one" title="long title" style="color:red"><p>Hello <strong>world</strong>.</p></div>';
@@ -660,6 +821,10 @@ async function main(): Promise<void> {
   assert.ok(build.success, build.logs.map(String).join('\n'));
   const browser = await launchTestBrowser();
   try {
+    if (!['--format-only', '--expansion-only', '--pointer-only', '--selection-only', '--paste-only'].some(flag => process.argv.includes(flag))) {
+      await checkHtmlContentLifecycle(browser, fs.readFileSync(path.join(tempDir, 'bundle.js'), 'utf8'));
+      if (process.argv.includes('--lifecycle-only')) return;
+    }
     const page = await browser.newPage();
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -667,14 +832,13 @@ async function main(): Promise<void> {
     await page.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}</style><body class="vscode-light"><div id="app"></div></body>');
     await page.addStyleTag({ path: path.join(repoRoot, 'webview/src/styles.css') });
     await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
-    await page.evaluate(text => {
-      (window as any).__htmlLinks = [];
-      (window as any).__htmlEditor = (window as any).HtmlContentHarness.createEditor({ parent: document.getElementById('app'),
-        text, initialMode: 'live', uiLanguage: 'zh-CN', onApplyChanges() {},
-        onOpenLink(href: string) { (window as any).__htmlLinks.push(href); } });
-    }, source);
-    await frames(page, 12);
+    await checkInlineHtmlLinkClick(page);
+    await resetHtmlEditor(page, source);
     assert.deepEqual(errors, [], 'Editor initialization');
+    if (process.argv.includes('--paste-only')) {
+      await checkHtmlPasteEditing(page);
+      assert.deepEqual(errors, []); console.log('HTML paste source, ordinary/optimized, native/plain paste and history passed.'); return;
+    }
     if (process.argv.includes('--expansion-only')) {
       await checkSourceExpansionAnchor(page);
       assert.deepEqual(errors, []); console.log('HTML/math source expansion preserves preceding content through every frame.'); return;
@@ -683,6 +847,9 @@ async function main(): Promise<void> {
       await checkHtmlEditingTools(page);
       assert.deepEqual(errors, []); console.log('HTML icon-only formatting, feedback, undo and customized shortcuts passed.'); return;
     }
+    await checkHtmlReadingPointer(page);
+    await checkAtomicWidgetPointer(page);
+    await resetHtmlEditor(page, source);
     await checkHtmlCrossBlockSelection(page);
     if (process.argv.includes('--selection-only')) {
       assert.deepEqual(errors, []); console.log('HTML/math cross-block dragging, keyboard extension, copy/cut history and HTML reading selection passed.'); return;
@@ -726,7 +893,7 @@ async function main(): Promise<void> {
           .map(node => node.getBoundingClientRect().height),
         hiddenLinkButtons: root.querySelectorAll('#hidden-children .meo-md-html-link-button').length,
         hiddenRows: root.querySelectorAll('.meo-md-html-invisible-source').length,
-        unsupported: root.textContent?.includes('<custom-html>'),
+        unsupported: root.textContent?.includes('<unsupportedhtml>'),
         warning: Boolean(root.querySelector('.meo-md-html-warning')),
         comment: root.textContent?.includes('<!-- visible comment -->') };
     });

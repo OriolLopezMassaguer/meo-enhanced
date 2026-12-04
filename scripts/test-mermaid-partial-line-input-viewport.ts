@@ -123,19 +123,29 @@ async function runNewlineMode(
     });
     const client = await page.createCDPSession();
     const paints: string[] = [];
-    client.on('Page.screencastFrame', event => {
+    const pendingAcks: Promise<unknown>[] = [];
+    let ackError: unknown;
+    const onFrame: Parameters<typeof client.on<'Page.screencastFrame'>>[1] = event => {
       paints.push(event.data);
-      void client.send('Page.screencastFrameAck', { sessionId: event.sessionId });
-    });
+      pendingAcks.push(client.send('Page.screencastFrameAck', { sessionId: event.sessionId })
+        .catch(error => { ackError ??= error; }));
+    };
+    client.on('Page.screencastFrame', onFrame);
     await client.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
     try {
       // No coordsAtPos or editor measurement during these delivered paints.
       await page.keyboard.press('Enter');
       await waitForFrames(page, 24);
     } finally {
-      await client.send('Page.stopScreencast');
-      await client.detach();
+      try {
+        await client.send('Page.stopScreencast');
+      } finally {
+        client.off('Page.screencastFrame', onFrame);
+        await Promise.all(pendingAcks);
+        await client.detach();
+      }
     }
+    if (ackError) throw ackError;
     const paintedCarets = await page.evaluate(async paints => {
       const carets: Array<{ left: number; right: number; top: number; bottom: number; pixels: number }> = [];
       for (const paint of paints) {

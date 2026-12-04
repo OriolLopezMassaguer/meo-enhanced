@@ -474,6 +474,50 @@ try {
     await page.keyboard.press('Enter');
     await waitText('|  |  |  |  |\n| --- | --- | --- | --- |\n|  |  |  |  |\n|  |  |  |  |\n|  |  |  |  |');
     const defaultTable = '|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |';
+    for (const [fixture, query, id, expected] of [
+      ['before **word**¦ after', '/code', 'codeBlock', 'before **word**\n\n```\n\n```\n\n after'],
+      ['before [**wo¦rd**](file.md) after', '/js', 'code-javascript', 'before [**word**](file.md)\n\n```javascript\n\n```\n\n after'],
+      ['before<br>¦after', '/rule', 'rule', 'before<br>\n\n---\n\nafter'],
+      ['before <u>wo¦rd</u> after', '/code', 'codeBlock', 'before <u>word</u>\n\n```\n\n```\n\n after'],
+      ['## ti¦tle', '/code', 'codeBlock', '## title\n\n```\n\n```'],
+      ['tit¦le\n-----', '/rule', 'rule', 'title\n-----\n\n---\n\n'],
+      ['```js\nlet value = 1;\n```¦', '/code', 'codeBlock', '```js\nlet value = 1;\n```\n\n```\n\n```'],
+      ['$$\nx=2\n$$¦', '/rule', 'rule', '$$\nx=2\n$$\n\n---\n\n'],
+      ['> first\nlazy wo¦rd', '/code', 'codeBlock', '> first\nlazy wo\n> \n> ```\n> \n> ```\n> \n> rd']
+    ] as const) {
+      const [left, right] = fixture.split('¦');
+      await prepare(mode, left + right, left.length);
+      await page.keyboard.type(query); await open();
+      await page.click(`.meo-input-suggestions:not([hidden]) [data-command="${id}"]`);
+      await waitText(expected);
+      await page.evaluate(() => (window as any).editor.undo()); await waitText(left + query + right);
+      await page.evaluate(() => (window as any).editor.redo()); await waitText(expected);
+    }
+    for (const fixture of ['#¦# title', 'title\n--¦---', '-¦ word\n- next', '| A | B |\n| --¦- | --- |\n| word | x |']) {
+      if (mode === 'live' && fixture.startsWith('|')) continue;
+      const [left, right] = fixture.split('¦');
+      for (const query of ['/table', '/code', '/h2']) {
+        await prepare(mode, left + right, left.length);
+        await page.keyboard.type(query); await closed(); await waitText(left + query + right);
+      }
+    }
+    for (const [inline, offset, query, table] of [
+      ['**bold**', 4, '/table', defaultTable],
+      ['[label](file.md)', 3, '/table2x2', emptyMarkdownTable(2, 2)!],
+      ['***nested***', 6, '/tbl', defaultTable]
+    ] as const) {
+      const source = `before ${inline} after`, pos = 'before '.length + offset;
+      const expected = `before ${inline}\n\n${table}\n\n after`;
+      await prepare(mode, source, pos);
+      await page.keyboard.type(query); await open();
+      await page.waitForSelector('.meo-input-suggestion[data-command="table"]');
+      await page.keyboard.press('Enter'); await waitText(expected);
+      if (mode === 'live') await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement
+        && document.activeElement.dataset.tableRow === '0' && document.activeElement.dataset.tableCol === '0');
+      await page.evaluate(() => (window as any).editor.undo());
+      await waitText(source.slice(0, pos) + query + source.slice(pos));
+      await page.evaluate(() => (window as any).editor.redo()); await waitText(expected);
+    }
     for (const [source, pos, expected] of [
       ['- keep', 0, defaultTable + '\n\n- keep'],
       ['> keep', 0, defaultTable + '\n\n> keep'],
@@ -489,6 +533,11 @@ try {
       await prepare(mode, source, pos); await page.evaluate(() => (window as any).editor.executeCommand('insertTable')); await waitText(expected);
       const html = renderMarkdownToHtml({ markdownText: await text(), markdownFilePath: 'fixture.md', target: 'html' }).html;
       assert.ok(html.includes('<table'), source + ': inserted table remains a real Markdown table');
+      if (mode === 'live') await page.waitForFunction(() => {
+        const input = document.activeElement;
+        return input instanceof HTMLTextAreaElement && input.dataset.tableRow === '0'
+          && input.dataset.tableCol === '0' && input.selectionStart === 0 && input.selectionEnd === 0;
+      });
       await page.evaluate(() => (window as any).editor.undo()); await waitText(source);
     }
     await prepare(mode, 'first\nsecond'); await page.evaluate(() => { const e = (window as any).editor; e.view.dispatch({ selection: { anchor: 2, head: 12 } }); e.insertFormat('table'); }); await waitText('first\nsecond\n\n' + defaultTable);
@@ -603,7 +652,7 @@ try {
   for (const value of ['Label', 'target', 'Hint']) { await page.keyboard.type(value); await page.keyboard.press('Tab'); }
   assert.equal(await page.evaluate(() => (document.activeElement as HTMLTextAreaElement).value), '[Label](target "Hint")', 'mouse-selected templates retain Tab navigation');
   await prepareCell(); await page.keyboard.type('/b'); await open();
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-controls')), await page.$eval('.meo-input-suggestions', e => e.id), 'the native input owns its candidate accessibility relationship');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-controls')), await page.$eval('.meo-suggestion-list', e => e.id), 'the native input controls the listbox, excluding the separate settings action');
   await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
   assert.equal(await page.evaluate(() => (document.activeElement as HTMLTextAreaElement).value), '******', 'native arrow selection remains stable after keyup');
   await page.evaluate(() => (window as any).editor.undo()); await waitText(table.replace('|  | x |', '| /b | x |'));
@@ -679,11 +728,32 @@ try {
     if (!wrap.scrollLeft) throw new Error('The horizontal clipping fixture must actually overflow');
   }); await closed();
   await page.evaluate(() => { document.querySelector('.meo-md-html-table-wrap')!.scrollLeft = 0; }); await settlePosition(); await closed();
-  await prepareCell('word '.repeat(50));
+  const longLinkCell = '[x](https://example.invalid/' + 'long-path/'.repeat(80) + ') z';
+  await prepareCell(longLinkCell); await page.keyboard.type('/b'); await open();
+  await page.waitForSelector('.meo-md-table-active-source-line');
+  const projectedMenuTop = await page.$eval('.meo-input-suggestions', popup => popup.getBoundingClientRect().top);
+  await page.evaluate(() => {
+    const input = document.activeElement as HTMLTextAreaElement;
+    // Simulate the hidden input's bounds diverging from the projected caret.
+    input.style.transform = 'translateY(300px)';
+    input.dispatchEvent(new Event('scroll'));
+  }); await settlePosition();
+  assert.equal(await page.$eval('.meo-input-suggestions', popup => (popup as HTMLElement).hidden), false);
+  assert.equal(await page.$eval('.meo-input-suggestions', popup => popup.getBoundingClientRect().top), projectedMenuTop);
+
+  await prepareCell(longLinkCell);
+  await page.keyboard.down('Shift'); await page.keyboard.press('F10'); await page.keyboard.up('Shift');
+  await page.click('.meo-md-html-table-context-next');
+  await page.click('button[aria-label="Edit entire cell"]');
+  assert.equal(await page.$('.meo-md-table-active-source-line'), null);
   await page.evaluate(() => {
     const input = document.activeElement as HTMLTextAreaElement;
     input.style.height = '32px'; input.style.maxHeight = '32px'; input.style.overflowY = 'auto';
   }); await page.keyboard.type('/b'); await open();
+  assert.equal(await page.evaluate(() => {
+    const input = document.activeElement as HTMLTextAreaElement;
+    return input.scrollHeight > input.clientHeight && input.scrollTop > 0;
+  }), true, 'The compact reading label must produce a genuinely clipped source caret');
   await page.evaluate(() => { (document.activeElement as HTMLTextAreaElement).scrollTop = 0; }); await closed();
   assert.deepEqual(errors, []);
   console.log('Slash commands production contracts passed');

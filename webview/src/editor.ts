@@ -1,34 +1,45 @@
+import { editorSearch, type SearchOptions, type SearchMatchRange } from './editor/searchPresentation';
 import { readDocumentTextProjection } from './application/documentTextProjection';
-import { editorScrollIntoView } from './editor/scrollEffects';
+import { createEditorScrollOwnership, editorManagedScroll, editorScrollIntoView } from './editor/scrollEffects';
+import { latexDelimitersFacet } from './editor/mathSyntaxPreference';
 import { markdownSyntaxPublication } from './editor/markdownSyntaxPublication';
 import { editorViewportBounds } from './editor/editorViewportBounds';
+import { readingPreparationRange } from './application/readingWindow';
+import { isLivePointerSelectionActive } from './editor/livePointerSelection';
+import { bodyCaret } from './editor/bodyCaret';
 import { applyPrimaryEditorTransactions } from './editor/nativeSelectionRetention';
 import { sourceLinePositionAtTarget } from './editor/domSourceLine';
 import { currentHeadingSuggestions } from './editor/headingSuggestions';
-import { markdownSyntaxContext, type MarkdownInputContext } from './editor/blockInsertion';
+import { blockInsertionLocation, insertedTableLineCount, markdownSyntaxContext, planMarkdownBlockInsertion,
+  planMarkdownBlockWrap, protectedMarkdownEdit, type MarkdownInputContext } from './editor/blockInsertion';
 import { createInputSuggestions, refreshInputSuggestions } from './editor/inputSuggestions';
+import { insertShortcutSnippet, insertSourceCellSnippet } from './editor/shortcutSnippet';
 import type { LinkCandidate } from '../../src/protocol/editorServices';
-import { sourceTableAt, createSourceTableCommandTarget, tableShortcutCommands } from './editor/sourceTableCommands';
-import { parseMarkdownTable, serializeDelimitedTable } from './application/delimitedTable';
-import { executeMountedTableShortcut, mountedTableClipboardText } from './helpers/tables';
+import { sourceTableAt, createSourceTableCommandTarget, tableShortcutCommands, type SourceTable } from './editor/sourceTableCommands';
+import type { TableCommand, TableCommandTarget } from './application/tableCommand';
+import { webviewShortcutPlatform } from './helpers/shortcuts';
+import { emptyMarkdownTable, parseMarkdownTable, serializeDelimitedTable } from './application/delimitedTable';
+import { requestMountedTableShortcut, mountedTableClipboardText } from './helpers/tables';
 import { htmlCommentEditing } from './editor/htmlCommentEditing';
 import { nativeSymbolInput, planNativeHtmlCommentToggle } from './editor/nativeTypingAssistance';
-import { formatMultipleSelections, toggleHtmlComment, runEditorCommand, secondarySelections } from './editor/commands';
+import { canRunCustomEditorCommand, formatMultipleSelections, toggleMarkdownComment, runEditorCommand, secondarySelections } from './editor/commands';
 import type { EditorCommandId } from '../../src/foundation/editingPreferences';
 import { pasteAssistance, insertPlainClipboardText } from './editor/pasteAssistance';
-import { EditorState, Compartment, Prec, Transaction, StateEffect, StateField, RangeSetBuilder, type Annotation, type ChangeDesc, type ChangeSet, type ChangeSpec, type TransactionSpec, EditorSelection, type Extension, type SelectionRange, type Text } from '@codemirror/state';
-import { documentEdit } from './adapters/documentSnapshot';
-import type { DocumentTextEdit } from '../../src/foundation/documentSnapshot';
-import { EditorView, keymap, highlightActiveLine, lineNumbers, highlightActiveLineGutter, Decoration, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import { createMarkdownContentParser } from '../../src/shared/markdownContentParser';
+import { ChangeSet, EditorState, Compartment, Prec, Transaction, StateEffect, type Annotation, type ChangeDesc, type ChangeSpec, type TransactionSpec, EditorSelection, type Extension, type SelectionRange, type Text } from '@codemirror/state';
+import { documentEdit, documentSnapshot } from './adapters/documentSnapshot';
+import type { DocumentText, DocumentTextEdit } from '../../src/foundation/documentSnapshot';
+import { EditorView, keymap, highlightActiveLine, lineNumbers, highlightActiveLineGutter, scrollPastEnd, type Command, type ViewUpdate } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
-import { defaultKeymap, history, historyKeymap, indentMore, indentLess, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
+import { cursorPageDown, cursorPageUp, defaultKeymap, deleteLine, history, historyKeymap, indentMore, indentLess, isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { markdownKeymap } from '@codemirror/lang-markdown';
-import { boundedMarkdownInputPrefix, editorMarkdownLanguage } from './liveMode';
-import { indentUnit, syntaxTree, forceParsing } from '@codemirror/language';
+import { boundedMarkdownInputPrefix, editorMarkdownLanguage, getEditorMarkdownLanguage } from './liveMode';
+import { indentUnit, syntaxTree, forceParsing, type Language } from '@codemirror/language';
 import { sourceHighlightStyle } from './theme';
 import { viewportSyntaxHighlighting } from './editor/viewportSyntaxHighlighting';
+import { listHistoryFocus, readListHistoryFocus } from './adapters/codeMirrorListHistoryFocus';
 import { backgroundMarkdownStructureExtensions } from './editor/backgroundMarkdownStructure';
-import { isCompleteMarkdownStructure, markdownStructureIdentity } from './editor/markdownStructure';
+import { isCompleteMarkdownStructure, markdownStructureAvailable, markdownStructureIdentity } from './editor/markdownStructure';
 import { adoptMarkdownDocumentContext } from './markdownDocumentContext';
 import type { MarkdownParser } from '@lezer/markdown';
 import { prepareSourceSyntax, sourceSyntax, sourceSyntaxPreparation } from './helpers/sourceSyntax';
@@ -37,23 +48,27 @@ import { shikiCodeHighlight } from './helpers/shikiDecorations';
 import { crossBlockCriticField, sourceCriticField } from './helpers/criticMarkupSyntax';
 import { criticReviewField, insertCriticComment } from './helpers/criticMarkupReview';
 import type { UiLanguage } from '../../src/foundation/uiLanguage';
-import { codeEditingBlockAt, longCodeBlockEnabledFacet } from './helpers/longCodeBlocks';
+import { codeEditingBlockAt, longCodeBlockEnabledFacet, revealFoldedCodeLine } from './helpers/longCodeBlocks';
+import { paragraphBoundaryInput } from './editor/paragraphBoundaryInput';
+import type { ReplaceReview } from './application/replaceReview';
 import { blockInteractionExtensions, blockReadingFocusAt, clearBlockReadingFocus, focusBlockReading, moveAcrossBlockBoundary, retainBlockCaret } from './editor/blockInteraction';
 import type { SourceLineNumberMode } from '../../src/protocol/readyInit';
 import { formatSourceLineNumber, sourceLineNumberModeFacet } from './editor/sourceLineNumbers';
 import { flushEditorLayout } from './editor/layoutMeasurement';
 import { assessLargeDocument } from '../../src/foundation/largeDocument';
 import { uiLanguageFacet } from './editor/uiLanguage';
-import { liveModeExtensions, preserveLiveDecorationsForSearchEffect, publishPreparedLivePresentation, refreshLiveDecorationsAfterSearchEffect, setLiveDocumentIdleEffect } from './liveMode';
+import { isLiveListItemAt, liveModeExtensions, moveLiveHtmlBreakLineEnd, preserveLiveDecorationsForSearchEffect, publishPreparedLivePresentation, refreshLiveDecorationsAfterSearchEffect, setLiveDocumentIdleEffect } from './liveMode';
 import { setLivePointerSelectionActiveEffect } from './editor/livePointerSelection';
 import { detailsBlockStateExtensions } from './helpers/detailsBlocks';
 import { insertMountedTableCellBreak } from './helpers/tables';
-import { insertCodeBlock, sourceCodeBlockLines } from './helpers/codeBlocks';
+import { planCodeBlockRemoval, resolveCodeLanguage, sourceCodeBlockLines } from './helpers/codeBlocks';
 import { continueLiteralSourceNewline, insertIndentedCodeNewline, insertLiteralSourceNewline } from './editor/indentedCodeEditing';
 import { getCodeBlockSourceLines } from './helpers/blockIndent';
-import { markdownInlineStyleTheme } from './helpers/inlineStyles';
+import { markdownContentStyleTheme } from './helpers/markdownContentStyleTheme';
 import { markdownTagField } from './helpers/tags';
-import { findDocumentFragmentPosition, getLinkHrefAtPointer, getLinkHrefAtSourcePosition, isPrimaryModifierPointerClick } from './helpers/linkNavigation';
+import { findDocumentFragmentPosition, getLinkHrefAtPointer, getLinkHrefAtSourcePosition, hrefFromSourceLinkNode, isPrimaryModifierPointerClick } from './helpers/linkNavigation';
+import { documentBlocksFacet } from './editor/documentBlocks';
+import type { DocumentBlocksPort } from './editor/documentBlocks';
 import {
   gitDiffGutterBaselineExtensions,
   gitDiffGutterLiveRenderExtensions,
@@ -70,6 +85,7 @@ import { gitDiffDetailsExtensions } from './helpers/gitDiffDetails';
 import { createTableTransactionProvenance } from './application/tableTransactionProvenance';
 import { createCodeMirrorTableTransactionProvenanceAdapter } from './adapters/codeMirrorTableTransactionProvenanceAdapter';
 import { createCodeMirrorTableHistoryFocusAdapter } from './adapters/codeMirrorTableHistoryFocusAdapter';
+import { createCodeMirrorHistorySelectionAdapter, isHistorySelectionValid } from './adapters/codeMirrorHistorySelectionAdapter';
 import { createCodeMirrorDomTableColumnWidthAdapter } from './editor/tableColumnWidthAdapter';
 import { tableColumnWidthPolicy } from './editor/tableColumnWidthPolicy';
 import { beginTableColumnResizeViewport, finishTableColumnResizeViewport, preserveTableColumnResizeLayout } from './helpers/tableColumnResizeViewport';
@@ -99,36 +115,43 @@ import {
   handleArrowLeftAtListContentStart,
   handleArrowRightAtListLineStart,
   handleBackspaceAtListContentStart,
-  handleEnterAtListContentStart,
-  handleEnterOnEmptyListItem,
-  handleEnterContinueList,
-  handleEnterBeforeNestedList,
+  handleDeleteBeforeEmptyListItem,
+  handleEnterInList,
   indentListByTwoSpaces,
   outdentListByTwoSpaces,
   orderedListRenumberTransactionFilter
 } from './helpers/listMarkers';
 import {
-  insertTable,
   sourceTableHeaderLineField,
   refreshTableLocalLinkIndicators,
   tableCellEditorOffsetToSourceOffset,
   tableCellEditorValueToSource,
+  tableCellProjectedCaretRect,
+  tableCellProjectedSourceAtPoint,
   tableCellSourceOffsetToEditorOffset,
   tableCellSourceRangeForInput,
+  planShortcutSnippet, isSafeCustomShortcutSelection,
+  mountedTableStatisticsSelection,
   tableHeaderAlignmentOverrideField,
   commitPendingTableEdits,
+  pendingTableDraftProjectionChanges,
   endTableCellEditing,
   restoreTablePointerSelection,
+  ensureMountedTableCell,
   tablePointerTarget,
   focusHistoryChange,
   focusTableHistoryChange,
+  tableHistorySourcePosition,
   refreshMountedTablePositions,
   projectMountedTablePositions,
   refreshMountedTableUiLanguage,
   flushMountedTableLayouts,
+  scheduleMountedTableRowSizing,
+  focusMountedTableInput,
   mountedTableEntryInput,
   mountedTableInputsForLine,
-  tableUsableViewportBounds
+  tableUsableViewportBounds,
+  tablePendingDraftProjectionReporterFacet
 } from './helpers/tables';
 import { parseFrontmatter, parseFrontmatterCandidate } from './helpers/frontmatter';
 import { collectLatexMathRanges, renderLatexMathToHtml } from './helpers/math';
@@ -153,7 +176,7 @@ import { canFormatDisplayMathSource, formatActiveDisplayMathSource, displayMathP
 import { createHtmlSourceEditing } from './editor/htmlSource';
 import { formatActiveHtmlSource, getHtmlEditingRange } from './helpers/htmlContent';
 import { supportedHtmlTags } from '../../src/shared/htmlPolicy';
-import { getMathCompletionBody } from './helpers/displayMathBlocks';
+import { getDisplayMathSource, getMathCompletionBody } from './helpers/displayMathBlocks';
 import {
   ViewportController,
   visualLineContextMargin,
@@ -168,7 +191,7 @@ import { setEditorHistoryRunner, type EditorHistoryDirection } from './helpers/h
 import { createEditorHistoryApplication, type EditorHistoryContext, type EditorHistoryViewport } from './application/editorHistory';
 import { createEditorHistoryEffectAdapter, type EditorHistoryRestoreRequest } from './adapters/editorHistoryEffectAdapter';
 import { createEditorHistoryRuntime, type EditorHistoryRuntime } from './adapters/editorHistoryRuntime';
-import { resolveConfiguredImageSrc } from './helpers/images';
+import { resolveConfiguredImageSrc, getImageData } from './helpers/images';
 import {
   createImagePresentationFactory,
   createImagePresentationResourcePool,
@@ -180,9 +203,9 @@ import {
   type MermaidDiagramPresentationFactory
 } from './editor/mermaidDiagramPresentation';
 import {
-  createMermaidDocumentPreloader,
-  type MermaidDocumentPreloader
-} from './helpers/mermaidDocumentPreloader';
+  createDocumentReadingPreparation,
+  type DocumentReadingPreparation
+} from './helpers/documentReadingPreparation';
 import {
   beginLiveInputComposition,
   completeLiveInputComposition,
@@ -190,20 +213,17 @@ import {
   isLiveInputDerivedWorkReady,
   isLiveInputDerivedWorkRefresh,
   liveInputDerivedWorkExtensions,
-  mapLiveInputDerivedDecorations,
   requestLiveInputDerivedWork,
   requestLiveInputDerivedWorkOnFrame,
   shouldDeferLiveInputDerivedWork,
   supersedeLiveInputDerivedWork
 } from './editor/liveInputDerivedWork';
-import {
-  createEditorInteractionContinuity,
-  type EditorInteractionContinuity
-} from './editor/interactionContinuity';
+import { createEditorInteractionContinuity } from './editor/interactionContinuity';
 import { markExternalDocumentPresentation } from './editor/externalDocumentPresentation';
 import { inputAssistanceFacet, typingAssistance } from './editor/typingAssistance';
-import { defaultInputAssistance, type InputAssistance } from '../../src/foundation/editingPreferences';
+import { defaultInputAssistance, type InputAssistance, type InputSuggestionSetting } from '../../src/foundation/editingPreferences';
 import { inlineCodeMarkers } from './application/symbolInput';
+import { chineseWordNavigation } from './editor/chineseWordNavigation';
 
 declare module '@codemirror/view' {
   interface EditorView {
@@ -211,39 +231,12 @@ declare module '@codemirror/view' {
   }
 }
 
-type SearchOptions = {
-  wholeWord?: boolean;
-  caseSensitive?: boolean;
-};
-
-type SearchQueryState = {
-  text: string;
-  wholeWord: boolean;
-  caseSensitive: boolean;
-};
-
-type SearchMatchRange = {
-  start: number;
-  end: number;
-};
-
-type SearchMatchFieldValue = {
-  matches: SearchMatchRange[];
-  decorations: DecorationSet;
-};
-
 type InlineSelectionRange = {
   from: number;
   to: number;
   anchor: number;
   head: number;
   empty: boolean;
-};
-
-type MarkerReplacementContext = {
-  contentStart: number;
-  oldMarkerLen: number;
-  isExistingTask: boolean;
 };
 
 type EditableEditorMode = 'source' | 'live';
@@ -255,9 +248,13 @@ type SourcePositionChange = {
 };
 
 type CreateEditorOptions = {
+  initialScrollBeyondLastLine?: boolean;
   parent: HTMLElement;
   text: string | Text;
   onApplyTransaction: (edit: DocumentTextEdit) => void;
+  /** A recovery-only projection of uncommitted native table cells. */
+  onRecoveryDraftChanged?: (source: DocumentText, edit: DocumentTextEdit) => void;
+  onStatisticsChange?: () => void;
   onOpenLink?: (href: string) => void;
   onCommentBlocked?: () => void;
   onSelectionChange?: (state: SelectionMenuState & { from?: number; to?: number }) => void;
@@ -272,11 +269,14 @@ type CreateEditorOptions = {
   initialGitGutter?: boolean;
   initialLongCodeBlockFolding?: boolean;
   initialTableStickyHeaderEnabled?: boolean;
+  initialLatexDelimiters?: boolean;
   initialInputAssistance?: InputAssistance;
+  openInputSuggestionSettings?: (setting: InputSuggestionSetting) => void;
   requestLinkCandidates?: (input: { kind: 'documents' | 'paths' | 'headings'; query: string; target: string; wiki?: boolean }) => Promise<readonly LinkCandidate[]>;
   initialDiagnostics?: readonly EditorDiagnostic[];
   initialImageIntrinsicSizes?: readonly import('../../src/foundation/imageDimensions').ImageIntrinsicSize[];
   mermaidDiagramPresentationFactory: MermaidDiagramPresentationFactory;
+  documentBlocks?: DocumentBlocksPort;
   previewViewportSurface?: PreviewViewportSurface;
   uiLanguage?: UiLanguage;
   sourceLineNumbers?: SourceLineNumberMode;
@@ -294,118 +294,16 @@ type RevealOptions = { focusEditor?: boolean; align?: 'center' | 'upper' | 'top'
 type EditorFormatAction = TableFormatAction | 'criticComment' | 'heading' | 'bulletList' | 'numberedList' | 'task' | 'codeBlock' | 'quote' | 'hr' | 'table' | 'image';
 type EditorFormatLevel = number | { cols: number; rows: number };
 
-const setSearchQueryEffect = StateEffect.define<SearchQueryState>();
 const refreshDecorationsEffect = StateEffect.define();
-const searchMatchStyle = 'color: var(--meo-semantic-searchMatchForeground) !important; -webkit-text-fill-color: var(--meo-semantic-searchMatchForeground) !important;';
-const activeSearchMatchStyle = 'color: var(--meo-semantic-searchMatchActiveForeground) !important; -webkit-text-fill-color: var(--meo-semantic-searchMatchActiveForeground) !important;';
-const searchMatchMark = Decoration.mark({ class: 'meo-search-match', attributes: { style: searchMatchStyle } });
-const activeSearchMatchMark = Decoration.mark({ class: 'meo-search-match meo-search-match-active', attributes: { style: activeSearchMatchStyle } });
 const tableSearchStateEventName = 'meo-search-state-change';
-const existingListMarkerRegex = /^(\s*)([-+*]\s+\[[ xX~\-]\]|[-+*]|\d+[.)])\s+/;
-const existingHeadingMarkerRegex = /^(\s*)(#{1,6})\s+/;
-const existingTaskMarkerRegex = /^[-+*]\s+\[[ xX~\-]\]/;
 const codeBlockAncestorNames = new Set(['FencedCode', 'CodeBlock']);
-
-const setSearchAnchorEffect = StateEffect.define<SearchMatchRange | null>();
-const searchAnchorField = StateField.define<SearchMatchRange | null>({
-  create: () => null,
-  update(value, tr) {
-    if (tr.docChanged || tr.selection || tr.effects.some(effect => effect.is(setSearchQueryEffect))) return null;
-    for (const effect of tr.effects) if (effect.is(setSearchAnchorEffect)) return effect.value;
-    return value;
-  }
-});
-
-const buildSearchDecorations = (state: EditorState, matches: SearchMatchRange[]) => {
-  if (!matches.length) {
-    return Decoration.none;
-  }
-
-  const builder = new RangeSetBuilder<Decoration>();
-  const selection = state.selection.main;
-  const active = state.field(searchAnchorField);
-  const selectionFrom = active?.start ?? Math.min(selection.from, selection.to);
-  const selectionTo = active?.end ?? Math.max(selection.from, selection.to);
-  for (const match of matches) {
-    const mark = match.start === selectionFrom && match.end === selectionTo
-      ? activeSearchMatchMark
-      : searchMatchMark;
-    builder.add(match.start, match.end, mark);
-  }
-  return builder.finish();
-};
-
-const searchQueryField = StateField.define({
-  create() {
-    return createSearchQueryState('');
-  },
-  update(value, tr) {
-    for (const effect of tr.effects) {
-      if (effect.is(setSearchQueryEffect)) {
-        return effect.value;
-      }
-    }
-    return value;
-  }
-});
-
-const searchMatchField = StateField.define<SearchMatchFieldValue>({
-  create() {
-    return { matches: [], decorations: Decoration.none };
-  },
-  update(value, tr: Transaction) {
-    let changedQuery: SearchQueryState | null = null;
-    for (const effect of tr.effects) {
-      if (effect.is(setSearchQueryEffect)) {
-        changedQuery = effect.value;
-        break;
-      }
-    }
-
-    // A new Find query must read the accepted document even if typing has not
-    // flushed its decorations yet. Other input consumers retain their schedule.
-    if (!changedQuery && shouldDeferLiveInputDerivedWork(tr)) {
-      if (!tr.docChanged) return value;
-      const matches = value.matches.map((match) => ({
-        start: tr.changes.mapPos(match.start, 1),
-        end: tr.changes.mapPos(match.end, -1)
-      })).filter((match) => match.end > match.start);
-      return {
-        matches,
-        decorations: mapLiveInputDerivedDecorations(value.decorations, tr)
-      };
-    }
-
-    if (tr.docChanged || changedQuery || isLiveInputDerivedWorkRefresh(tr)) {
-      const searchQuery = changedQuery ?? tr.state.field(searchQueryField);
-      const matches = searchQuery.text
-        ? findSearchMatchRanges(readDocumentTextProjection(tr.state.doc), searchQuery.text, searchQuery)
-        : [];
-      return {
-        matches,
-        decorations: buildSearchDecorations(tr.state, matches)
-      };
-    }
-
-    if (tr.selection || tr.effects.some(effect => effect.is(setSearchAnchorEffect))) {
-      return {
-        matches: value.matches,
-        decorations: buildSearchDecorations(tr.state, value.matches)
-      };
-    }
-
-    return value;
-  },
-  provide(field) {
-    return EditorView.decorations.from(field, (value) => value.decorations);
-  }
-});
 
 function lineNumberExtensions(
   _mode: EditableEditorMode,
   sourceMode: SourceLineNumberMode
 ): Extension {
-  const preference = sourceLineNumberModeFacet.of(sourceMode);
+  const preference = [sourceLineNumberModeFacet.of(sourceMode),
+    EditorView.editorAttributes.of({ 'data-meo-source-line-numbers': sourceMode })];
   return sourceMode === 'off' ? preference
     : [preference, lineNumbers({ formatNumber: formatSourceLineNumber }), highlightActiveLineGutter()];
 }
@@ -414,6 +312,8 @@ export function createEditor({
   parent,
   text: initialDocument,
   onApplyTransaction,
+  onRecoveryDraftChanged,
+  onStatisticsChange,
   onOpenLink,
   onCommentBlocked,
   onSelectionChange,
@@ -426,11 +326,15 @@ export function createEditor({
   initialGitGutter = true,
   initialLongCodeBlockFolding = true,
   initialTableStickyHeaderEnabled = true,
+  initialScrollBeyondLastLine = false,
+  initialLatexDelimiters = false,
   initialInputAssistance = defaultInputAssistance,
+  openInputSuggestionSettings,
   requestLinkCandidates,
   initialDiagnostics = [],
   initialImageIntrinsicSizes = [],
   mermaidDiagramPresentationFactory,
+  documentBlocks,
   previewViewportSurface,
   uiLanguage = 'en',
   sourceLineNumbers = 'on'
@@ -445,12 +349,20 @@ export function createEditor({
   }
   const mermaidDiagramPresentationConsumer = mermaidDiagramPresentationFactory.createConsumer();
 
+  let latexDelimiters = initialLatexDelimiters;
+  const mathLanguageCompartment = new Compartment();
+  const mathPreferenceCompartment = new Compartment();
+  const mathBackgroundCompartment = new Compartment();
+  const modeLanguage = () => mathLanguageCompartment.of(getEditorMarkdownLanguage(latexDelimiters));
   const modeCompartment = new Compartment();
+  const scrollPastEndCompartment = new Compartment();
+  let scrollBeyondLastLine = initialScrollBeyondLastLine;
   const sourcePreparationCompartment = new Compartment();
   const gitGutterCompartment = new Compartment();
   const lineNumberCompartment = new Compartment();
   const longCodeBlockPreferenceCompartment = new Compartment();
   const uiLanguageCompartment = new Compartment();
+  const documentBlocksCompartment = new Compartment();
   let currentSourceLineNumbers = sourceLineNumbers;
   const startMode = initialMode === 'live' ? 'live' : 'source';
   let documentAssessment = assessLargeDocument(text);
@@ -467,6 +379,7 @@ export function createEditor({
   let imeCompositionChanged = false;
   let imeCompositionBaseText: Text | null = null;
   let unpublishedChanges: { before: Text; changes: ChangeSet } | null = null;
+  let pendingTableRecovery: { source: Text; changes: ChangeSet; text: Text } | null = null;
   let outlinePending = false;
   let outlineChanges: ChangeDesc | null = null;
   let outlineCache: {
@@ -492,8 +405,14 @@ export function createEditor({
   let onEditorFocusCapture: ((event: FocusEvent) => void) | null = null;
   let onEditorFocusOut: ((event: FocusEvent) => void) | null = null;
   let onEditorPointerDown: ((event: PointerEvent) => void) | null = null;
-  let mermaidDocumentPreloader: MermaidDocumentPreloader | null = null;
+  let documentReadingPreparation: DocumentReadingPreparation | null = null;
   let currentMode: EditableEditorMode = startMode;
+  let sourcePaging = false;
+  const withPageNavigation = (command: Command): Command => editorView => {
+    sourcePaging = currentMode === 'source';
+    try { return command(editorView); }
+    finally { sourcePaging = false; }
+  };
   let lastSearchStateSignature = '';
   let lastGitDiffSummarySignature = '';
   let tableInteractionActive = false;
@@ -503,9 +422,10 @@ export function createEditor({
   let onWidgetOpenLink: EventListener | null = null;
   let onWidgetActivateImage: EventListener | null = null;
   let onTableSelectionChange: EventListener | null = null;
+  let tableSelectionChangeQueued = false;
   let onScroll: (() => void) | null = null;
   let viewportController: ViewportController;
-  let interactionContinuity: EditorInteractionContinuity | null = null;
+  let interactionContinuity: ReturnType<typeof createEditorInteractionContinuity> | null = null;
   let onWindowPointerUp: ((event: PointerEvent) => void) | null = null;
   let onWindowPointerCancel: ((event: PointerEvent) => void) | null = null;
   let onWindowLostPointerCapture: ((event: PointerEvent) => void) | null = null;
@@ -519,7 +439,6 @@ export function createEditor({
   let onBlockActionPointerLeave: (() => void) | null = null;
   let onSourcePositionPointerDown: ((event: PointerEvent) => void) | null = null;
   let editorHistoryRuntime: EditorHistoryRuntime | null = null;
-  let historyScrollGuard: EditorHistoryViewport | null = null;
   let pendingTableHistoryFocus: { replayId: number; semanticTarget: string; stableChecks: number } | null = null;
   let pendingRenderedHistoryFocus: { replayId: number; run: () => boolean } | null = null;
   let onHistoryKeyDown: ((event: KeyboardEvent) => void) | null = null;
@@ -543,6 +462,7 @@ export function createEditor({
   const searchOverviewDerivedConsumer = {};
   const liveSearchDecorationDerivedConsumer = {};
   const tablePositionDerivedConsumer = {};
+  const insertTableFocusConsumer = {};
   const bootstrapDerivedConsumer = {};
   let editorDestroyed = false;
 
@@ -585,12 +505,11 @@ export function createEditor({
           boundedEditorWork = nextBoundedEditorWork;
           lightweightSourceSyntax = nextLightweightSource;
           view.dispatch({ effects: [sourcePreparationCompartment.reconfigure(lightweightSourceSyntax ? [] : sourceSyntaxPreparation), modeCompartment.reconfigure(
-            currentMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({ largeDocument: boundedEditorWork })] : sourceMode(boundedEditorWork, lightweightSourceSyntax)
+            currentMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({ largeDocument: boundedEditorWork, language: modeLanguage() })] : sourceMode(boundedEditorWork, lightweightSourceSyntax, modeLanguage())
           )], annotations: Transaction.addToHistory.of(false) });
           flushEditorLayout(view);
         });
-        mermaidDocumentPreloader?.dispose();
-        mermaidDocumentPreloader = null;
+        documentReadingPreparation?.schedule(view.state);
       };
       if (typeof requestIdleCallback === 'function') assessmentIdle = requestIdleCallback(assess, { timeout: 500 });
       else assess();
@@ -607,6 +526,7 @@ export function createEditor({
   const startImeComposition = () => {
     imeCompositionBaseText ??= view.state.doc;
     imeCompositionActive = true;
+    view.dom.classList.add('meo-body-caret-composing');
     beginLiveInputComposition(view);
     if (imeCompositionFlushTimer !== null) {
       window.clearTimeout(imeCompositionFlushTimer);
@@ -620,7 +540,54 @@ export function createEditor({
     imeCompositionBaseText = null;
     const pending = unpublishedChanges;
     unpublishedChanges = null;
-    if (pending) onApplyTransaction(documentEdit(pending.changes, pending.before, view.state.doc));
+    if (pending) {
+      onApplyTransaction(documentEdit(pending.changes, pending.before, view.state.doc));
+      if (pendingTableRecovery) {
+        publishPendingTableRecovery(view.state.doc, { before: pending.before, changes: pending.changes });
+      }
+    }
+  };
+  const publishPendingTableRecovery = (
+    source: Text,
+    bridge?: { readonly before: Text; readonly changes: ChangeSet }
+  ): void => {
+    if (!onRecoveryDraftChanged || editorDestroyed || applyingExternal) return;
+    const changes = pendingTableDraftProjectionChanges(view);
+    if (changes === null) return;
+    const nextText = changes.apply(source);
+    const previous = pendingTableRecovery;
+    if (!previous) {
+      if (changes.empty) return;
+      onRecoveryDraftChanged(documentSnapshot(source), documentEdit(changes, source, nextText));
+      pendingTableRecovery = { source, changes, text: nextText };
+      return;
+    }
+    let transition: ChangeSet | null = null;
+    let before: Text | null = null;
+    if (previous.source === source) {
+      transition = previous.changes.invert(previous.source).compose(changes);
+      before = previous.text;
+    } else if (bridge && previous.source === bridge.before) {
+      transition = previous.changes.invert(previous.source).compose(bridge.changes).compose(changes);
+      before = previous.text;
+    }
+    // A source replacement has its own recovery action. Do not derive a full
+    // document diff from a stale native textarea merely to preserve it.
+    if (!transition || !before) {
+      pendingTableRecovery = null;
+      return;
+    }
+    onRecoveryDraftChanged(documentSnapshot(source), documentEdit(transition, before, nextText));
+    pendingTableRecovery = changes.empty ? null : { source, changes, text: nextText };
+  };
+  const invalidatePendingTableRecovery = (source: Text): void => {
+    if (!pendingTableRecovery || !onRecoveryDraftChanged || editorDestroyed) {
+      pendingTableRecovery = null;
+      return;
+    }
+    pendingTableRecovery = null;
+    const unchanged = ChangeSet.empty(source.length);
+    onRecoveryDraftChanged(documentSnapshot(source), documentEdit(unchanged, source, source));
   };
   const emitGitDiffSummary = (state: EditorState) => {
     if (typeof onGitDiffSummaryChange !== 'function') return;
@@ -632,6 +599,8 @@ export function createEditor({
     onGitDiffSummaryChange(summary, comparison);
   };
   const scheduleImeCompositionFlush = () => {
+    imeCompositionActive = false;
+    view.dom.classList.remove('meo-body-caret-composing');
     if (imeCompositionFlushTimer !== null) {
       window.clearTimeout(imeCompositionFlushTimer);
     }
@@ -943,20 +912,6 @@ export function createEditor({
   };
   const tableEntryCellSelector = 'th[data-table-row][data-table-col], td[data-table-row][data-table-col]';
   const tableEntryProbeOffsetsY = [1, 4, 8, 12, 18];
-  const focusTableEntryInput = (input: Element | null) => {
-    if (!(input instanceof HTMLTextAreaElement)) {
-      return false;
-    }
-    input.focus({ preventScroll: true });
-    const caret = input.value.length;
-    input.setSelectionRange(caret, caret);
-    const cell = input.closest<HTMLElement>(tableEntryCellSelector);
-    if (cell) {
-      const isRevealCurrent = viewportController.beginNavigationReveal();
-      viewportController.revealElement(cell, isRevealCurrent);
-    }
-    return true;
-  };
   const findTableEntryInput = (wrap: HTMLElement, hit: Element, direction: 'up' | 'down') => {
     const cell = hit.closest(tableEntryCellSelector);
     if (cell instanceof HTMLElement && wrap.contains(cell)) {
@@ -1013,7 +968,7 @@ export function createEditor({
           continue;
         }
         const input = findTableEntryInput(wrap, hit, direction);
-        if (!focusTableEntryInput(input)) {
+        if (!focusMountedTableInput(input)) {
           continue;
         }
         return true;
@@ -1227,9 +1182,9 @@ export function createEditor({
       return;
     }
 
-    const searchQuery = view.state.field(searchQueryField);
+    const searchQuery = editorSearch.query(view.state);
     const selection = view.state.selection.main;
-    const active = view.state.field(searchAnchorField);
+    const active = editorSearch.anchor(view.state);
     const detail = {
       text: searchQuery.text,
       wholeWord: searchQuery.wholeWord,
@@ -1260,6 +1215,18 @@ export function createEditor({
     return active.closest('.meo-md-html-table-wrap') ? active : null;
   };
 
+  const prepareShortcutSnippet = (template: string, documentId: string) =>
+    imeCompositionActive || historyCompositionActive ? null : planShortcutSnippet(view, template, documentId, getActiveTableInput());
+
+  const getEditorReturnTarget = (): HTMLElement | null => {
+    if (tablePointerFocus?.released && (tablePointerFocus.isCurrent?.() === false ||
+      tablePointerFocus.nativeTarget?.isConnected === false)) tablePointerFocus = null;
+    // A held preview gesture or rectangular cell range owns focus without an
+    // editable text target. Its suspended body/cell range is not current text.
+    if (tablePointerFocus && !tablePointerFocus.nativeTarget) return null;
+    return tablePointerFocus?.nativeTarget ?? lastFocusedEditorTarget ?? view.contentDOM;
+  };
+
   const getTableInputSourceRange = (input: HTMLTextAreaElement): { from: number; to: number } | null => {
     return view ? tableCellSourceRangeForInput(view, input) : null;
   };
@@ -1278,7 +1245,9 @@ export function createEditor({
     }
     const selectionStart = Math.min(rawStart, rawEnd);
     const selectionEnd = Math.max(rawStart, rawEnd);
-    const coords = measureTextareaSelectionStart(input, selectionStart);
+    const projected = input.parentElement?.classList.contains('is-editing-line');
+    const anchor = projected && input.selectionDirection !== 'backward' ? selectionEnd : selectionStart;
+    const coords = measureTextareaSelectionStart(input, anchor);
     const lineHeight = parseFloat(getComputedStyle(input).lineHeight);
     return {
       from: sourceRange.from + tableCellEditorOffsetToSourceOffset(input.value, selectionStart),
@@ -1297,17 +1266,20 @@ export function createEditor({
   };
   let historyCompositionActive = false;
   let previousHistoryAvailability = '';
-  const emitHistoryAvailability = () => {
-    if (!view || !onHistoryAvailabilityChange) return;
+  const readHistoryAvailability = () => {
     const input = getActiveTableInput();
     const range = input ? getTableInputSourceRange(input) : null;
     const pendingCell = input && range
       ? tableCellEditorValueToSource(input.value) !== view.state.doc.sliceString(range.from, range.to) : false;
     const composing = historyCompositionActive || imeCompositionActive;
-    const availability = {
+    return {
       undo: !composing && (pendingCell || undoDepth(view.state) > 0),
       redo: !composing && !pendingCell && redoDepth(view.state) > 0
     };
+  };
+  const emitHistoryAvailability = () => {
+    if (!view || !onHistoryAvailabilityChange) return;
+    const availability = readHistoryAvailability();
     const key = `${availability.undo}:${availability.redo}`;
     if (key === previousHistoryAvailability) return;
     previousHistoryAvailability = key;
@@ -1341,35 +1313,196 @@ export function createEditor({
     return false;
   };
 
-  const inputMathRanges = new WeakMap<object, ReturnType<typeof collectLatexMathRanges>>();
-  const inputContext = (state: EditorState, position: number): MarkdownInputContext => {
+  const inputMathRanges = [new WeakMap<object, ReturnType<typeof collectLatexMathRanges>>(), new WeakMap<object, ReturnType<typeof collectLatexMathRanges>>()];
+  const readInputMathRanges = (state: EditorState) => {
+    const cache = inputMathRanges[Number(state.facet(latexDelimitersFacet))]!;
+    let ranges = cache.get(state.doc);
+    if (!ranges) {
+      ranges = collectLatexMathRanges(readDocumentTextProjection(state.doc), { latexDelimiters: state.facet(latexDelimitersFacet), includeEmptyDisplay: true });
+      cache.set(state.doc, ranges);
+    }
+    return ranges;
+  };
+  const protectedBlockRange = (state: EditorState, from: number, to: number): boolean => {
     const frontmatter = parseFrontmatterCandidate(state);
-    if (frontmatter && position >= frontmatter.from && position <= frontmatter.to) return 'excluded';
-    let ranges = inputMathRanges.get(state.doc);
-    if (!ranges) { ranges = collectLatexMathRanges(readDocumentTextProjection(state.doc)); inputMathRanges.set(state.doc, ranges); }
-    if (ranges.some(range => position > range.from && position < range.to)) return 'excluded';
+    if (frontmatter && from < frontmatter.to && to >= frontmatter.from) return true;
+    return readInputMathRanges(state).some(range => from < range.to && range.from < to);
+  };
+  const inputContext = (state: EditorState, position: number): MarkdownInputContext => {
+    if (protectedBlockRange(state, position, position)) return 'excluded';
+    if (readInputMathRanges(state).some(range => range.fencedDisplay && (position === range.from || position === range.to))) return 'block';
     return markdownSyntaxContext(state, position);
   };
 
-  const runCommentCommand = (lines: boolean): boolean => {
-    const selection = view.state.selection.main;
-    const block = collectRenderableHtmlBlocks(view.state).find(block => selection.from >= block.from && selection.to <= block.to);
-    if (block && !view.state.readOnly && !view.compositionStarted) view.dispatch({ effects: setHtmlEditingRangeEffect.of({ from: block.from, to: block.to }) });
-    return toggleHtmlComment(view, lines, () => onCommentBlocked?.());
-  };
+  const runCommentCommand = (lines: boolean): boolean => toggleMarkdownComment(view, lines, {
+    codeLanguage(state, name) {
+      const language: Language | null = resolveCodeLanguage(name);
+      return language ? state.facet(language.data).find(data => data.commentTokens)?.commentTokens : undefined;
+    },
+    blocked: () => onCommentBlocked?.(),
+    prepareHtmlEditing(state, tree) {
+      const selection = state.selection.main;
+      const block = collectRenderableHtmlBlocks(state, tree, selection).find(block => selection.from >= block.from && selection.to <= block.to);
+      if (block) view.dispatch({ effects: setHtmlEditingRangeEffect.of({ from: block.from, to: block.to }) });
+    }
+  });
 
-  const focusInsertedTable = () => {
+  const focusInsertedTable = (beforeFocus?: () => void) => {
     if (currentMode !== 'live') return;
-    view.dispatch({ effects: supersedeLiveInputDerivedWork() });
-    const selection = view.state.selection.main;
-    restoreTableModeSelection({ anchor: selection.anchor, head: selection.head }, true);
+    beforeFocus?.();
+    focusInsertedTableCell(view.state.selection.main.head);
   };
 
-  const insertTableAtSelection = (cols = 3, rows = 2) => {
+  const focusInsertedTableCell = (position: number): HTMLTextAreaElement | null => {
+    const input = ensureMountedTableCell(view, view.state.doc.lineAt(position).number, 0, 0);
+    if (!input) return null;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(0, 0);
+    lastFocusedEditorTarget = input;
+    lastTextareaSelection = { target: input, start: 0, end: 0, direction: 'forward' };
+    return getActiveTableInput() === input ? input : null;
+  };
+
+  const withInsertionViewport = (
+    from: number, to: number, insert: (acceptLayout: () => void) => boolean,
+    target: 'caret' | 'cell' = 'caret'
+  ) => {
+    const { doc } = view.state;
+    const live = currentMode === 'live';
+    const focusCell = live && target === 'cell';
+    if (!focusCell && to !== doc.length) return insert(() => {});
+    const line = doc.lineAt(from);
+    // Slash completion can replace the whole last line. Anchor the retained
+    // text before that range, while its geometry still belongs to the old DOM.
+    const position = doc.sliceString(line.from, from).trim() ? line.from : Math.max(0, line.from - 1);
+    // A relocated block can leave a focused heading or format span. Its line
+    // stays in place while revealing or hiding source changes the caret inset.
+    const geometry = !focusCell && from === to && from !== view.state.selection.main.head ? undefined : 'caret';
+    const top = live && doc.length > 0 && isPositionVisible(to)
+      ? geometry === 'caret' ? view.coordsAtPos(position, 1)?.top : view.documentTop + view.lineBlockAt(position).top
+      : undefined;
+    if (top !== undefined) viewportController.markInteraction();
+    const mode = currentMode;
+    let acceptedDoc: typeof doc | undefined;
+    const isInsertionCurrent = viewportController.captureNavigationCurrentness();
+    const retention = top === undefined ? null : viewportController.retainElementTop(
+      null, () => null, () => isInsertionCurrent() && currentMode === mode && (!acceptedDoc || view.state.doc === acceptedDoc),
+      { position, top, geometry, retainOnLayout: !focusCell }
+    );
+    let inserted = false;
+    try {
+      inserted = insert(() => {
+        if (!retention && !focusCell) return;
+        if (retention) interactionContinuity?.cancel();
+        flushEditorLayout(view);
+        retention?.correct();
+      });
+      if (inserted) {
+        const insertedDoc = view.state.doc;
+        acceptedDoc = insertedDoc;
+        const head = view.state.selection.main.head;
+        const isNavigationCurrent = viewportController.captureNavigationCurrentness();
+        const isCurrent = () => isNavigationCurrent() && view.state.doc === insertedDoc && currentMode === mode;
+        // The toolbar can finish returning focus after the command. Measure
+        // the accepted editing layer and scroll only if its target is clipped.
+        const revealInsertedTarget = (retry: boolean) => {
+          if (!isCurrent()) return;
+          let input = getActiveTableInput();
+          if (focusCell && !input) {
+            input = focusInsertedTableCell(head);
+            if (!input) {
+              viewportController.revealPosition(head, { y: 'nearest' }, isCurrent);
+              flushEditorLayout(view);
+              input = isCurrent() ? focusInsertedTableCell(head) : null;
+            }
+            if (!input && retry && isLiveInputDerivedWorkPending(view.state)) {
+              // A target outside the mounted presentation can arrive later.
+              // Finish the handoff on the existing accepted work generation.
+              requestLiveInputDerivedWorkOnFrame(view, insertTableFocusConsumer, () => revealInsertedTarget(false));
+            }
+          }
+          if (input) {
+            const cell = input;
+            // The first cell is now the normal native editing owner. Give it
+            // the accepted row position so later syntax or resource layout
+            // cannot undo the bounded pre-focus retention.
+            retention?.correct();
+            const rect = cell.getBoundingClientRect(), bounds = tableUsableViewportBounds(view, cell);
+            if (rect.top >= bounds.top && rect.bottom <= bounds.bottom) {
+              if (viewportController.captureNativeInputViewport(cell)) retention?.cancel();
+              return;
+            }
+            const revealIsCurrent = viewportController.beginNavigationReveal();
+            viewportController.captureNativeInputViewport(cell);
+            viewportController.revealVerticalBounds(
+              () => cell.isConnected ? cell.getBoundingClientRect() : null,
+              () => revealIsCurrent() && cell === getActiveTableInput(),
+              { readViewportBounds: () => tableUsableViewportBounds(view, cell), retainOnLayout: true }
+            );
+          } else if (view.hasFocus) {
+            if (isPositionVisible(head)) return;
+            // Source owns the local reveal without releasing the split
+            // Preview's current edit before its new presentation arrives.
+            viewportController.revealPosition(head, { y: 'nearest' }, live ? viewportController.beginNavigationReveal() : isCurrent);
+          }
+        };
+        requestAnimationFrame(() => revealInsertedTarget(true));
+      }
+      return inserted;
+    } finally {
+      if (inserted) retention?.finish();
+      else retention?.cancel();
+    }
+  };
+
+  const applyBlockEdit = (from: number, to: number, transaction: TransactionSpec,
+    kind: 'table' | 'math' | 'other', tableLines = 0) => {
+    return withInsertionViewport(from, to, acceptLayout => {
+      view.dispatch({ ...transaction, annotations: [Transaction.userEvent.of('input.toolbar'), isolateHistory.of('full'),
+        ...(kind === 'table' ? [insertedTableLineCount.of(tableLines)] : [])] });
+      if (kind === 'table') focusInsertedTable(acceptLayout);
+      else {
+        if (kind === 'math' && currentMode === 'live') view.dispatch({ effects: supersedeLiveInputDerivedWork() });
+        acceptLayout();
+      }
+      return true;
+    }, kind === 'table' ? 'cell' : 'caret');
+  };
+  const insertBlockAtSelection = (block: string, caret: number, kind: 'table' | 'math' | 'other' = 'other') => {
     if (getActiveTableInput()) return false;
-    const inserted = insertTable(view, view.state.selection.main, inputContext, cols, rows, Transaction.userEvent.of('input.toolbar'));
-    if (inserted) focusInsertedTable();
-    return inserted;
+    const { state } = view;
+    const location = blockInsertionLocation(state, state.selection.main.to, inputContext, protectedBlockRange);
+    if (!location) return false;
+    const plan = planMarkdownBlockInsertion(state, location, block, caret);
+    return applyBlockEdit(location.point, location.point, plan.transaction, kind, plan.lineCount);
+  };
+  const insertTableAtSelection = (cols = 3, rows = 2) => {
+    const table = emptyMarkdownTable(cols, rows);
+    return table !== null && insertBlockAtSelection(table, 2, 'table');
+  };
+  const insertCodeOrMathBlock = (kind: 'code' | 'math') => {
+    const { state } = view, selection = state.selection.main;
+    if (state.readOnly || state.selection.ranges.length !== 1 || getActiveTableInput()) return false;
+    const frontmatter = parseFrontmatterCandidate(state);
+    if (frontmatter && selection.from < frontmatter.to && selection.to >= frontmatter.from) return false;
+    const isMath = kind === 'math';
+    if (isMath && !selection.empty) {
+      const math = readInputMathRanges(state).find(range => range.fencedDisplay && range.from <= selection.from && selection.to <= range.to
+        && state.sliceDoc(range.from, range.from + 2) === '$$' && state.sliceDoc(range.to - 2, range.to) === '$$');
+      const body = math ? getDisplayMathSource(state, math) : null;
+      if (math && body && (selection.from === math.from && selection.to === math.to
+          || selection.from === body.from && selection.to === body.last.to)) {
+        const content = state.sliceDoc(body.from, body.last.to), to = state.doc.lineAt(math.to).to;
+        return applyBlockEdit(math.from, to, { changes: { from: math.from, to, insert: content },
+          selection: EditorSelection.range(math.from, math.from + content.length) }, 'other');
+      }
+    } else if (!isMath && !protectedBlockRange(state, selection.from, selection.to)) {
+      const unwrap = planCodeBlockRemoval(state, selection);
+      if (unwrap) return applyBlockEdit(unwrap.from, unwrap.to, unwrap.transaction, 'other');
+    }
+    if (selection.empty) return insertBlockAtSelection(isMath ? '$$\n\n$$' : '```\n\n```', isMath ? 3 : 4, isMath ? 'math' : 'other');
+    const wrap = planMarkdownBlockWrap(state, selection, inputContext, protectedBlockRange, isMath);
+    return !!wrap && applyBlockEdit(selection.from, selection.to, wrap.transaction, isMath ? 'math' : 'other');
   };
 
   const requestEditorHistoryReplay = async (direction: EditorHistoryDirection): Promise<boolean> => {
@@ -1390,6 +1523,9 @@ export function createEditor({
   }));
 
   const measureTextareaSelectionStart = (input: HTMLTextAreaElement, index: number) => {
+    const projected = tableCellProjectedCaretRect(input, index);
+    if (projected) return { left: projected.left, top: projected.top,
+      paintedElement: input.parentElement?.querySelector<HTMLElement>('.meo-md-table-active-source-line') ?? input };
     const doc = input.ownerDocument;
     const mirror = doc.createElement('div');
     const marker = doc.createElement('span');
@@ -1428,8 +1564,9 @@ export function createEditor({
     const mirrorRect = mirror.getBoundingClientRect();
     const inputRect = input.getBoundingClientRect();
     const coords = {
-      left: inputRect.left + (markerRect.left - mirrorRect.left),
-      top: inputRect.top + (markerRect.top - mirrorRect.top)
+      left: inputRect.left + (markerRect.left - mirrorRect.left) - input.scrollLeft,
+      top: inputRect.top + (markerRect.top - mirrorRect.top) - input.scrollTop,
+      paintedElement: input
     };
 
     mirror.remove();
@@ -1437,11 +1574,19 @@ export function createEditor({
   };
 
   let tableLinkLookup: { input: HTMLTextAreaElement; value: string; state: EditorState } | undefined;
+  const tableCellLinkAtSourceOffset = (input: HTMLTextAreaElement, offset: number, editorView: EditorView): string => {
+    if (tableLinkLookup?.input !== input || tableLinkLookup.value !== input.value) {
+      tableLinkLookup = { input, value: input.value, state: EditorState.create({ doc: tableCellEditorValueToSource(input.value), extensions: [getEditorMarkdownLanguage(latexDelimiters), latexDelimitersFacet.of(latexDelimiters)] }) };
+    }
+    return getLinkHrefAtSourcePosition(tableLinkLookup.state, offset, { exactTextHit: true }, editorView.state);
+  };
   const editableLinkHrefAtPointer = (event: Pick<MouseEvent, 'target' | 'clientX' | 'clientY'>, editorView: EditorView): string => {
     const input = event.target;
     if (!(input instanceof HTMLTextAreaElement) || !input.closest('.meo-md-html-table-shell')) {
       return getLinkHrefAtPointer(event, editorView, { exactTextHit: true });
     }
+    const projected = tableCellProjectedSourceAtPoint(input, event.clientX, event.clientY);
+    if (projected !== undefined) return projected === null ? '' : tableCellLinkAtSourceOffset(input, projected, editorView);
     // Native textareas expose no character hit test. A temporary, transparent mirror
     // resolves the pointer without moving the caret or committing the cell draft.
     const doc = input.ownerDocument;
@@ -1466,10 +1611,7 @@ export function createEditor({
       }
     } finally { mirror.remove(); }
     if (offset === undefined) return '';
-    if (tableLinkLookup?.input !== input || tableLinkLookup.value !== input.value) {
-      tableLinkLookup = { input, value: input.value, state: EditorState.create({ doc: tableCellEditorValueToSource(input.value), extensions: [editorMarkdownLanguage] }) };
-    }
-    return getLinkHrefAtSourcePosition(tableLinkLookup.state, tableCellEditorOffsetToSourceOffset(input.value, offset), { exactTextHit: true }, editorView.state);
+    return tableCellLinkAtSourceOffset(input, tableCellEditorOffsetToSourceOffset(input.value, offset), editorView);
   };
 
   const getActiveTableSelectionState = (input: HTMLTextAreaElement): (SelectionMenuState & { from: number; to: number }) | null => {
@@ -1624,76 +1766,17 @@ export function createEditor({
     }
   };
 
-  const forEachSelectedLine = (
-    state: EditorState,
-    callback: (line: { from: number; to: number; number: number }) => void
-  ): void => {
-    const seen = new Set<number>();
-    for (const range of state.selection.ranges) {
-      const fromLine = state.doc.lineAt(range.from).number;
-      const toPos = Math.max(range.from, range.to - (range.empty ? 0 : 1));
-      const toLine = state.doc.lineAt(toPos).number;
-      for (let lineNumber = fromLine; lineNumber <= toLine; lineNumber += 1) {
-        if (seen.has(lineNumber)) {
-          continue;
-        }
-        seen.add(lineNumber);
-        callback(state.doc.line(lineNumber));
-      }
-    }
-  };
-
-  const lineMarkerReplacementContext = (
-    state: EditorState,
-    line: { from: number; to: number }
-  ): MarkerReplacementContext => {
-    const lineText = state.doc.sliceString(line.from, line.to);
-    const existingMarker = existingListMarkerRegex.exec(lineText);
-    const existingHeading = existingHeadingMarkerRegex.exec(lineText);
-    const leadingWhitespace = existingMarker?.[1] ?? existingHeading?.[1] ?? /^(\s*)/.exec(lineText)?.[1] ?? '';
-
-    const contentStart = line.from + leadingWhitespace.length;
-    let oldMarkerLen = 0;
-    if (existingMarker) {
-      oldMarkerLen = existingMarker[0].length - leadingWhitespace.length;
-    } else if (existingHeading) {
-      oldMarkerLen = existingHeading[0].length - leadingWhitespace.length;
-    }
-
-    const isExistingTask = Boolean(existingMarker && existingTaskMarkerRegex.test(existingMarker[0]));
-    return { contentStart, oldMarkerLen, isExistingTask };
-  };
-
-  const buildListFormatChangesForSelection = (state: EditorState, insert: string): ChangeSpec[] => {
-    const changes: ChangeSpec[] = [];
-    forEachSelectedLine(state, (line) => {
-      const { contentStart, oldMarkerLen } = lineMarkerReplacementContext(state, line);
-      changes.push({ from: contentStart, to: contentStart + oldMarkerLen, insert });
-    });
-    return changes;
-  };
-
-  const dispatchSelectedListFormatChanges = (
-    changes: ChangeSpec[],
-    userEvent: Annotation<string>
-  ): void => {
-    if (!changes.length) {
-      return;
-    }
-    view.dispatch({ changes, annotations: userEvent });
-  };
-
   const isSearchMatchSelection = (from: number, to: number) => {
     if (from >= to) {
       return false;
     }
 
-    const searchQuery = view.state.field(searchQueryField);
+    const searchQuery = editorSearch.query(view.state);
     if (!searchQuery.text || to - from !== searchQuery.text.length) {
       return false;
     }
 
-    return view.state.field(searchMatchField).matches.some((match) => (
+    return editorSearch.matches(view.state).some((match) => (
       match.start === from && match.end === to
     ));
   };
@@ -1866,7 +1949,8 @@ export function createEditor({
     to: number,
     isCurrent: () => boolean,
     remainingFrames = 8,
-    mounting = false
+    mounting = false,
+    restoreFocus = false
   ) => {
     if (remainingFrames <= 0) return;
     // CodeMirror measures a rendered table as one widget, so its position cannot
@@ -1880,6 +1964,10 @@ export function createEditor({
       if (searchState?.selectionFrom === from && searchState.selectionTo === to) {
         const match = view.dom.querySelector<HTMLElement>(matchSelector);
         if (match) {
+          const active = view.dom.ownerDocument.activeElement;
+          if (restoreFocus && (active === view.contentDOM || active?.closest('.find-panel button'))) {
+            restoreTableModeSelection({ anchor: from, head: to }, true);
+          }
           viewportController.revealVerticalBounds(() => {
             const currentMatch = view.dom.querySelector<HTMLElement>(matchSelector);
             const rect = currentMatch?.getBoundingClientRect();
@@ -1901,9 +1989,9 @@ export function createEditor({
         // An offscreen widget needs one source-position reveal to mount its DOM.
         // Only after that one-shot mount step can the measured table match own positioning.
         viewportController.revealPosition(from, { y: 'center-if-outside' }, isCurrent);
-        revealLiveTableSearchMatch(from, to, isCurrent, 8, true);
+        revealLiveTableSearchMatch(from, to, isCurrent, 8, true, restoreFocus);
       } else {
-        revealLiveTableSearchMatch(from, to, isCurrent, remainingFrames - 1, mounting);
+        revealLiveTableSearchMatch(from, to, isCurrent, remainingFrames - 1, mounting, restoreFocus);
       }
     });
   };
@@ -1928,18 +2016,19 @@ export function createEditor({
     // Retain a native cell only when it represents the newly selected match.
     lastFocusedEditorTarget = view.contentDOM;
     lastTextareaSelection = null;
-    if (currentMode === 'live') restoreTableModeSelection({ anchor: from, head: to }, false);
+    const restoredTable = currentMode === 'live'
+      && restoreTableModeSelection({ anchor: from, head: to }, focusEditor);
     const isRevealCurrent = viewportController.beginNavigationReveal();
     let tableNode: SyntaxNode | null = currentMode === 'live'
       ? syntaxTree(view.state).resolveInner(from, 1)
       : null;
     while (tableNode && tableNode.name !== 'Table') tableNode = tableNode.parent;
     if (tableNode) {
-      requestAnimationFrame(() => revealLiveTableSearchMatch(from, to, isRevealCurrent));
+      requestAnimationFrame(() => revealLiveTableSearchMatch(from, to, isRevealCurrent, 8, false, focusEditor && !restoredTable));
     } else {
       viewportController.revealPosition(from, { y: 'center-if-outside', schedule: 'next-frame' }, isRevealCurrent);
     }
-    if (focusEditor) {
+    if (focusEditor && !restoredTable && !tableNode) {
       view.focus();
     }
   };
@@ -1974,17 +2063,11 @@ export function createEditor({
     return coords.top >= viewport.top && coords.bottom <= viewport.bottom;
   };
 
-  const suppressHistoryAutoScrollAt = (position: number): boolean => {
-    void position;
-    // History restoration owns the single final reveal. Allowing CodeMirror to
-    // scroll first would expose a nearest-edge frame before contextual placement.
-    return historyScrollGuard !== null;
-  };
-
   const prepareRenderedHistoryPosition = (
     position: number,
     previousViewport: EditorHistoryViewport,
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
+    preserveSelection = false
   ): (() => boolean) | null => {
     if (currentMode !== 'live') {
       return null;
@@ -2016,7 +2099,9 @@ export function createEditor({
         ? Math.max(contentFrom, Math.min(targetPosition, contentTo))
         : nativeHead >= view.state.doc.line(block.startLine).from
           && nativeHead <= view.state.doc.line(block.endLine).to ? nativeHead : targetPosition;
-      view.dispatch({ selection: { anchor: sourceTargetPosition } });
+      // The native replay already accepted its complete directed selection.
+      // Preparing source presentation must not collapse it while work is pending.
+      if (!preserveSelection) view.dispatch({ selection: { anchor: sourceTargetPosition } });
       // Opening native source can move its caret beyond the old reading
       // viewport even when the logical line was visible in the collapsed result.
       const coords = view.coordsAtPos(sourceTargetPosition);
@@ -2030,6 +2115,9 @@ export function createEditor({
       }, isCurrent);
       return () => {
         if (!isCurrent()) return false;
+        // Native focus can return before deferred formula presentation has
+        // accepted the replay. Keep the existing restore pending until then.
+        if (block.kind === 'math' && isLiveInputDerivedWorkPending(view.state)) return false;
         view.contentDOM.focus({ preventScroll: true });
         return view.hasFocus;
       };
@@ -2183,14 +2271,14 @@ export function createEditor({
     if (!query) return [];
     const wholeWord = options.wholeWord === true;
     const caseSensitive = options.caseSensitive === true;
-    const activeQuery = view.state.field(searchQueryField);
+    const activeQuery = editorSearch.query(view.state);
     if (
       activeQuery.text === query &&
       activeQuery.wholeWord === wholeWord &&
       activeQuery.caseSensitive === caseSensitive &&
       !isLiveInputDerivedWorkPending(view.state)
     ) {
-      return view.state.field(searchMatchField).matches;
+      return editorSearch.matches(view.state);
     }
     if (
       searchResultCache?.doc === view.state.doc &&
@@ -2200,9 +2288,20 @@ export function createEditor({
     ) {
       return searchResultCache.matches;
     }
-    const matches = findSearchMatchRanges(readDocumentTextProjection(view.state.doc), query, { wholeWord, caseSensitive });
+    const matches = editorSearch.findMatches(readDocumentTextProjection(view.state.doc), query, { wholeWord, caseSensitive });
     searchResultCache = { doc: view.state.doc, query, wholeWord, caseSensitive, matches };
     return matches;
+  };
+
+  const applyReplacements = (matches: readonly SearchMatchRange[], replacement: string): void => {
+    // Distant Live widgets may change height. Bulk edits use the normal
+    // document-change viewport owner and form one independent undo step.
+    viewportController.runDocumentChange(() => {
+      view.dispatch({
+        changes: matches.map(match => ({ from: match.start, to: match.end, insert: replacement })),
+        annotations: isolateHistory.of('full')
+      });
+    });
   };
 
   const findMatch = (
@@ -2215,7 +2314,7 @@ export function createEditor({
     }
 
     const selection = view.state.selection.main;
-    const active = view.state.field(searchAnchorField);
+    const active = editorSearch.anchor(view.state);
     const from = active?.start ?? Math.min(selection.from, selection.to);
     const to = active?.end ?? Math.max(selection.from, selection.to);
     const matches = getSearchMatches(query, searchOptions);
@@ -2263,28 +2362,37 @@ export function createEditor({
     }
 
     const selection = view.state.selection.main;
-    const active = view.state.field(searchAnchorField);
+    const active = editorSearch.anchor(view.state);
     const from = active?.start ?? Math.min(selection.from, selection.to);
     const to = active?.end ?? Math.max(selection.from, selection.to);
     const matches = getSearchMatches(query, options);
-    const matchIndex = findSelectedSearchMatchIndex(matches, from, to);
+    const matchIndex = editorSearch.selectedMatchIndex(matches, from, to);
     if (matchIndex < 0) {
       return { replaced: false, ...findMatch(query, false, options) };
     }
 
     const replacementEnd = from + replacement.length;
-    view.dispatch({
-      changes: { from, to, insert: replacement },
-      selection: { anchor: replacementEnd }
-    });
-
-    const remainingMatches = getSearchMatches(query, options);
+    const nextText = view.state.doc.sliceString(0, from) + replacement + view.state.doc.sliceString(to);
+    const remainingMatches = editorSearch.findMatches(nextText, query, options);
+    const searchQuery = editorSearch.normalizeQuery(query, options);
+    const postEditMatches = editorSearch.calculatedMatchesEffect(searchQuery, remainingMatches);
     const afterReplacement = remainingMatches.findIndex((match) => match.start >= replacementEnd);
     const wrappedMatch = afterReplacement >= 0
       ? afterReplacement
       : remainingMatches.findIndex((match) => match.end <= from);
     if (wrappedMatch >= 0) {
       const match = remainingMatches[wrappedMatch];
+      view.dispatch({
+        changes: { from, to, insert: replacement },
+        selection: { anchor: match.start, head: match.end },
+        effects: [historySelectionAdapter.effect(
+          { ranges: [{ anchor: match.start, head: match.end }], mainIndex: 0 },
+          { ranges: [{ anchor: from, head: to }], mainIndex: 0 }
+        ), postEditMatches],
+        annotations: isolateHistory.of('full')
+      });
+      searchResultCache = { doc: view.state.doc, query, wholeWord: searchQuery.wholeWord,
+        caseSensitive: searchQuery.caseSensitive, matches: remainingMatches };
       selectSearchMatch(match.start, match.end);
       return {
         replaced: true,
@@ -2294,6 +2402,15 @@ export function createEditor({
       };
     }
 
+    view.dispatch({
+      changes: { from, to, insert: replacement },
+      selection: { anchor: replacementEnd },
+      effects: postEditMatches,
+      annotations: isolateHistory.of('full')
+    });
+    searchResultCache = { doc: view.state.doc, query, wholeWord: searchQuery.wholeWord,
+      caseSensitive: searchQuery.caseSensitive, matches: remainingMatches };
+
     return { replaced: true, found: false, current: 0, total: remainingMatches.length };
   };
 
@@ -2301,6 +2418,7 @@ export function createEditor({
     createTableTransactionProvenance()
   );
   const tableHistoryFocusAdapter = createCodeMirrorTableHistoryFocusAdapter();
+  const historySelectionAdapter = createCodeMirrorHistorySelectionAdapter();
   const tableColumnWidthAdapter = createCodeMirrorDomTableColumnWidthAdapter({
     root: parent,
     policy: tableColumnWidthPolicy,
@@ -2348,6 +2466,31 @@ export function createEditor({
     tableCommandEffectAdapter,
     (error) => console.error('Table command Runtime failed', error)
   );
+  const requestSourceTableCommand = (
+    view: EditorView, table: SourceTable, command: TableCommand, insertedRowFocus?: TableCommandTarget['insertedRowFocus']
+  ) => {
+    const registration = tableCommandTargetRegistry.register(createSourceTableCommandTarget(
+      view, table, run => viewportController.preserveDocumentAnchorWhileMutation(run, true),
+      () => viewportController.revealPositionUntilStable(view.state.selection.main.head, {
+        yMargin: visualLineContextMargin(view, 1), retainOnLayout: true
+      }, viewportController.beginNavigationReveal())
+    ));
+    return tableCommandRuntime.dispatch({
+      type: 'request', command, target: {
+        tableId: registration.id, row: table.row, column: table.column, selection: null, insertedRowFocus
+      }, enabled: true
+    }).finally(() => registration.dispose());
+  };
+  const appendSourceTableRowOnTab = (view: EditorView): boolean => {
+    const { state } = view;
+    if (webviewShortcutPlatform !== 'windows' || currentMode !== 'source' || view.composing
+      || state.selection.ranges.length !== 1 || !state.selection.main.empty
+      || !isInsideTableCell(state, state.selection.main.head)) return false;
+    const table = sourceTableAt(state);
+    if (!table || table.row !== table.matrix.cells.length - 1 || table.column !== table.matrix.cells[0].length - 1) return false;
+    void requestSourceTableCommand(view, table, 'insert-row-below', 'first-cell');
+    return true;
+  };
   const tableCommandEnvironment: TableCommandEnvironment = {
     dispatch(input) {
       return tableCommandRuntime.dispatch(input);
@@ -2373,30 +2516,43 @@ export function createEditor({
     : null;
   const historyCompartment = new Compartment();
   const inputAssistanceCompartment = new Compartment();
+  const backgroundSyntax = () => {
+    const language = getEditorMarkdownLanguage(latexDelimiters);
+    return backgroundMarkdownStructureExtensions(document.body.dataset.meoMarkdownWorkerSrc,
+      (language.language.parser as MarkdownParser).nodeSet, {
+        enabled: () => currentMode === 'live',
+        receive: (doc, tree, tabSize, part) => adoptMarkdownDocumentContext(doc, tree, tabSize, part, language.language.parser)
+      }, latexDelimiters);
+  };
   const state = EditorState.create({
     doc: initialDocument,
     selection: { anchor: initialCursorPos },
     extensions: [
-      backgroundMarkdownStructureExtensions(document.body.dataset.meoMarkdownWorkerSrc,
-        (editorMarkdownLanguage.language.parser as MarkdownParser).nodeSet, {
-          enabled: () => currentMode === 'live',
-          receive: (doc, tree, tabSize, part) => adoptMarkdownDocumentContext(doc, tree, tabSize, part, editorMarkdownLanguage.language.parser)
-        }),
+      Prec.highest(paragraphBoundaryInput),
+      mathBackgroundCompartment.of(backgroundSyntax()),
+      mathPreferenceCompartment.of(latexDelimitersFacet.of(latexDelimiters)),
       markdownSyntaxPublication,
       EditorState.tabSize.of(4),
       indentUnit.of('  '),
       inputAssistanceCompartment.of(inputAssistanceFacet.of(initialInputAssistance)),
       Prec.highest(htmlCommentEditing),
       Prec.highest(typingAssistance),
-      Prec.highest(pasteAssistance((view, text) => mermaidPasteText(view, text) ?? displayMathPasteText(view, text))),
-      Prec.highest(createInputSuggestions({ inputContext, mathContext: getMathCompletionBody, requestLinks: requestLinkCandidates, currentHeadings: () => currentHeadingSuggestions(readDocumentTextProjection(view.state.doc)),
+      Prec.highest(pasteAssistance(
+        (view, text) => mermaidPasteText(view, text) ?? displayMathPasteText(view, text),
+        createMarkdownContentParser().set({ linkify: false }),
+        () => viewportController.captureUserScrollCurrentness(),
+        hrefFromSourceLinkNode
+      )),
+      Prec.highest(createInputSuggestions({ inputContext, protectedBlockRange, mathContext: getMathCompletionBody, requestLinks: requestLinkCandidates, currentHeadings: () => currentHeadingSuggestions(readDocumentTextProjection(view.state.doc)),
+        openSettings: openInputSuggestionSettings,
         renderMathPreview: source => renderLatexMathToHtml(source, 'inline'),
         cellCoords: measureTextareaSelectionStart,
+        insertSlash: withInsertionViewport,
         focusTable: focusInsertedTable,
-        focusMath: () => {
+        focusMath: acceptLayout => {
           view.dispatch({ effects: supersedeLiveInputDerivedWork() });
+          acceptLayout();
           view.focus();
-          return true;
         },
         replaceCell: (input, value, anchor, head) => {
           if (input !== getActiveTableInput()) return false;
@@ -2410,6 +2566,7 @@ export function createEditor({
         }
       })),
       EditorState.allowMultipleSelections.of(true),
+      chineseWordNavigation,
       secondarySelections,
       orderedListRenumberTransactionFilter(() => !applyingExternal && !editorDestroyed),
       keymap.of([
@@ -2423,38 +2580,49 @@ export function createEditor({
             || editorView.state.selection.main.from < block.from || editorView.state.selection.main.to > block.to) return false;
           focusBlockReading(editorView, block); return true;
         } },
-        { key: 'Tab', run: (view) => indentMermaidSource(view, false) || indentDisplayMathSource(view, false) || indentListByTwoSpaces(view) || indentMore(view) },
+        { key: 'Tab', run: (view) => indentMermaidSource(view, false) || indentDisplayMathSource(view, false) || appendSourceTableRowOnTab(view) || indentListByTwoSpaces(view) || indentMore(view) },
         { key: 'Shift-Tab', run: (view) => indentMermaidSource(view, true) || indentDisplayMathSource(view, true) || outdentListByTwoSpaces(view) || indentLess(view) },
         { key: 'Alt-]', run: indentListByTwoSpaces },
         { key: 'Alt-[', run: outdentListByTwoSpaces },
+        { key: 'End', run: view => moveLiveHtmlBreakLineEnd(view, false), shift: view => moveLiveHtmlBreakLineEnd(view, true) },
         { key: 'Backspace', run: deleteBackwardSmart },
+        { key: 'Delete', run: view => {
+          if (!isLiveMode(view)) return false;
+          const { state } = view, line = state.doc.lineAt(state.selection.main.head);
+          return line.number < state.doc.lines && isLiveListItemAt(state, line.to)
+            && isLiveListItemAt(state, state.doc.line(line.number + 1).from)
+            && handleDeleteBeforeEmptyListItem(view);
+        } },
         { key: 'ArrowLeft', run: (view) => tryMoveAcrossRenderedBlockSource(view, false, false) || isLiveMode(view) && handleArrowLeftAtListContentStart(view) },
         { key: 'ArrowRight', run: (view) => tryMoveAcrossRenderedBlockSource(view, true, false) || isLiveMode(view) && handleArrowRightAtListLineStart(view) },
         {
           key: 'Enter',
           run: (view) =>
-            continueLiteralSourceNewline(view) || insertMermaidNewline(view) || insertDisplayMathNewline(view) ||
+            continueLiteralSourceNewline(view) || insertMermaidNewline(view) || insertDisplayMathInputNewline(view) ||
             insertIndentedCodeNewline(view, resolvedSyntaxTreeAt(view.state, view.state.selection.main.to)) ||
             handleEnterContinueContainedCodeBlock(view) ||
-            (view.state.facet(inputAssistanceFacet).lists && (
-              handleEnterOnEmptyListItem(view) ||
-              handleEnterAtListContentStart(view) ||
-              handleEnterContinueList(view) ||
-              handleEnterBeforeNestedList(view)))
+            (view.state.facet(inputAssistanceFacet).lists && handleEnterInList(view))
         },
         { key: 'Shift-Enter', run: (view) => insertIndentedCodeNewline(view, resolvedSyntaxTreeAt(view.state, view.state.selection.main.to), false) || insertTableCellLineBreak(view) },
-        { key: 'Ctrl-Enter', run: (view) => finishDisplayMathEditing(view) || insertTableCellLineBreak(view) },
+        { key: 'Ctrl-Enter', run: (view) => finishDisplayMathEditing(view) || (webviewShortcutPlatform === 'windows'
+          ? isInsideTableCell(view.state, view.state.selection.main.head) : insertTableCellLineBreak(view)) },
         { key: 'ArrowUp', run: (view) => tryEnterAdjacentTable(view, 'up') || tryMoveAcrossRenderedBlockSource(view, false, true) },
         { key: 'ArrowDown', run: (view) => tryEnterAdjacentTable(view, 'down') || tryMoveAcrossRenderedBlockSource(view, true, true) },
         ...markdownKeymap.map(binding => ({ ...binding, run: (view: EditorView) =>
           (binding.key === 'Backspace' && selectedDisplayMathBody(view.state))
           || (binding.key === 'Enter' && !view.state.facet(inputAssistanceFacet).lists)
             ? false : binding.run?.(view) ?? false })),
-        ...defaultKeymap.map(binding => binding.key === 'Enter'
-          ? { ...binding, run: insertLiteralSourceNewline, shift: insertLiteralSourceNewline } : binding),
+        ...defaultKeymap.filter(binding => webviewShortcutPlatform !== 'windows' || binding.run !== deleteLine).map(binding => {
+          if (binding.key === 'Enter') return { ...binding, run: insertLiteralSourceNewline, shift: insertLiteralSourceNewline };
+          if (binding.run === cursorPageUp || binding.run === cursorPageDown) {
+            return { ...binding, run: withPageNavigation(binding.run), shift: binding.shift && withPageNavigation(binding.shift) };
+          }
+          return binding;
+        }),
         ...editorHistoryKeymap
       ]),
       historyCompartment.of(history()),
+      listHistoryFocus,
       ...blockInteractionExtensions((editorView, block) => {
         const top = editorView.coordsAtPos(block.from)?.top ?? null;
         retainBlockCaret(editorView, top === null ? null : top + editorView.defaultLineHeight, isCurrent => {
@@ -2472,21 +2640,22 @@ export function createEditor({
       longCodeBlockPreferenceCompartment.of(longCodeBlockEnabledFacet.of(initialLongCodeBlockFolding)),
       tableTransactionProvenanceAdapter.extension,
       tableHistoryFocusAdapter.extension,
+      tablePendingDraftProjectionReporterFacet.of(() => publishPendingTableRecovery(view.state.doc)),
       ...gitDiffGutterBaselineExtensions(),
       gitGutterCompartment.of(startMode === 'live' ? gitDiffGutterLiveRenderExtensions() : gitDiffGutterRenderExtensions()),
       highlightActiveLine(),
       EditorView.lineWrapping,
+      scrollPastEndCompartment.of(scrollBeyondLastLine ? scrollPastEnd() : []),
+      bodyCaret,
       EditorView.domEventHandlers({
         beforeinput(event) {
           if (imeCompositionActive && event.inputType === 'insertText' && !event.isComposing) {
-            imeCompositionActive = false;
             scheduleImeCompositionFlush();
           }
           return false;
         },
         blur() {
           if (imeCompositionActive) {
-            imeCompositionActive = false;
             scheduleImeCompositionFlush();
           }
           emitSourcePositionChange(false);
@@ -2501,7 +2670,6 @@ export function createEditor({
           return false;
         },
         compositionend() {
-          imeCompositionActive = false;
           scheduleImeCompositionFlush();
           return false;
         },
@@ -2672,20 +2840,19 @@ export function createEditor({
       mermaidDiagramPresentationFactoryFacet.of(
         mermaidDiagramPresentationConsumer
       ),
-      markdownInlineStyleTheme,
+      markdownContentStyleTheme,
+      documentBlocksCompartment.of(documentBlocks ? documentBlocksFacet.of(documentBlocks) : []),
       sourcePreparationCompartment.of(lightweightSourceSyntax ? [] : sourceSyntaxPreparation),
       createHtmlSourceEditing(getHtmlEditingRange, supportedHtmlTags),
-      modeCompartment.of(startMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({ largeDocument: boundedEditorWork })] : sourceMode(boundedEditorWork, lightweightSourceSyntax)),
-      searchQueryField,
-      searchAnchorField,
-      Prec.high(searchMatchField),
+      modeCompartment.of(startMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({ largeDocument: boundedEditorWork, language: modeLanguage() })] : sourceMode(boundedEditorWork, lightweightSourceSyntax, modeLanguage())),
+      editorSearch.extension,
+      historySelectionAdapter.extension,
+      editorSearch.highlightExtension,
       diagnosticDataField,
       diagnosticField,
-      EditorView.scrollHandler.of((editorView, range) => {
-        void editorView;
-        return suppressHistoryAutoScrollAt(range.head);
-      }),
+      createEditorScrollOwnership(),
       EditorView.updateListener.of((update) => {
+        if (update.docChanged || update.selectionSet) onStatisticsChange?.();
         if (update.docChanged && outlineCache) {
           outlineChanges = outlineChanges?.composeDesc(update.changes) ?? update.changes.desc;
         }
@@ -2701,7 +2868,7 @@ export function createEditor({
         const liveDerivedRefresh = update.transactions.some(isLiveInputDerivedWorkRefresh);
         const gitDiffResultRefresh = update.transactions.some(isGitDiffResultRefresh);
         const searchQueryChanged = update.transactions.some((transaction) => (
-          transaction.effects.some((effect) => effect.is(setSearchQueryEffect))
+          editorSearch.queryChanged(transaction)
         ));
         const gitBaselineChanged = update.transactions.some((transaction) => (
           transaction.effects.some((effect) => effect.is(setGitBaselineEffect))
@@ -2736,7 +2903,9 @@ export function createEditor({
         viewportController?.reconcileAfterEditorUpdate(
           update.docChanged ? (position) => update.changes.mapPos(position, 1) : undefined,
           update.transactions.length === 0,
-          applyingExternal
+          applyingExternal,
+          update.docChanged && !applyingExternal && update.transactions.some(transaction =>
+            transaction.docChanged && transaction.isUserEvent('input'))
         );
         interactionContinuity?.observe(update);
         if (update.geometryChanged || update.docChanged || update.viewportChanged) {
@@ -2754,20 +2923,21 @@ export function createEditor({
           suppressSelectionMenuForNativeHtml = false;
           syncSelectionClass();
           emitSelectionChange();
-          // Native cursor/selection commands request a reveal and carry the
-          // plain select event. Pointer, search, history and select-all differ.
-          const navigation = currentMode === 'source' && !update.docChanged && update.view.hasFocus
-            && update.startState.selection.main.head !== update.state.selection.main.head
-            && update.transactions.some(transaction => transaction.selection && transaction.scrollIntoView
-              && transaction.annotation(Transaction.userEvent) === 'select');
-          emitSourcePositionChange(update.view.hasFocus);
-          if (navigation) viewportController?.navigateLinkedSourcePosition(
-            update.state.doc.lineAt(update.state.selection.main.head).number,
-            update.startState.doc.lineAt(update.startState.selection.main.head).number);
+          // Caret navigation can reveal a marker. Page commands already
+          // navigate Source and drive Preview through its linked viewport.
+          const sourceKeyboardNavigation = currentMode === 'source' && !sourcePaging && update.view.hasFocus && !update.view.compositionStarted && !update.docChanged
+            && !applyingExternal && update.state.selection.main.head !== update.startState.selection.main.head
+            && update.transactions.some(transaction => transaction.annotation(Transaction.userEvent) === 'select');
+          emitSourcePositionChange(update.view.hasFocus, sourceKeyboardNavigation);
         } else if (update.docChanged) {
           emitSourcePositionChange(update.view.hasFocus);
         } else if (update.viewportChanged) {
           emitSelectionChange();
+        }
+
+        if (currentMode === 'live' && !update.docChanged
+          && (update.viewportChanged || update.geometryChanged || liveDerivedRefresh || update.selectionSet)) {
+          documentReadingPreparation?.schedule(update.state);
         }
 
         if (update.docChanged) {
@@ -2775,7 +2945,7 @@ export function createEditor({
             unassessedCharacters = Math.min(512, unassessedCharacters + to - from + nextTo - nextFrom);
           });
           scheduleLargeDocumentAssessment();
-          if (currentMode === 'live') mermaidDocumentPreloader?.schedule(update.state);
+          if (currentMode === 'live') documentReadingPreparation?.schedule(update.state);
           if (!applyingExternal && !isHistoryReplayUpdate(update)) {
             void editorHistoryRuntime?.dispatch({ type: 'localDocumentEdited' });
           }
@@ -2794,16 +2964,20 @@ export function createEditor({
         } else if (update.docChanged && applyingExternal) {
           unpublishedChanges = null;
           if (imeCompositionBaseText !== null) imeCompositionBaseText = update.state.doc;
+          invalidatePendingTableRecovery(update.state.doc);
         }
 
         // Search indicators consume accepted Document/Selection and must not
         // stand between the public change callback and its owner.
         if (!liveDerivedRefresh && (update.docChanged || update.selectionSet || searchQueryChanged ||
-          update.transactions.some(transaction => transaction.effects.some(effect => effect.is(setSearchAnchorEffect))))) {
+          update.transactions.some(transaction => editorSearch.anchorChanged(transaction)))) {
           requestLiveInputDerivedWork(update.view, searchDerivedConsumer, () => {
             emitSearchStateChange();
-            searchOverviewRuler?.refresh({ positionsChanged: update.docChanged || searchQueryChanged });
+            searchOverviewRuler?.refresh();
           });
+        }
+        if (update.transactions.some(transaction => transaction.reconfigured) && editorSearch.matches(update.state).length) {
+          searchOverviewRuler?.refresh({ positionsChanged: true });
         }
         if (!liveDerivedRefresh) emitHistoryAvailability();
       })
@@ -2811,7 +2985,10 @@ export function createEditor({
   });
 
   view = new EditorView({
-    dispatchTransactions: applyPrimaryEditorTransactions,
+    dispatchTransactions: (transactions, editorView) => {
+      interactionContinuity?.captureBeforeTransactions(transactions);
+      applyPrimaryEditorTransactions(transactions, editorView);
+    },
     state,
     parent
   });
@@ -3006,7 +3183,6 @@ export function createEditor({
       event instanceof InputEvent && event.inputType === 'insertText' && !event.isComposing
     )) {
       if (!imeCompositionActive) return;
-      imeCompositionActive = false;
       scheduleImeCompositionFlush();
     }
   };
@@ -3014,20 +3190,51 @@ export function createEditor({
   for (const event of nestedCompositionEvents) view.dom.addEventListener(event, onNestedComposition, true);
   viewportController = new ViewportController(view, {
     getMode: () => currentMode === 'live' ? 'live' : 'source',
+    scrollPastEndEnabled: () => scrollBeyondLastLine,
+    hasAppendInputAnchor: () => interactionContinuity?.hasAppendInputAnchor() === true,
     previewSurface: previewViewportSurface
   });
-  // Large Live documents already mount visible diagram widgets on demand.
-  // Warming every distant diagram competes with input and defeats that window.
-  mermaidDocumentPreloader = boundedEditorWork ? null : createMermaidDocumentPreloader(
+  const isReadingPreparationActive = () => {
+    const host = view.dom.closest<HTMLElement>('.editor-host');
+    return !editorDestroyed && currentMode === 'live' && view.inView && !host?.hidden && !host?.inert
+      && !view.compositionStarted && !viewportController.isScrollbarDragging()
+      && !isLivePointerSelectionActive(view.state) && !isLiveInputDerivedWorkPending(view.state);
+  };
+  const readPreparationWindow = () => {
+    if (!isReadingPreparationActive() || !view.dom.isConnected || !isLiveInputDerivedWorkReady(view.state, view)) return null;
+    const bounds = editorViewportBounds(view);
+    const range = readingPreparationRange(bounds.top - view.documentTop, bounds.bottom - view.documentTop, 'idle-cache');
+    const from = view.lineBlockAtHeight(Math.max(0, range.from)).from;
+    const to = view.lineBlockAtHeight(Math.min(view.contentHeight, range.to)).to;
+    if (to - from > 131_072) return null;
+    return { from, to, anchor: view.lineBlockAtHeight(Math.max(0, bounds.top - view.documentTop)).from };
+  };
+  // Data preparation is independent of virtual Widget DOM. Cold diagram work
+  // retains its gesture boundary; Worker tokens and image loads share the window.
+  documentReadingPreparation = createDocumentReadingPreparation(
     mermaidDiagramPresentationConsumer,
     () => {
       if (!editorDestroyed && currentMode === 'live') {
         view.dispatch({ effects: refreshDecorationsEffect.of(null) });
       }
     },
-    () => viewportController.isUserScrolling()
+    () => viewportController.isUserScrolling(),
+    {
+      isActive: isReadingPreparationActive,
+      afterUserScroll: operation => viewportController.afterUserScroll(operation),
+      readContentWindow: readPreparationWindow,
+      readWindow() {
+        if (!isReadingPreparationActive() || !view.dom.isConnected || !isLiveInputDerivedWorkReady(view.state, view)) return null;
+        if (!boundedEditorWork) return undefined;
+        return readPreparationWindow();
+      }
+    },
+    {
+      source: (state, node) => getImageData(state, node).url,
+      preload: source => imagePresentationFactory.preload(source)
+    }
   );
-  if (startMode === 'live') mermaidDocumentPreloader?.schedule(view.state);
+  if (startMode === 'live') documentReadingPreparation?.schedule(view.state);
   interactionContinuity = createEditorInteractionContinuity({
     view,
     viewport: {
@@ -3043,9 +3250,17 @@ export function createEditor({
         }, isCurrent);
       }
     },
-    getMode: () => currentMode === 'live' ? 'live' : 'source'
+    getMode: () => currentMode === 'live' ? 'live' : 'source',
+    scrollPastEndEnabled: () => scrollBeyondLastLine
   });
   const editorHistoryApplication = createEditorHistoryApplication();
+  const restoreHistorySelection = (request: EditorHistoryRestoreRequest, isCurrent: () => boolean) => {
+    if (!request.targetSelection || !isCurrent()) return;
+    const selection = EditorSelection.create(request.targetSelection.ranges.map(range =>
+      EditorSelection.range(range.anchor, range.head)), request.targetSelection.mainIndex);
+    if (!selection.eq(view.state.selection)) view.dispatch({ selection, annotations: Transaction.addToHistory.of(false) });
+    view.focus();
+  };
   const editorHistoryEffectAdapter = createEditorHistoryEffectAdapter({
     captureContext(): EditorHistoryContext {
       return {
@@ -3056,37 +3271,136 @@ export function createEditor({
       commitActiveTableInput();
     },
     runNativeHistory(direction) {
-      const guard = viewportController.captureHistorySnapshot();
-      historyScrollGuard = guard;
       // Undo/Redo is a new navigation intent. Cancel any input settlement or
       // bounded scrollToLine observation before the native transaction can
       // replace a rendered target and schedule its own history reveal.
       interactionContinuity?.cancel();
-      viewportController.beginNavigationReveal({ preserveLinkedPreviewAttention: true });
+      viewportController.beginNavigationReveal();
       const beforeDocument = view.state.doc;
-      try {
-        const applied = direction === 'undo' ? undo(view) : redo(view);
-        if (applied && !view.dom.contains(view.dom.ownerDocument.activeElement)) {
-          // Replaying a change can synchronously remove the focused table or
-          // rendered-block editor. Keep keyboard ownership inside the editor
-          // while the richer boundary restore resolves its replacement target.
-          view.contentDOM.focus({ preventScroll: true });
+      let changedRange: { from: number; to: number } | null = null;
+      let nativeSelectionOwnsTarget = false;
+      let semanticTargetPosition: number | null = null;
+      let semanticTargetSelection: ReturnType<typeof historySelectionAdapter.read> = null;
+      const target = {
+        state: view.state,
+        dispatch(transaction: Transaction) {
+          changedRange = changedCodeMirrorDocumentRange(beforeDocument, transaction.newDoc);
+          const listTarget = readListHistoryFocus(transaction.state);
+          const tableTarget = tableHistoryFocusAdapter.read(transaction.state);
+          const historySelection = historySelectionAdapter.read(transaction.state);
+          semanticTargetSelection = isHistorySelectionValid(historySelection, transaction.newDoc.length) ? historySelection : null;
+          semanticTargetPosition = semanticTargetSelection?.ranges[semanticTargetSelection.mainIndex]?.head
+            ?? listTarget?.position ?? (tableTarget && !tableTarget.contentOnly
+            ? tableHistorySourcePosition(transaction.state, tableTarget) : null);
+          const nativeSelection = transaction.newSelection.main;
+          if (semanticTargetSelection) {
+            // The target belongs to this native history event (via
+            // invertedEffects), unlike a later unrelated selection move.
+          } else if (!listTarget && !tableTarget) {
+            // Native history already restores the real text selection. Only
+            // prefer it when it belongs to the replayed edit, so an unrelated
+            // old selection cannot replace a rendered control's target.
+            // A primary cursor may be unchanged at a document edge while a
+            // secondary cursor edits. Changes and native ranges are ordered,
+            // so find an overlap in one pass instead of repeatedly scanning.
+            const nativeRanges = transaction.newSelection.ranges;
+            let rangeIndex = 0;
+            transaction.changes.iterChangedRanges((_from, _to, from, to) => {
+              if (nativeSelectionOwnsTarget) return;
+              while (rangeIndex < nativeRanges.length && nativeRanges[rangeIndex].to < from) rangeIndex++;
+              const range = nativeRanges[rangeIndex];
+              nativeSelectionOwnsTarget = Boolean(range && range.from <= to);
+            });
+            // A nonhistorical selection move can become native redo's saved
+            // selection. Resolve the existing text-edit fallback before
+            // publishing the document, rather than exposing that old caret
+            // until asynchronous presentation restoration corrects it.
+            semanticTargetPosition = nativeSelectionOwnsTarget ? nativeSelection.head : changedRange
+              ? direction === 'undo' ? changedRange.from : changedRange.to : null;
+          }
+          // Native history bypasses transaction filters. Accept its original
+          // transaction and the semantic selection in one view update, before
+          // any native caret reveal or intermediate source frame can paint.
+          if (semanticTargetSelection) {
+            const selection = EditorSelection.create(semanticTargetSelection.ranges.map(range =>
+              EditorSelection.range(range.anchor, range.head)), semanticTargetSelection.mainIndex);
+            if (selection.eq(transaction.newSelection)) view.dispatch(transaction);
+            else view.dispatch([transaction, transaction.state.update({
+              selection,
+              annotations: [Transaction.addToHistory.of(false), editorManagedScroll.of(true)]
+            })]);
+          } else if (semanticTargetPosition === null || (nativeSelectionOwnsTarget || listTarget?.preserveSelection)
+            && nativeSelection.head === semanticTargetPosition) view.dispatch(transaction);
+          else view.dispatch([transaction, transaction.state.update({
+            selection: { anchor: semanticTargetPosition },
+            annotations: [Transaction.addToHistory.of(false), editorManagedScroll.of(true)],
+            scrollIntoView: Boolean(listTarget)
+          })]);
         }
-        return {
-          applied,
-          changedRange: applied ? changedCodeMirrorDocumentRange(beforeDocument, view.state.doc) : null
-        };
-      } finally {
-        queueMicrotask(() => {
-          if (historyScrollGuard === guard) historyScrollGuard = null;
-        });
+      };
+      const applied = direction === 'undo' ? undo(target) : redo(target);
+      if (applied && !view.dom.contains(view.dom.ownerDocument.activeElement)) {
+        // Replaying a change can synchronously remove the focused table or
+        // rendered-block editor. Keep keyboard ownership inside the editor
+        // while the richer boundary restore resolves its replacement target.
+        // Let CodeMirror synchronize its native DOM selection as well. A raw
+        // contentDOM.focus() can adopt the detached input's old DOM range and
+        // publish an unrelated document selection before table restoration.
+        view.focus();
       }
+      const targetSelection = semanticTargetSelection ?? (applied && !tableHistoryFocusAdapter.read(view.state)
+        && (nativeSelectionOwnsTarget || readListHistoryFocus(view.state)?.preserveSelection)
+        && (view.state.selection.ranges.length > 1 || !view.state.selection.main.empty) ? {
+          ranges: view.state.selection.ranges.map(range => ({ anchor: range.anchor, head: range.head })),
+          mainIndex: view.state.selection.mainIndex
+        } : null);
+      return {
+        applied,
+        targetPosition: applied ? semanticTargetPosition
+          ?? (nativeSelectionOwnsTarget ? view.state.selection.main.head : null) : null,
+        changedRange: applied ? changedRange : null,
+        ...(applied && targetSelection ? { targetSelection } : {})
+      };
     },
     attemptBoundaryRestore(request: EditorHistoryRestoreRequest, isCurrent) {
       if (!isCurrent()) return 'not-rendered';
+      if (view.state.selection.ranges.length > 1) return 'not-rendered';
       if (currentMode !== 'live') return 'not-rendered';
       const tableTarget = tableHistoryFocusAdapter.read(view.state);
-      if (!isLiveInputDerivedWorkReady(view.state) && !tableTarget?.contentOnly) return 'retry';
+      const historySelection = historySelectionAdapter.readExplicit(view.state);
+      const searchTarget = isHistorySelectionValid(historySelection, view.state.doc.length) ? historySelection : null;
+      // A search target is attached to this native history event. It owns both
+      // selection and reveal, even when the replaced match happened to be in a
+      // table and the next match did not. Do not let a changed-range heuristic
+      // reactivate that old table cell.
+      if (!isLiveInputDerivedWorkReady(view.state) && (searchTarget || !tableTarget?.contentOnly)) return 'pending-presentation';
+      if (searchTarget) {
+        pendingTableHistoryFocus = null;
+        const range = searchTarget.ranges[searchTarget.mainIndex];
+        if (!range) return 'not-rendered';
+        const targetRange = { from: Math.min(range.anchor, range.head), to: Math.max(range.anchor, range.head) };
+        if (isTableHistoryRange(view.state, targetRange)) {
+          if (restoreTableModeSelection({ anchor: range.anchor, head: range.head }, true)) {
+            const input = lastFocusedEditorTarget as HTMLTextAreaElement;
+            viewportController.revealVerticalBounds(() => {
+              const selection = getTableInputDocumentSelection(input);
+              return selection ? { top: selection.anchorY, bottom: selection.anchorBottomY } : null;
+            }, isCurrent, {
+              y: 'center-if-outside', yMargin: 12,
+              readViewportBounds: () => tableUsableViewportBounds(view, input)
+            });
+            return 'restored';
+          }
+          // The target table is not mounted yet. Reveal its source position
+          // once, then retry the semantic restore rather than selecting the
+          // changed (possibly different) table.
+          viewportController.revealPosition(targetRange.from, { y: 'center-if-outside' }, isCurrent);
+          return 'retry';
+        }
+        restoreHistorySelection(request, isCurrent);
+        viewportController.revealPosition(targetRange.from, { y: 'center-if-outside' }, isCurrent);
+        return 'restored';
+      }
       const changedRangeIsTable = tableTarget?.contentOnly || (request.changedRange
         ? isTableHistoryRange(view.state, request.changedRange)
         : false);
@@ -3155,13 +3469,16 @@ export function createEditor({
         const run = prepareRenderedHistoryPosition(
           request.targetPosition,
           request.previousViewport,
-          isCurrent
+          isCurrent,
+          Boolean(request.targetSelection)
         );
         if (!run) return 'not-rendered';
         pendingRenderedHistoryFocus = { replayId: request.replayId, run };
       }
-      if (!pendingRenderedHistoryFocus.run()) return 'retry';
+      if (!pendingRenderedHistoryFocus.run())
+        return isLiveInputDerivedWorkPending(view.state) ? 'pending-presentation' : 'retry';
       pendingRenderedHistoryFocus = null;
+      restoreHistorySelection(request, isCurrent);
       return 'restored';
     },
     restoreEditorInteraction(request, isCurrent) {
@@ -3174,6 +3491,7 @@ export function createEditor({
         request.targetPosition ?? undefined,
         isCurrent
       );
+      restoreHistorySelection(request, isCurrent);
     },
     scheduleFocusRetry(run) {
       let cancelled = false;
@@ -3210,7 +3528,6 @@ export function createEditor({
     dispose() {
       pendingTableHistoryFocus = null;
       pendingRenderedHistoryFocus = null;
-      historyScrollGuard = null;
       setEditorHistoryRunner(view, null);
       if (onHistoryKeyDown) view.dom.removeEventListener('keydown', onHistoryKeyDown, true);
       if (onHistoryKeyUp) view.dom.ownerDocument.defaultView?.removeEventListener('keyup', onHistoryKeyUp, true);
@@ -3267,7 +3584,11 @@ export function createEditor({
     }
   };
   onHistoryBeforeInput = (event) => {
-    if (event.inputType !== 'historyUndo' && event.inputType !== 'historyRedo') {
+    if ((event.inputType === 'historyUndo' || event.inputType === 'historyRedo') && event.target === view.contentDOM) {
+      event.preventDefault();
+      event.stopPropagation();
+      void requestEditorHistoryReplay(event.inputType === 'historyUndo' ? 'undo' : 'redo');
+    } else if (event.inputType !== 'historyUndo' && event.inputType !== 'historyRedo') {
       void editorHistoryRuntime?.dispatch({ type: 'cancelRestore' });
     }
   };
@@ -3351,14 +3672,24 @@ export function createEditor({
     if (tableInteractionActive) {
       setTableInteractionActive(false);
     }
-    const anchor = Math.max(0, Math.min(from, view.state.doc.length));
+    const anchor = Math.max(0, Math.min(from + 1, view.state.doc.length));
     view.dispatch({ selection: { anchor } });
     view.focus();
   };
   view.dom.addEventListener('meo-activate-image', onWidgetActivateImage);
   onTableSelectionChange = () => {
-    emitSelectionChange();
-    emitHistoryAvailability();
+    if (tableSelectionChangeQueued) return;
+    tableSelectionChangeQueued = true;
+    // Widget disposal can publish during CodeMirror's DOM update. Read the
+    // current selection once that update ends, including when no selection
+    // transaction follows, and discard work owned by a destroyed editor.
+    queueMicrotask(() => {
+      tableSelectionChangeQueued = false;
+      if (editorDestroyed) return;
+      onStatisticsChange?.();
+      emitSelectionChange();
+      emitHistoryAvailability();
+    });
   };
   view.dom.addEventListener('meo-table-selection-change', onTableSelectionChange);
   onHtmlContentPointerDown = (event) => {
@@ -3417,6 +3748,7 @@ export function createEditor({
   };
   view.dom.addEventListener('pointerdown', onGitDiffSelectionPointerDown, true);
   onDocumentSelectionChange = () => {
+    if (getActiveTableInput()) onStatisticsChange?.();
     const selection = document.getSelection();
     if (
       (!selection || selection.isCollapsed) &&
@@ -3557,16 +3889,12 @@ export function createEditor({
     scheduleDerived: (operation) => requestLiveInputDerivedWork(
       view, searchOverviewDerivedConsumer, operation
     ),
-    getMatches: () => {
-      const matches = view.state.field(searchMatchField).matches;
+    getMatches: () => editorSearch.matches(view.state),
+    getActiveMatch: () => {
+      const matches = editorSearch.matches(view.state);
       const selection = view.state.selection.main;
-      const active = view.state.field(searchAnchorField);
-      const selectionFrom = active?.start ?? Math.min(selection.from, selection.to);
-      const selectionTo = active?.end ?? Math.max(selection.from, selection.to);
-      return matches.map((match) => ({
-        from: match.start,
-        active: match.start === selectionFrom && match.end === selectionTo
-      }));
+      const active = editorSearch.anchor(view.state);
+      return matches[editorSearch.selectedMatchIndex(matches, active?.start ?? selection.from, active?.end ?? selection.to)];
     }
   });
   syncModeClasses();
@@ -3657,6 +3985,48 @@ export function createEditor({
       if (!target || !view.contentDOM.contains(target)) return '';
       return editableLinkHrefAtPointer({ target, clientX: point.x, clientY: point.y }, view);
     },
+    refreshDocumentBlocks() {
+      if (!editorDestroyed) view.dispatch({ effects: documentBlocksCompartment.reconfigure(documentBlocks ? documentBlocksFacet.of(documentBlocks) : []) });
+    },
+    applyContributedEdit(edit: { text: string; from: number; expected: string; insert: string }) {
+      if (editorDestroyed || view.composing || imeCompositionActive || historyCompositionActive) throw new Error('Finish composing before editing / 请先完成当前输入');
+      commitActiveTableInput();
+      if (readDocumentTextProjection(view.state.doc) !== edit.text || edit.from < 0 || edit.from + edit.expected.length > view.state.doc.length || view.state.sliceDoc(edit.from, edit.from + edit.expected.length) !== edit.expected)
+        throw new Error('The document changed; refresh and retry. / 文档已变化，请刷新后重试。');
+      view.dispatch({ changes: { from: edit.from, to: edit.from + edit.expected.length, insert: edit.insert },
+        annotations: [Transaction.userEvent.of('input.contribution'), isolateHistory.of('full')] });
+    },
+    readStatisticsSelection() {
+      const input = getActiveTableInput();
+      const range = input ? getTableInputSourceRange(input) : null;
+      if (input && range) {
+        const from = Math.min(range.to, range.from + tableCellEditorOffsetToSourceOffset(input.value, input.selectionStart));
+        const to = Math.min(range.to, range.from + tableCellEditorOffsetToSourceOffset(input.value, input.selectionEnd));
+        const head = input.selectionDirection === 'backward' ? from : to;
+        return { selections: [{ from, to }], line: view.state.doc.lineAt(head).number };
+      }
+      const cells = mountedTableStatisticsSelection(view);
+      if (cells) return { selections: cells.ranges, line: view.state.doc.lineAt(cells.head).number, hasSelection: true };
+      return { selections: view.state.selection.ranges.map(({ from, to }) => ({ from, to })),
+        line: view.state.doc.lineAt(view.state.selection.main.head).number };
+    },
+    getSelectedText(): string {
+      if (editorDestroyed) return '';
+      // Read the same target that owns editor focus return. Native inputs keep
+      // ranges after blur, including when a newer body selection supersedes them.
+      const target = getEditorReturnTarget();
+      if (!target?.isConnected || !view.contentDOM.contains(target)) return '';
+      if (target instanceof HTMLTextAreaElement) {
+        if (target.closest('.meo-md-html-table-shell') && !target.parentElement?.classList.contains('is-editing')) return '';
+        const selection = document.activeElement !== target && lastTextareaSelection?.target === target
+          ? lastTextareaSelection : { start: target.selectionStart, end: target.selectionEnd };
+        return target.value.slice(selection.start, selection.end);
+      }
+      const owner = EditorView.findFromDOM(target);
+      if (!owner || target !== owner.contentDOM) return '';
+      const { from, to } = owner.state.selection.main;
+      return owner.state.sliceDoc(from, to);
+    },
     getText() {
       commitActiveTableInput();
       return readDocumentTextProjection(view.state.doc);
@@ -3674,6 +4044,15 @@ export function createEditor({
       return commitActiveTableInput();
     },
     selectAll() {
+      const target = getEditorReturnTarget();
+      if (target instanceof HTMLTextAreaElement && target.isConnected && view.contentDOM.contains(target)
+        && (!target.closest('.meo-md-html-table-shell') || target.parentElement?.classList.contains('is-editing'))) {
+        // The shared shortcut already consumed the native key. Keep selection
+        // in the cell that owns input instead of selecting the outer document.
+        target.focus({ preventScroll: true });
+        target.select();
+        return true;
+      }
       view.dispatch({
         selection: {
           anchor: 0,
@@ -3696,10 +4075,10 @@ export function createEditor({
       return !editorDestroyed && !host?.hidden && !host?.inert;
     },
     getSearchAnchor(): SearchMatchAnchor | null {
-      const matches = view.state.field(searchMatchField).matches;
+      const matches = editorSearch.matches(view.state);
       const selection = view.state.selection.main;
-      const active = view.state.field(searchAnchorField);
-      const index = findSelectedSearchMatchIndex(matches, active?.start ?? selection.from, active?.end ?? selection.to);
+      const active = editorSearch.anchor(view.state);
+      const index = editorSearch.selectedMatchIndex(matches, active?.start ?? selection.from, active?.end ?? selection.to);
       if (index < 0) return null;
       const line = view.state.doc.lineAt(matches[index]!.start).number;
       const occurrence = matches.slice(0, index).filter(match => view.state.doc.lineAt(match.start).number === line).length;
@@ -3707,15 +4086,15 @@ export function createEditor({
     },
     setSearchAnchor(anchor: SearchMatchAnchor | null) {
       if (!anchor) return;
-      const matches = view.state.field(searchMatchField).matches;
+      const matches = editorSearch.matches(view.state);
       const candidates = matches.filter(match => view.state.doc.lineAt(match.start).number === anchor.line);
       const match = candidates[Math.min(anchor.occurrence, candidates.length - 1)];
       if (!match) return;
-      const active = view.state.field(searchAnchorField) ?? view.state.selection.main;
+      const active = editorSearch.anchor(view.state) ?? view.state.selection.main;
       if (('start' in active ? active.start : active.from) === match.start &&
           ('end' in active ? active.end : active.to) === match.end) return;
       // Search presentation changes; the mode owner retains selection and viewport.
-      view.dispatch({ effects: setSearchAnchorEffect.of(match) });
+      view.dispatch({ effects: editorSearch.anchorEffect(match) });
       searchOverviewRuler?.refresh();
     },
     findNext(query: string, options: SearchOptions & { focusEditor?: boolean } = {}) {
@@ -3738,18 +4117,37 @@ export function createEditor({
         return { replaced: 0, total: 0 };
       }
 
-      // A bulk edit rebuilds distant Live widgets and their estimated heights.
-      // Preserve the reading anchor through the same owner as layout changes.
-      viewportController.runDocumentChange(() => {
-        view.dispatch({
-          changes: matches.map((match) => ({
-            from: match.start,
-            to: match.end,
-            insert: replacement
-          }))
-        });
-      });
+      applyReplacements(matches, replacement);
       return { replaced, total: getSearchMatches(query, options).length };
+    },
+    reviewReplacements(query: string, replacement: string, options: SearchOptions = {}): ReplaceReview {
+      const doc = view.state.doc;
+      const matches = getSearchMatches(query, options);
+      return {
+        count: matches.length,
+        match(index) {
+          const { start, end } = matches[index]!;
+          const firstLine = doc.lineAt(start), lastLine = doc.lineAt(end);
+          // Keep ordinary lines intact while bounding the work for very long lines.
+          const showWholeLine = lastLine.to - firstLine.from <= 204;
+          const from = showWholeLine ? firstLine.from : Math.max(firstLine.from, start - 42);
+          const to = showWholeLine ? lastLine.to : Math.min(lastLine.to, end + 42);
+          const matched = end - start <= 120 ? doc.sliceString(start, end) : doc.sliceString(start, start + 119) + '…';
+          return {
+            line: firstLine.number,
+            before: (from > firstLine.from ? '…' : '') + doc.sliceString(from, start),
+            matched,
+            after: doc.sliceString(end, to) + (to < lastLine.to ? '…' : '')
+          };
+        },
+        apply(isSelected) {
+          const host = view.dom.closest<HTMLElement>('.editor-host');
+          if (editorDestroyed || view.state.doc !== doc || host?.hidden || host?.inert) return null;
+          const selected = matches.filter((_match, index) => isSelected(index));
+          if (selected.length) applyReplacements(selected, replacement);
+          return { replaced: selected.length };
+        }
+      };
     },
     countMatches(query: string, options: SearchOptions = {}) {
       if (!query) {
@@ -3758,8 +4156,8 @@ export function createEditor({
       return getSearchMatches(query, options).length;
     },
     setSearchQuery(query: string, options: SearchOptions = {}) {
-      const nextQuery = createSearchQueryState(query, options);
-      const currentQuery = view.state.field(searchQueryField);
+      const nextQuery = editorSearch.normalizeQuery(query, options);
+      const currentQuery = editorSearch.query(view.state);
       if (
         currentQuery.text === nextQuery.text &&
         currentQuery.wholeWord === nextQuery.wholeWord &&
@@ -3770,7 +4168,7 @@ export function createEditor({
       view.dispatch({
         annotations: Transaction.userEvent.of('select.search.clear'),
         effects: [
-          setSearchQueryEffect.of(nextQuery),
+          editorSearch.queryEffect(nextQuery),
           setMermaidSearchRevealEffect.of(null),
           setLatexMathSearchRevealEffect.of(null),
           preserveLiveDecorationsForSearchEffect.of(true)
@@ -3786,8 +4184,8 @@ export function createEditor({
       if (editorDestroyed) return;
       requestLiveInputDerivedWork(view, bootstrapDerivedConsumer, operation);
     },
-    captureViewportAnchorToken(owner: ViewportAnchorOwner): ViewportAnchorToken | null {
-      return viewportController.captureAnchorToken(owner);
+    captureViewportAnchorToken(owner: ViewportAnchorOwner, preserveScrollEnd = false): ViewportAnchorToken | null {
+      return viewportController.captureAnchorToken(owner, undefined, preserveScrollEnd);
     },
     captureDocumentPresentationAnchorToken(owner: ViewportAnchorOwner): ViewportAnchorToken | null {
       return viewportController.captureDocumentPresentationAnchorToken(owner);
@@ -3854,16 +4252,14 @@ export function createEditor({
       return viewportController.retainViewportOnWindowReturn(isCurrent);
     },
     focus() {
-      if (tablePointerFocus?.released && (tablePointerFocus.isCurrent?.() === false ||
-        tablePointerFocus.nativeTarget?.isConnected === false)) tablePointerFocus = null;
-      if (tablePointerFocus && !tablePointerFocus.nativeTarget) {
+      const target = getEditorReturnTarget();
+      if (!target) {
         // A pending text hit or accepted cell range owns focus before the old
         // document return point. CodeMirror.focus would reapply its suspended
         // prose range after the native focus event and scroll away from the hit.
-        restoreTablePointerSelection(view, tablePointerFocus.released === true);
+        restoreTablePointerSelection(view, tablePointerFocus?.released === true);
         return;
       }
-      const target = tablePointerFocus?.nativeTarget ?? lastFocusedEditorTarget;
       // A modal can move the browser selection away from the document. CodeMirror
       // restores that selection as well as focus; DOM focus alone cannot do so.
       const focusedView = target?.isConnected && view.contentDOM.contains(target) ? EditorView.findFromDOM(target) : null;
@@ -3992,8 +4388,8 @@ export function createEditor({
       viewportController.destroy();
       tableTransactionProvenanceAdapter.dispose();
       tableColumnWidthAdapter.adapter.dispose();
-      mermaidDocumentPreloader?.dispose();
-      mermaidDocumentPreloader = null;
+      documentReadingPreparation?.dispose();
+      documentReadingPreparation = null;
       if (assessmentTimer !== null) clearTimeout(assessmentTimer);
       if (assessmentIdle !== null) cancelIdleCallback(assessmentIdle);
       view.destroy();
@@ -4001,11 +4397,21 @@ export function createEditor({
       imagePresentationFactory.dispose();
       imagePresentationResourcePool.dispose();
     },
-    setText(textValue: string, resetHistory = false) {
-      document.dispatchEvent(new CustomEvent('meo-table-selection-external-presentation', {
-        detail: { owner: view.dom }
-      }));
+    setText(textValue: string, resetHistory = false,
+      { preservePendingNativeHistory = false }: { preservePendingNativeHistory?: boolean } = {}) {
       viewportController.runDocumentPresentation(() => {
+        if (preservePendingNativeHistory && !resetHistory && pendingTableRecovery) {
+          // The session has already rebased or protected this confirmed input.
+          // Accept its real table transaction before replacing the native DOM,
+          // retaining its Undo metadata without submitting an old-source edit.
+          const wasApplyingExternal = applyingExternal;
+          applyingExternal = true;
+          try { commitPendingTableEdits(view); }
+          finally { applyingExternal = wasApplyingExternal; }
+        }
+        document.dispatchEvent(new CustomEvent('meo-table-selection-external-presentation', {
+          detail: { owner: view.dom }
+        }));
         const dispatchTextUpdate = (spec: TransactionSpec): void => {
           const transaction = view.state.update(spec);
           if (!resetHistory) {
@@ -4021,6 +4427,7 @@ export function createEditor({
         };
         tableCommandRuntime.externalDocumentPresented();
         imagePresentationFactory.externalDocumentPresented();
+        documentReadingPreparation?.resourceContextChanged();
         void editorHistoryRuntime?.dispatch({ type: 'externalDocumentPresented' });
         mermaidDiagramPresentationConsumer.externalDocumentPresented();
         const currentText = readDocumentTextProjection(view.state.doc);
@@ -4037,6 +4444,7 @@ export function createEditor({
               markExternalDocumentPresentation()
             ]
           });
+          invalidatePendingTableRecovery(view.state.doc);
           return;
         }
 
@@ -4064,6 +4472,7 @@ export function createEditor({
         } finally {
           applyingExternal = false;
         }
+        invalidatePendingTableRecovery(view.state.doc);
         syncSelectionClass();
         emitSelectionChange();
       });
@@ -4148,7 +4557,7 @@ export function createEditor({
               setMermaidSearchRevealEffect.of(null),
               setLatexMathSearchRevealEffect.of(null),
               modeCompartment.reconfigure(
-                nextMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({ largeDocument: boundedEditorWork })] : sourceMode(boundedEditorWork, lightweightSourceSyntax)
+                nextMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({ largeDocument: boundedEditorWork, language: modeLanguage() })] : sourceMode(boundedEditorWork, lightweightSourceSyntax, modeLanguage())
               ),
               gitGutterCompartment.reconfigure(
                 nextMode === 'live' ? gitDiffGutterLiveRenderExtensions() : gitDiffGutterRenderExtensions()
@@ -4178,8 +4587,8 @@ export function createEditor({
         if (nextMode === 'live') {
           refreshLiveSyntax(view, boundedEditorWork);
           tableColumnWidthAdapter.adapter.acquire();
-          mermaidDocumentPreloader?.schedule(view.state);
         }
+        documentReadingPreparation?.schedule(view.state);
         syncModeClasses();
         // Reconfiguration invalidates CodeMirror's height map. Finish its queued
         // measurement before the browser can paint the unanchored intermediate frame.
@@ -4243,10 +4652,46 @@ export function createEditor({
         effects: longCodeBlockPreferenceCompartment.reconfigure(longCodeBlockEnabledFacet.of(enabled))
       });
     },
+    setScrollBeyondLastLine(enabled: boolean) {
+      if (enabled === scrollBeyondLastLine) return;
+      interactionContinuity?.cancel();
+      scrollBeyondLastLine = enabled;
+      view.dispatch({ effects: scrollPastEndCompartment.reconfigure(enabled ? scrollPastEnd() : []) });
+      viewportController.linkedPreviewReady();
+    },
+    setLatexDelimiters(enabled: boolean) {
+      if (latexDelimiters === enabled) return;
+      commitActiveTableInput();
+      const top = computeTopVisiblePosition();
+      latexDelimiters = enabled;
+      tableLinkLookup = undefined;
+      view.dispatch({ effects: [
+        mathPreferenceCompartment.reconfigure(latexDelimitersFacet.of(enabled)),
+        mathLanguageCompartment.reconfigure(getEditorMarkdownLanguage(enabled)),
+        mathBackgroundCompartment.reconfigure(backgroundSyntax()),
+        supersedeLiveInputDerivedWork()
+      ], annotations: Transaction.addToHistory.of(false) });
+      if (top) restoreTopVisibleLine(top.lineNumber, top.lineOffset, { syncCursor: false, force: true });
+      view.requestMeasure();
+    },
     setTableStickyHeaderEnabled(enabled: boolean) {
       tableStickyHeaderAdapterFactory.setEnabled(enabled);
     },
     isTableFocused() { return !!getActiveTableInput() || isInsideTableCell(view.state, view.state.selection.main.head); },
+    isCustomShortcutTableFocused() {
+      return !!getActiveTableInput() || isInTableStructure(view.state);
+    },
+    canRunCustomShortcutCommand(command: EditorCommandId): boolean {
+      if (view.state.readOnly) return false;
+      if (command === 'undo' || command === 'redo') return readHistoryAvailability()[command];
+      const cellInput = getActiveTableInput();
+      if (cellInput) return !cellInput.readOnly && !cellInput.disabled;
+      const { state } = view;
+      if ((isInTableStructure(state) || state.selection.ranges.some(range => !range.empty)) && !isSafeCustomShortcutSelection(state)) return false;
+      if (command === 'formatHtml') return canFormatDisplayMathSource(state) || Boolean(getHtmlEditingRange(state));
+      return canRunCustomEditorCommand(view, command);
+    },
+    isTableInputFocused() { return !!getActiveTableInput(); },
     getTableClipboardText(format: 'markdown' | 'csv'): string | null {
       const mounted = mountedTableClipboardText(view, format); if (mounted !== null) return mounted;
       let node: SyntaxNode | null = syntaxTree(view.state).resolveInner(view.state.selection.main.head, -1);
@@ -4256,13 +4701,16 @@ export function createEditor({
       const matrix = parseMarkdownTable(raw);
       return !matrix ? null : format === 'csv' ? serializeDelimitedTable(matrix.cells, ',') : raw;
     },
-    executeCommand(command: EditorCommandId): boolean {
+    executeCommand(command: EditorCommandId, reportFailure?: (error: unknown) => void): boolean {
       if (view.state.readOnly) return false;
       if (command === 'formatHtml') {
         if (getActiveTableInput()) return false;
-        if (canFormatDisplayMathSource(view.state)) { void formatActiveDisplayMathSource(view); return true; }
-        if (!getHtmlEditingRange(view.state)) return false;
-        void formatActiveHtmlSource(view);
+        const operation = canFormatDisplayMathSource(view.state) ? formatActiveDisplayMathSource(view)
+          : getHtmlEditingRange(view.state) ? formatActiveHtmlSource(view) : null;
+        if (!operation) return false;
+        if (reportFailure) void operation.then(outcome => {
+          if (outcome === 'invalid') reportFailure(new Error('Source formatting failed'));
+        }, reportFailure);
         return true;
       }
       if (command === 'lineComment' || command === 'selectionComment') {
@@ -4278,21 +4726,27 @@ export function createEditor({
         commitPendingTableEdits(view);
         return true;
       }
-      if (executeMountedTableShortcut(view, command)) return true;
-      const sourceTable = sourceTableAt(view.state);
+      let tableRequest = requestMountedTableShortcut(view, command, reportFailure !== undefined);
+      if (tableRequest === false) return false;
       const tableCommand = tableShortcutCommands[command];
+      const sourceTable = !tableRequest && tableCommand ? sourceTableAt(view.state) : null;
       if (sourceTable && tableCommand) {
-        const registration = tableCommandTargetRegistry.register(createSourceTableCommandTarget(view, sourceTable, run => viewportController.preserveDocumentAnchorWhileMutation(run, true)));
-        void tableCommandRuntime.dispatch({ type: 'request', command: tableCommand, target: { tableId: registration.id, row: sourceTable.row, column: sourceTable.column, selection: null }, enabled: true }).finally(() => registration.dispose());
+        tableRequest = requestSourceTableCommand(view, sourceTable, tableCommand);
+      }
+      if (tableRequest) {
+        if (reportFailure) void tableRequest.then(outcome => {
+          if (outcome === 'failed') reportFailure(new Error('Table command failed'));
+        }, reportFailure);
         return true;
       }
       if (command === 'insertTable') return insertTableAtSelection();
+      if (command === 'blockMath') return insertCodeOrMathBlock('math');
       const formats: Partial<Record<EditorCommandId, EditorFormatAction>> = {
         bold: 'bold', italic: 'italic', inlineCode: 'inlineCode', strike: 'strike', highlight: 'highlight',
         underline: 'underline', kbd: 'kbd', link: 'link', wikiLink: 'wikiLink', image: 'image',
         codeBlock: 'codeBlock', rule: 'hr'
       };
-      if (formats[command]) { this.insertFormat(formats[command]!); return true; }
+      if (formats[command]) return this.insertFormat(formats[command]!) !== false;
       const nativeInput = getActiveTableInput();
       if (nativeInput) {
         if (command === 'inlineMath') return wrapActiveTableInputSelection(nativeInput, '$');
@@ -4300,9 +4754,36 @@ export function createEditor({
         if (command !== 'cellBreak') return false;
       }
       if (command === 'cellBreak') { if (getActiveTableInput()) return insertMountedTableCellBreak(view); return insertTableCellLineBreak(view); }
-      return runEditorCommand(view, command);
+      return runEditorCommand(view, command, protectedBlockRange);
+    },
+    canInsertSnippet(template: string, documentId: string) { return prepareShortcutSnippet(template, documentId) !== null; },
+    insertSnippet(template: string, documentId: string) {
+      const plan = prepareShortcutSnippet(template, documentId);
+      if (!plan) return false;
+      if (plan.kind === 'document') return insertShortcutSnippet(view, template, documentId);
+      if (plan.kind === 'sourceCell') insertSourceCellSnippet(view, plan);
+      else {
+        commitPendingTableEdits(view);
+        const committedPlan = prepareShortcutSnippet(template, documentId);
+        if (committedPlan?.kind !== 'liveCell' || committedPlan.input !== plan.input) return false;
+        updateActiveTableInput(committedPlan.input, committedPlan.value, committedPlan.caret);
+        commitPendingTableEdits(view);
+      }
+      return true;
     },
     pastePlainText(text: string) { return insertPlainClipboardText(view, text, (view, text) => mermaidPasteText(view, text) ?? displayMathPasteText(view, text)); },
+    insertClipboardImage(position: number, markdown: string) {
+      const insert = (acceptLayout: () => void) => {
+        view.dispatch({ changes: { from: position, insert: markdown }, selection: { anchor: position + markdown.length } });
+        acceptLayout();
+        this.focus();
+        return true;
+      };
+      // Saving the image can outlive the original caret or scroll gesture.
+      if (view.hasFocus && position === view.state.selection.main.head && isPositionVisible(position)) {
+        withInsertionViewport(position, position, insert);
+      } else insert(() => {});
+    },
     setInputAssistance(preferences: InputAssistance) {
       view.dispatch({ effects: inputAssistanceCompartment.reconfigure(inputAssistanceFacet.of(preferences)) });
     },
@@ -4325,7 +4806,7 @@ export function createEditor({
 
       if (view.state.selection.ranges.length > 1 && formatMultipleSelections(view, action)) return;
       const blockCommands: Partial<Record<EditorFormatAction, EditorCommandId>> = { bulletList: 'bullet', numberedList: 'ordered', task: 'taskList', quote: 'quote' };
-      if (action === 'heading' || blockCommands[action]) return runEditorCommand(view, action === 'heading' ? `heading${typeof level === 'number' ? level : 1}` as EditorCommandId : blockCommands[action]!);
+      if (action === 'heading' || blockCommands[action]) return runEditorCommand(view, action === 'heading' ? `heading${typeof level === 'number' ? level : 1}` as EditorCommandId : blockCommands[action]!, protectedBlockRange);
       const userEvent = Transaction.userEvent.of('input.toolbar');
       const { state } = view;
       const selection = state.selection.main;
@@ -4340,19 +4821,9 @@ export function createEditor({
         return cachedInlineSelection;
       };
 
-      let insert = '';
       switch (action) {
-        case 'bulletList':
-          insert = '- ';
-          break;
-        case 'numberedList':
-          insert = '1. ';
-          break;
-        case 'task':
-          insert = '- [ ] ';
-          break;
         case 'codeBlock':
-          return insertCodeBlock(view, selection, userEvent);
+          return insertCodeOrMathBlock('code');
         case 'inlineCode':
           return insertInlineCode(view, inlineSelection(), userEvent);
         case 'kbd':
@@ -4368,10 +4839,8 @@ export function createEditor({
           return insertInlineFence(view, inlineSelection(), '~~', userEvent);
         case 'highlight':
           return insertInlineFence(view, inlineSelection(), '==', userEvent);
-        case 'quote':
-          return insertQuote(view, selection, userEvent);
         case 'hr':
-          return insertHr(view, selection, userEvent);
+          return insertBlockAtSelection('---', 3);
         case 'table':
           return insertTableAtSelection(typeof level === 'object' ? level?.cols ?? 3 : 3, typeof level === 'object' ? level?.rows ?? 2 : 2);
         case 'link':
@@ -4382,27 +4851,6 @@ export function createEditor({
           return insertImage(view, inlineSelection(), userEvent);
       }
 
-      if (!selection.empty && (action === 'bulletList' || action === 'numberedList')) {
-        const changes = buildListFormatChangesForSelection(state, insert);
-        dispatchSelectedListFormatChanges(changes, userEvent);
-        return;
-      }
-
-      const line = state.doc.lineAt(selection.from);
-      const { contentStart, oldMarkerLen, isExistingTask } = lineMarkerReplacementContext(state, line);
-      if (action === 'task' && isExistingTask) {
-        return;
-      }
-
-      const newMarkerLen = insert.length;
-      const cursorOffset = selection.from - (contentStart + oldMarkerLen);
-      const newCursorPos = contentStart + newMarkerLen + Math.max(0, cursorOffset);
-
-      view.dispatch({
-        changes: { from: contentStart, to: contentStart + oldMarkerLen, insert },
-        selection: { anchor: newCursorPos },
-        annotations: userEvent
-      });
     },
     getHeadings() {
       const state = view.state, tree = resolvedSyntaxTree(state, 8);
@@ -4576,7 +5024,11 @@ export function createEditor({
       const effectiveAlign = targetIsVisible ? 'nearest' : align;
       applyRevealSelection(line.from, line.from, { focusEditor: true, align: effectiveAlign }, true);
     },
-    restoreTopLine(lineNumber: number, lineOffset: number, { syncCursor = true, force = false }: { syncCursor?: boolean; force?: boolean } = {}) {
+    restoreTopLine(lineNumber: number, lineOffset: number, { syncCursor = true, force = false, revealFoldedLine = false }:
+      { syncCursor?: boolean; force?: boolean; revealFoldedLine?: boolean } = {}) {
+      if (revealFoldedLine && currentMode === 'live' && Number.isInteger(lineNumber) && lineNumber >= 1 && lineNumber <= view.state.doc.lines) {
+        revealFoldedCodeLine(view, view.state.doc.line(lineNumber).from);
+      }
       restoreTopVisibleLine(lineNumber, lineOffset, { syncCursor, force });
     },
     getTopVisiblePosition() {
@@ -4602,8 +5054,11 @@ export function createEditor({
     refreshInputSuggestions() {
       view.dispatch({ effects: refreshInputSuggestions.of(null) });
     },
-    preserveViewport(mutate: () => void, immediateLayout = false) {
-      viewportController.preserveDocumentAnchorWhileMutation(mutate, immediateLayout);
+    preserveViewport(mutate: () => void, immediateLayout = false, { resizeTableRows = false } = {}) {
+      viewportController.preserveDocumentAnchorWhileMutation(() => {
+        mutate();
+        if (resizeTableRows && currentMode === 'live') scheduleMountedTableRowSizing(view);
+      }, immediateLayout);
     },
     preserveViewportLayout(mutate: () => void) {
       const anchor = viewportController.captureDocumentAnchor();
@@ -4676,6 +5131,23 @@ function handleEnterContinueContainedCodeBlock(view: EditorView): boolean {
   return insertLiteralSourceNewline(view, continuation.prefix, continuation.literal);
 }
 
+function insertDisplayMathInputNewline(view: EditorView): boolean {
+  if (insertDisplayMathNewline(view)) return true;
+  const state = view.state, selection = state.selection.main;
+  if (state.readOnly || state.selection.ranges.length !== 1 || markdownStructureAvailable(state)) return false;
+  const end = state.doc.lineAt(selection.to).to;
+  const tree = boundedMarkdownInputPrefix(state, end);
+  if (!tree) return false;
+  // Cold Source has no Live presentation range. Reuse the bounded input owner
+  // and math completion's literal/container rules without scanning the document
+  // or publishing this command-local prefix as complete Markdown structure.
+  const local = EditorState.create({ doc: state.doc.slice(0, end), extensions: [
+    EditorState.tabSize.of(state.tabSize), latexDelimitersFacet.of(state.facet(latexDelimitersFacet))
+  ] });
+  const body = getMathCompletionBody(local, selection.from, tree);
+  return !!body?.display && selection.to <= body.to && insertLiteralSourceNewline(view, body.prefix);
+}
+
 function getContainedCodeBlockLineContinuation(state: EditorState, position: number): { prefix: string; literal: boolean } | null {
   const line = state.doc.lineAt(position);
   const resolved = resolvedSyntaxTreeAt(state, position);
@@ -4704,36 +5176,9 @@ function getContainedCodeBlockLineContinuation(state: EditorState, position: num
   return { prefix: state.doc.sliceString(line.from, source.prefixTo) + payloadIndent, literal };
 }
 
-function deleteTableCellLineBreakBackward(view: EditorView): boolean {
-  const { state } = view;
-  const selection = state.selection.main;
-  if (!selection.empty) {
-    return false;
-  }
-
-  const pos = selection.from;
-  if (!isInsideTableCell(state, pos)) {
-    return false;
-  }
-
-  const from = Math.max(0, pos - 8);
-  const before = state.doc.sliceString(from, pos);
-  const match = /<br\s*\/?>$/i.exec(before);
-  if (!match) {
-    return false;
-  }
-
-  const start = pos - match[0].length;
-  view.dispatch({
-    changes: { from: start, to: pos },
-    selection: { anchor: start }
-  });
-  return true;
-}
-
 function deleteBackwardSmart(view: EditorView): boolean {
   if (selectedDisplayMathBody(view.state)) return false;
-  return handleBackspaceAtListContentStart(view) || deleteTableCellLineBreakBackward(view);
+  return handleBackspaceAtListContentStart(view);
 }
 
 function isInsideTableCell(state: EditorState, position: number): boolean {
@@ -4748,6 +5193,16 @@ function isInsideTableCell(state: EditorState, position: number): boolean {
     node = node.parent;
   }
   return false;
+}
+
+function isInTableStructure(state: EditorState): boolean {
+  const head = state.selection.main.head;
+  const tree = syntaxTree(state);
+  return ([-1, 1] as const).some(side => {
+    let node: SyntaxNode | null = tree.resolveInner(head, side);
+    while (node && node.name !== 'Table') node = node.parent;
+    return node !== null;
+  });
 }
 
 function isTableHistoryRange(
@@ -4865,57 +5320,6 @@ function mapPositionThroughTextChange(position: number, previousText: string, ne
   }
 
   return mapPositionThroughChange(position, change);
-}
-
-function createSearchQueryState(query: string | null | undefined, options: SearchOptions = {}): SearchQueryState {
-  return {
-    text: query ?? '',
-    wholeWord: options.wholeWord === true,
-    caseSensitive: options.caseSensitive === true
-  };
-}
-
-function isWordBoundaryCharacter(value: string): boolean {
-  return /[0-9A-Za-z_]/.test(value);
-}
-
-function isWholeWordRange(text: string, start: number, end: number): boolean {
-  const previous = start > 0 ? text.slice(start - 1, start) : '';
-  const next = end < text.length ? text.slice(end, end + 1) : '';
-  return !isWordBoundaryCharacter(previous) && !isWordBoundaryCharacter(next);
-}
-
-function findSearchMatchRanges(text: string, query: string, options: SearchOptions = {}): SearchMatchRange[] {
-  if (!query) {
-    return [];
-  }
-
-  const haystack = options.caseSensitive ? text : text.toLocaleLowerCase();
-  const needle = options.caseSensitive ? query : query.toLocaleLowerCase();
-  const matches: SearchMatchRange[] = [];
-  let offset = 0;
-  while (offset <= text.length) {
-    const index = haystack.indexOf(needle, offset);
-    if (index < 0) {
-      break;
-    }
-
-    const end = index + query.length;
-    if (!options.wholeWord || isWholeWordRange(text, index, end)) {
-      matches.push({ start: index, end });
-    }
-    offset = end;
-  }
-  return matches;
-}
-
-function findSelectedSearchMatchIndex(matches: SearchMatchRange[], from: number, to: number): number {
-  for (let index = 0; index < matches.length; index += 1) {
-    if (matches[index].start === from && matches[index].end === to) {
-      return index;
-    }
-  }
-  return -1;
 }
 
 function normalizeLiveInlineSelectionForListContent(
@@ -5113,55 +5517,6 @@ function insertInlineFence(
   return toggleInlineWrapper(view, selection, marker, marker, userEvent);
 }
 
-function insertQuote(
-  view: EditorView,
-  selection: InlineSelectionRange | SelectionRange,
-  userEvent: Annotation<string>
-): void {
-  const { state } = view;
-  const line = state.doc.lineAt(selection.from);
-  const lineText = state.doc.sliceString(line.from, line.to);
-
-  const existingQuote = /^(\s*)(>\s*)/.exec(lineText);
-  if (existingQuote) {
-    return;
-  }
-
-  const leadingWhitespace = /^(\s*)/.exec(lineText)?.[1] ?? '';
-  const insert = '> ';
-  const contentStart = line.from + leadingWhitespace.length;
-  const cursorOffset = selection.from - contentStart;
-
-  view.dispatch({
-    changes: { from: contentStart, insert },
-    selection: { anchor: contentStart + insert.length + cursorOffset },
-    annotations: userEvent
-  });
-}
-
-function insertHr(
-  view: EditorView,
-  selection: InlineSelectionRange | SelectionRange,
-  userEvent: Annotation<string>
-): void {
-  const { state } = view;
-  const line = state.doc.lineAt(selection.from);
-  const lineText = state.doc.sliceString(line.from, line.to);
-  const trimmed = lineText.trim();
-
-  // Blank lines keep this command unambiguous with Setext headings and frontmatter.
-  const before = trimmed ? '\n\n'
-    : line.number === 1 || state.doc.line(line.number - 1).text.trim() ? '\n' : '';
-  const after = line.to === state.doc.length ? '\n\n'
-    : state.doc.line(line.number + 1).text.trim() || line.number + 1 === state.doc.lines ? '\n' : '';
-  const from = trimmed ? line.to : line.from;
-  view.dispatch({
-    changes: { from, to: line.to, insert: before + '---' + after },
-    selection: { anchor: from + before.length + 3 },
-    annotations: userEvent
-  });
-}
-
 function insertLink(
   view: EditorView,
   selection: InlineSelectionRange | SelectionRange,
@@ -5255,7 +5610,7 @@ function insertWikiLink(
   });
 }
 
-function sourceMode(boundedEditorWork: boolean, lightweightSourceSyntax: boolean): Extension[] {
+function sourceMode(boundedEditorWork: boolean, lightweightSourceSyntax: boolean, language: Extension = editorMarkdownLanguage): Extension[] {
   return [
     // The viewport owner already reveals the requested source line. Keep a
     // visible native caret from adding a second five-pixel vertical scroll.
@@ -5264,7 +5619,7 @@ function sourceMode(boundedEditorWork: boolean, lightweightSourceSyntax: boolean
     // Block display choices belong to the editing session, including Source.
     mermaidEditingStateField,
     latexMathEditingStateField,
-    editorMarkdownLanguage,
+    language,
     // Preserve parser context and viewport coloring without preparing TextMate
     // tokens for every line before a large Source surface can become editable.
     lightweightSourceSyntax ? viewportSyntaxHighlighting(sourceHighlightStyle) : sourceSyntax,
@@ -5329,7 +5684,7 @@ const blockedInlineSelectionAncestors = new Set([
   'TableDelimiter'
 ]);
 
-const latexSelectionBlockCache = new WeakMap<object, Array<{ from: number; to: number }>>();
+const latexSelectionBlockCache = [new WeakMap<object, Array<{ from: number; to: number }>>(), new WeakMap<object, Array<{ from: number; to: number }>>()];
 
 function hasBlockedInlineAncestor(state: EditorState, position: number): boolean {
   let node: SyntaxNode | null = syntaxTree(state).resolveInner(position, 1);
@@ -5344,19 +5699,21 @@ function hasBlockedInlineAncestor(state: EditorState, position: number): boolean
 
 function getLatexSelectionBlockRanges(state: EditorState): Array<{ from: number; to: number }> {
   const docKey = state.doc as unknown as object;
-  const cached = latexSelectionBlockCache.get(docKey);
+  const latexDelimiters = state.facet(latexDelimitersFacet);
+  const cache = latexSelectionBlockCache[Number(latexDelimiters)]!;
+  const cached = cache.get(docKey);
   if (cached) {
     return cached;
   }
 
   const text = readDocumentTextProjection(state.doc);
-  if (text.indexOf('$') === -1) {
-    latexSelectionBlockCache.set(docKey, []);
+  if (text.indexOf('$') === -1 && !(latexDelimiters && text.includes('\\'))) {
+    cache.set(docKey, []);
     return [];
   }
 
-  const ranges = collectLatexMathRanges(text).map((range) => ({ from: range.from, to: range.to }));
-  latexSelectionBlockCache.set(docKey, ranges);
+  const ranges = collectLatexMathRanges(text, { latexDelimiters }).map((range) => ({ from: range.from, to: range.to }));
+  cache.set(docKey, ranges);
   return ranges;
 }
 
