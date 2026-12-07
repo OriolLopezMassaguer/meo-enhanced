@@ -9607,6 +9607,23 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :i
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
 }
 .meo-critic-comments[hidden] { display: none; }
+/* Docked in the sidebar as the Review tab */
+.meo-critic-comments.is-docked { position: static; width: auto; max-height: none; box-shadow: none; border: 0; border-radius: 0; background: transparent; padding: 4px 6px; }
+.meo-critic-comments-show { display: flex; gap: 2px; padding: 0 4px 4px; }
+.meo-critic-comments-show-option { flex: 1; border: 0; border-radius: 6px; padding: 4px 6px; font: inherit; font-size: 12px; color: inherit; background: transparent; opacity: 0.7; cursor: pointer; }
+.meo-critic-comments-show-option:hover { opacity: 1; background: color-mix(in srgb, currentColor 10%, transparent); }
+.meo-critic-comments-show-option.is-active { opacity: 1; background: color-mix(in srgb, currentColor 16%, transparent); }
+.meo-critic-comments-section { padding: 8px 8px 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.7; }
+.meo-critic-change { align-items: stretch; }
+.meo-critic-change .meo-critic-comments-row { flex: 1; min-width: 0; }
+.meo-critic-change.is-add .meo-critic-comments-meta { color: var(--meo-critic-add); }
+.meo-critic-change.is-del .meo-critic-comments-meta { color: var(--meo-critic-del); }
+.meo-critic-change-action { flex: none; width: 24px; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; opacity: 0.6; }
+.meo-critic-change-action:hover, .meo-critic-change-action:focus-visible { opacity: 1; outline: none; }
+.meo-critic-change-action.is-accept:hover { background: color-mix(in srgb, var(--meo-critic-add) 24%, transparent); }
+.meo-critic-change-action.is-reject:hover { background: color-mix(in srgb, var(--meo-critic-del) 24%, transparent); }
+.meo-critic-change .meo-critic-comments-body del { opacity: 0.7; }
+.meo-critic-change .meo-critic-comments-body ins { text-decoration: none; }
 .meo-critic-comments-title { padding: 4px 8px 6px; font-size: 12px; font-weight: 600; opacity: 0.8; }
 .meo-critic-comments-empty { padding: 8px; font-size: 12px; opacity: 0.7; }
 .meo-critic-comments-list { margin: 0; padding: 0; list-style: none; }

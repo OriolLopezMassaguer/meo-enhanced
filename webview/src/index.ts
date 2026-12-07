@@ -1997,8 +1997,26 @@ previewWidthSlot.replaceWith(previewController.widthControl);
 previewSourceColoringSlot.replaceWith(previewController.sourceColoringControl);
 previewShowCommentsSlot.replaceWith(previewController.showCommentsControl);
 previewController.host.append(sourcePreviewTools);
+const criticReviewPanel = createCriticCommentsPanel({
+  docked: true,
+  getView: () => (editor?.view as import('@codemirror/view').EditorView | undefined) ?? null,
+  getStrings: () => {
+    const strings = getUiStrings(activeUiLanguage);
+    return {
+      title: strings.criticComments, empty: strings.criticCommentsEmpty, acceptAll: strings.criticAcceptAll,
+      rejectAll: strings.criticRejectAll, hideResolved: strings.criticHideResolved, markResolved: strings.criticMarkResolved,
+      changes: strings.criticChanges, all: strings.criticShowAll, changesEmpty: strings.criticChangesEmpty, accept: strings.criticAccept, reject: strings.criticReject
+    };
+  }
+});
 outlineController = createOutlineController({
   root,
+  panes: [{
+    id: 'review',
+    element: criticReviewPanel.element,
+    label: (language) => getUiStrings(language).criticReview,
+    onActivate: () => criticReviewPanel.render()
+  }],
   editorWrapper,
   outlineButton: outlineBtn,
   outlineLeftButton: outlineLeftBtn,
@@ -2977,6 +2995,7 @@ const runDocumentDerivedUiRefresh = (): void => {
   const operations: ReadonlyArray<readonly [string, () => void]> = [
     ['outline', () => { if (outlineController.isVisible()) outlineController.refresh(); }],
     ['sidebarOutline', () => sidebarOutline?.schedule()],
+    ['criticReview', () => { if (outlineController.isVisible() && outlineController.getActivePane() === 'review') criticReviewPanel.render(); }],
     ['wikiLinks', () => scheduleWikiLinkStatusRefresh(text)],
     ['localLinks', () => scheduleLocalLinkStatusRefresh(text)],
     ['findSummary', () => findPanelController.updateFindStatusSummary()]
@@ -4716,21 +4735,12 @@ latexDelimitersBtn.addEventListener('click', () => {
 criticMarkupBtn.addEventListener('click', () => {
   setCriticMarkupEnabled(!criticMarkupEnabled);
 });
-const criticCommentsPanel = createCriticCommentsPanel({
-  getView: () => (editor?.view as import('@codemirror/view').EditorView | undefined) ?? null,
-  getStrings: () => {
-    const strings = getUiStrings(activeUiLanguage);
-    return {
-      title: strings.criticComments, empty: strings.criticCommentsEmpty, acceptAll: strings.criticAcceptAll,
-      rejectAll: strings.criticRejectAll, hideResolved: strings.criticHideResolved, markResolved: strings.criticMarkResolved
-    };
-  }
-});
-document.body.append(criticCommentsPanel.element);
 criticCommentsBtn.addEventListener('click', () => {
   setMoreToolsVisible(false);
-  if (!criticMarkupEnabled || getActiveEditorMode() === 'preview') return;
-  criticCommentsPanel.open();
+  if (!criticMarkupEnabled) return;
+  // The review tab lives in the outline sidebar, at whichever side it is docked.
+  setOutlineVisible(true);
+  outlineController.showPane('review');
 });
 sourceLineNumbersBtn.addEventListener('click', () => {
   const nextMode = pendingSourceLineNumbers === 'off' ? previousVisibleSourceLineNumbers : 'off';
