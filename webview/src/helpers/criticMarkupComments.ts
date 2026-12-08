@@ -93,8 +93,14 @@ export function createCriticCommentsPanel(options: {
   readonly getStrings: () => CriticCommentsPanelStrings;
   /** Live inside the sidebar instead of floating: always shown, lists changes too, stays open on jump. */
   readonly docked?: boolean;
+  /** Move the editor to a range with its own scroll handling (Live needs it); falls back to a plain selection. */
+  readonly reveal?: (from: number, to: number) => void;
 }) {
   const docked = options.docked === true;
+  const goTo = (view: EditorView, from: number, to: number): void => {
+    if (options.reveal) options.reveal(from, to);
+    else selectCriticRange(view, from, to);
+  };
   const panel = document.createElement('div');
   panel.className = 'meo-critic-comments';
   if (docked) panel.classList.add('is-docked');
@@ -153,7 +159,7 @@ export function createCriticCommentsPanel(options: {
       row.append(meta, body);
       row.addEventListener('click', () => {
         const current = options.getView();
-        if (current) selectCriticRange(current, change.unit.from, change.unit.to);
+        if (current) goTo(current, change.unit.from, change.unit.to);
       });
       const decide = (decision: 'accept' | 'reject', label: string, glyph: string): HTMLButtonElement => {
         const control = button(`meo-critic-change-action is-${decision}`, glyph, () => {
@@ -262,7 +268,7 @@ export function createCriticCommentsPanel(options: {
         row.append(meta, body);
         row.addEventListener('click', () => {
           const current = options.getView();
-          if (current) selectCriticRange(current, comment.from, comment.to);
+          if (current) goTo(current, comment.from, comment.to);
           close();
         });
         item.append(check, row);

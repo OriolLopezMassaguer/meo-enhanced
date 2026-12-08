@@ -408,7 +408,6 @@ criticCommentsBtn.type = 'button';
 criticCommentsBtn.className = 'more-tools-option';
 criticCommentsBtn.dataset.action = 'criticComments';
 criticCommentsBtn.setAttribute('role', 'menuitem');
-criticCommentsBtn.disabled = true;
 appendMoreToolsOptionContent(criticCommentsBtn, MessageSquareText, activeUiStrings.criticComments);
 
 const sourceLineNumbersBtn = document.createElement('button');
@@ -574,7 +573,6 @@ const setCriticMarkupEnabled = (enabled: boolean, { post = true }: PostUpdateOpt
   document.documentElement.classList.toggle('meo-critic-markup', nextEnabled);
   criticMarkupBtn.classList.toggle('is-active', nextEnabled);
   criticMarkupBtn.setAttribute('aria-checked', nextEnabled ? 'true' : 'false');
-  criticCommentsBtn.disabled = !nextEnabled;
   if (post && changed) vscode.postMessage({ type: 'setCriticMarkup', enabled: nextEnabled });
 };
 
@@ -1999,6 +1997,13 @@ previewShowCommentsSlot.replaceWith(previewController.showCommentsControl);
 previewController.host.append(sourcePreviewTools);
 const criticReviewPanel = createCriticCommentsPanel({
   docked: true,
+  reveal: (from, to) => {
+    // scrollToLine settles Live's virtual viewport; the real range is selected afterwards, without scrolling again.
+    const view = editor?.view as import('@codemirror/view').EditorView | undefined;
+    if (!editor || !view) return;
+    editor.scrollToLine(view.state.doc.lineAt(from).number, 'center');
+    view.dispatch({ selection: { anchor: from, head: to } });
+  },
   getView: () => (editor?.view as import('@codemirror/view').EditorView | undefined) ?? null,
   getStrings: () => {
     const strings = getUiStrings(activeUiLanguage);
@@ -4737,7 +4742,8 @@ criticMarkupBtn.addEventListener('click', () => {
 });
 criticCommentsBtn.addEventListener('click', () => {
   setMoreToolsVisible(false);
-  if (!criticMarkupEnabled) return;
+  // Opening the review list is a request to review, so it turns CriticMarkup on instead of staying greyed out.
+  if (!criticMarkupEnabled) setCriticMarkupEnabled(true);
   // The review tab lives in the outline sidebar, at whichever side it is docked.
   setOutlineVisible(true);
   outlineController.showPane('review');

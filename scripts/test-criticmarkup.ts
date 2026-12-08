@@ -84,6 +84,8 @@ for (const expected of ['<p>x <span class="critic-del">old</span></p>', '<p><spa
   assert(spanningSub.includes(expected), `cross-block substitution missing ${expected}`);
 }
 assert(previewBody('p {++one\n\ntwo++} and {--in--} q').includes('<p><span class="critic-add">two</span> and <span class="critic-del">in</span> q</p>'), 'a mark after a cross-block mark still renders');
+// Emphasis before a mark must survive the mark's inner parse (it once crashed Preview: "Preview generation failed").
+assert(previewBody('**a** (_b_) x {++**y** _z_++}').includes('<strong>a</strong> (<em>b</em>) x <span class="critic-add"><strong>y</strong> <em>z</em></span>'), 'emphasis around and inside a mark renders');
 const fencedOpener = previewBody('```\n{==in code\n```\n\nafter==}');
 assert(fencedOpener.includes('{==in code') && fencedOpener.includes('after==}') && !fencedOpener.includes('critic-hl'), 'an opener in code does not span');
 const escapedOpener = previewBody('\\{==esc\n\nno==}');

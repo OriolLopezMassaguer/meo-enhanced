@@ -531,6 +531,7 @@
       "scripts/test-composite-block-layout.ts",
       "scripts/test-composite-render-parity.ts",
       "scripts/test-criticmarkup-review.ts",
+      "scripts/test-criticmarkup-panel.ts",
       "scripts/test-criticmarkup.ts",
       "scripts/test-content-policy-parity.ts",
       "scripts/test-cursor-after-enter.ts",
