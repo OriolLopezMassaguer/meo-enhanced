@@ -63,8 +63,20 @@ export type UiStrings = Readonly<{
   criticMarkResolved: string;
   criticReview: string;
   criticChanges: string;
-  criticShowAll: string;
   criticChangesEmpty: string;
+  criticKindAdd: string;
+  criticKindDel: string;
+  criticKindSub: string;
+  criticKindHl: string;
+  criticKindComment: string;
+  criticInsertAdd: string;
+  criticInsertDel: string;
+  criticInsertSub: string;
+  criticInsertHl: string;
+  criticNoType: string;
+  criticFilterLabel: string;
+  criticInsertLabel: string;
+  criticResetFilters: string;
   showComments: string;
   previewCommentsShow: string;
   previewCommentsHide: string;
@@ -454,7 +466,7 @@ export type UiStrings = Readonly<{
 const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
   en: Object.freeze({
     auto: 'Auto', light: 'Light', dark: 'Dark', previewTitle: 'Markdown Preview',
-    previewAppearance: 'Preview theme', previewSourceColoring: 'Preview source coloring', boldHeadings: 'Bold headings', criticMarkup: 'Highlight CriticMarkup', criticMarkupDescription: 'Color {++add++}, {--delete--}, {~~old~>new~~}, {==mark==} and {>>note<<} in Live and Source. Off shows them as plain text; Preview is not affected.', criticAccept: 'Accept', criticReject: 'Reject', criticComment: 'Add CriticMarkup comment', criticComments: 'CriticMarkup comments', criticCommentsEmpty: 'No comments in this document.', criticAuthor: 'CriticMarkup author', criticAuthorDescription: 'Name written after @ in new comments. Leave empty to omit it.', criticAcceptAll: 'Accept all', criticRejectAll: 'Reject all', criticHideResolved: 'Hide resolved', criticMarkResolved: 'Mark comment as resolved', criticReview: 'Review', criticChanges: 'Changes', criticShowAll: 'All', criticChangesEmpty: 'No tracked changes.', showComments: 'HTML comments', previewCommentsShow: 'Show', previewCommentsHide: 'Hide',
+    previewAppearance: 'Preview theme', previewSourceColoring: 'Preview source coloring', boldHeadings: 'Bold headings', criticMarkup: 'Highlight CriticMarkup', criticMarkupDescription: 'Color {++add++}, {--delete--}, {~~old~>new~~}, {==mark==} and {>>note<<} in Live and Source. Off shows them as plain text; Preview is not affected.', criticAccept: 'Accept', criticReject: 'Reject', criticComment: 'Add CriticMarkup comment', criticComments: 'CriticMarkup comments', criticCommentsEmpty: 'No comments in this document.', criticAuthor: 'CriticMarkup author', criticAuthorDescription: 'Name written after @ in new comments. Leave empty to omit it.', criticAcceptAll: 'Accept all', criticRejectAll: 'Reject all', criticHideResolved: 'Hide resolved', criticMarkResolved: 'Mark comment as resolved', criticReview: 'Review', criticChanges: 'Changes', criticChangesEmpty: 'No tracked changes.', criticKindAdd: 'Additions', criticKindDel: 'Deletions', criticKindSub: 'Substitutions', criticKindHl: 'Highlights', criticKindComment: 'Comments', criticInsertAdd: 'Add CriticMarkup addition', criticInsertDel: 'Add CriticMarkup deletion', criticInsertSub: 'Add CriticMarkup substitution', criticInsertHl: 'Add CriticMarkup highlight', criticNoType: 'No type', criticFilterLabel: 'Filter by mark type', criticInsertLabel: 'Insert', criticResetFilters: 'Show all', showComments: 'HTML comments', previewCommentsShow: 'Show', previewCommentsHide: 'Hide',
     latexMathDelimiters: 'LaTeX math delimiters',
     latexMathDelimitersShort: 'LaTeX math delimiters',
     latexMathDelimitersDescription: String.raw`When enabled, recognize \(...\) as inline math and \[...\] as display math.`,
@@ -715,7 +727,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
   }),
   'zh-CN': Object.freeze({
     auto: '自动', light: '浅色', dark: '深色', previewTitle: 'Markdown 预览',
-    previewAppearance: '预览主题', previewSourceColoring: '预览源码着色', boldHeadings: '标题加粗', criticMarkup: '高亮 CriticMarkup', criticMarkupDescription: '在实时和源码模式中为 {++增加++}、{--删除--}、{~~旧~>新~~}、{==标记==} 和 {>>批注<<} 着色；关闭时按普通文本显示，预览不受影响。', criticAccept: '接受', criticReject: '拒绝', criticComment: '添加修订批注', criticComments: '修订批注', criticCommentsEmpty: '文档中没有批注。', criticAuthor: '修订作者', criticAuthorDescription: '新批注中 @ 后的名字；留空则省略。', criticAcceptAll: '全部接受', criticRejectAll: '全部拒绝', criticHideResolved: '隐藏已解决', criticMarkResolved: '标记批注为已解决', criticReview: '审阅', criticChanges: '修订', criticShowAll: '全部', criticChangesEmpty: '没有修订。', showComments: 'HTML 注释', previewCommentsShow: '显示', previewCommentsHide: '隐藏',
+    previewAppearance: '预览主题', previewSourceColoring: '预览源码着色', boldHeadings: '标题加粗', criticMarkup: '高亮 CriticMarkup', criticMarkupDescription: '在实时和源码模式中为 {++增加++}、{--删除--}、{~~旧~>新~~}、{==标记==} 和 {>>批注<<} 着色；关闭时按普通文本显示，预览不受影响。', criticAccept: '接受', criticReject: '拒绝', criticComment: '添加修订批注', criticComments: '修订批注', criticCommentsEmpty: '文档中没有批注。', criticAuthor: '修订作者', criticAuthorDescription: '新批注中 @ 后的名字；留空则省略。', criticAcceptAll: '全部接受', criticRejectAll: '全部拒绝', criticHideResolved: '隐藏已解决', criticMarkResolved: '标记批注为已解决', criticReview: '审阅', criticChanges: '修订', criticChangesEmpty: '没有修订。', criticKindAdd: '新增', criticKindDel: '删除', criticKindSub: '替换', criticKindHl: '高亮', criticKindComment: '批注', criticInsertAdd: '添加修订新增', criticInsertDel: '添加修订删除', criticInsertSub: '添加修订替换', criticInsertHl: '添加修订高亮', criticNoType: '无类型', criticFilterLabel: '按标记类型筛选', criticInsertLabel: '插入', criticResetFilters: '显示全部', showComments: 'HTML 注释', previewCommentsShow: '显示', previewCommentsHide: '隐藏',
     latexMathDelimiters: 'LaTeX 风格公式定界符',
     latexMathDelimitersShort: 'LaTeX 风格公式',
     latexMathDelimitersDescription: '开启后，将 \\(...\\) 识别为行内公式，将 \\[...\\] 识别为块级公式。',

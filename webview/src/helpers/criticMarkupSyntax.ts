@@ -4,7 +4,7 @@ import type { SyntaxNodeRef } from '@lezer/common';
 import { tags } from '@lezer/highlight';
 import type { Element, MarkdownConfig } from '@lezer/markdown';
 import {
-  criticCommentTagRange, findCriticMarks, matchCriticMarkup, type CriticMark, type CriticMarkupKind
+  criticCommentTagRange, criticTypeSlug, findCriticMarks, matchCriticMarkup, type CriticMark, type CriticMarkupKind
 } from '../../../src/foundation/criticMarkup';
 import { currentSyntaxTree, syntaxTreeChanged } from './markdownSyntax';
 import { collectMarkdownLiteralRanges } from './markdownLiteralRanges';
@@ -100,7 +100,7 @@ export function criticTagDecorations(text: string, markFrom: number, markTo: num
   return tag ? [{
     from: contentFrom + tag.from,
     to: contentFrom + tag.to,
-    decoration: criticMarkDecoration(`meo-md-critic-tag meo-md-critic-tag-${tag.type.toLowerCase()}`)
+    decoration: criticMarkDecoration(`meo-md-critic-tag meo-md-critic-tag-${criticTypeSlug(tag.type)}`)
   }] : [];
 }
 

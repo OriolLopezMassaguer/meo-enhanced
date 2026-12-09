@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { launchTestBrowser } from './browser-test-helpers';
 import {
-  buildCommentInsertion, criticUnitAt, findCriticMarks, groupCriticUnits, nextCommentId, resolveAllCriticUnits, resolveCriticUnit,
-  toggleCommentResolved
+  buildCommentInsertion, buildMarkupInsertion, criticCommentTypes, criticTypeSlug, criticUnitAt, findCriticMarks, groupCriticUnits,
+  matchCriticMarkup, nextCommentId, parseCriticComment, resolveAllCriticUnits, resolveCriticUnit, toggleCommentResolved
 } from '../src/foundation/criticMarkup';
 
 const resolve = (text: string, position: number, decision: 'accept' | 'reject') => {
@@ -66,6 +66,40 @@ assert.equal(buildCommentInsertion('x', 'c04', '  ').insert, '{==x==}{>>#c04 <<}
 const inserted = buildCommentInsertion('text', 'c04', 'Oriol');
 assert.equal(inserted.insert.slice(inserted.cursor), '<<}', 'cursor sits before the closing delimiter');
 
+// A typed comment carries its [TYPE] tag after the author, with the cursor after the tag.
+assert.deepEqual(buildCommentInsertion('text', 'c04', 'Oriol', '', 'TODO'), { insert: '{==text==}{>>#c04 @Oriol: [TODO] <<}', cursor: 33 });
+assert.equal(buildCommentInsertion('', 'c04', '', '', 'DUDA').insert, '{>>#c04 [DUDA] <<}', 'a type needs no author');
+const typed = buildCommentInsertion('text', 'c04', 'Oriol', '2026-10-18', 'INTERPRETACIÓN');
+assert.equal(typed.insert.slice(typed.cursor), '<<}', 'cursor sits before the closing delimiter of a typed comment');
+for (const type of criticCommentTypes) {
+  const note = buildCommentInsertion('', 'c01', 'Oriol', '', type).insert;
+  const content = note.slice(3, -3);
+  assert.equal(parseCriticComment(content).type, type, `${type} parses back as the comment type`);
+  assert.equal(matchCriticMarkup(note, 0)?.kind, 'comment', `${type} comment is a valid mark`);
+}
+assert.equal(parseCriticComment('#c3 @Claude: [INTERPRETACIÓN] reading').type, 'INTERPRETACIÓN');
+assert.equal(parseCriticComment('#c3 @Claude: [CONTENIDO] reading').body, 'reading');
+assert.equal(parseCriticComment('#c3 @Claude: [INTERPRETACION] no accent').type, null, 'the accent is part of the tag');
+assert.deepEqual(criticCommentTypes.map(criticTypeSlug), ['todo', 'duda', 'fuente', 'revisar', 'ok', 'interpretacion', 'contenido']);
+
+// Markup insertion: wrap the selection, or leave a one-space placeholder that is still a valid mark.
+assert.deepEqual(buildMarkupInsertion('add', 'text'), { insert: '{++text++}', wrapped: true, selectFrom: 10, selectTo: 10 });
+assert.deepEqual(buildMarkupInsertion('del', 'text'), { insert: '{--text--}', wrapped: true, selectFrom: 10, selectTo: 10 });
+assert.deepEqual(buildMarkupInsertion('hl', 'text'), { insert: '{==text==}', wrapped: true, selectFrom: 10, selectTo: 10 });
+assert.deepEqual(buildMarkupInsertion('sub', 'old'), { insert: '{~~old~>~~}', wrapped: true, selectFrom: 8, selectTo: 8 });
+assert.equal(buildMarkupInsertion('sub', 'old').insert.slice(8), '~~}', 'the caret of a substitution waits for the replacement');
+assert.deepEqual(buildMarkupInsertion('add', ''), { insert: '{++ ++}', wrapped: false, selectFrom: 3, selectTo: 4 });
+assert.deepEqual(buildMarkupInsertion('sub', ''), { insert: '{~~ ~> ~~}', wrapped: false, selectFrom: 3, selectTo: 4 });
+assert.equal(buildMarkupInsertion('add', 'a ++} b').wrapped, false, 'a selection holding the closing delimiter is not wrapped');
+assert.equal(buildMarkupInsertion('hl', 'a {== b').wrapped, false, 'a highlight cannot wrap another highlight');
+assert.equal(buildMarkupInsertion('add', 'a {== b').wrapped, true, 'an addition may wrap a highlight');
+for (const kind of ['add', 'del', 'sub', 'hl'] as const) {
+  for (const selected of ['', 'text', 'two words']) {
+    const { insert } = buildMarkupInsertion(kind, selected);
+    const match = matchCriticMarkup(insert, 0);
+    assert.ok(match && match.to === insert.length && match.kind === kind, `${kind} insertion of "${selected}" is one valid ${kind} mark: ${insert}`);
+  }
+}
 
 // Dates ride on the author token; resolved comments toggle a leading [x] marker.
 assert.deepEqual(buildCommentInsertion('t', 'c05', 'Oriol', '2026-10-18'), { insert: '{==t==}{>>#c05 @Oriol 2026-10-18: <<}', cursor: 34 });
@@ -217,6 +251,55 @@ try {
   assert.equal(comment.cursorContext, '8 @Oriol: <<}', 'cursor sits in the note, before the closing delimiter');
   assert.ok(comment.withoutSelection.startsWith('{>>#c09 <<}Pick '), `no selection, no author: ${comment.withoutSelection}`);
   assert.deepEqual(comment.buttonHiddenWhenOff, { hidden: true, shown: true }, 'toolbar button follows the checkbox');
+
+  // Markup buttons: wrap the selection as an addition, deletion, substitution or highlight; a typed comment adds its tag.
+  const markup = await page.evaluate(async () => {
+    const harness = (window as any).HighlightHarness;
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 80));
+    document.documentElement.classList.add('meo-critic-markup');
+    const run = async (action: string, select: boolean) => {
+      const text = 'Pick this phrase now.';
+      const editor = harness.createEditor({ parent: document.getElementById('app')!, text, initialMode: 'source', onApplyChanges() {} });
+      const from = text.indexOf('this phrase');
+      editor.view.dispatch({ selection: select ? { anchor: from, head: from + 'this phrase'.length } : { anchor: from } });
+      editor.insertFormat(action);
+      await settle();
+      const { from: selFrom, to: selTo } = editor.view.state.selection.main;
+      const result = { text: editor.getText(), selected: editor.view.state.sliceDoc(selFrom, selTo), caret: editor.view.state.sliceDoc(selTo, selTo + 4) };
+      editor.destroy();
+      return result;
+    };
+    const wrapped: Record<string, unknown> = {};
+    for (const action of ['criticAdd', 'criticDel', 'criticSub', 'criticHighlight']) wrapped[action] = await run(action, true);
+    const placeholder = await run('criticAdd', false);
+    const menu = harness.createSelectionMenu().menu;
+    document.body.append(menu);
+    const buttons = Array.from(menu.querySelectorAll<HTMLElement>('[data-critic]')).map((button) => button.dataset.action);
+    document.documentElement.classList.remove('meo-critic-markup');
+    const hiddenWhenOff = Array.from(menu.querySelectorAll<HTMLElement>('[data-critic]')).every((button) => getComputedStyle(button).display === 'none');
+    menu.remove();
+    document.documentElement.classList.add('meo-critic-markup');
+    const typedText = 'Pick this phrase now.';
+    const typedEditor = harness.createEditor({ parent: document.getElementById('app')!, text: typedText, initialMode: 'source', onApplyChanges() {} });
+    const at = typedText.indexOf('this phrase');
+    typedEditor.view.dispatch({ selection: { anchor: at, head: at + 'this phrase'.length } });
+    harness.insertCriticComment(typedEditor.view, 'INTERPRETACIÓN');
+    await settle();
+    const typed = typedEditor.getText();
+    typedEditor.destroy();
+    return { wrapped, placeholder, buttons, hiddenWhenOff, typed };
+  });
+  const wrapped = markup.wrapped as Record<string, { text: string; selected: string; caret: string }>;
+  assert.equal(wrapped.criticAdd!.text, 'Pick {++this phrase++} now.');
+  assert.equal(wrapped.criticDel!.text, 'Pick {--this phrase--} now.');
+  assert.equal(wrapped.criticHighlight!.text, 'Pick {==this phrase==} now.');
+  assert.equal(wrapped.criticSub!.text, 'Pick {~~this phrase~>~~} now.');
+  assert.equal(wrapped.criticSub!.caret, '~~} ', 'the substitution caret waits between ~> and ~~}');
+  assert.equal(markup.placeholder.text, 'Pick {++ ++}this phrase now.');
+  assert.equal(markup.placeholder.selected, ' ', 'the placeholder space is selected, so typing replaces it');
+  assert.deepEqual(markup.buttons, ['criticAdd', 'criticDel', 'criticSub', 'criticHighlight', 'criticComment'], 'the five CriticMarkup toolbar buttons');
+  assert.equal(markup.hiddenWhenOff, true, 'every CriticMarkup toolbar button follows the checkbox');
+  assert.equal(markup.typed, 'Pick {==this phrase==}{>>#c01 [INTERPRETACIÓN] <<} now.');
 
   // Comment list: one row per comment (a highlight glued to it counts as its anchor), click jumps.
   const list = await page.evaluate(async () => {

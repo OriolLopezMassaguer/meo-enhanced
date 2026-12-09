@@ -3154,6 +3154,7 @@ html[data-editor-appearance='dark'] .meo-tooltip-shortcut { background: rgba(255
   --meo-critic-del: #d9534f;
   --meo-critic-hl: #c9971c;
   --meo-critic-comment: #5a9fb8;
+  --meo-critic-sub: #7a8fd1;
 }
 
 .cm-editor :is(.meo-md-critic-add, .meo-md-critic-del, .meo-md-critic-hl, .meo-md-critic-comment) {
@@ -3184,7 +3185,7 @@ html:not(.meo-critic-markup) .cm-editor.meo-mode-live :is(.meo-md-critic-marker,
   -webkit-text-fill-color: inherit !important;
 }
 
-html:not(.meo-critic-markup) .selection-inline-button[data-action="criticComment"] { display: none; }
+html:not(.meo-critic-markup) .selection-inline-button[data-critic] { display: none; }
 
 /* Accept / Reject over the mark under the cursor; hidden while CriticMarkup is off. */
 html:not(.meo-critic-markup) .cm-tooltip.meo-critic-review { display: none; }
@@ -9609,11 +9610,9 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :i
 .meo-critic-comments[hidden] { display: none; }
 /* Docked in the sidebar as the Review tab */
 .meo-critic-comments.is-docked { position: static; width: auto; max-height: none; box-shadow: none; border: 0; border-radius: 0; background: transparent; padding: 4px 6px; }
-.meo-critic-comments-show { display: flex; gap: 2px; padding: 0 4px 4px; }
-.meo-critic-comments-show-option { flex: 1; border: 0; border-radius: 6px; padding: 4px 6px; font: inherit; font-size: 12px; color: inherit; background: transparent; opacity: 0.7; cursor: pointer; }
-.meo-critic-comments-show-option:hover { opacity: 1; background: color-mix(in srgb, currentColor 10%, transparent); }
-.meo-critic-comments-show-option.is-active { opacity: 1; background: color-mix(in srgb, currentColor 16%, transparent); }
 .meo-critic-comments-section { padding: 8px 8px 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.7; }
+button.meo-critic-comments-section { display: block; width: 100%; border: 0; border-radius: 6px; font-family: inherit; text-align: left; color: inherit; background: transparent; cursor: pointer; }
+button.meo-critic-comments-section:hover, button.meo-critic-comments-section:focus-visible { opacity: 1; outline: none; background: color-mix(in srgb, currentColor 10%, transparent); }
 .meo-critic-change { align-items: stretch; }
 .meo-critic-change .meo-critic-comments-row { flex: 1; min-width: 0; }
 .meo-critic-change.is-add .meo-critic-comments-meta { color: var(--meo-critic-add); }
@@ -9664,6 +9663,8 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :i
   --meo-critic-type-fuente: #20c997;
   --meo-critic-type-revisar: #dc3545;
   --meo-critic-type-ok: #28a745;
+  --meo-critic-type-interpretacion: #3b82c4;
+  --meo-critic-type-contenido: #b5651d;
 }
 html.meo-critic-markup .cm-editor .meo-md-critic-tag { font-style: normal; font-weight: 600; }
 html.meo-critic-markup .cm-editor .meo-md-critic-tag-todo { color: var(--meo-critic-type-todo); -webkit-text-fill-color: var(--meo-critic-type-todo); }
@@ -9676,3 +9677,22 @@ html.meo-critic-markup .cm-editor .meo-md-critic-tag-revisar { color: var(--meo-
 .meo-critic-comments-item.is-type-revisar .meo-critic-comments-meta { color: var(--meo-critic-type-revisar); }
 html.meo-critic-markup .cm-editor .meo-md-critic-tag-ok { color: var(--meo-critic-type-ok); -webkit-text-fill-color: var(--meo-critic-type-ok); }
 .meo-critic-comments-item.is-type-ok .meo-critic-comments-meta { color: var(--meo-critic-type-ok); }
+html.meo-critic-markup .cm-editor .meo-md-critic-tag-interpretacion { color: var(--meo-critic-type-interpretacion); -webkit-text-fill-color: var(--meo-critic-type-interpretacion); }
+.meo-critic-comments-item.is-type-interpretacion .meo-critic-comments-meta { color: var(--meo-critic-type-interpretacion); }
+html.meo-critic-markup .cm-editor .meo-md-critic-tag-contenido { color: var(--meo-critic-type-contenido); -webkit-text-fill-color: var(--meo-critic-type-contenido); }
+.meo-critic-comments-item.is-type-contenido .meo-critic-comments-meta { color: var(--meo-critic-type-contenido); }
+
+/* Review panel: insert row, filter chips, substitution and highlight rows */
+.meo-critic-change.is-sub .meo-critic-comments-meta { color: var(--meo-critic-sub); }
+.meo-critic-comments-item.is-highlight .meo-critic-comments-meta { color: var(--meo-critic-hl); }
+.meo-critic-insert { display: flex; align-items: center; gap: 2px; padding: 2px 4px 4px; }
+.meo-critic-insert-label { flex: 1; padding: 0 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.7; }
+.meo-critic-insert-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 24px; border: 0; border-radius: 6px; color: inherit; background: transparent; opacity: 0.75; cursor: pointer; }
+.meo-critic-insert-button:hover, .meo-critic-insert-button:focus-visible { opacity: 1; outline: none; background: color-mix(in srgb, currentColor 14%, transparent); }
+.meo-critic-insert-tags, .meo-critic-filter { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 4px 6px; }
+.meo-critic-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border: 1px solid color-mix(in srgb, var(--meo-chip-color, currentColor) 55%, transparent); border-radius: 999px; font: inherit; font-size: 11px; line-height: 1.5; color: inherit; background: color-mix(in srgb, var(--meo-chip-color, currentColor) 16%, transparent); cursor: pointer; }
+.meo-critic-chip:hover, .meo-critic-chip:focus-visible { outline: none; background: color-mix(in srgb, var(--meo-chip-color, currentColor) 28%, transparent); }
+.meo-critic-chip.is-off { opacity: 0.5; background: transparent; border-style: dashed; text-decoration: line-through; }
+.meo-critic-chip.is-insert { border-style: solid; font-weight: 600; color: var(--meo-chip-color); }
+.meo-critic-chip.is-reset { --meo-chip-color: currentColor; background: transparent; border-style: dotted; }
+.meo-critic-chip-count { font-size: 10px; opacity: 0.75; }

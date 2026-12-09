@@ -6,7 +6,7 @@ import { applyPreviewCodeHighlight } from '../webview/src/helpers/previewCodeHig
 import { activateShikiCodeHighlighting, setShikiTheme } from '../webview/src/helpers/shikiHighlighter';
 import { EditorView } from '@codemirror/view';
 import { shikiDocumentHighlight } from '../webview/src/helpers/shikiDecorations';
-import { setCriticCommentAuthor, setCriticCommentDates } from '../webview/src/helpers/criticMarkupReview';
+import { insertCriticComment, setCriticCommentAuthor, setCriticCommentDates } from '../webview/src/helpers/criticMarkupReview';
 import { createCriticCommentsPanel } from '../webview/src/helpers/criticMarkupComments';
 
 function createStandaloneHighlightEditor(parent: HTMLElement, text: string, language = 'typescript') {
@@ -26,12 +26,14 @@ function createStandaloneHighlightEditor(parent: HTMLElement, text: string, lang
     createStandaloneHighlightEditor: typeof createStandaloneHighlightEditor;
     setCriticCommentAuthor: typeof setCriticCommentAuthor;
     setCriticCommentDates: typeof setCriticCommentDates;
+    insertCriticComment: typeof insertCriticComment;
     createCriticCommentsPanel: typeof createCriticCommentsPanel;
   };
 }).HighlightHarness = {
   createEditor,
   setCriticCommentAuthor,
   setCriticCommentDates,
+  insertCriticComment,
   createCriticCommentsPanel,
   createSelectionMenu,
   createCodePaletteWebviewAdapter,

@@ -46,7 +46,7 @@ import { prepareSourceSyntax, sourceSyntax, sourceSyntaxPreparation } from './he
 import { prepareLiveSyntax, refreshLiveSyntax } from './editor/liveSyntaxPreparation';
 import { shikiCodeHighlight } from './helpers/shikiDecorations';
 import { crossBlockCriticField, sourceCriticField } from './helpers/criticMarkupSyntax';
-import { criticReviewField, insertCriticComment } from './helpers/criticMarkupReview';
+import { criticReviewField, insertCriticComment, insertCriticMarkup } from './helpers/criticMarkupReview';
 import type { UiLanguage } from '../../src/foundation/uiLanguage';
 import { codeEditingBlockAt, longCodeBlockEnabledFacet, revealFoldedCodeLine } from './helpers/longCodeBlocks';
 import { paragraphBoundaryInput } from './editor/paragraphBoundaryInput';
@@ -291,7 +291,7 @@ type TableTextTransform = (value: string, start: number, end: number) => boolean
 type TableFormatAction = 'inlineCode' | 'kbd' | 'underline' | 'bold' | 'italic' | 'lineover' | 'strike' | 'highlight' | 'link' | 'wikiLink';
 type SyncChange = { from: number; to: number; insert: string };
 type RevealOptions = { focusEditor?: boolean; align?: 'center' | 'upper' | 'top' | 'nearest' | 'none' };
-type EditorFormatAction = TableFormatAction | 'criticComment' | 'heading' | 'bulletList' | 'numberedList' | 'task' | 'codeBlock' | 'quote' | 'hr' | 'table' | 'image';
+type EditorFormatAction = TableFormatAction | 'criticComment' | 'criticAdd' | 'criticDel' | 'criticSub' | 'criticHighlight' | 'heading' | 'bulletList' | 'numberedList' | 'task' | 'codeBlock' | 'quote' | 'hr' | 'table' | 'image';
 type EditorFormatLevel = number | { cols: number; rows: number };
 
 const refreshDecorationsEffect = StateEffect.define();
@@ -4803,6 +4803,8 @@ export function createEditor({
       }
 
       if (action === 'criticComment') return insertCriticComment(view);
+      const criticKinds = { criticAdd: 'add', criticDel: 'del', criticSub: 'sub', criticHighlight: 'hl' } as const;
+      if (action in criticKinds) return insertCriticMarkup(view, criticKinds[action as keyof typeof criticKinds]);
 
       if (view.state.selection.ranges.length > 1 && formatMultipleSelections(view, action)) return;
       const blockCommands: Partial<Record<EditorFormatAction, EditorCommandId>> = { bulletList: 'bullet', numberedList: 'ordered', task: 'taskList', quote: 'quote' };

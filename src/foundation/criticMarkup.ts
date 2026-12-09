@@ -42,8 +42,13 @@ export function matchCriticMarkup(text: string, from: number, end = text.length)
 }
 
 /** Closed set of comment types, written `[TODO]` right after the author. */
-export const criticCommentTypes = ['TODO', 'DUDA', 'FUENTE', 'REVISAR', 'OK'] as const;
+export const criticCommentTypes = ['TODO', 'DUDA', 'FUENTE', 'REVISAR', 'OK', 'INTERPRETACIÓN', 'CONTENIDO'] as const;
 export type CriticCommentType = typeof criticCommentTypes[number];
+
+/** ASCII class-name form of a comment type: `INTERPRETACIÓN` -> `interpretacion`. */
+export function criticTypeSlug(type: CriticCommentType): string {
+  return type.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
 
 const TYPE_TAG = new RegExp(`^\\[(${criticCommentTypes.join('|')})\\](?:\\s+|$)`);
 
@@ -226,13 +231,50 @@ export function nextCommentId(marks: readonly CriticMark[], text: string, prefix
 
 export type CommentInsertion = Readonly<{ insert: string; cursor: number }>;
 
-/** `{==selection==}{>>#c01 @author: <<}`; the cursor lands where the note text goes. */
-export function buildCommentInsertion(selected: string, id: string, author: string, date = ''): CommentInsertion {
+/** `{==selection==}{>>#c01 @author: [TYPE] <<}`; the cursor lands where the note text goes. */
+export function buildCommentInsertion(selected: string, id: string, author: string, date = '', type?: CriticCommentType): CommentInsertion {
   // A date rides on the author token; without an author there is nothing to attach it to.
   const who = author.trim() ? ` @${author.trim()}${date ? ` ${date}` : ''}:` : '';
-  const head = `{>>#${id}${who} `;
+  const head = `{>>#${id}${who} ${type ? `[${type}] ` : ''}`;
   const highlight = selected ? `{==${selected}==}` : '';
   return { insert: `${highlight}${head}<<}`, cursor: highlight.length + head.length };
+}
+
+export type MarkupInsertion = Readonly<{
+  insert: string;
+  /** False when the selection could not be wrapped: `insert` is an empty mark to place after it instead. */
+  wrapped: boolean;
+  /** Offsets inside `insert` of the text to leave selected (equal when it is just a caret). */
+  selectFrom: number;
+  selectTo: number;
+}>;
+
+const MARKUP_DELIMITERS: Readonly<Record<'add' | 'del' | 'sub' | 'hl', Readonly<{ open: string; close: string }>>> = {
+  add: { open: '{++', close: '++}' },
+  del: { open: '{--', close: '--}' },
+  sub: { open: '{~~', close: '~~}' },
+  hl: { open: '{==', close: '==}' }
+};
+
+/**
+ * `{++text++}`, `{--text--}`, `{==text==}` around the selection, or `{~~text~>~~}` with the caret where the
+ * replacement goes. Content must not be empty, so without a selection (or when the selection already holds
+ * the closing delimiter, which would end the mark early) a one-space placeholder is inserted, selected.
+ */
+export function buildMarkupInsertion(kind: 'add' | 'del' | 'sub' | 'hl', selected: string): MarkupInsertion {
+  const { open, close } = MARKUP_DELIMITERS[kind];
+  const wrap = selected !== '' && !selected.includes(close) && !(kind === 'hl' && selected.includes(open));
+  if (!wrap) {
+    const body = kind === 'sub' ? ' ~> ' : ' ';
+    return { insert: `${open}${body}${close}`, wrapped: false, selectFrom: open.length, selectTo: open.length + 1 };
+  }
+  if (kind === 'sub') {
+    const insert = `${open}${selected}~>${close}`;
+    const caret = open.length + selected.length + 2;
+    return { insert, wrapped: true, selectFrom: caret, selectTo: caret };
+  }
+  const insert = `${open}${selected}${close}`;
+  return { insert, wrapped: true, selectFrom: insert.length, selectTo: insert.length };
 }
 
 /** Notes and plain highlights are not changes: a bulk action leaves them alone unless the note is resolved. */

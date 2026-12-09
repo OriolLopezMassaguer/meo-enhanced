@@ -2010,7 +2010,10 @@ const criticReviewPanel = createCriticCommentsPanel({
     return {
       title: strings.criticComments, empty: strings.criticCommentsEmpty, acceptAll: strings.criticAcceptAll,
       rejectAll: strings.criticRejectAll, hideResolved: strings.criticHideResolved, markResolved: strings.criticMarkResolved,
-      changes: strings.criticChanges, all: strings.criticShowAll, changesEmpty: strings.criticChangesEmpty, accept: strings.criticAccept, reject: strings.criticReject
+      changes: strings.criticChanges, changesEmpty: strings.criticChangesEmpty, accept: strings.criticAccept, reject: strings.criticReject,
+      kindAdd: strings.criticKindAdd, kindDel: strings.criticKindDel, kindSub: strings.criticKindSub, kindHl: strings.criticKindHl, kindComment: strings.criticKindComment,
+      insertAdd: strings.criticInsertAdd, insertDel: strings.criticInsertDel, insertSub: strings.criticInsertSub, insertHl: strings.criticInsertHl, insertComment: strings.criticComment,
+      noType: strings.criticNoType, filterLabel: strings.criticFilterLabel, insertLabel: strings.criticInsertLabel, resetFilters: strings.criticResetFilters
     };
   }
 });

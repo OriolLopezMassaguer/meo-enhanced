@@ -1,7 +1,8 @@
 import { StateField, type EditorState } from '@codemirror/state';
 import { EditorView, showTooltip, type Tooltip } from '@codemirror/view';
 import {
-  buildCommentInsertion, criticUnitAt, groupCriticUnits, nextCommentId, resolveCriticUnit, type CriticUnit
+  buildCommentInsertion, buildMarkupInsertion, criticUnitAt, groupCriticUnits, nextCommentId, resolveCriticUnit,
+  type CriticCommentType, type CriticUnit
 } from '../../../src/foundation/criticMarkup';
 import { getUiStrings } from '../application/uiLanguage';
 import { uiLanguageFacet } from '../editor/uiLanguage';
@@ -24,8 +25,8 @@ function todayIso(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
-/** Wrap the selection in a highlight with a new `#cNN` comment and leave the cursor in the note. */
-export function insertCriticComment(view: EditorView): void {
+/** Wrap the selection in a highlight with a new `#cNN` comment (tagged `[TYPE]` when given) and leave the cursor in the note. */
+export function insertCriticComment(view: EditorView, type?: CriticCommentType): void {
   const { state } = view;
   const selection = state.selection.main;
   const text = state.doc.toString();
@@ -33,12 +34,27 @@ export function insertCriticComment(view: EditorView): void {
   const selected = state.doc.sliceString(selection.from, selection.to);
   // A highlight cannot wrap another highlight: attach the note after the selection instead.
   const wrap = !selected.includes('{==') && !selected.includes('==}');
-  const { insert, cursor } = buildCommentInsertion(wrap ? selected : '', id, commentAuthor, commentDates ? todayIso() : '');
+  const { insert, cursor } = buildCommentInsertion(wrap ? selected : '', id, commentAuthor, commentDates ? todayIso() : '', type);
   const at = wrap ? selection.from : selection.to;
   view.dispatch({
     changes: { from: at, to: wrap ? selection.to : at, insert },
     selection: { anchor: at + cursor },
     userEvent: 'input.criticComment',
+    scrollIntoView: true
+  });
+  view.focus();
+}
+
+/** Wrap the selection as an addition, deletion, substitution or highlight; one undoable change. */
+export function insertCriticMarkup(view: EditorView, kind: 'add' | 'del' | 'sub' | 'hl'): void {
+  const selection = view.state.selection.main;
+  const { insert, wrapped, selectFrom, selectTo } = buildMarkupInsertion(kind, view.state.doc.sliceString(selection.from, selection.to));
+  // A selection that cannot be wrapped keeps its text: the empty mark goes right after it.
+  const from = wrapped ? selection.from : selection.to;
+  view.dispatch({
+    changes: { from, to: wrapped ? selection.to : from, insert },
+    selection: { anchor: from + selectFrom, head: from + selectTo },
+    userEvent: 'input.criticMarkup',
     scrollIntoView: true
   });
   view.focus();
