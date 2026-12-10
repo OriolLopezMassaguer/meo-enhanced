@@ -1,9 +1,9 @@
-export type RawVscodeTheme = {
+export type RawVscodeTheme = Readonly<{
   name: string;
   type: 'light' | 'dark';
-  colors: Record<string, string>;
-  tokenColors: unknown[];
-};
+  colors: Readonly<Record<string, string>>;
+  tokenColors: readonly unknown[];
+}>;
 
 export type ShikiToken = {
   readonly offset: number;
@@ -18,6 +18,8 @@ export type ShikiSurface = 'editor' | 'preview' | 'source';
 
 export type ShikiWorkerRequest = {
   readonly id: number;
+  /** Supplied once per worker; fetched by the owning Webview, never the worker. */
+  readonly wasm?: ArrayBuffer;
   readonly theme: RawVscodeTheme;
   readonly lang: string;
   readonly grammars: readonly unknown[];

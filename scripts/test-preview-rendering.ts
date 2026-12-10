@@ -11,6 +11,187 @@ import { getBuiltInVisuals } from '../src/shared/builtInVisualBaseline';
 import { prepareMarkdownWithFootnotes } from '../src/export/footnotes';
 import MarkdownIt from 'markdown-it';
 import { readFileSync } from 'node:fs';
+import { assessLargeDocument } from '../src/foundation/largeDocument';
+import { EditorState } from '@codemirror/state';
+import { markdown } from '@codemirror/lang-markdown';
+import { syntaxTree } from '@codemirror/language';
+import { detectAlertInBlockquote } from '../webview/src/helpers/alerts';
+
+for (const [text, expected] of [
+  ['> [!NOTE](https://example.test)', 0],
+  ['> [!NOTE][ref]\n\n[ref]: https://example.test', 0],
+  ['> [!NOTE]\n\n[!NOTE]: https://example.test', 0],
+  ['> # [!NOTE]', 0],
+  ['> ordinary text\n> [!NOTE]', 0],
+  ['> > [!NOTE]\n> > body', 1],
+  ['> [!note] body', 1],
+  ['>\n> [!NOTE]', 1]
+] as const) {
+  const state = EditorState.create({ doc: text, extensions: markdown() });
+  let live = 0;
+  syntaxTree(state).iterate({
+    enter(node) {
+      if (node.name === 'Blockquote' && detectAlertInBlockquote(state, node)) live++;
+    }
+  });
+  const html = renderMarkdownToHtml({ markdownText: text, markdownFilePath: '/fixture/alerts.md', target: 'html' }).html;
+  assert.equal(live, expected, 'Live alert ownership: ' + text);
+  assert.equal((html.match(/class="meo-export-alert-header"/g) ?? []).length, expected, 'Preview alert ownership: ' + text);
+}
+
+for (const preset of ['default', 'github-readme'] as const) {
+  for (const [markdownText, start, end] of [
+    ['```js\nbody\n```', true, true], ['~~~\nbody\n~~~~', true, true], ['```\n```', true, true],
+    ['```js\nbody', true, false], ['```js', true, false], ['    body\n    next', false, false]
+  ] as const) {
+    const rendered = renderMarkdownToHtml({ markdownText, markdownFilePath: '/fixture/fences.md', target: 'html', preset, sourceFootnotes: true });
+    const block = DomUtils.findOne(node => node.attribs?.class === 'meo-export-code-block-wrap', parseDocument(rendered.html).children)!;
+    assert.equal(block.attribs['data-meo-code-fence-start'] === 'true', start, `${preset}: ${markdownText}`);
+    assert.equal(block.attribs['data-meo-code-fence-end'] === 'true', end, 'Only a real closing fence owns an end boundary');
+  }
+}
+
+{
+  const markdownText = ['Reference[^n].', '', '[^n]: Note.', '    - First<br>- Second', '',
+    '    | A | B |', '    | --- | --- |', '    | one | two |', '    After the table.', '',
+    '    ```text', '    Source after normalized containers.', '    ```'].join('\n');
+  const options = { markdownText, markdownFilePath: '/fixture/source-positions.md', target: 'html' as const, sourceFootnotes: true };
+  const complete = renderMarkdownToHtml(options).html;
+  const deferred = prepareMarkdownPresentation({ ...options, windowedPresentation: true });
+  assert.equal(deferred.blocks.map(block => deferred.renderBlock(block.index).html).join(''), complete,
+    'Source-positioned note children retain eager/lazy rendering parity');
+  assert.equal(deferred.renderAll().html, complete, 'Repeated rendering must not duplicate inline position boundaries');
+  const document = parseDocument(complete);
+  const row = DomUtils.findOne(node => node.attribs?.class === 'meo-export-code-line-source', document.children);
+  assert.equal(row?.attribs['data-source-line'], '12', 'Footnote code preserves its original source line after list/table normalization');
+  const tableRow = DomUtils.findOne(node => node.name === 'tr' && DomUtils.textContent(node).includes('one'), document.children);
+  assert.equal(tableRow?.attribs['data-source-line'], '8', 'Normalized note tables preserve original source rows');
+}
+
+for (const preset of ['default', 'github-readme'] as const) for (const layout of ['side', 'full'] as const) {
+  const markdownText = 'First reference[^n].\n\n' + Array.from({ length: 5_000 }, (_, index) => index === 3_000
+    ? '[^n]: Note with nested reference[^nested].\n\n' : index === 4_000 ? 'Repeated reference[^n].\n\n'
+      : `NAV-PROSE ${index} with enough ordinary source context to exercise actual windowed navigation and resource budgets.\n\n`).join('')
+    + '[^nested]: Nested note.\n';
+  assert.equal(assessLargeDocument(markdownText).windowedPreview, true);
+  const parsed = createPreviewDocument(`footnote-navigation-${layout}`, { markdownText, layout, preset, sourceDocumentPath: '/fixture/navigation.md', uiLanguage: 'en' });
+  const opened = parsed.open(1);
+  const prototype = Object.getPrototypeOf(new MarkdownIt().renderer);
+  const render = prototype.render;
+  let unrelatedRoots = 0;
+  prototype.render = function(nodes: any[], ...args: unknown[]) {
+    if (nodes.some(node => node.type === 'inline' && node.content.includes('NAV-PROSE'))) unrelatedRoots++;
+    return render.call(this, nodes, ...args);
+  };
+  try {
+    const lines = markdownText.split('\n');
+    for (const [anchor, source] of [['fn-1', '[^n]:'], ['fn-2', '[^nested]:'], ['fnref-1-2', 'Repeated reference'], ['fnref-2', '[^n]:']] as const) {
+      const line = lines.findIndex(value => value.startsWith(source)) + 1;
+      const result = await parsed.run({ kind: 'locate', anchor });
+      assert.deepEqual(result, { kind: 'locate', block: previewBlockAtLine(opened.document.blocks, line) });
+    }
+    console.log(`${preset}/${layout} footnote navigation: ${unrelatedRoots} unrelated body blocks rendered`);
+    assert.equal(unrelatedRoots, 0, 'known footnote targets use source identity without formatting unrelated prose');
+  } finally { prototype.render = render; parsed.dispose(); }
+}
+
+for (const preset of ['default', 'github-readme'] as const) {
+  for (const markdownText of [
+    'Text[^n].\n[^n]: **Note** with [link][target].\n\nAfter.\n\n[target]: https://example.com\n',
+    '<details open>\n<summary>Notes</summary>\n\nText[^n].\n\n[^n]: Note in disclosure.\n\nAfter.\n\n</details>\n',
+    'Text[^n].\n\n```md\n[^literal]: Protected code.\n```\n\n[^unused]: Unreferenced note.\n\n[^n]: Referenced note[^other].\n\n[^other]: Nested reference.\n\nAfter.\n'
+  ]) {
+    const options = { markdownText, markdownFilePath: '/fixture/notes.md', target: 'html' as const, preset, sourceFootnotes: true };
+    const complete = renderMarkdownToHtml(options).html;
+    const lazy = prepareMarkdownPresentation({ ...options, windowedPresentation: true });
+    assert.equal(lazy.renderAll().html, complete, `${preset}: source-positioned notes retain lazy rendering semantics`);
+    assert.equal(lazy.blocks.map(block => lazy.renderBlock(block.index).html).join(''), complete,
+      `${preset}: individual source-positioned blocks retain complete content`);
+    assert.ok(!complete.includes('Unreferenced note.'), 'unused definitions retain their existing hidden policy');
+  }
+  const markdownText = 'Reference[^second] and[^first], again[^second].\n\nBefore.\n\n[^first]: First definition.\n    Continuation.\n\nBetween.\n\n[^second]: Second definition.\n\nAfter.\n';
+  const options = { markdownText, sourceDocumentPath: '/fixture/notes.md', uiLanguage: 'en' as const, preset };
+  const side = exportRuntime.renderPreviewDocument({ ...options, layout: 'side' }).html;
+  const full = exportRuntime.renderPreviewDocument(options).html;
+  assert.ok(side.indexOf('First definition.') < side.indexOf('Between.')
+    && side.indexOf('Between.') < side.indexOf('Second definition.') && side.indexOf('Second definition.') < side.indexOf('After.'),
+  `${preset}: side Preview retains definition source order`);
+  assert.ok(full.indexOf('After.') < full.indexOf('Second definition.') && full.indexOf('Second definition.') < full.indexOf('First definition.'),
+    `${preset}: full Preview retains reference-ordered endnotes`);
+  assert.match(side, /id="fn-2"[^>]*data-source-line="5" data-source-end-line="7"/);
+  assert.match(side, /id="fnref-1-2"/);
+  const parsed = createPreviewDocument('source-footnotes', { ...options, layout: 'side' });
+  try {
+    const blocks = parsed.open(1).document.blocks;
+    assert.ok(blocks.every((block, index) => !index || block.sourceLine >= blocks[index - 1]!.sourceLine));
+    for (const line of [5, 6]) {
+      const index = previewBlockAtLine(blocks, line)!;
+      assert.equal(blocks[index]!.kind, 'source-footnote');
+      assert.equal(previewBlockAtLine(blocks, line, true), index, 'side definitions belong to continuous reading');
+    }
+  } finally { parsed.dispose(); }
+}
+
+for (const preset of ['default', 'github-readme'] as const) for (const sourceFootnotes of [false, true]) {
+  const label = `${preset}/${sourceFootnotes ? 'side' : 'full'}`;
+  const render = (markdownText: string) => {
+    const options = { markdownText, markdownFilePath: '/fixture/code-span-notes.md', target: 'html' as const, preset, sourceFootnotes };
+    const complete = renderMarkdownToHtml(options).html;
+    assert.equal(prepareMarkdownPresentation({ ...options, windowedPresentation: true }).renderAll().html, complete,
+      `${label}: lazy rendering agrees on code spans`);
+    return complete;
+  };
+  const referenceCount = (html: string) => html.split('class="footnote-ref"').length - 1;
+  for (const [codeSpan, code] of [['`\\`', '\\'], ['`C:\\`', 'C:\\'], ['``a`\\``', 'a`\\']] as const) {
+    const after = render(`Use ${codeSpan} first[^n].\n\n[^n]: Escape note.`);
+    assert.ok(after.includes(`<code>${code}</code>`), `${label}: ${codeSpan} keeps its backslash`);
+    assert.equal(referenceCount(after), 1, `${label}: a reference after ${codeSpan} is linked`);
+    assert.ok(after.includes('Escape note.'), `${label}: the note referenced after ${codeSpan} is listed`);
+    const inside = render(`Use ${codeSpan} and \`[^n]\` then[^n].\n\n[^n]: Escape note.`);
+    assert.ok(inside.includes('<code>[^n]</code>'), `${label}: a later code span keeps its literal reference`);
+    assert.equal(referenceCount(inside), 1, `${label}: only the reference outside code is linked`);
+  }
+  const escaped = render('Literal \\`[^n] and \\[^n]\n\n[^n]: Escape note.');
+  assert.equal(referenceCount(escaped), 1, `${label}: escapes outside code spans keep their meaning`);
+  const nested = render('Text[^n].\n\n[^n]: Note `\\` then[^other].\n\n[^other]: Nested note.');
+  assert.equal(referenceCount(nested), 2, `${label}: a definition scans its own code spans`);
+  assert.ok(nested.includes('Nested note.'));
+}
+
+for (const preset of ['default', 'github-readme'] as const) {
+  const render = (markdownText: string, sourceFootnotes = false, target: 'html' | 'pdf' | 'docx' = 'html') => {
+    const options = { markdownText, markdownFilePath: '/fixture/adjacent-notes.md', target, preset, sourceFootnotes };
+    const complete = renderMarkdownToHtml(options).html;
+    assert.equal(prepareMarkdownPresentation({ ...options, windowedPresentation: true }).renderAll().html, complete,
+      `${preset}: lazy rendering agrees on definition boundaries`);
+    return parseDocument(complete);
+  };
+  const outline = (document: ReturnType<typeof parseDocument>) => DomUtils.findAll(element => /^(?:p|h[1-6]|hr|li|blockquote)$/.test(element.name), document.children)
+    .filter(element => {
+      for (let parent = element.parent; parent; parent = parent.parent) {
+        if ('attribs' in parent && (parent.attribs.class ?? '').includes('footnotes')) return false;
+      }
+      return true;
+    })
+    .map(element => `${element.name}:${DomUtils.textContent(element).replace(/\[?\d\]?/g, '').replace(/\s+/g, ' ').trim()}:${element.attribs['data-source-line']}`);
+  const first = 'p:First.:1';
+  for (const [lines, expected] of [
+    [['First[^1].', '[^1]: Note.', '', 'Second.'], [first, 'p:Second.:4']],
+    [['First[^1].', '[^1]: Note.', '    Continued.', '', '', 'Second.'], [first, 'p:Second.:6']],
+    [['First[^1].', '[^1]: Note.', '', '    Paragraph.', 'Second.'], [first, 'p:Second.:5']],
+    [['First[^1][^2].', '[^1]: Note.', '[^2]: Other.', '', 'Second.'], [first, 'p:Second.:5']],
+    [['First[^1][^2].', '[^1]: Note.', '', '[^2]: Other.', 'Second.'], [first, 'p:Second.:5']],
+    [['First[^1].', '[^1]: Note.', '', '---', '', 'Second.'], [first, 'hr::4', 'p:Second.:6']],
+    [['- First[^1].', '[^1]: Note.', '', 'Second.'], ['li:First.:1', 'p:Second.:4']],
+    [['> First[^1].', '[^1]: Note.', '', 'Second.'], ['blockquote:First.:1', first, 'p:Second.:4']]
+  ] as const) {
+    const text = lines.join('\n');
+    for (const target of ['html', 'pdf', 'docx'] as const) for (const newline of ['\n', '\r\n']) {
+      assert.deepEqual(outline(render(lines.join(newline), false, target)), expected, `${preset}/${target}: ${JSON.stringify(text)}`);
+    }
+    assert.deepEqual(outline(render(text, true)), expected, `${preset}/side: ${JSON.stringify(text)}`);
+  }
+}
 
 {
   const text = 'Reference[^middle] and[^end].\n\nBefore.\n\n[^middle]: Moved note.\n    Continued note.\n\nAfter.\n\n[^end]: Natural tail note.\n';
@@ -50,6 +231,26 @@ import { readFileSync } from 'node:fs';
   } finally { prototype.parse = parse; }
 }
 
+for (const options of [{}, { windowedPresentation: true, sourceFootnotes: true }]) {
+  const quotes = (markdownText: string) => DomUtils.getElementsByTagName('blockquote', parseDocument(prepareMarkdownPresentation({
+    markdownText, markdownFilePath: '/fixture/alerts.md', target: 'html', ...options
+  }).renderAll().html).children).map(node => [
+    /\bmeo-export-alert-note\b/.test(node.attribs.class ?? ''),
+    DomUtils.findAll(child => child.attribs.class === 'meo-export-alert-header', node.children).length,
+    DomUtils.textContent(node).replace(/\s+/g, '')
+  ]);
+  for (const markdownText of ['> [!NOTE]\n> Body', '> [!NOTE] Body', '> [!NOTE]Body', '>\n> [!NOTE]\n> Body', '> [!note]\n>\n> Body', '1. > [!NOTE] Body']) {
+    assert.deepEqual(quotes(markdownText), [[true, 1, 'NOTEBody']], markdownText);
+  }
+  assert.deepEqual(quotes('> > [!NOTE]\n> > Body'), [[false, 1, 'NOTEBody'], [true, 1, 'NOTEBody']],
+    'a directive belongs to the blockquote that directly contains it');
+  for (const [markdownText, text] of [
+    ['> [!NOTE](https://example.com)', '!NOTE'], ['> [!NOTE][ref]\n\n[ref]: https://example.com', '!NOTE'],
+    ['> # [!NOTE]\n> Body', '[!NOTE]Body'], ['> - [!NOTE]\n> - Body', '[!NOTE]Body'],
+    ['> ---\n> [!NOTE]', '[!NOTE]'], ['> Body\n> [!NOTE]', 'Body[!NOTE]']
+  ]) assert.deepEqual(quotes(markdownText!), [[false, 0, text]], markdownText);
+}
+
 const compatibility = JSON.parse(readFileSync('scripts/fixtures/github-readme/compatibility.json', 'utf8'));
 for (const preset of ['default', 'github-readme'] as const) for (const probe of compatibility.probes) {
   if (probe.pending) continue;
@@ -72,12 +273,64 @@ for (const preset of ['default', 'github-readme'] as const) {
   assert.equal(deferred.renderAll().html, complete);
 }
 
+for (const preset of ['default', 'github-readme'] as const) {
+  const render = (markdownText: string) => parseDocument(renderMarkdownToHtml({
+    markdownText, markdownFilePath: '/fixture/attribute-angle-brackets.md', target: 'html', preset
+  }).html).children;
+  for (const [tag, markdownText] of [
+    ['a', '<a href="https://example.com" title="a > b">Content</a> after'],
+    ['a', "<a href='https://example.com' title='a > b'>Content</a> after"],
+    ['a', '<a href="https://example.com?q=1>0">Content</a> after'],
+    ['span', '<span title="</b>">**Content**</span> after'],
+    ['kbd', '<kbd title="a > b">Content</kbd> after'],
+    ['div', '<div title="a > b">Content</div>'],
+    ['div', '<div title="a > b">\n\n**Content**\n\n</div>\n\nafter'],
+    ['p', '<div><p title="a > b" lang="en">Content</p>after</div>']
+  ] as const) {
+    const element = DomUtils.getElementsByTagName(tag, render(markdownText)).find(node => DomUtils.textContent(node).trim() === 'Content');
+    assert.ok(element, `${preset}: ${markdownText} ends at its own closing tag`);
+  }
+
+  // The same fragment without the quoted bracket is the control: admitting the
+  // bracket must not admit an attribute, URL or element that was blocked before.
+  for (const fragment of [
+    '<a title="a QUOTED b" href="https://example.com" onclick="alert(1)">Content</a>',
+    '<a onclick="if (a QUOTED b) alert(1)" href="https://example.com">Content</a>',
+    "<a onmouseover='a QUOTED b' title='QUOTED' href='https://example.com'>Content</a>",
+    '<a title="a QUOTED b" href="javascript:alert(1)">Content</a>',
+    '<a href="javascript:alert(1 QUOTED 0)">Content</a>',
+    '<a title="QUOTED" href="java&#10;script:alert(1)">Content</a>',
+    '<a title="QUOTED" href="vbscript:msgbox(1)">Content</a>',
+    '<a title="QUOTED<img src=x onerror=alert(1)QUOTED">Content</a>',
+    '<a title="QUOTED</a><img src=x onerror=alert(1)>">Content</a>',
+    '<div title="a QUOTED b" onclick="alert(1)">Content</div>',
+    '<div data-x="QUOTED" style="background:url(javascript:alert(1))">Content</div>',
+    '<form title="QUOTED" action="javascript:alert(1)" onsubmit="alert(1)"><button formaction="javascript:alert(1)">Content</button></form>',
+    '<svg aria-label="QUOTED" onload="alert(1)"><a href="javascript:alert(1)" title="QUOTED">Content</a></svg>',
+    '<img src="x.png" alt="QUOTED" onerror="alert(1)">Content',
+    '<script data-x="QUOTED">alert(1)</script>Content'
+  ]) for (const markdownText of [fragment, `Inline ${fragment} tail.`, `<div title="QUOTED">\n\n${fragment}\n\n</div>`]) {
+    const elements = (quoted: string) => DomUtils.findAll(() => true, render(markdownText.replaceAll('QUOTED', quoted)));
+    const names = (quoted: string) => elements(quoted).map(node => [node.name, Object.keys(node.attribs)]);
+    assert.deepEqual(names('>'), names('gt'), `${preset}: ${markdownText} keeps the control's elements and attributes`);
+    for (const node of elements('>')) {
+      assert.notEqual(node.name, 'script', `${preset}: ${markdownText}`);
+      for (const [name, value] of Object.entries(node.attribs)) {
+        assert.doesNotMatch(name, /^(?:on|action$|formaction$)/i, `${preset}: ${markdownText}`);
+        if (['href', 'src', 'style', 'xlink:href'].includes(name)) {
+          assert.doesNotMatch(value.replace(/[\u0000- ]/g, ''), /(?:javascript|vbscript):/i, `${preset}: ${markdownText}`);
+        }
+      }
+    }
+  }
+}
+
 {
   let normalizations = 0, preparations = 0;
   const fences: string[] = [];
   const markdown = 'Reference[^note].\n\n[^note]: ## Definition\n\n    ```mermaid\n    flowchart LR; A --> B\n    ```\n';
   const prepared = prepareMarkdownWithFootnotes({ markdown, sourceLines: markdown.split('\n').map((_, index) => index + 1) }, {
-    target: 'html', deferDefinitionPreparation: true,
+    deferDefinitionPreparation: true,
     normalizeMarkdown: source => { normalizations++; return source; },
     prepareMarkdown: source => { preparations++; return () => `<p>${source}</p>`; },
     renderMarkdown: source => source, onFenceInfo: info => fences.push(info),
@@ -418,8 +671,15 @@ const propertiesFrontmatter = renderMarkdownToHtml({
     'homepage: https://example.com/home',
     'metadata:',
     '  owner: Example',
-    '  notes: |',
+    '  notes: &note |',
     '    Keep: this nested YAML content.',
+    '    tags: [literal, text]',
+    '  description: "Across lines',
+    '    tags: [quoted, text]',
+    '    still inside the string"',
+    '  tags: [yaml, preview]',
+    '  entries:',
+    '    - aliases: [docs, site]',
     'links:',
     '  - https://example.com/docs',
     '"a:b": quoted key',
@@ -571,7 +831,7 @@ if (previewColors.html.includes('meo-md-color-swatch')
 if (exportedColors.html.includes('meo-md-color-swatch') || !exportedColors.html.includes('#abc')) {
   throw new Error('HTML export must keep HEX text without enabling Preview-only swatches');
 }
-if (!rawHtmlUnderline.html.includes('<u>underlined</u>')) {
+if (!/<u\b[^>]*>underlined<\/u>/.test(rawHtmlUnderline.html)) {
   throw new Error(`Preview must preserve safe HTML underline tags: ${rawHtmlUnderline.html}`);
 }
 if (
@@ -603,6 +863,23 @@ if (
 ) {
   throw new Error('Preview Properties must preserve complex and unstructured YAML lines');
 }
+const propertyRows = DomUtils.findAll(node => node.attribs.class === 'meo-export-frontmatter-line is-property',
+  parseDocument(propertiesFrontmatter.html).children);
+const metadataRow = propertyRows.find(row => DomUtils.findOne(node =>
+  node.attribs.class === 'meo-export-frontmatter-key' && DomUtils.textContent(node) === 'metadata', row.children));
+assert.ok(metadataRow, 'Preview Properties must keep the metadata row');
+const metadataValues = DomUtils.findOne(node => node.attribs.class === 'meo-export-frontmatter-value-group', metadataRow.children);
+assert.ok(metadataValues, 'Preview Properties must keep the metadata value cell');
+const metadataPills = DomUtils.findAll(node => node.attribs.class === 'meo-export-frontmatter-pill', metadataValues.children);
+assert.deepEqual(metadataPills.map(DomUtils.textContent), ['yaml', 'preview', 'docs', 'site'],
+  'Preview Properties must render nested arrays inside the parent value cell');
+const rawMetadataLines = DomUtils.findAll(node => node.attribs.class === 'meo-export-frontmatter-value-line is-raw', metadataValues.children)
+  .map(DomUtils.textContent);
+assert.ok(rawMetadataLines.includes('    tags: [literal, text]') && rawMetadataLines.includes('    tags: [quoted, text]'),
+  'Preview Properties must keep matching lines inside YAML strings as raw text');
+const nestedArrayLines = DomUtils.findAll(node => node.attribs.class === 'meo-export-frontmatter-value-line is-array', metadataValues.children);
+assert.deepEqual(nestedArrayLines.map(line => DomUtils.textContent(line.children[0])), ['  tags: ', '    - aliases: '],
+  'Preview Properties must preserve nested array keys and indentation');
 if (!localizedReading.html.includes('>Properties<')
   || !localizedReading.html.includes('>警告<')
   || localizedReading.html.includes('meo-md-color-swatch')
@@ -886,9 +1163,9 @@ if (
   !darkPreviewStyles.includes('--meo-heading-1-size: 1.6em') ||
   !darkPreviewStyles.includes('--meo-heading-1-weight: 600') ||
   getBuiltInVisuals('dark').typography.headingFontWeights[0] !== '400' ||
-  !darkPreviewStyles.includes('strong, b { color: color-mix(in srgb, currentColor 70%, #fff 30%); }') ||
-  !lightPreviewStyles.includes('strong, b { color: inherit; }') ||
-  !darkPreviewStyles.includes('strong { font-weight: 700; }')
+  !darkPreviewStyles.includes(':is(strong, b):not([style]):not(.meo-export-doc [style] *) { color: color-mix(in srgb, currentColor 70%, #fff 30%); }') ||
+  !lightPreviewStyles.includes(':is(strong, b):not([style]):not(.meo-export-doc [style] *) { color: inherit; }') ||
+  !darkPreviewStyles.includes('strong, b { font-weight: 700; }')
 ) {
   throw new Error('Preview headings must be semibold without changing Live heading weight or strong-text emphasis');
 }

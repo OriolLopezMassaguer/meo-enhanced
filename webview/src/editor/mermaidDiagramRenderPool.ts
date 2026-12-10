@@ -9,7 +9,7 @@ import {
 } from '../application/mermaidDiagramRenderResources';
 
 export type MermaidDiagramRenderPoolOptions = {
-  readonly initialize: (themeKey: string, configKey: string) => Promise<void> | void;
+  readonly initialize: (themeKey: string, configKey: string, signal?: AbortSignal) => Promise<void> | void;
   readonly render: (renderId: string, normalizedSource: string, signal?: AbortSignal, interactive?: boolean) => Promise<string>;
   readonly cacheLimit?: number;
   readonly heightCacheLimit?: number;
@@ -165,7 +165,10 @@ export function createMermaidDiagramRenderPool(
       settleWaiter(waiter, { error: reason });
     }
     for (const job of jobs) {
-      if (retainLeafWork && 'group' in owner) retainForGroup(job, owner.group);
+      // A running layout may already have paid most of its cost and remains
+      // reusable within Live. Unstarted work needs a real waiter: retaining
+      // every replaced edit here fills the queue ahead of the current source.
+      if (retainLeafWork && 'group' in owner && job.state === 'running') retainForGroup(job, owner.group);
       cancelIfOrphaned(job);
     }
   };
@@ -175,6 +178,27 @@ export function createMermaidDiagramRenderPool(
       group.retainedJobs.delete(job);
       job.retainedGroups.delete(group);
       cancelIfOrphaned(job);
+    }
+  };
+
+  const awaitAbortableInitialization = async (
+    initialize: () => Promise<void> | void,
+    signal: AbortSignal
+  ): Promise<void> => {
+    signal.throwIfAborted();
+    let removeAbortListener: () => void = () => undefined;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      const rejectForAbort = () => reject(signal.reason ?? new Error('Mermaid initialization was aborted'));
+      signal.addEventListener('abort', rejectForAbort, { once: true });
+      removeAbortListener = () => signal.removeEventListener('abort', rejectForAbort);
+    });
+    try {
+      // The renderer loader does not own this pool and cannot be cancelled
+      // directly. The pool can still stop awaiting it so a replaced owner does
+      // not retain the only active queue slot forever.
+      await Promise.race([Promise.resolve().then(initialize), aborted]);
+    } finally {
+      removeAbortListener();
     }
   };
 
@@ -288,7 +312,10 @@ export function createMermaidDiagramRenderPool(
         try {
           const identity = JSON.stringify([request.themeKey, request.configKey]);
           if (initializedIdentity !== identity) {
-            await options.initialize(request.themeKey, request.configKey);
+            await awaitAbortableInitialization(
+              () => options.initialize(request.themeKey, request.configKey, abortController.signal),
+              abortController.signal
+            );
             if (!disposed && generation === resourceGeneration) initializedIdentity = identity;
           }
           abortController.signal.throwIfAborted();

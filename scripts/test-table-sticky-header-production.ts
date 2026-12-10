@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { assessLargeDocument } from '../src/foundation/largeDocument';
 import { launchTestBrowser } from './browser-test-helpers';
 
 const root = path.resolve(import.meta.dir, '..');
@@ -15,6 +16,95 @@ async function main(): Promise<void> {
   if (!build.success) throw new Error(build.logs.map(String).join('\n'));
   const browser = await launchTestBrowser();
   try {
+    for (const large of [false, true]) {
+      const label = large ? 'large document' : 'ordinary document';
+      const prefix = Array.from({ length: large ? 2300 : 12 }, (_, i) => `Before ${i + 1}`);
+      const rows = Array.from({ length: 65 }, (_, i) => `| Row ${i + 1} | Cell ${i + 1} |`);
+      const suffix = Array.from({ length: 60 }, (_, i) => `After ${i + 1}`);
+      const text = [...prefix, '', '| Column | Content |', '| --- | --- |', ...rows, '', ...suffix].join('\n');
+      assert.equal(assessLargeDocument(text).boundedEditorWork, large, label);
+
+      const page = await browser.newPage();
+      try {
+        await page.setViewport({ width: 800, height: 600 });
+        await page.setContent('<!doctype html><div id="host"></div>');
+        await page.addStyleTag({ path: path.join(root, 'webview/src/styles.css') });
+        await page.addStyleTag({ content: `
+          :root{--meo-font-live:Arial;--meo-font-live-size:16px;--meo-line-height-live:1.6}
+          html,body{margin:0;height:100%}#host{height:540px}
+        ` });
+        await page.addScriptTag({ path: path.join(temp, 'bundle.js') });
+        const sourceHeader = '.meo-md-html-table:not(.meo-md-html-table-sticky-table) thead tr';
+        const floatingHeader = '.meo-md-html-table-sticky-chrome.is-visible .meo-md-html-table-sticky-table th';
+        const frames = (count: number) => page.evaluate(async count => {
+          for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame);
+        }, count);
+        await page.evaluate((text) => {
+          const harness = (window as any).TableStickyHeaderProductionHarness;
+          harness.initializeImageHandling({ postMessage() {} });
+          const editor = harness.createEditor({
+            parent: document.getElementById('host')!, text, initialMode: 'live', onApplyChanges() {}
+          });
+          (window as any).__stickyNavigationEditor = editor;
+          editor.view.dispatch({ selection: { anchor: text.length }, scrollIntoView: true });
+          editor.view.focus();
+        }, text);
+        await frames(8);
+        await page.evaluate((headerLine) => {
+          const { view } = (window as any).__stickyNavigationEditor;
+          view.scrollDOM.scrollTop = view.lineBlockAt(view.state.doc.line(headerLine).from).top;
+        }, prefix.length + 2);
+        await page.waitForSelector(sourceHeader);
+        await page.mouse.move(400, 240);
+        await page.mouse.wheel({ deltaY: 730 });
+        await page.waitForSelector(floatingHeader, { visible: true });
+        await frames(16);
+
+        const snapshot = () => page.evaluate(({ sourceHeader, floatingHeader, text }) => {
+          const { view } = (window as any).__stickyNavigationEditor;
+          const header = document.querySelector(sourceHeader)?.getBoundingClientRect();
+          const viewport = view.scrollDOM.getBoundingClientRect();
+          const { anchor, head } = view.state.selection.main;
+          return {
+            scrollTop: view.scrollDOM.scrollTop as number,
+            headerTop: header ? header.top - viewport.top : null,
+            headerBottom: header ? header.bottom - viewport.bottom : null,
+            floating: Boolean(document.querySelector(floatingHeader)),
+            caret: { anchor, head },
+            editorFocused: document.activeElement === view.contentDOM,
+            unchanged: view.state.doc.toString() === text
+          };
+        }, { sourceHeader, floatingHeader, text });
+        const before = await snapshot();
+        assert.ok(before.floating && before.headerTop !== null && before.headerTop < -500,
+          `${label}: scrolled far below the real header ${JSON.stringify(before)}`);
+        assert.ok(before.editorFocused && before.caret.head === text.length,
+          `${label}: stale document caret at the end ${JSON.stringify(before)}`);
+        const clickPoint = await page.$eval(floatingHeader, element => {
+          const rect = element.getBoundingClientRect();
+          return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        });
+        await page.mouse.move(clickPoint.x, clickPoint.y);
+        await page.mouse.down();
+        await frames(2);
+        assert.equal((await snapshot()).scrollTop, before.scrollTop, `${label}: no navigation while held`);
+        await page.mouse.up();
+        await frames(16);
+
+        const after = await snapshot();
+        assert.ok(after.headerTop !== null && after.headerTop >= -1 &&
+          after.headerBottom !== null && after.headerBottom <= 1 && !after.floating,
+          `${label}: the real header must stay fully visible after release ${JSON.stringify(after)}`);
+        assert.ok(after.scrollTop < before.scrollTop, `${label}: navigation scrolls back to the table`);
+        assert.deepEqual(after.caret, before.caret, `${label}: original caret`);
+        assert.ok(after.editorFocused, `${label}: original editor focus`);
+        assert.ok(after.unchanged, `${label}: original document text`);
+        await page.evaluate(() => (window as any).__stickyNavigationEditor.destroy());
+      } finally {
+        await page.close();
+      }
+    }
+
     const runGeometryScenario = async (scenario: {
       dpr: number;
       zoom: number;
@@ -27,7 +117,11 @@ async function main(): Promise<void> {
     }) => {
       const geometryPage = await browser.newPage();
       await geometryPage.setViewport({ width: 960, height: 430, deviceScaleFactor: scenario.dpr });
-      await geometryPage.setContent('<!doctype html><div id="outer"><div class="spacer"></div><div id="ancestor"><div id="host"></div></div><div class="tail"></div></div>');
+      await geometryPage.exposeFunction('scrollStickyThreshold', async (x: number, y: number, deltaY: number) => {
+        await geometryPage.mouse.move(x, y);
+        await geometryPage.mouse.wheel({ deltaY });
+      });
+      await geometryPage.setContent('<!doctype html><html data-editor-appearance="dark"><body class="vscode-dark"><div id="outer"><div class="spacer"></div><div id="ancestor"><div id="host"></div></div><div class="tail"></div></div>');
       await geometryPage.addStyleTag({ path: path.join(root, 'webview', 'src', 'styles.css') });
       await geometryPage.addStyleTag({ content: `
         :root{--meo-background:#24292e;--meo-inset-background:#2a2d2f;--meo-foreground:#e6edf3;--meo-semantic-tableBorder:#474b50;--meo-semantic-tableHeaderBackground:#314159}
@@ -135,10 +229,13 @@ async function main(): Promise<void> {
             beforeVisible
           })}`);
         }
-        await settle(() => {
-          scroller.scrollTop = 160;
-          scroller.dispatchEvent(new Event('scroll'));
-        }, () => true);
+        // A trusted wheel transfers the editor's viewport ownership before
+        // crossing the sticky threshold, as it does during reading.
+        const bounds = scroller.getBoundingClientRect();
+        await (window as any).scrollStickyThreshold(bounds.left + 24, bounds.top + 70, Math.ceil(beforeGap * 1.5 + 48));
+        for (let frame = 0; frame < 8; frame++) {
+          await new Promise<void>(resolve => nativeFrame(() => resolve()));
+        }
         const afterGeometry = geometry();
         const afterGap = table.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
         if (!(afterGap <= 0) || !afterGeometry.visible) {
@@ -170,6 +267,7 @@ async function main(): Promise<void> {
       let after: ReturnType<typeof geometry> | null = null;
       if (scenarioInput.dynamicZoom !== undefined || scenarioInput.dynamicTransform !== undefined ||
         scenarioInput.dynamicShellTransform !== undefined || scenarioInput.dynamicRootTransform !== undefined) {
+        const deadline = performance.now() + 2000;
         await settle(() => {
           if (scenarioInput.dynamicZoom !== undefined) host.style.zoom = String(scenarioInput.dynamicZoom);
           if (scenarioInput.dynamicTransform !== undefined) ancestor.style.transform = scenarioInput.dynamicTransform;
@@ -181,7 +279,14 @@ async function main(): Promise<void> {
             document.documentElement.style.transform = scenarioInput.dynamicRootTransform;
             document.documentElement.style.transformOrigin = '0 0';
           }
-        }, () => true);
+        }, () => {
+          // The native layout observer may publish after the style mutation's own frame.
+          const current = geometry();
+          if (current.visible && current.chromeTop !== null && current.scrollerTop !== null
+            && Math.abs(current.chromeTop - current.scrollerTop) <= 1) return true;
+          if (performance.now() >= deadline) throw new Error('Sticky header did not settle after transform: ' + JSON.stringify(current));
+          return false;
+        });
         after = geometry();
       }
       (window as typeof window & { __disposeStickyGeometryEditor?: () => void })
@@ -462,6 +567,7 @@ async function main(): Promise<void> {
       )));
       const chrome = document.querySelector<HTMLElement>('.meo-md-html-table-sticky-chrome')!;
       const stickyHeader = chrome.querySelector<HTMLElement>('.meo-md-html-table-sticky-header')!;
+      const shadow = chrome.parentElement!.querySelector<HTMLElement>('.meo-md-html-table-sticky-shadow')!;
       const controls = [chrome.getBoundingClientRect().top, stickyHeader.getBoundingClientRect().top];
       input.blur();
 
@@ -499,7 +605,9 @@ async function main(): Promise<void> {
           chromeBottom: chrome.getBoundingClientRect().bottom,
           headerBottom: stickyHeader.getBoundingClientRect().bottom,
           chromeShadow: getComputedStyle(chrome).boxShadow,
-          chromeAfterBackground: getComputedStyle(chrome, '::after').backgroundImage,
+          shadowTop: shadow.getBoundingClientRect().top,
+          shadowWidthDelta: shadow.getBoundingClientRect().width - chrome.getBoundingClientRect().width,
+          shadowBackground: getComputedStyle(shadow).backgroundImage,
           headerShadow: getComputedStyle(stickyHeader).boxShadow,
           headerAfterHeight: getComputedStyle(stickyHeader, '::after').height
         },
@@ -686,7 +794,9 @@ async function main(): Promise<void> {
     );
     assert.ok(result.domContract.firstColumnDelta <= 1);
     assert.ok(
-      Math.abs(result.domContract.boundary.chromeBottom - result.domContract.boundary.headerBottom) <= 0.5,
+      Math.abs(result.domContract.boundary.chromeBottom - result.domContract.boundary.headerBottom) <= 0.5 &&
+      Math.abs(result.domContract.boundary.chromeBottom - result.domContract.boundary.shadowTop) <= 0.5 &&
+      Math.abs(result.domContract.boundary.shadowWidthDelta) <= 0.5,
       `sticky-header divider and shadow must share one physical edge: ${JSON.stringify(result.domContract.boundary)}`
     );
     assert.equal(
@@ -695,9 +805,9 @@ async function main(): Promise<void> {
       'the sticky chrome box must not spread shadow around its sides'
     );
     assert.match(
-      result.domContract.boundary.chromeAfterBackground,
+      result.domContract.boundary.shadowBackground,
       /linear-gradient/,
-      'the sticky chrome must paint a downward-only gradient below the shared edge'
+      'the sticky shadow must paint a downward-only gradient below the shared edge'
     );
     assert.equal(
       result.domContract.boundary.headerShadow,

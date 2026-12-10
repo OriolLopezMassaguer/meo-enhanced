@@ -2,6 +2,7 @@ import type { PreviewDocumentManifest, PreviewDocumentOperation, PreviewDocument
   PreviewDocumentChunk, PreviewDocumentPosition, PreviewDocumentBlock } from '../../../src/foundation/previewDocument';
 import { previewBlockAtLine } from '../../../src/foundation/previewDocument';
 import { createPreviewBlockLayout } from '../application/previewBlockLayout';
+import { readingPreparationRange } from '../application/readingWindow';
 
 type MountedBlock = { start: Comment; end: Comment };
 type CopyValue = { text: string; html: string };
@@ -75,6 +76,7 @@ export function previewWindowProjection(root: HTMLElement, manifest: PreviewDocu
 export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocumentManifest, dependencies: {
   request(documentId: string, operation: PreviewDocumentOperation): Promise<PreviewDocumentResult>;
   mutate(run: () => void): void;
+  hasScrollEnd?(): boolean;
   /** Fit newly attached tables before committing their logical heights. */
   prepare?(): void;
   changed(): void;
@@ -171,10 +173,19 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
       cacheBytes -= cache.get(oldest)!.html.length * 2; cache.delete(oldest);
     }
   };
-  const desired = (): number[] => {
-    const band = layout.window(Math.max(0, scroll.scrollTop - origin()), window.innerHeight);
+  const desired = (retainMounted = false): number[] => {
+    const offset = Math.max(0, scroll.scrollTop - origin());
+    const height = window.innerHeight;
+    const band = layout.window(offset, height);
     const indices = new Set(forced.keys());
     for (let index = band.from; index < band.to; index += 1) indices.add(index);
+    if (retainMounted) {
+      // Measuring new blocks can move the overscan edge back during a forward
+      // scroll. Keep a few nearby roots connected so media can finish loading.
+      const from = Math.max(band.from - 4, layout.at(Math.max(0, offset - height * 1.5)));
+      const to = Math.min(band.to + 4, layout.at(offset + height * 2.5) + 1);
+      for (const index of mounted.keys()) if (index >= from && index < to) indices.add(index);
+    }
     const selected = selection();
     if (selected && !logicalAll) { indices.add(selected.from.block); indices.add(selected.to.block); }
     return [...indices].filter(index => index >= 0 && index < manifest.blocks.length).sort((left, right) => left - right);
@@ -230,12 +241,12 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
   };
   const commit = () => {
     if (disposed || !active) return;
-    const indices = desired();
+    const indices = desired(true);
     const wanted = new Set(indices);
     const structureChanged = [...mounted.keys()].some(index => !wanted.has(index))
       || indices.some(index => !mounted.has(index) && cache.has(index));
     if (!structureChanged && !geometryDirty) return;
-    const atBottom = scroll.scrollHeight > scroll.clientHeight
+    const atBottom = !dependencies.hasScrollEnd?.() && scroll.scrollHeight > scroll.clientHeight
       && scroll.scrollTop >= scroll.scrollHeight - scroll.clientHeight - 1;
     geometryDirty = false;
     dependencies.mutate(() => {
@@ -487,6 +498,38 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
   refresh();
   return {
     get manifest() { return manifest; },
+    isEndMounted: () => manifest.blocks.length === 0 || mounted.has(manifest.blocks.length - 1),
+    /** Read a bounded cache window without mounting it or displacing foreground
+     * chunk requests. Source/SVG consumers still own their resource budgets. */
+    async prepareReadingCache(isCurrent: () => boolean, content?: { prepared(chunk: PreviewDocumentChunk): boolean }): Promise<readonly PreviewDocumentChunk[]> {
+      if (disposed || !active || chunkFlight || !isCurrent()) return [];
+      const revision = documentGeneration;
+      const top = Math.max(0, scroll.scrollTop - origin());
+      const band = readingPreparationRange(top, top + window.innerHeight, 'idle-cache');
+      const anchor = layout.at(top), from = layout.at(Math.max(0, band.from)), to = layout.at(band.to);
+      const indices: number[] = [];
+      // A cache task never scans an arbitrarily dense window or giant block.
+      for (let index = Math.max(from, anchor - 32); index <= Math.min(to, anchor + 64); index++) {
+        const block = manifest.blocks[index];
+        if (block && block.sourceCharacters <= 32_768
+          && (content ? block.mayHaveResources : /^(fence|blockquote_open|bullet_list_open|ordered_list_open)$/.test(block.kind))
+          && !(cache.has(index) && content?.prepared(cache.get(index)!))) indices.push(index);
+      }
+      indices.sort((a, b) => Math.abs(a - anchor) - Math.abs(b - anchor));
+      const selected = indices.slice(0, 4), missing = selected.filter(index => !cache.has(index));
+      if (missing.length) {
+        const operation = dependencies.request(manifest.id, { kind: 'blocks', indices: missing }).then(result => {
+          if (disposed || revision !== documentGeneration || !isCurrent()) return;
+          if (result.kind !== 'blocks') throw new Error('Preview returned a different cache window');
+          for (const chunk of result.chunks) remember(chunk);
+          trimCache();
+        }).finally(() => { if (chunkFlight === operation) chunkFlight = null; });
+        chunkFlight = operation;
+        await operation;
+      }
+      return disposed || revision !== documentGeneration || !isCurrent() ? []
+        : selected.flatMap(index => { const chunk = cache.get(index); return chunk && (content || chunk.hasMermaid) ? [chunk] : []; });
+    },
     ensure,
     restoreReadingScrollTop(top: number, preserveNativeScroll = false): boolean {
       // Source's position marker can precede the reading flow in split view.
@@ -559,10 +602,6 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
     },
     containsLine: (line: number, readingFlow = false) => mounted.has(atLine(line, readingFlow)),
     isReadingLine: (line: number) => atLine(line) === atLine(line, true),
-    isSameFootnote: (fromLine: number, line: number) => {
-      const index = atLine(fromLine);
-      return manifest.blocks[index]?.kind === 'footnotes' && index === atLine(line);
-    },
     readAnchor(viewportOffset = 0, readingFlow = false) {
       if (!manifest.blocks.length) return null;
       const offset = Math.max(0, scroll.scrollTop + viewportOffset - origin());

@@ -6,6 +6,7 @@ export type TooltipContent =
   | { readonly text: string; readonly shortcut?: string; readonly kind?: 'hint' }
   | { readonly text: string; readonly shortcut?: never; readonly kind: 'fulltext' | 'link' }
   | { readonly text: string; readonly shortcut?: never; readonly kind: 'description';
+      readonly detail?: string;
       readonly rows?: readonly { readonly label: string; readonly value: string }[];
       readonly error?: { readonly title: string; readonly text: string } };
 
@@ -165,7 +166,7 @@ export function createTooltip(anchor: HTMLElement, options: {
   focusTarget.setAttribute('aria-describedby', [...descriptions, tooltip.id].join(' '));
   ownedAnchors.set(anchor, options.manual ? 'manual' : 'automatic');
   const events = new view.AbortController();
-  let content = options.content;
+  let content: TooltipContent = { text: '' };
   let hovering = anchor.matches(':hover'), visible = false, disposed = false;
   let engaged = false;
   let pointerSession = false;
@@ -401,8 +402,8 @@ export function createTooltip(anchor: HTMLElement, options: {
 
   function setContent(next: TooltipContent) {
     if (disposed) return;
-    const previousDetails = content.kind === 'description' ? [content.rows, content.error] : [];
-    const nextDetails = next.kind === 'description' ? [next.rows, next.error] : [];
+    const previousDetails = content.kind === 'description' ? [content.detail, content.rows, content.error] : [];
+    const nextDetails = next.kind === 'description' ? [next.detail, next.rows, next.error] : [];
     const detailsChanged = JSON.stringify(previousDetails) !== JSON.stringify(nextDetails);
     const changed = content.text !== next.text || content.shortcut !== next.shortcut || content.kind !== next.kind || detailsChanged;
     content = next;
@@ -413,13 +414,17 @@ export function createTooltip(anchor: HTMLElement, options: {
     if (shortcut.textContent !== (content.shortcut ?? '')) shortcut.textContent = content.shortcut ?? '';
     if (shortcut.hidden !== !content.shortcut) shortcut.hidden = !content.shortcut;
     tooltip.classList.toggle('meo-tooltip--shortcut', !!content.shortcut);
+    const detail = content.kind === 'description' ? content.detail : undefined;
     const rows = content.kind === 'description' ? content.rows ?? [] : [];
     const error = content.kind === 'description' ? content.error : undefined;
-    tooltip.classList.toggle('meo-tooltip--details', rows.length > 0 || !!error);
-    if (details.hidden !== (rows.length === 0)) details.hidden = rows.length === 0;
+    const hasDetails = !!detail || rows.length > 0;
+    tooltip.classList.toggle('meo-tooltip--details', hasDetails || !!error);
+    if (details.hidden !== !hasDetails) details.hidden = !hasDetails;
     if (errorDetails.hidden !== !error) errorDetails.hidden = !error;
     if (detailsChanged) {
       details.replaceChildren();
+      if (hasDetails) details.append(doc.createElement('hr'));
+      if (detail) details.append(doc.createTextNode(detail));
       if (rows.length) {
         const list = doc.createElement('dl');
         for (const row of rows) {
@@ -427,7 +432,7 @@ export function createTooltip(anchor: HTMLElement, options: {
           const value = doc.createElement('dd'); value.textContent = row.value;
           list.append(name, value);
         }
-        details.append(doc.createElement('hr'), list);
+        details.append(list);
       }
       errorDetails.replaceChildren();
       if (error) {
@@ -458,7 +463,7 @@ export function createTooltip(anchor: HTMLElement, options: {
     focusTarget.addEventListener('keydown', event => { if (event.key === 'Escape' || event.key === 'Tab') hide(); }, { signal: events.signal });
   }
   view.addEventListener('blur', () => hide(), { signal: events.signal });
-  setContent(content);
+  setContent(options.content);
   return {
     show, hide, setContent, setPointerPosition,
     /** Moving a manually owned tooltip retains its content surface and reveal state. */
@@ -502,11 +507,11 @@ export function bindTooltips(root: HTMLElement, options: {
   const events = new view.AbortController();
   let current: { anchor: HTMLElement; hint: ReturnType<typeof createTooltip>; editableHref?: string } | undefined;
   const ariaOwned = new WeakSet<HTMLElement>();
-  const frames = new Map<HTMLIFrameElement, { doc: Document | null; dispose?: () => void }>();
+  const frames = new Map<HTMLIFrameElement, { doc: Document | null; body: HTMLElement | null; dispose?: () => void }>();
   const conflicts = new WeakSet<HTMLElement>();
   let pointer: { x: number; y: number } | undefined;
   let linkModifier = false;
-  const ignored = '.find-clear-button, .find-close-button, .outline-close-button, .editor-notice-close, .meo-hex-color-adjustment-close';
+  const ignored = '.find-clear-button, .find-close-button, .outline-close-button, .editor-notice-close, .meo-hex-color-adjustment-close, .settings-about-platform';
 
   function prepare(element: HTMLElement) {
     // Normalize authored titles before hover: a title on an outer wrapper can
@@ -634,13 +639,15 @@ export function bindTooltips(root: HTMLElement, options: {
   function bindFrame(frame: HTMLIFrameElement) {
     let state = frames.get(frame);
     if (!state) {
-      state = { doc: null }; frames.set(frame, state);
+      state = { doc: null, body: null }; frames.set(frame, state);
       frame.addEventListener('load', () => bindFrame(frame), { signal: events.signal });
     }
     let child: Document | null;
     try { child = frame.contentDocument; } catch { return; }
-    if (!child?.body || state.doc === child) return;
-    state.dispose?.(); state.doc = child;
+    // Streaming document.open/write keeps Document identity while replacing its
+    // body and listeners. The bound root, not only the Document, owns this lease.
+    if (!child?.body || state.doc === child && state.body === child.body) return;
+    state.dispose?.(); state.doc = child; state.body = child.body;
     const styles = child.createElement('style'); styles.dataset.meoTooltipStyle = '';
     // Keep tooltip UI appearance separate from Preview's own document theme and fonts.
     styles.textContent = sharedStyles(doc).replaceAll('data-editor-appearance', 'data-meo-tooltip-appearance'); child.head.append(styles);

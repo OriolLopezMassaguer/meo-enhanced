@@ -1,7 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import assert from 'node:assert/strict';
+import sharp from 'sharp';
+import type { Page } from 'puppeteer-core';
 import { launchTestBrowser } from './browser-test-helpers';
+import { assessLargeDocument } from '../src/foundation/largeDocument';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meo-table-cell-selection-'));
@@ -18,6 +22,565 @@ const source = [
   '| c1 | d1 |',
   '| c2 | d2 |'
 ].join('\n');
+
+async function checkSingleCellDrag(page: Page) {
+  const sourceTable = '.meo-md-html-table:not(.meo-md-html-table-sticky-table)';
+  const first = `${sourceTable} tbody tr:first-child td:first-child .meo-md-html-table-cell-preview`;
+  const last = `${sourceTable} tbody tr:nth-child(2) td:nth-child(2) .meo-md-html-table-cell-preview`;
+  const selected = `${sourceTable} .meo-md-html-table-cell-selected`;
+  const targetCell = `${sourceTable} tbody tr:first-child td:first-child`;
+  const viewportFrameCount = 32;
+  const center = (selector: string) => page.$eval(selector, element => {
+    const box = element.getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  });
+  const facts = () => page.evaluate(selector => ({
+    cells: Array.from(document.querySelectorAll(selector), cell => {
+      const input = cell.querySelector<HTMLTextAreaElement>('textarea')!;
+      return `${input.dataset.tableRow}:${input.dataset.tableCol}`;
+    }),
+    active: document.activeElement?.tagName,
+    editing: document.querySelectorAll('.meo-md-html-table .is-editing').length,
+    text: (window as any).__singleCellEditor.getText()
+  }), selected);
+  const placeTargetAtReadingPosition = async (label: string) => {
+    const readingPosition = await page.evaluate((cellSelector) => {
+      const editor = (window as any).__singleCellEditor;
+      const cell = document.querySelector<HTMLElement>(cellSelector)!;
+      const viewport = editor.view.scrollDOM.getBoundingClientRect();
+      const rect = cell.getBoundingClientRect();
+      editor.view.scrollDOM.scrollTop += rect.top - viewport.top - viewport.height / 3;
+      return { scrollTop: editor.view.scrollDOM.scrollTop };
+    }, targetCell);
+    assert.ok(readingPosition.scrollTop > 0, `${label}/single-cell target starts away from document top`);
+    await page.waitForFunction((cellSelector) => {
+      const editor = (window as any).__singleCellEditor;
+      const cell = document.querySelector<HTMLElement>(cellSelector)!;
+      const viewport = editor.view.scrollDOM.getBoundingClientRect();
+      const rect = cell.getBoundingClientRect();
+      return editor.view.scrollDOM.scrollTop > 0 && rect.top >= viewport.top && rect.bottom <= viewport.bottom;
+    }, {}, targetCell);
+  };
+  const viewportSnapshot = () => page.evaluate((cellSelector) => {
+    const editor = (window as any).__singleCellEditor;
+    const cell = document.querySelector<HTMLElement>(cellSelector)!;
+    const rect = cell.getBoundingClientRect();
+    const viewport = editor.view.scrollDOM.getBoundingClientRect();
+    return {
+      scrollTop: editor.view.scrollDOM.scrollTop,
+      target: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+      visible: rect.top >= viewport.top && rect.bottom <= viewport.bottom
+    };
+  }, targetCell);
+  const beginViewportTrace = async () => {
+    await page.evaluate(({ cellSelector, frameCount }) => {
+      const editor = (window as any).__singleCellEditor;
+      const trace: Array<unknown> = [];
+      (window as any).__singleCellViewportTrace = trace;
+      const sample = () => {
+        const cell = document.querySelector<HTMLElement>(cellSelector);
+        const table = cell?.closest<HTMLTableElement>('table');
+        const viewport = editor.view.scrollDOM.getBoundingClientRect();
+        const rect = cell?.getBoundingClientRect();
+        const active = document.activeElement;
+        const selectedCells = Array.from(document.querySelectorAll(
+          '.meo-md-html-table:not(.meo-md-html-table-sticky-table) .meo-md-html-table-cell-selected'
+        ), (selectedCell) => {
+          const selectedInput = selectedCell.querySelector<HTMLTextAreaElement>('textarea')!;
+          return `${selectedInput.dataset.tableRow}:${selectedInput.dataset.tableCol}`;
+        });
+        trace.push({
+          scrollTop: editor.view.scrollDOM.scrollTop,
+          target: rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } : null,
+          visible: !!rect && rect.top >= viewport.top && rect.bottom <= viewport.bottom,
+          expectedCellValue: editor.view.state.doc.line((window as any).__singleCellSourceLine).text.includes('**alpha**') ? '**alpha**' : '',
+          focus: active === table
+            ? { kind: 'table', cells: selectedCells }
+            : active instanceof HTMLTextAreaElement
+              ? {
+                kind: 'input', row: active.dataset.tableRow ?? null, col: active.dataset.tableCol ?? null,
+                value: active.value,
+                selectionStart: active.selectionStart, selectionEnd: active.selectionEnd,
+                stickyClone: Boolean(active.closest('.meo-md-html-table-sticky-table'))
+              }
+              : { kind: 'other', tag: active?.tagName ?? null }
+        });
+        if (trace.length < frameCount) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    }, { cellSelector: targetCell, frameCount: viewportFrameCount });
+  };
+  const assertViewportTrace = async (
+    label: string,
+    before: Awaited<ReturnType<typeof viewportSnapshot>>,
+    acceptsFocus: (focus: any) => boolean
+  ) => {
+    await page.waitForFunction(frameCount => (window as any).__singleCellViewportTrace.length === frameCount, {}, viewportFrameCount);
+    const trace = await page.evaluate(() => (window as any).__singleCellViewportTrace) as Array<{
+      scrollTop: number; target: unknown; visible: boolean; focus: any; expectedCellValue: string;
+    }>;
+    assert.equal(trace.length, viewportFrameCount, `${label}/captured every viewport frame`);
+    for (const [index, frame] of trace.entries()) {
+      assert.equal(frame.scrollTop, before.scrollTop, `${label}/frame ${index} did not jump scrollTop`);
+      assert.deepEqual(frame.target, before.target, `${label}/frame ${index} kept target geometry`);
+      assert.equal(frame.visible, true, `${label}/frame ${index} kept target in the reading viewport`);
+      assert.ok(acceptsFocus(frame.focus), `${label}/frame ${index} kept a valid native focus or selection: ${JSON.stringify(frame.focus)}`);
+      if (frame.focus.kind === 'input') assert.equal(frame.focus.value, frame.expectedCellValue,
+        `${label}/frame ${index} paired native cell text with the accepted document`);
+    }
+  };
+  const acceptsSingleCellRange = (focus: any) => focus?.kind === 'table'
+    && JSON.stringify(focus.cells) === JSON.stringify(['1:0']);
+  const acceptsTargetInput = (focus: any) => focus?.kind === 'input'
+    && focus.row === '1' && focus.col === '0' && focus.selectionStart === 0 && focus.selectionEnd === 0
+    && !focus.stickyClone;
+  const acceptsRangeOrTargetInput = (focus: any) => acceptsSingleCellRange(focus) || acceptsTargetInput(focus);
+
+  for (const large of [false, true]) {
+    const readingPrefix = Array.from({ length: 36 }, (_, index) => `Before table ${index + 1}`).join('\n');
+    const text = `${readingPrefix}\n\n| A | B |\n| --- | --- |\n| **alpha** | beta |\n| gamma | delta |\n\noutside`
+      + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
+    const label = large ? 'optimized' : 'ordinary';
+    assert.equal(assessLargeDocument(text).boundedEditorWork, large, `${label}/policy`);
+    await page.evaluate(text => {
+      (window as any).__singleCellEditor?.destroy();
+      (window as any).__singleCellEditor = (window as any).TableStabilityHarness.createEditor({
+        parent: document.getElementById('app')!, text, initialMode: 'live', onApplyChanges() {}
+      });
+      (window as any).__singleCellSourceLine = (window as any).__singleCellEditor.view.state.doc.lineAt(text.indexOf('| **alpha** |') + 2).number;
+    }, text);
+    await page.waitForSelector(first);
+    await page.waitForFunction(large => (window as any).TableStabilityHarness
+      .usesLargeDocumentDerivedWorkBudget((window as any).__singleCellEditor.view.state) === large, {}, large);
+    await placeTargetAtReadingPosition(label);
+
+    const selectSingle = async (releaseOutside = false) => {
+      const start = await center(first), end = await center(last);
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(end.x, end.y, { steps: 4 });
+      assert.equal(await page.$$eval(selected, cells => cells.length), 4, `${label}/cross-cell range`);
+      await page.mouse.move(start.x, start.y, { steps: 4 });
+      assert.deepEqual(await facts(), { cells: ['1:0'], active: 'TABLE', editing: 0, text }, `${label}/held single-cell range`);
+      if (releaseOutside) {
+        const outside = await page.$eval('.meo-md-html-table', table => ({
+          x: table.getBoundingClientRect().left - 12
+        }));
+        await page.mouse.move(outside.x, start.y);
+      }
+      await page.mouse.up();
+      assert.deepEqual(await facts(), { cells: ['1:0'], active: 'TABLE', editing: 0, text }, `${label}/released single-cell range`);
+    };
+
+    for (const key of ['Delete', 'Backspace'] as const) {
+      await selectSingle(key === 'Backspace');
+      if (process.env.MEO_TEST_SCREENSHOTS && key === 'Delete') {
+        fs.mkdirSync(process.env.MEO_TEST_SCREENSHOTS, { recursive: true });
+        for (const appearance of ['light', 'dark'] as const) {
+          await page.evaluate(appearance => (window as any).TableStabilityHarness.applyBuiltInVisualBaseline(appearance), appearance);
+          await (await page.$('.meo-md-html-table-shell'))!.screenshot({
+            path: path.join(process.env.MEO_TEST_SCREENSHOTS, `single-cell-${label}-${appearance}.png`)
+          });
+        }
+      }
+      const historyBeforeCopy = await page.evaluate(() => (window as any).__singleCellEditor.getHistoryDepth());
+      const beforeCopy = await viewportSnapshot();
+      await beginViewportTrace();
+      const copied = await page.evaluate(() => {
+        const clipboard = new DataTransfer();
+        const event = new ClipboardEvent('copy', { clipboardData: clipboard, bubbles: true, cancelable: true });
+        document.dispatchEvent(event);
+        return {
+          prevented: event.defaultPrevented,
+          plain: clipboard.getData('text/plain'),
+          html: clipboard.getData('text/html'),
+          meo: clipboard.getData('application/x-meo-table-cells+json'),
+          history: (window as any).__singleCellEditor.getHistoryDepth()
+        };
+      });
+      assert.equal(copied.prevented, true, `${label}/single-cell copy handled`);
+      assert.equal(copied.plain, '**alpha**', `${label}/single-cell copy source`);
+      assert.equal(copied.html, '<table><tr><td><strong>alpha</strong></td></tr></table>', `${label}/single-cell copy format`);
+      assert.ok(copied.meo, `${label}/single-cell copy internal format`);
+      assert.deepEqual(copied.history, historyBeforeCopy, `${label}/copy adds no history`);
+      await assertViewportTrace(`${label}/${key}/copy`, beforeCopy, acceptsSingleCellRange);
+
+      const cleared = text.replace('| **alpha** | beta |', '|  | beta |');
+      const beforeClear = await viewportSnapshot();
+      await beginViewportTrace();
+      await page.keyboard.press(key);
+      await page.waitForFunction(expected => (window as any).__singleCellEditor.getText() === expected, {}, cleared);
+      const assertEditing = async (expected: string) => {
+        await page.waitForFunction(expected => {
+          const input = document.activeElement;
+          return (window as any).__singleCellEditor.getText() === expected
+            && input instanceof HTMLTextAreaElement && input.dataset.tableRow === '1'
+            && input.dataset.tableCol === '0' && input.selectionStart === 0 && input.selectionEnd === 0
+            && !input.closest('.meo-md-html-table-sticky-table')
+            && !document.querySelector('.meo-md-html-table-cell-selected');
+        }, {}, expected);
+      };
+      await assertEditing(cleared);
+      await assertViewportTrace(`${label}/${key}/clear`, beforeClear, acceptsRangeOrTargetInput);
+      const beforeUndo = await viewportSnapshot();
+      await beginViewportTrace();
+      await page.keyboard.down('Control');
+      await page.keyboard.press('KeyZ');
+      await page.keyboard.up('Control');
+      await assertEditing(text);
+      await assertViewportTrace(`${label}/${key}/undo`, beforeUndo, acceptsTargetInput);
+      const beforeRedo = await viewportSnapshot();
+      await beginViewportTrace();
+      await page.keyboard.down('Control');
+      await page.keyboard.press('KeyY');
+      await page.keyboard.up('Control');
+      await assertEditing(cleared);
+      await assertViewportTrace(`${label}/${key}/redo`, beforeRedo, acceptsTargetInput);
+      const beforeSecondUndo = await viewportSnapshot();
+      await beginViewportTrace();
+      await page.keyboard.down('Control');
+      await page.keyboard.press('KeyZ');
+      await page.keyboard.up('Control');
+      await assertEditing(text);
+      await assertViewportTrace(`${label}/${key}/second undo`, beforeSecondUndo, acceptsTargetInput);
+      await page.keyboard.press('Escape');
+    }
+
+    await selectSingle();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$$eval(selected, cells => cells.length), 0, `${label}/Escape clears single-cell range`);
+    await selectSingle();
+    await page.click('#outside');
+    assert.equal(await page.$$eval(selected, cells => cells.length), 0, `${label}/outside click clears single-cell range`);
+
+    await selectSingle();
+    await page.click(first);
+    await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement);
+    assert.equal(await page.$$eval(selected, cells => cells.length), 0, `${label}/click returns to text editing`);
+    const nativeCopy = await page.evaluate(() => {
+      const input = document.activeElement as HTMLTextAreaElement;
+      input.setSelectionRange(2, 4);
+      const event = new ClipboardEvent('copy', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+      input.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    assert.equal(nativeCopy, false, `${label}/text copy remains native`);
+    await page.keyboard.press('Backspace');
+    assert.equal(await page.$eval('tbody textarea', input => input.value), '**pha**', `${label}/text deletion keeps the rest of the cell`);
+    console.log(`single-cell drag, copy, clear and history checks passed (${label}, actual derived-work budget)`);
+  }
+  await page.evaluate(() => (window as any).__singleCellEditor.destroy());
+}
+
+async function checkSelectionOutlines(page: Page) {
+  const cell = '.meo-md-html-table:not(.meo-md-html-table-sticky-table) tbody tr';
+  const original = `${cell}:first-child td:first-child`;
+  const textTarget = `${cell}:first-child td:nth-child(2)`;
+  const rangeEnd = `${cell}:nth-child(2) td:nth-child(2)`;
+  const preview = ' .meo-md-html-table-cell-preview';
+  const outlines = () => page.$$eval(`${cell} td`, cells => cells.flatMap((cell, index) => {
+    const outline = getComputedStyle(cell, '::after');
+    return outline.content !== 'none' && outline.visibility === 'visible' && outline.boxShadow !== 'none'
+      ? [index] : [];
+  }));
+  const textPoint = (selector: string, offset: number) => page.$eval(selector + preview, (preview, offset) => {
+    const text = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT).nextNode()!;
+    const range = document.createRange();
+    range.setStart(text, offset - 1);
+    range.setEnd(text, offset);
+    const rect = range.getBoundingClientRect();
+    return { x: rect.right, y: rect.top + rect.height / 2 };
+  }, offset);
+  const screenshot = async (name: string) => {
+    const directory = process.env.MEO_TEST_SCREENSHOTS;
+    if (!directory) return;
+    fs.mkdirSync(directory, { recursive: true });
+    await (await page.$('.meo-md-html-table-shell'))!.screenshot({
+      path: path.join(directory, `table-outline-${name}.png`)
+    });
+  };
+
+  for (const large of [false, true]) {
+    const appearance = large ? 'dark' : 'light';
+    const text = '| A | B |\n| --- | --- |\n| original cell | alpha bravo |\n| third cell | final cell |'
+      + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
+    await page.evaluate(({ text, appearance }) => {
+      const harness = (window as any).TableStabilityHarness;
+      const root = document.getElementById('app')!;
+      // Model the stable focus feedback the VS Code host applies to Live.
+      root.classList.add('editor-root', 'meo-editor-focus-owned');
+      harness.applyBuiltInVisualBaseline(appearance);
+      (window as any).__outlineEditor = harness.createEditor({
+        parent: root, text, initialMode: 'live', onApplyChanges() {}
+      });
+    }, { text, appearance });
+    try {
+      await page.waitForSelector(original + preview);
+      await page.waitForFunction(large => (window as any).TableStabilityHarness
+        .usesLargeDocumentDerivedWorkBudget((window as any).__outlineEditor.view.state) === large, {}, large);
+      await page.click(original + preview);
+      assert.deepEqual(await outlines(), [0], `${appearance}/click outlines the active cell`);
+      await screenshot(`${appearance}-editing`);
+
+      const start = await textPoint(textTarget, 1);
+      const end = await textPoint(textTarget, 7);
+      const bottom = await textPoint(rangeEnd, 3);
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(end.x, end.y, { steps: 4 });
+      const heldText = await page.evaluate(() => document.getSelection()?.toString());
+      const heldTextOutlines = await outlines();
+      await screenshot(`${appearance}-text`);
+      await page.mouse.move(start.x, start.y, { steps: 4 });
+      const collapsedTextOutlines = await outlines();
+      await page.mouse.move(end.x, end.y, { steps: 4 });
+      await page.mouse.up();
+      const releasedText = await page.$eval(`${textTarget} textarea`, input => ({
+        focused: document.activeElement === input,
+        text: input.value.slice(input.selectionStart, input.selectionEnd)
+      }));
+      const releasedTextOutlines = await outlines();
+      await page.keyboard.press('ArrowRight');
+      assert.deepEqual(await outlines(), [1], `${appearance}/collapsing the text range keeps the active outline`);
+      await page.keyboard.down('Shift');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.up('Shift');
+      assert.deepEqual(await outlines(), [1], `${appearance}/keyboard text selection keeps the active outline`);
+
+      await page.click(original + preview);
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(end.x, end.y, { steps: 4 });
+      await page.mouse.move(bottom.x, bottom.y, { steps: 4 });
+      const heldRangeOutlines = await outlines();
+      const heldRangeCells = await page.$$eval('.meo-md-html-table-cell-selected', cells => cells.length);
+      assert.equal(await page.evaluate(() => document.getSelection()?.toString()), '', `${appearance}/crossing a cell boundary clears the text highlight`);
+      await screenshot(`${appearance}-range`);
+      await page.mouse.move(start.x, start.y, { steps: 4 });
+      assert.deepEqual(await outlines(), [1], `${appearance}/returning to the first cell keeps a one-cell range`);
+      assert.equal(await page.$$eval('.meo-md-html-table-cell-selected', cells => cells.length), 1,
+        `${appearance}/one-cell range remains distinct from a text selection`);
+      await page.mouse.move(bottom.x, bottom.y, { steps: 4 });
+      await page.mouse.up();
+      const releasedRangeOutlines = await outlines();
+      await page.click(original + preview);
+      assert.deepEqual(await outlines(), [0], `${appearance}/click replaces the range with the active outline`);
+
+      assert.equal(heldText, 'lpha b', `${appearance}/held text selection`);
+      assert.deepEqual(releasedText, { focused: true, text: 'lpha b' }, `${appearance}/released native text selection`);
+      assert.equal(heldRangeCells, 2, `${appearance}/held column range`);
+      assert.deepEqual({ heldTextOutlines, collapsedTextOutlines, releasedTextOutlines, heldRangeOutlines, releasedRangeOutlines }, {
+        heldTextOutlines: [1], collapsedTextOutlines: [1], releasedTextOutlines: [1],
+        heldRangeOutlines: [1, 3], releasedRangeOutlines: [1, 3]
+      }, `${appearance}/the current text cell or range owns the outline`);
+      console.log(`Table selection outlines passed (${appearance}, ${large ? 'optimized' : 'ordinary'})`);
+    } finally {
+      await page.evaluate(() => {
+        (window as any).__outlineEditor.destroy();
+        document.getElementById('app')!.classList.remove('editor-root', 'meo-editor-focus-owned');
+      });
+    }
+  }
+}
+
+async function checkCrossTablePointerTransfer(page: Page) {
+  const first = '.meo-md-html-table-shell[data-cross-table="0"] tbody td:first-child .meo-md-html-table-cell-preview';
+  const firstLink = `${first} .meo-md-link`;
+  const second = '.meo-md-html-table-shell[data-cross-table="1"] tbody td:first-child .meo-md-html-table-cell-preview';
+  for (const large of [false, true]) {
+    const text = `| A |\n| --- |\n| [First](https://example.test/${'a'.repeat(55)}) |\n\noutside\n\n| C |\n| --- |\n| c1 |`
+      + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
+    assert.equal(assessLargeDocument(text).boundedEditorWork, large);
+    await page.evaluate(text => {
+      (window as any).__crossTableEditor = (window as any).TableStabilityHarness.createEditor({
+        parent: document.getElementById('app')!, text, initialMode: 'live', onApplyChanges() {}
+      });
+    }, text);
+    try {
+      await page.waitForFunction(() => document.querySelectorAll('.meo-md-html-table-shell').length === 2);
+      await page.evaluate(() => document.querySelectorAll<HTMLElement>('.meo-md-html-table-shell')
+        .forEach((shell, index) => { shell.dataset.crossTable = String(index); }));
+      const readingHeight = await page.$eval(first, preview => preview.closest('tr')!.getBoundingClientRect().height);
+      await page.click(firstLink);
+      const editingHeight = await page.$eval(first, preview => preview.closest('tr')!.getBoundingClientRect().height);
+      assert.ok(editingHeight > readingHeight + 10, 'The first cell must expand beyond its rendered reading height');
+      const point = await page.$eval(second, preview => {
+        const rect = preview.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, top: rect.top };
+      });
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down();
+      await page.keyboard.down('Shift');
+      await page.keyboard.up('Shift');
+      const heldTops = await page.evaluate(async selector => {
+        const tops: number[] = [];
+        for (let frame = 0; frame < 14; frame++) {
+          await new Promise(requestAnimationFrame);
+          tops.push(document.querySelector(selector)!.getBoundingClientRect().top);
+        }
+        return tops;
+      }, second);
+      assert.ok(heldTops.every(top => Math.abs(top - point.top) <= 1),
+        `Cross-table press must retain its actual target through release: ${JSON.stringify({ large, point, heldTops })}`);
+      await page.mouse.up();
+      await page.waitForFunction(() => {
+        const first = document.querySelector('.meo-md-html-table-shell[data-cross-table="0"]')!;
+        const second = document.querySelector('.meo-md-html-table-shell[data-cross-table="1"]')!;
+        return !first.querySelector('.is-editing') && second.querySelectorAll('.is-editing').length === 1
+          && document.activeElement instanceof HTMLTextAreaElement && second.contains(document.activeElement);
+      });
+      const retiredHeight = await page.$eval(first, preview => preview.closest('tr')!.getBoundingClientRect().height);
+      assert.ok(Math.abs(retiredHeight - readingHeight) <= 1, 'The old source height must retire after the gesture');
+      for (const boundary of ['cancel', 'keyboard', 'released-move'] as const) {
+        await page.click('#outside');
+        await page.click(firstLink);
+        const point = await page.$eval(second, preview => {
+          const rect = preview.getBoundingClientRect();
+          return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        });
+        await page.mouse.move(point.x, point.y);
+        await page.mouse.down();
+        if (boundary === 'cancel') await page.$eval(second, preview => preview.dispatchEvent(new PointerEvent('pointercancel', {
+          pointerId: 1, pointerType: 'mouse', bubbles: true, cancelable: true
+        })));
+        if (boundary === 'keyboard') await page.keyboard.press('Escape');
+        if (boundary === 'released-move') await page.evaluate(() => {
+          // A native window can consume release before the Webview receives it.
+          window.addEventListener('pointerup', event => event.stopImmediatePropagation(), { once: true, capture: true });
+        });
+        await page.mouse.up();
+        if (boundary === 'released-move') {
+          assert.equal(await page.$$eval('.meo-md-html-table-shell[data-cross-table="0"] .is-editing', nodes => nodes.length), 1,
+            'The swallowed release must leave the former presentation held before a released move');
+          await page.mouse.move(point.x + 2, point.y);
+        }
+        await page.waitForFunction(() => !document.querySelector('.meo-md-html-table-shell[data-cross-table="0"] .is-editing'));
+        assert.equal(await page.$$eval('.meo-md-html-table-shell[data-cross-table="1"] .is-editing', nodes => nodes.length), 0,
+          `${boundary}: an unfinished or canceled gesture must not enter the new source editor`);
+        assert.ok(Math.abs(await page.$eval(first, preview => preview.closest('tr')!.getBoundingClientRect().height) - readingHeight) <= 1,
+          `${boundary}: the old presentation must not survive its pointer boundary`);
+        await page.keyboard.press('Escape');
+      }
+      assert.equal(await page.evaluate(() => (window as any).__crossTableEditor.getText()), text);
+      console.log(`Cross-table source-height handoff passed (${large ? 'optimized' : 'ordinary'}, 14 held frames)`);
+    } finally {
+      await page.evaluate(() => {
+        (window as any).__crossTableEditor.destroy();
+        document.getElementById('app')!.replaceChildren();
+      });
+    }
+  }
+}
+
+async function checkTextSelectionPaint(page: Page) {
+  const cell = 'tbody tr:first-child td:nth-child(2)';
+  const preview = `${cell} .meo-md-html-table-cell-preview`;
+  const color = [255, 0, 219];
+  const paint = async (selector = cell, inset = selector === cell ? 1 : -2) => {
+    const box = (await (await page.$(selector))!.boundingBox())!;
+    const buffer = await page.screenshot({ clip: {
+      x: Math.floor(box.x) + inset, y: Math.floor(box.y) + inset,
+      width: Math.floor(box.width) - 2 * inset, height: Math.floor(box.height) - 2 * inset
+    } });
+    const { data, info } = await sharp(buffer).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const rows = Array.from({ length: info.height }, (_, row) => row).filter(row => {
+      let matches = 0;
+      for (let column = 0; column < info.width; column++) {
+        const offset = (row * info.width + column) * info.channels;
+        if (color.every((channel, index) => data[offset + index] === channel) && ++matches === 2) return true;
+      }
+      return false;
+    });
+    assert.ok(rows.length > 8, 'The selected text visibly paints a background');
+    return { height: box.height, top: rows[0]!, bottom: rows.at(-1)!, paintedRows: rows.length,
+      gaps: Array.from({ length: rows.at(-1)! - rows[0]! + 1 }, (_, index) => rows[0]! + index).filter(row => !rows.includes(row)) };
+  };
+  const plain = '粗体、斜体、删除线';
+  const wrapped = '这是用于测量自动换行的长标识符 markdown_editor_optimized_table_width_regression_test 和中文说明文字。'.repeat(3);
+  const samples = [
+    { name: 'plain', value: plain, visible: plain, source: plain.slice(1, -1) },
+    { name: 'formatted', value: '**粗体**、*斜体*、~~删除线~~', visible: plain, source: '体**、*斜体*、~~删除' },
+    { name: 'inline-code', value: '文本 `code_span` 普通文字', visible: '文本 code_span 普通文字', source: '本 `code_span` 普通文' },
+    { name: 'wrapped', value: wrapped, visible: wrapped, source: wrapped.slice(1, -1) }
+  ];
+  for (const large of [false, true]) {
+    for (const { name, value, visible, source } of samples) {
+      const viewport = page.viewport()!;
+      const deviceScaleFactor = name === 'wrapped' && large ? 2 : 1;
+      if (deviceScaleFactor !== 1) await page.setViewport({ ...viewport, deviceScaleFactor });
+      const text = `粗体、斜体、删除线\n\n| A | B |\n| --- | --- |\n| another cell | ${value} |`
+        + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
+      await page.evaluate(({ text, color }) => {
+        const harness = (window as any).TableStabilityHarness;
+        harness.applyBuiltInVisualBaseline('dark');
+        document.documentElement.style.setProperty('--meo-selection-bg', `rgb(${color.join(',')})`);
+        (window as any).__paintEditor = harness.createEditor({
+          parent: document.getElementById('app')!, text, initialMode: 'live', onApplyChanges() {}
+        });
+      }, { text, color });
+      try {
+        await page.waitForSelector(preview);
+        await page.waitForFunction(large => (window as any).TableStabilityHarness
+          .usesLargeDocumentDerivedWorkBudget((window as any).__paintEditor.view.state) === large, {}, large);
+        await page.evaluate(() => {
+          const view = (window as any).__paintEditor.view;
+          view.focus();
+          view.dispatch({ selection: { anchor: 1, head: 8 } });
+        });
+        const body = await paint('.cm-line:first-child');
+        await page.click('tbody tr:first-child td:first-child .meo-md-html-table-cell-preview');
+        const points = await page.$eval(preview, element => {
+          const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+          const nodes: Text[] = [];
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) if ((node as Text).length) nodes.push(node as Text);
+          const point = (node: Text, offset: number) => {
+            const range = document.createRange();
+            range.setStart(node, offset);
+            range.collapse(true);
+            const rect = range.getBoundingClientRect();
+            return { x: rect.left, y: rect.top + rect.height / 2 };
+          };
+          return [point(nodes[0]!, 1), point(nodes.at(-1)!, nodes.at(-1)!.length - 1)] as const;
+        });
+        await page.mouse.move(points[0].x, points[0].y);
+        await page.mouse.down();
+        await page.mouse.move(points[1].x, points[1].y, { steps: 7 });
+        assert.equal(await page.evaluate(() => document.getSelection()?.toString()), visible.slice(1, -1));
+        const rows = await page.$eval(preview, element => {
+          const rects = Array.from(document.getSelection()!.getRangeAt(0).getClientRects());
+          return { count: new Set(rects.map(rect => Math.round(rect.top))).size,
+            lineHeight: parseFloat(getComputedStyle(element).lineHeight) };
+        });
+        const held = await paint();
+        if (name === 'inline-code') await paint(`${preview} .meo-md-inline-code`, 1);
+        await page.mouse.up();
+        const released = await paint();
+        if (name === 'inline-code') await paint(`${preview} .meo-md-inline-code`, 1);
+        const label = `${large ? 'optimized' : 'ordinary'}/${name}`;
+        assert.deepEqual(released, held, `${label}: mouseup must not change the visible selection band or row height`);
+        if (name === 'wrapped') {
+          assert.ok(rows.count >= 2, `${label}: fixture exercises real wrapping`);
+          assert.equal(held.gaps.length, 0, `${label}: wrapped lines do not leave unselected gaps (${held.gaps.join(',')})`);
+          assert.ok(Math.abs(held.paintedRows - rows.lineHeight * rows.count * deviceScaleFactor) <= 1,
+            `${label}: all wrapped visual lines paint at line height (${held.paintedRows}px, ${JSON.stringify({ held, rows, deviceScaleFactor })})`);
+        } else {
+          assert.ok(Math.abs(held.paintedRows - body.paintedRows) <= 1,
+            `${label}: selection uses the Live body height (${held.paintedRows}px vs ${body.paintedRows}px)`);
+        }
+        assert.equal(await page.$eval(`${cell} textarea`, input => input.value.slice(input.selectionStart, input.selectionEnd)), source);
+        await page.keyboard.press('ArrowRight');
+        assert.equal(await page.$(`${cell} .meo-md-table-selection-layer`), null, 'Collapsing selection removes its background');
+      } finally {
+        await page.evaluate(() => {
+          (window as any).__paintEditor.destroy();
+          document.documentElement.style.removeProperty('--meo-selection-bg');
+        });
+        if (deviceScaleFactor !== 1) await page.setViewport(viewport);
+      }
+    }
+  }
+  console.log('Table text selection matches the Live body across formats, wrapping and display scales');
+}
 
 async function main() {
   const build = await Bun.build({
@@ -36,6 +599,30 @@ async function main() {
     await page.setContent('<!doctype html><button id="outside">outside</button><div id="app"></div>');
     await page.addStyleTag({ path: path.join(repoRoot, 'webview', 'src', 'styles.css') });
     await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
+    if (!process.argv.some(argument => ['--single-cell-only', '--cross-table-only', '--outline-only'].includes(argument))) {
+      // The formatted sample needs room for the endpoint markers revealed on
+      // release. The separate wrapped sample still spans multiple visual lines.
+      const selectionLayout = await page.addStyleTag({ content: `
+        .cm-editor .meo-md-html-table { width: 440px !important; table-layout: fixed !important; }
+        .cm-editor .meo-md-html-table :is(th, td) { width: 220px !important; }
+      ` });
+      try {
+        await checkTextSelectionPaint(page);
+      } finally {
+        await selectionLayout.evaluate(style => style.remove());
+      }
+      if (process.argv.includes('--paint-only')) return;
+    }
+    if (!process.argv.includes('--single-cell-only') && !process.argv.includes('--cross-table-only')) {
+      await checkSelectionOutlines(page);
+      if (process.argv.includes('--outline-only')) return;
+    }
+    if (!process.argv.includes('--single-cell-only')) {
+      await checkCrossTablePointerTransfer(page);
+      if (process.argv.includes('--cross-table-only')) return;
+    }
+    await checkSingleCellDrag(page);
+    if (process.argv.includes('--single-cell-only')) return;
     await page.evaluate((text) => {
       (window as any).__selectionEditor = (window as any).TableStabilityHarness.createEditor({
         parent: document.getElementById('app')!, text, initialMode: 'live', onApplyChanges() {}
@@ -519,7 +1106,7 @@ async function main() {
         { edge: 'right, shrink', x: box.right + 16, y: first.y, selected: ['1:0', '1:1'] },
         { edge: 'right, grow', x: box.right + 16, y: last.y, selected: all },
         { edge: 'left', x: box.left - 16, y: last.y, selected: ['1:0', '2:0'] },
-        { edge: 'collapse to anchor', x: box.left - 16, y: first.y, selected: [] },
+        { edge: 'collapse to anchor', x: box.left - 16, y: first.y, selected: ['1:0'] },
         { edge: 'left, grow again', x: box.left - 16, y: last.y, selected: ['1:0', '2:0'] },
         { edge: 'top, grow', x: last.x, y: box.top - 12, selected: ['0:0', '0:1', '1:0', '1:1'] },
         { edge: 'top, shrink', x: first.x, y: box.top - 12, selected: ['0:0', '1:0'] },

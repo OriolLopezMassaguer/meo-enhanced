@@ -1,4 +1,4 @@
-import { buildMarkdownInlineStyleCss, darkDefaultStrongForeground } from '../shared/markdownInlineStyles';
+import { buildMarkdownContentStyleCss, contentStyleDeclarations, markdownHeadingStyle, darkDefaultStrongForeground, markdownUnorderedTaskListStyles } from '../shared/markdownContentStyles';
 import { readingMathReflowCss } from '../shared/mathStyles';
 import {
   defaultThemeColors,
@@ -33,7 +33,7 @@ export function buildPreviewStyles(
 
 /* Preview shares Live's borderless block surfaces. */
 pre.meo-export-code-block,
-.meo-export-mermaid {
+.meo-export-mermaid, .meo-export-graph {
   border: 0;
   background: var(--meo-code-bg);
 }`;
@@ -171,11 +171,17 @@ function buildReadingStyles(
     .map((_fontSize, index) => {
       const level = index + 1;
       const opacity = level === 6 ? ' opacity: 0.9;' : '';
-      return `h${level} { font-size: var(--meo-heading-${level}-size); font-weight: var(--meo-heading-${level}-weight);${opacity} }`;
+      return `h${level} { ${contentStyleDeclarations(markdownHeadingStyle(level))}${opacity} }`;
     })
     .join('\n');
   return `
 :root {
+  --meo-content-heading-foreground: var(--meo-heading);
+  --meo-content-code-font: var(--meo-font-code);
+  --meo-content-code-background: var(--meo-inline-code-bg);
+  --meo-content-code-border: var(--meo-inline-code-border, transparent);
+  --meo-content-quote-border: color-mix(in srgb, var(--meo-quote) 60%, transparent);
+  --meo-content-quote-foreground: var(--meo-quote);
   color-scheme: ${appearance};
   --meo-font-system-sans: ui-sans-serif, system-ui, sans-serif;
   --meo-font-system-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -257,6 +263,7 @@ ${documentSurfaceCss}
 }
 
 * { box-sizing: border-box; }
+${buildMarkdownContentStyleCss({htmlContent: ':where(.meo-export-html-block *, [data-meo-html-content], [data-meo-html-content] *)'})}
 html, body { margin: 0; padding: 0; }
 body {
   background: var(--meo-bg);
@@ -536,7 +543,8 @@ body[data-meo-export-target='pdf'] .meo-export-toc {
   align-items: flex-start;
 }
 
-.meo-export-frontmatter-value-line.is-raw {
+.meo-export-frontmatter-value-line.is-raw,
+.meo-export-frontmatter-value-line.is-array {
   color: var(--meo-frontmatter-value);
   font-family: var(--meo-font-body);
   font-size: var(--meo-font-size-code);
@@ -594,7 +602,8 @@ p, ul, ol, blockquote, pre, table, hr {
 }
 ul { padding-inline-start: 1.5em; }
 ol { padding-inline-start: 1.8em; }
-li + li { margin-top: 0.2em; }
+li + li,
+.meo-table-scroll :is(ul, ol) + :is(ul, ol) { margin-block-start: 0.2em; }
 li > ul,
 li > ol {
   margin-top: 0.35em;
@@ -606,30 +615,32 @@ ol ol {
   margin-bottom: 0.35em;
 }
 
-.meo-export-task-item {
-  --meo-export-task-inset: calc(17px + 0.55em);
-  position: relative;
-  padding-inline-start: var(--meo-export-task-inset);
-  list-style: none;
-  margin-left: -0.1em;
+.meo-export-doc {
+  --meo-content-task-size: 17px;
+  --meo-content-task-inset: calc(var(--meo-content-task-size) + 0.55em);
 }
 
-.meo-export-task-item.meo-export-task-show-marker {
-  list-style: inherit;
+.meo-export-task-item {
+  position: relative;
+  padding-inline-start: var(--meo-content-task-inset);
+}
+
+ul > .meo-export-task-item {
+  list-style: none;
 }
 
 .meo-export-task-checkbox {
   display: inline-block;
   box-sizing: border-box;
-  width: 17px;
-  height: 17px;
+  width: var(--meo-content-task-size);
+  height: var(--meo-content-task-size);
   margin: 0;
   border: 1px solid var(--meo-border);
   border-radius: 4px;
   background: var(--meo-sidebar-bg);
   position: absolute;
   inset-inline-start: 0;
-  top: calc((1lh - 17px) / 2);
+  top: calc((1lh - var(--meo-content-task-size)) / 2);
 }
 
 .meo-export-task-text {
@@ -650,46 +661,14 @@ ol ol {
   transform: rotate(45deg);
 }
 
-.meo-export-task-checkbox.is-inprogress::after,
-.meo-export-task-checkbox.is-dropped::after {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--meo-fg);
-  font-size: 12px;
-  line-height: 1;
-}
-
-.meo-export-task-checkbox.is-inprogress::after {
-  content: '◐';
-  font-weight: 500;
-}
-
-.meo-export-task-checkbox.is-dropped::after {
-  content: '-';
-  font-weight: 700;
-}
-
 .meo-export-task-text.is-done {
   color: var(--meo-muted);
-}
-
-.meo-export-task-text.is-dropped {
-  color: var(--meo-muted);
-  text-decoration: line-through;
-  text-decoration-color: currentColor;
 }
 
 a {
   color: var(--meo-link);
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-
-u {
-  text-decoration: underline;
 }
 
 /* The HTML policy retains generated reference IDs; use them to identify note
@@ -763,19 +742,13 @@ sup > a[id^="fnref-"],
   color: var(--meo-link);
 }
 
-strong, b { color: ${previewAppearanceIsDark ? darkDefaultStrongForeground : 'inherit'}; }
-:is(h1, h2, h3, h4, h5, h6, a, strong, b, .meo-export-task-text.is-done, .meo-export-task-text.is-dropped) :is(strong, b) { color: inherit; }
-${buildMarkdownInlineStyleCss({
-  emphasis: 'em', strong: 'strong', strikethrough: 's, del',
-  subscript: 'sub', superscript: 'sup:not(:has(> a[id^="fnref-"]))'
+:is(strong, b):not([style]):not(.meo-export-doc [style] *) { color: ${previewAppearanceIsDark ? darkDefaultStrongForeground : 'inherit'}; }
+:is(h1, h2, h3, h4, h5, h6, a, strong, b, .meo-export-task-text.is-done) :is(strong, b) { color: inherit; }
+${buildMarkdownContentStyleCss({
+  emphasis: 'em, i', strong: 'strong, b', strikethrough: 's, del',
+  subscript: 'sub', superscript: 'sup:not(:has(> a[id^="fnref-"]))',
+  underline: 'u', highlight: 'mark', paragraph: 'p', blockquote: 'blockquote', inlineCode: 'code:not(pre code)'
 })}
-mark {
-  color: inherit;
-  background-color: color-mix(in srgb, #ffd60a 34%, transparent);
-  border-radius: 0.14em;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
-}
 .critic-add, .critic-del, .critic-hl {
   border-radius: 0.14em;
   box-decoration-break: clone;
@@ -840,15 +813,6 @@ code {
   font-variant-ligatures: none;
   font-feature-settings: "liga" 0, "calt" 0;
   text-rendering: auto;
-}
-
-code:not(pre code) {
-  padding: 0.08em 0.25em;
-  border-radius: 0.35em;
-  background: var(--meo-inline-code-bg);
-  box-shadow: inset 0 0 0 1px var(--meo-inline-code-border, transparent);
-  box-decoration-break: slice;
-  -webkit-box-decoration-break: slice;
 }
 
 p:has(code:not(pre code)) {
@@ -1055,10 +1019,6 @@ pre.meo-export-code-block code {
 blockquote {
   margin-left: 0;
   padding: 0 0 0 3ch;
-  border-left: 3px solid color-mix(in srgb, currentColor 60%, transparent);
-  background: transparent;
-  border-radius: 0;
-  color: var(--meo-quote);
 }
 
 blockquote > :last-child {
@@ -1096,7 +1056,7 @@ th {
 }
 
 tbody tr:nth-child(even) td {
-  background: var(--meo-table-row-bg, transparent);
+  background: var(--meo-table-stripe-bg, var(--meo-table-row-bg, transparent));
 }
 
 .meo-table-scroll {
@@ -1129,6 +1089,13 @@ table kbd {
 .meo-table-scroll ol {
   padding-inline-start: 2em;
 }
+
+.meo-table-scroll :is(ul, ol):has(+ :is(ul, ol)) {
+  margin-block-end: 0;
+}
+
+${Object.entries(markdownUnorderedTaskListStyles('.meo-export-doc ul', '.meo-export-task-item'))
+    .map(([selector, style]) => `${selector} { ${contentStyleDeclarations(style)} }`).join('\n')}
 
 td:empty::before,
 th:empty::before {
@@ -1248,11 +1215,16 @@ th:empty::before {
   margin-bottom: 0;
 }
 
-.meo-export-mermaid {
+.meo-export-mermaid, .meo-export-graph {
+  cursor: default;
   margin: 0 0 1em;
   border-radius: 6px;
   border: 1px solid var(--meo-code-border);
   background: var(--meo-code-bg);
+}
+.meo-export-mermaid .meo-export-mermaid-svg,
+.meo-export-mermaid .meo-export-mermaid-svg * {
+  cursor: default !important;
 }
 .meo-export-mermaid .meo-export-mermaid-svg {
   display: flex;
@@ -1265,6 +1237,24 @@ th:empty::before {
   max-width: 100%;
   height: auto;
   display: block;
+}
+:is(.meo-export-mermaid, .meo-export-math-display).meo-reading-size-held {
+  box-sizing: border-box;
+  height: var(--meo-reading-height) !important;
+  min-height: var(--meo-reading-height) !important;
+  max-height: var(--meo-reading-height) !important;
+  overflow: hidden;
+}
+.meo-export-mermaid.meo-reading-size-held .meo-export-mermaid-svg {
+  box-sizing: border-box;
+  height: 100%;
+  align-items: flex-start;
+}
+.meo-export-mermaid.meo-reading-size-held .meo-export-mermaid-svg svg {
+  width: 100%;
+  height: auto;
+  /* Hold reading geometry without shrinking the diagram into its placeholder. */
+  max-height: none;
 }
 .meo-export-mermaid > pre.meo-export-code-block {
   margin: 0;

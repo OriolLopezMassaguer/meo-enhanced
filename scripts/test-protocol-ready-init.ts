@@ -28,8 +28,10 @@ import { MAX_PREVIEW_FONT_FAMILY_LENGTH, normalizePreviewFontFamily } from '../s
 assert.deepEqual(decodeHostToWebviewMessage({ type: 'localLinkResourcesChanged' }), { type: 'localLinkResourcesChanged' });
 
 const codeTheme = { name: 'VS Dark', type: 'dark' as const, colors: {}, tokenColors: [] };
+const pageId = 'page_protocol_ready';
 const completeInit = {
   type: 'init' as const,
+  pageId,
   documentId: 'file:///notes.md',
   text: '# title',
   version: 3,
@@ -61,8 +63,10 @@ const completeInit = {
   fixedBaselineActive: false,
   fixedBaselineUpdatedAt: null,
   contentMaxWidthEnabled: true,
+  contentMaxWidth: 800,
   largeDocumentOptimizationEnabled: true,
   tableStickyHeaderEnabled: true,
+  latexDelimiters: false,
   restoreReadingPositionOnOpen: true,
   readingPositionRestore: { line: 42, lineOffset: 6.5 },
   findOptions: { wholeWord: false, caseSensitive: false },
@@ -78,9 +82,25 @@ const completeInit = {
   previewPresetDiagnostics: []
 };
 
-assert.deepEqual(decodeReadyMessage({ type: 'ready', extra: true }), { type: 'ready' });
+assert.deepEqual(decodeReadyMessage({ type: 'ready', pageId, extra: true }), { type: 'ready', pageId });
 assert.equal(decodeReadyMessage(null), null);
-assert.deepEqual(decodeReadyMessage({ type: 'ready', version: 1 }), { type: 'ready' });
+assert.deepEqual(decodeReadyMessage({ type: 'ready', pageId, version: 1 }), { type: 'ready', pageId });
+assert.equal(decodeReadyMessage({ type: 'ready' }), null);
+assert.equal(decodeInitMessage({ ...completeInit, pageId: undefined }), null);
+assert.equal(decodeInitMessage({ ...completeInit, contentMaxWidth: undefined })?.contentMaxWidth, 1200);
+for (const width of [400, 850, 2400]) {
+  assert.equal(decodeInitMessage({ ...completeInit, contentMaxWidth: width })?.contentMaxWidth, width);
+  assert.deepEqual(decodeEditorCommand({ type: 'setContentMaxWidth', enabled: true, width }), { type: 'setContentMaxWidth', enabled: true, width });
+  assert.deepEqual(decodeHostEditorEvent({ type: 'contentMaxWidthChanged', enabled: false, width }), { type: 'contentMaxWidthChanged', enabled: false, width });
+}
+for (const width of [null, '800', NaN, Infinity, 399, 2401, 800.5]) {
+  assert.equal(decodeInitMessage({ ...completeInit, contentMaxWidth: width }), null);
+  assert.equal(decodeEditorCommand({ type: 'setContentMaxWidth', enabled: true, width }), null);
+  assert.equal(decodeHostEditorEvent({ type: 'contentMaxWidthChanged', enabled: true, width }), null);
+}
+assert.equal(decodeInitMessage({ ...completeInit, latexDelimiters: undefined })?.latexDelimiters, false);
+assert.equal(decodeInitMessage({ ...completeInit, latexDelimiters: true })?.latexDelimiters, true);
+assert.equal(decodeInitMessage({ ...completeInit, latexDelimiters: 'true' }), null);
 
 assert.deepEqual(decodeInitMessage({ ...completeInit, editingPreferences: undefined, editingPreferencesRevision: undefined }), completeInit, 'older init messages receive the default preferences and revision');
 assert.equal(decodeInitMessage({ ...completeInit, editorLineHeight: undefined })?.editorLineHeight,
@@ -124,10 +144,20 @@ assert.equal(decodeInitMessage({ ...completeInit, previewShowComments: 'yes' }),
 assert.equal(decodeInitMessage({ ...completeInit, editorFontSizeMode: 'invalid' }), null);
 assert.equal(decodeInitMessage({ ...completeInit, editorMouseWheelZoom: 'yes' }), null);
 assert.equal(decodeInitMessage({ ...completeInit, editorMouseWheelZoom: false })?.editorMouseWheelZoom, false);
+assert.equal(decodeInitMessage({ ...completeInit, scrollBeyondLastLine: 'yes' }), null);
+assert.equal(decodeInitMessage({ ...completeInit, scrollBeyondLastLine: false })?.scrollBeyondLastLine, false);
 assert.deepEqual(decodeEditorCommand({ type: 'setEditorMouseWheelZoom', enabled: false }), { type: 'setEditorMouseWheelZoom', enabled: false });
 assert.equal(decodeEditorCommand({ type: 'setEditorMouseWheelZoom', enabled: 1 }), null);
 assert.deepEqual(decodeHostConfigurationEvent({ type: 'editorMouseWheelZoomChanged', enabled: false }), { type: 'editorMouseWheelZoomChanged', enabled: false });
 assert.equal(decodeHostConfigurationEvent({ type: 'editorMouseWheelZoomChanged', enabled: 'false' }), null);
+assert.deepEqual(decodeHostConfigurationEvent({ type: 'scrollBeyondLastLineChanged', enabled: true }), { type: 'scrollBeyondLastLineChanged', enabled: true });
+assert.equal(decodeHostConfigurationEvent({ type: 'scrollBeyondLastLineChanged', enabled: 'true' }), null);
+const uiLanguageEvent = { type: 'uiLanguageChanged', uiLanguage: 'zh-CN', uiLanguagePreference: 'auto', automaticUiLanguage: 'zh-CN' } as const;
+assert.deepEqual(decodeHostConfigurationEvent(uiLanguageEvent), uiLanguageEvent);
+for (const field of ['uiLanguage', 'uiLanguagePreference', 'automaticUiLanguage']) {
+  assert.equal(decodeHostConfigurationEvent({ ...uiLanguageEvent, [field]: 'invalid' }), null);
+  assert.equal(decodeHostConfigurationEvent({ ...uiLanguageEvent, [field]: undefined }), null);
+}
 assert.equal(decodeInitMessage({ ...completeInit, editorFontSize: 9 }), null);
 assert.equal(decodeInitMessage({ ...completeInit, editorFontSize: 14.5 }), null);
 assert.equal(decodeInitMessage({ ...completeInit, gitDiffDetailsVisible: 'yes' }), null);
@@ -208,7 +238,7 @@ for (const removedFontKey of ['previewFontFamilyName', 'previewFontFamilyFallbac
   assert.equal(decodeInitMessage({ ...completeInit, [removedFontKey]: 'MEO Synthetic Sans' }), null);
 }
 assert.deepEqual(decodeHostToWebviewMessage(completeInit), completeInit);
-assert.deepEqual(decodeWebviewToHostMessage({ type: 'ready' }), { type: 'ready' });
+assert.deepEqual(decodeWebviewToHostMessage({ type: 'ready', pageId }), { type: 'ready', pageId });
 assert.deepEqual(
   decodeWebviewToHostMessage({ type: 'setUiLanguagePreference', language: 'zh-CN' }),
   { type: 'setUiLanguagePreference', language: 'zh-CN' }
@@ -239,11 +269,27 @@ assert.deepEqual(decodeDocumentSyncMessage({ type: 'documentReloadedFromDisk', r
 });
 assert.equal(decodeDocumentSyncMessage({ type: 'docChanged', text: 'bad', version: -1 }), null);
 assert.deepEqual(
-  decodeDocumentSyncCommand({ type: 'draftChanged', text: null, receiptVersion: 3 }),
-  { type: 'draftChanged', text: null, receiptVersion: 3 }
+  decodeDocumentSyncCommand({ type: 'draftChanged', pageId, text: null, receiptVersion: 3 }),
+  { type: 'draftChanged', pageId, text: null, receiptVersion: 3 }
 );
 assert.equal(
-  decodeDocumentSyncCommand({ type: 'draftChanged', text: 'missing receipt' }),
+  decodeDocumentSyncCommand({ type: 'draftChanged', pageId, text: 'missing receipt' }),
+  null
+);
+assert.deepEqual(
+  decodeDocumentSyncCommand({ type: 'draftChanged', pageId, text: 'base-aware draft', baseVersion: 4, receiptVersion: 5 }),
+  { type: 'draftChanged', pageId, text: 'base-aware draft', baseVersion: 4, receiptVersion: 5 }
+);
+assert.deepEqual(
+  decodeDocumentSyncCommand({ type: 'draftChanged', pageId, text: 'terminal draft', baseVersion: 4, terminal: true, receiptVersion: 6 }),
+  { type: 'draftChanged', pageId, text: 'terminal draft', baseVersion: 4, terminal: true, receiptVersion: 6 }
+);
+assert.equal(
+  decodeDocumentSyncCommand({ type: 'draftChanged', pageId, text: 'bad terminal', baseVersion: 4, terminal: false, receiptVersion: 6 }),
+  null
+);
+assert.equal(
+  decodeDocumentSyncCommand({ type: 'draftChanged', pageId, text: 'missing base', receiptVersion: 5 }),
   null
 );
 assert.deepEqual(decodeDocumentSyncCommand({

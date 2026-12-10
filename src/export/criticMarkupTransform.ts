@@ -15,7 +15,16 @@ function pushSpan(state: any, className: string, content: string, title?: string
   const open = state.push('critic_open', 'span', 1);
   open.attrs = [['class', className], ...(title ? [['title', title]] : [])];
   // Inline Markdown (emphasis, links, code, inner marks) renders inside the mark.
-  if (content) state.md.inline.parse(content, state.md, state.env, state.tokens);
+  // Parse into its own array: inline.parse post-processes (merges text, balances emphasis) every
+  // token of the array it is given, which would renumber the delimiters the outer run still holds.
+  if (content) {
+    const inner: any[] = [];
+    state.md.inline.parse(content, state.md, state.env, inner);
+    for (const token of inner) {
+      state.tokens.push(token);
+      state.tokens_meta.push(null);
+    }
+  }
   state.push('critic_close', 'span', -1);
 }
 

@@ -1,19 +1,23 @@
+import { assertMermaidLabelLayout, installPackagedMermaid, readMermaidTestAsset } from './mermaid-runtime-test-helpers';
 import assert from 'node:assert/strict';
 import { assertReadableMermaidTasks } from './mermaid-contrast-helpers';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { shouldPreloadMermaid } from '../src/extension/webviewResourceHints';
+import { shouldPreloadMermaid, webviewPreloadModules } from '../src/extension/webviewResourceHints';
 import { launchTestBrowser } from './browser-test-helpers';
 import { renderMarkdownToHtml } from '../src/export/renderMarkdown';
 import { buildPreviewStyles } from '../src/export/exportStyles';
 import { getMermaidPalette } from '../src/shared/mermaidPalette';
 import { complexMermaidSamples } from './fixtures/mermaid-community-samples';
+import { mermaidLabelSamples } from './fixtures/mermaid-labels';
+import exportRuntime from '../src/export/runtime';
 import { createPreviewMermaidRenderer } from '../webview/src/helpers/previewMermaid';
 import {
   MermaidDiagramResourceUnavailableError,
   type MermaidDiagramRenderResources
 } from '../webview/src/application/mermaidDiagramRenderResources';
+import { assessLargeDocument } from '../src/foundation/largeDocument';
 
 for (const text of ['Mermaid diagrams are supported.', '[mermaid](https://mermaid.js.org)', '`mermaid`', '```typescript\nconst mermaid = true;\n```']) {
   assert.equal(shouldPreloadMermaid(text), false, 'prose and ordinary code must not load Mermaid at startup');
@@ -28,14 +32,64 @@ assert.equal(shouldPreloadMermaid('~'.repeat(100_000) + 'mermaid'), true);
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meo-preview-mermaid-runtime-'));
 
-async function assertGanttPreviewContrast(browser: Awaited<ReturnType<typeof launchTestBrowser>>, runtime: string, entry: string) {
+async function assertReadingMermaidLabels(browser: Awaited<ReturnType<typeof launchTestBrowser>>, entry: string) {
+  const page = await browser.newPage();
+  try {
+    await page.setViewport({ width: 780, height: 2100 });
+    await page.setContent('<!doctype html><style>html,body{height:100%;margin:0}.editor-host{height:500px}</style><body></body>');
+    await page.addStyleTag({ path: path.join(repoRoot, 'webview/src/styles.css') });
+    await installPackagedMermaid(page);
+    await page.addScriptTag({ content: entry });
+    const text = mermaidLabelSamples.map(({ source }) => `\`\`\`mermaid\n${source}\n\`\`\``).join('\n\n');
+    for (const layout of ['full', 'side'] as const) {
+      const rendered = exportRuntime.renderPreviewDocument({ markdownText: text, layout,
+        sourceDocumentPath: 'C:/tmp/mermaid-labels.md', styleEnvironment: { previewFontFamily: '' } });
+      await page.evaluate(({ text, rendered, layout }) => {
+        const testWindow = window as any;
+        const controller = testWindow.__previewController;
+        controller.setLayout(layout);
+        controller.setVisible(true);
+        controller.host.style.height = '100vh';
+        controller.requestRender(text, { force: true, restoreLine: 1 });
+        const requestId = testWindow.__previewMessages.findLast((message: any) => message.type === 'requestPreviewRender').requestId;
+        controller.acceptRenderResponse({ type: 'previewRenderResult', requestId, result: { ok: true, value: rendered } });
+      }, { text, rendered, layout });
+      const frame = (await page.waitForSelector<HTMLIFrameElement>('.preview-frame'))!;
+      await page.waitForFunction(({ layout, count }) => {
+        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
+        return doc?.documentElement.dataset.meoPreviewLayout === layout
+          && doc.querySelectorAll('.meo-export-mermaid.is-rendered').length === count;
+      }, {}, { layout, count: mermaidLabelSamples.length });
+      await page.evaluate(() => {
+        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+        const label = doc.querySelector('.meo-export-mermaid svg .nodeLabel')!;
+        if (doc.defaultView!.getComputedStyle(label).fontFamily !== getComputedStyle(document.body).fontFamily) {
+          throw new Error('Default Preview Mermaid labels must reuse the Webview font used to measure them');
+        }
+      });
+      await assertMermaidLabelLayout((await frame.contentFrame())!, '.meo-export-mermaid.is-rendered', mermaidLabelSamples, `Preview ${layout}`);
+    }
+    const liveSamples = [mermaidLabelSamples[0], mermaidLabelSamples[3], mermaidLabelSamples[5], mermaidLabelSamples[6]];
+    await page.evaluate(sources => {
+      const testWindow = window as any;
+      testWindow.__previewController.dispose();
+      for (const source of sources) testWindow.__renderEditorMermaid(source);
+    }, liveSamples.map(sample => sample.source));
+    await page.waitForFunction(count => document.querySelectorAll('.editor-host .meo-mermaid-block svg[aria-roledescription]').length === count,
+      {}, liveSamples.length);
+    await assertMermaidLabelLayout(page, '.editor-host .meo-mermaid-block', liveSamples, 'Live');
+    console.log('Preview, side Preview and Live Mermaid label bounds passed');
+  } finally { await page.close(); }
+}
+
+async function assertGanttPreviewContrast(browser: Awaited<ReturnType<typeof launchTestBrowser>>, entry: string) {
   // Keep this fresh Preview separate from the lifecycle/KaTeX loading cases.
   const page = await browser.newPage();
   try {
     await page.setContent('<!doctype html><style>html,body{height:100%;margin:0}</style><body></body>');
     await page.addStyleTag({ path: path.join(repoRoot, 'webview/src/styles.css') });
     await page.addStyleTag({ content: ':root{--meo-background:#22272e;--meo-foreground:#d8dee9;--meo-code-background:#2e333b}body{background:#22272e;color:#d8dee9}' });
-    await page.addScriptTag({ content: runtime });
+    await installPackagedMermaid(page);
     await page.addScriptTag({ content: entry });
     const source = 'gantt\n  title 示例项目计划\n  dateFormat YYYY-MM-DD\n  axisFormat %m-%d\n  section 设计\n  调研 :done, a1, 2026-10-01, 3d\n  方案 :done, a2, after a1, 4d\n  section 实施\n  开发 :active, b1, after a2, 8d\n  测试 :b2, after b1, 5d\n  section 交付\n  验收 :milestone, c1, after b2, 0d';
     const custom = '---\nconfig:\n  themeVariables:\n    doneTaskBkgColor: "#ffdab9"\n    taskTextDarkColor: "#241208"\n---\ngantt\n  dateFormat YYYY-MM-DD\n  section 自定义\n  作者颜色 :done, custom, 2026-10-01, 5d';
@@ -154,7 +208,7 @@ const viewportRenderer = createPreviewMermaidRenderer({
   })
 } as MermaidDiagramRenderResources);
 const largeFrame = {
-  documentElement: { dataset: { meoPreviewLargeDocument: 'true' } },
+  documentElement: { dataset: { meoPreviewResourceBudget: 'bounded' } },
   defaultView: { innerHeight: 720 },
   querySelectorAll: () => [{
     classList: { contains: () => false },
@@ -200,9 +254,12 @@ async function assertPreviewRuntime() {
   if (!extensionSource.includes('data-meo-mermaid-src="${mermaidRuntimeUri}"')
     || !extensionSource.includes('data-meo-script-nonce="${nonce}"')
     || !extensionSource.includes('data-meo-mermaid-module-src="${mermaidModuleUri}"')
-    || !extensionSource.includes('${preloadMermaid ? `<link rel="modulepreload" href="${mermaidModuleUri}" />` : \'\'}')) {
+    || !extensionSource.includes('webviewPreloadModules(preloadMermaid)')
+    || !extensionSource.includes('${modulePreloads.map(uri => `<link rel="modulepreload" href="${uri}" />`).join(\'\\n\')}')) {
     throw new Error('Mermaid must load diagram modules on demand and keep resource hints for existing diagrams');
   }
+  assert.deepEqual(webviewPreloadModules(false), ['editor.js'], 'ordinary documents prepare the editor without diagram modules');
+  assert.deepEqual(webviewPreloadModules(true), ['editor.js', 'mermaid/mermaidRuntime.js'], 'diagram documents retain both editor and Mermaid preloads');
 
   const build = await Bun.build({
     entrypoints: [path.join(import.meta.dir, 'test-preview-mermaid-runtime-entry.ts')],
@@ -215,17 +272,29 @@ async function assertPreviewRuntime() {
 
   const runtime = fs.readFileSync(path.join(repoRoot, 'webview', 'dist', 'mermaid.min.js'), 'utf8');
   const entry = fs.readFileSync(path.join(tempDir, 'test-preview-mermaid-runtime-entry.js'), 'utf8');
+  if (!process.argv.includes('--gantt-only')) await assertReadingMermaidLabels(browser, entry);
+  if (process.argv.includes('--labels-only')) return;
   const page = await browser.newPage();
   let runtimeRequests = 0;
   await page.setRequestInterception(true);
   page.on('request', request => {
-    if (request.url() !== 'https://meo-runtime.invalid/mermaid.min.js') return void request.continue();
+    if (request.url() !== 'https://meo-runtime.invalid/mermaid.min.js') {
+      const asset = readMermaidTestAsset(request.url(), 'https://meo-runtime.invalid/');
+      if (asset) {
+        // The bridge's load event can precede its nested runtime dependencies.
+        const delay = request.url().endsWith('/core.js') ? 250 : 0;
+        return void new Promise(resolve => setTimeout(resolve, delay)).then(() => request.respond({
+          status: 200, contentType: 'text/javascript', headers: { 'Access-Control-Allow-Origin': '*' }, body: asset
+        }));
+      }
+      return void request.continue();
+    }
     runtimeRequests += 1;
     void request.respond(runtimeRequests === 1
       ? {status: 503, body: 'Temporarily unavailable'}
       : {status: 200, contentType: 'text/javascript', body: runtime});
   });
-  await page.setContent(`<!doctype html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' data:; font-src data:; script-src 'nonce-preview-runtime-test'"></head><body></body>`);
+  await page.setContent(`<!doctype html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' data:; font-src data:; worker-src blob:; script-src 'nonce-preview-runtime-test'"></head><body></body>`);
   await page.addStyleTag({ path: path.join(repoRoot, 'webview', 'src', 'styles.css') });
   await page.addStyleTag({ content: ':root { --meo-font-live: "Sarasa Term SC", "Cascadia Mono", Consolas, monospace; --meo-font-live-size: 15px; --meo-code-background: #20252b; --meo-foreground: #d8dee9; --meo-surface-background: #20252b; } .cm-line { white-space: pre; }' });
   await page.evaluate(entry => {
@@ -246,15 +315,90 @@ async function assertPreviewRuntime() {
   }
   const sharedRuntime = await page.evaluate(async () => {
     const load = (window as any).__loadMermaidRuntime;
-    const [first, second] = await Promise.all([load(), load()]);
-    return first === second && typeof first.render === 'function';
+    const firstLoad = load();
+    while (!(window as any).__MEO_MERMAID_READY__) await new Promise(resolve => setTimeout(resolve, 0));
+    const secondLoad = load();
+    const [first, second] = await Promise.all([firstLoad, secondLoad]);
+    return firstLoad === secondLoad && first === second && typeof first.render === 'function';
   });
   if (!sharedRuntime || runtimeRequests !== 2) throw new Error('Retry must load one CSP-authorized runtime shared by concurrent callers');
+  assert.deepEqual(await page.evaluate(() => (window as any).__probePreviewIdleCache()), {
+    idle: { renders: 1, painted: 0 }, approach: { renders: 1, painted: 1 }
+  }, 'idle preparation must cache an unmounted/distant source and fill its approach without cold generation during a wheel gesture');
+  const windowCache = await page.evaluate(() => (window as any).__probePreviewWindowCache());
+  assert.equal(windowCache.source, 'flowchart LR; A[WindowCache]-->B');
+  assert.equal(windowCache.identity, 45 * 46 / 2, 'unmounted and mounted diagrams must address the same cache entry');
+  assert.ok(windowCache.before > 0 && windowCache.before === windowCache.after && !windowCache.graphMounted,
+    'idle data preparation must preserve the bounded mounted window');
+  assert.ok(windowCache.cacheRequests.length === 1 && windowCache.cacheRequests[0].length <= 4,
+    'idle data preparation must read a bounded batch through the existing chunk owner');
+  const cachedBatch = await page.evaluate(() => (window as any).__probePreviewCachedBatch());
+  assert.deepEqual(cachedBatch.held, { waitingCommits: 0, painted: 0, groups: 0 }, 'cached results retain the existing held-gesture protection');
+  assert.deepEqual(cachedBatch.prepared, { initializes: 0, renders: 0, groups: 0, waitingCommits: 1, painted: 0, settled: false },
+    'cached diagrams must reach their reading owner without acquiring or initializing the cold renderer');
+  assert.deepEqual(cachedBatch.resumedGesture, { painted: 2, waitingCommits: 0 }, 'a new gesture between cached batches keeps the original admission boundary');
+  assert.equal(cachedBatch.accepted.painted, 6);
+  assert.ok(cachedBatch.accepted.batches.length >= 3 && cachedBatch.accepted.batches.every((count: number) => count > 0 && count <= 2),
+    'cached results retain bounded, awaited commits');
+  assert.equal(cachedBatch.unchangedColorProbes, 0, 'Rechecking warm diagrams must reuse their resolved colors without inserting layout probes');
+  assert.deepEqual(cachedBatch.changedTheme, { painted: 6, groups: 1, renders: 6 }, 'a changed theme must render fresh diagrams');
+  assert.equal(cachedBatch.retiredPainted, 0, 'a retired cached commit cannot publish late DOM');
   const gestureBatch = await page.evaluate(() => (window as any).__probePreviewGestureBatch());
   assert.deepEqual(gestureBatch, { between: { started: 1, painted: 0 }, beforeCommit: { painted: 0, notices: 0 },
     after: { painted: 2, notices: 1 } }, 'an in-flight batch must yield between diagrams and before SVG projection, then resume exactly once');
+  const commitBatches = await page.evaluate(() => (window as any).__probePreviewCommitBatches());
+  assert.equal(commitBatches.painted, 6, 'bounded commits must eventually present every nearby diagram');
+  assert.ok(commitBatches.batches.length >= 3 && commitBatches.batches.every((count: number) => count > 0 && count <= 2),
+    'cold diagram results must not accumulate into one large DOM commit');
+  if (!process.argv.includes('--preview-only')) {
+    const coldLiveText = Array.from({ length: 240 }, (_, index) => `Paragraph ${index}.\n\n`).join('')
+      + '```mermaid\nsequenceDiagram\nA->>B: ColdLiveGesture\n```\n\n'
+      + '```typescript\nconst value = 1;\n```\n\n'.repeat(55);
+    assert.ok(assessLargeDocument(coldLiveText).boundedEditorWork && !assessLargeDocument(coldLiveText).windowedPreview,
+      'cold Live fixture must use the actual earlier work budget');
+    const coldLive = await page.evaluate(async text => {
+      const scope = window as any;
+      scope.__previewController.setVisible(false);
+      const runtime = await scope.__loadMermaidRuntime(), original = runtime.render;
+      scope.__coldLiveRequests = 0;
+      scope.__coldLiveRenderScrollStates = [];
+      runtime.render = async (...args: any[]) => {
+        if (args[1].includes('ColdLiveGesture')) {
+          scope.__coldLiveRequests++;
+          scope.__coldLiveRenderScrollStates.push(scope.__isMermaidEditorScrolling(scope.__coldLive.editor));
+        }
+        return original.apply(runtime, args);
+      };
+      const host = document.createElement('div'); host.className = 'editor-host';
+      host.style.cssText = 'position:fixed;inset:0;width:900px;height:500px'; document.body.append(host);
+      const editor = scope.__createSharedMermaidEditor({ parent: host, text, initialMode: 'live', onApplyChanges() {} });
+      scope.__coldLive = { editor, host, text, restore: () => { runtime.render = original; } };
+      for (let index = 0; index < 8; index++) await new Promise(requestAnimationFrame);
+      const view = editor.view, rect = view.scrollDOM.getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2,
+        distance: view.lineBlockAt(text.indexOf('```mermaid')).top - 100 };
+    }, coldLiveText);
+    try {
+      await page.mouse.move(coldLive.x, coldLive.y);
+      await page.mouse.wheel({ deltaY: coldLive.distance });
+      await page.waitForSelector('.editor-host .meo-mermaid-block');
+      for (let index = 0; index < 4; index++) {
+        await page.mouse.wheel({ deltaY: 1 });
+        await new Promise(resolve => setTimeout(resolve, 80));
+        assert.equal(await page.evaluate(() => (window as any).__coldLiveRequests), 0,
+          'an indivisible cold Live engine must not invoke Mermaid during continuing trusted scrolling');
+      }
+      await page.waitForFunction(() => (window as any).__coldLiveRequests === 1
+        && !!(window as any).__coldLive.host.querySelector('.meo-mermaid-svg-wrapper svg'));
+      assert.deepEqual(await page.evaluate(() => (window as any).__coldLiveRenderScrollStates), [false],
+        'cold generation starts only after the actual viewport owner releases native scrolling');
+      assert.equal(await page.evaluate(() => (window as any).__coldLive.editor.getText() === (window as any).__coldLive.text), true);
+    } finally {
+      await page.evaluate(() => { const scope = window as any; scope.__coldLive.restore(); scope.__coldLive.editor.destroy(); scope.__coldLive.host.remove(); });
+    }
+  }
   if (process.argv.includes('--gantt-only')) {
-    await assertGanttPreviewContrast(browser, runtime, entry);
+    await assertGanttPreviewContrast(browser, entry);
     return;
   }
   const invalidMermaidLeaked = await page.evaluate(() => (
@@ -355,7 +499,7 @@ async function assertPreviewRuntime() {
     editorLongLabelLayout.clippingOverflow === 'visible' ||
     editorLongLabelLayout.lineCount < 2 ||
     editorLongLabelLayout.whiteSpace !== 'normal' ||
-    editorLongLabelLayout.overflowWrap !== 'anywhere' ||
+    editorLongLabelLayout.overflowWrap !== 'break-word' ||
     editorLongLabelLayout.label.left < editorLongLabelLayout.clipping.left - 0.5 ||
     editorLongLabelLayout.label.top < editorLongLabelLayout.clipping.top - 0.5 ||
     editorLongLabelLayout.label.right > editorLongLabelLayout.clipping.right + 0.5 ||
@@ -588,6 +732,10 @@ async function assertPreviewRuntime() {
     document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument
       ?.querySelector('.meo-export-mermaid:not(.is-math).is-rendered')?.textContent?.includes('Updated')
   ), { timeout: 3000 });
+  // Retirement must hold real uncached work; a comment-only change can now
+  // correctly bypass the shared engine through its ready SVG cache.
+  const staleText = markdownText.replace('Start --> Check --> Done', 'Start --> StalePending --> Done');
+  const staleRendered = renderMarkdownToHtml({ markdownText: staleText, markdownFilePath: 'C:/tmp/preview-mermaid.md', target: 'html' });
   const stalePreview = await page.evaluate(({ oldText, html, lightStyles, darkStyles }) => {
     const controller = (window as typeof window & { __previewController?: any }).__previewController;
     const messages = (window as typeof window & {
@@ -606,7 +754,7 @@ async function assertPreviewRuntime() {
       result: { ok: true, value: { html, hasMermaid: true, styles: { light: lightStyles, dark: darkStyles } } }
     });
     return { requestId, mermaidRequestsBefore };
-  }, { oldText: `${markdownText}\n<!-- stale-mermaid-frame -->`, html: rendered.html, lightStyles, darkStyles });
+  }, { oldText: staleText, html: staleRendered.html, lightStyles, darkStyles });
   if (!stalePreview.requestId) throw new Error('Stale Mermaid frame request was not created');
   await page.waitForFunction((requestsBefore) => (
     (window as typeof window & { __previewMermaidRequests?: number }).__previewMermaidRequests ?? 0
@@ -674,13 +822,14 @@ async function assertPreviewRuntime() {
     darkStyles
   });
   if (!appearanceDuringLoad.requestId) throw new Error('Appearance-during-load request was not created');
-  await page.waitForFunction((requestsBefore) => (
-    (window as typeof window & { __previewMermaidRequests?: number }).__previewMermaidRequests ?? 0
-  ) > requestsBefore, { timeout: 2000 }, appearanceDuringLoad.mermaidRequestsBefore);
-  await page.waitForFunction(() => Boolean(
-    document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument
-      ?.querySelector('.meo-export-mermaid.is-rendered svg')
-  ));
+  await page.waitForFunction(() => {
+    const controller = (window as any).__previewController;
+    const block = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument
+      ?.querySelector<HTMLElement>('.meo-export-mermaid.is-rendered');
+    // Preserved browsing contexts need not fire load. Whether it was reused or
+    // loaded, the actual accepted SVG must match the controller's active theme.
+    return !!block?.querySelector('svg') && block.dataset.meoPreviewMermaidAppearance === controller.getAppearance();
+  });
   const shiftedBlockContinuity = await page.evaluate(async ({ text, html, lightStyles, darkStyles }) => {
     const controller = (window as typeof window & { __previewController?: any }).__previewController;
     const testWindow = window as typeof window & {
@@ -914,6 +1063,8 @@ async function assertPreviewRuntime() {
     console.log(`Preview delayed Mermaid retirement ${scenario} passed`);
   }
 
+  const disposingText = markdownText.replace('Start --> Check --> Done', 'Start --> DisposePending --> Done');
+  const disposingRendered = renderMarkdownToHtml({ markdownText: disposingText, markdownFilePath: 'C:/tmp/preview-mermaid.md', target: 'html' });
   const disposingPreview = await page.evaluate(({ text, html, lightStyles, darkStyles }) => {
     const controller = (window as typeof window & { __previewController?: any }).__previewController;
     const testWindow = window as typeof window & {
@@ -933,8 +1084,8 @@ async function assertPreviewRuntime() {
     });
     return { requestId, mermaidRequestsBefore };
   }, {
-    text: `${updatedMarkdownText}\n<!-- disposed-mermaid-frame -->`,
-    html: updatedRendered.html,
+    text: disposingText,
+    html: disposingRendered.html,
     lightStyles,
     darkStyles
   });
@@ -955,7 +1106,7 @@ async function assertPreviewRuntime() {
   if (Math.abs(disposedViewport.afterCompletion - disposedViewport.afterDispose) > 2) {
     throw new Error(`Disposed Preview Mermaid completion changed the viewport: ${JSON.stringify(disposedViewport)}`);
   }
-  await assertGanttPreviewContrast(browser, runtime, entry);
+  await assertGanttPreviewContrast(browser, entry);
   console.log('Preview Mermaid runtime test passed');
 }
 

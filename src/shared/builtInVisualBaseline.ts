@@ -47,12 +47,10 @@ export const semanticColorKeys = [
   'taskCheckboxBackground',
   'taskCheckboxBorder',
   'taskCheckboxBorderHover',
-  'taskCheckboxCheck',
   'taskCheckboxDoneBackground',
   'taskCheckboxDoneBorder',
   'taskCheckboxDoneCheck',
   'taskCompleteForeground',
-  'taskDroppedForeground',
   'blockquoteBorder',
   'blockquoteForeground',
   'horizontalRule',
@@ -459,12 +457,10 @@ export const defaultSemanticColors: SemanticVisualColors = Object.freeze({
   taskCheckboxBackground: 'var(--meo-surface-background)',
   taskCheckboxBorder: '#b4bbc0',
   taskCheckboxBorderHover: '#b4bbc0',
-  taskCheckboxCheck: defaultThemeColors.base01,
   taskCheckboxDoneBackground: '#505862',
   taskCheckboxDoneBorder: '#505862',
   taskCheckboxDoneCheck: 'var(--meo-background)',
   taskCompleteForeground: defaultThemeColors.base02,
-  taskDroppedForeground: defaultThemeColors.base02,
   blockquoteBorder: '#b4bbc0',
   blockquoteForeground: '#afbcc8',
   horizontalRule: '#3e4246',
@@ -537,10 +533,10 @@ const buildSyntaxTokenColors = (
   for (const tokenId of Object.keys(defaultSyntaxTokenPalette) as SyntaxTokenKey[]) {
     const paletteKey = appearance === 'light' && tokenId === 'string'
       ? 'base09'
-      : appearance === 'light' && (tokenId === 'comment' || tokenId === 'quote')
+      : appearance === 'light' && tokenId === 'quote'
         ? 'base02'
         : defaultSyntaxTokenPalette[tokenId];
-    tokens[tokenId] = colors[paletteKey];
+    tokens[tokenId] = appearance === 'light' && tokenId === 'comment' ? '#747d87' : colors[paletteKey];
   }
 
   return Object.freeze(tokens);
@@ -582,13 +578,11 @@ const createBuiltInVisuals = (appearance: 'light' | 'dark'): BuiltInVisuals => {
       listGuide: colors.base03,
       taskCheckboxBorder: '#b4bbc0',
       taskCheckboxBorderHover: '#b4bbc0',
-      taskCheckboxCheck: colors.base01,
       tableHeaderBackground: isLight ? '#f6f8fa' : defaultSemanticColors.tableHeaderBackground,
       taskCheckboxDoneBackground: '#505862',
       taskCheckboxDoneBorder: '#505862',
       taskCheckboxDoneCheck: 'var(--meo-background)',
       taskCompleteForeground: colors.base02,
-      taskDroppedForeground: colors.base02,
       blockquoteBorder: '#b4bbc0',
       blockquoteForeground: '#afbcc8',
       horizontalRule: '#3e4246',

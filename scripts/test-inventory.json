@@ -1,9 +1,44 @@
 {
   "separate": {
+    "scripts/test-vscode-html-compatibility.ts": {
+      "kind": "native",
+      "command": "bun scripts/test-vscode-html-compatibility.ts --code <Code executable>",
+      "reason": "Compares static HTML/CSS, linked resources, fonts and SVG against the real built-in Markdown Preview with default security in a disposable profile."
+    },
+    "scripts/test-vscode-html-compatibility.cjs": {
+      "kind": "native",
+      "command": "scripts/test-vscode-html-compatibility.cjs is loaded by scripts/test-vscode-html-compatibility.ts",
+      "reason": "Native built-in reference and production HTML renderer comparison, with explicit font isolation, embedded asset and literal-code expectations."
+    },
+    "scripts/test-vscode-resource-loading.ps1": {
+      "kind": "native",
+      "command": "./scripts/test-vscode-resource-loading.ps1 -CodePath <Code.exe>",
+      "reason": "Real Webview resource proxy, shared WASM, syntax colors, ordinary/optimized modes, editing/history, side Preview, diagrams and formulas."
+    },
+    "scripts/test-vscode-resource-loading.cjs": {
+      "kind": "native",
+      "command": "scripts/test-vscode-resource-loading.cjs is loaded by scripts/test-vscode-resource-loading.ps1",
+      "reason": "Production bundles and actual VS Code resource routing in an isolated disposable profile."
+    },
+    "scripts/test-vscode-sidebar-outline.ps1": {
+      "kind": "native",
+      "command": "./scripts/test-vscode-sidebar-outline.ps1 -CodePath <Code.exe>",
+      "reason": "Isolated real workbench outline expansion, icon-free rows, navigation, split focus, bilingual light/dark screenshots and disposal."
+    },
+    "scripts/test-vscode-sidebar-outline.cjs": {
+      "kind": "native",
+      "command": "scripts/test-vscode-sidebar-outline.cjs is loaded by scripts/test-vscode-sidebar-outline.ps1",
+      "reason": "Runs against the production extension and real native TreeView in a disposable VS Code profile."
+    },
+    "scripts/test-vscode-document-statistics.cjs": {
+      "kind": "native",
+      "command": "VS Code --extensionTestsPath=scripts/test-vscode-document-statistics.cjs (MEO_STATISTICS_OUTPUT and MEO_STATISTICS_BROWSER_URL)",
+      "reason": "Real workbench status bar, worker delivery, Live/Source/Preview, native cell selection, split activity, disposal and bilingual screenshots."
+    },
     "scripts/test-editor-loading-presentation.ts": {
       "kind": "targeted",
       "command": "bun scripts/test-editor-loading-presentation.ts",
-      "reason": "Production Live/Source delayed loading feedback across cold module loading, slow/fast switching, cancellation, late completion, silent editing and failed preparation; verifies bootstrap visibility and absence of the mode progress underline."
+      "reason": "Production Live/Source immediate cold loading and delayed feedback over accepted content: held editor entry, slow/fast switching, cancellation, late completion, silent editing and failed preparation; verifies bootstrap visibility and absence of the mode progress underline."
     },
     "scripts/test-outline-loading.ts": {
       "kind": "targeted",
@@ -13,12 +48,12 @@
     "scripts/test-outline-large-startup.ts": {
       "kind": "targeted",
       "command": "bun scripts/test-outline-large-startup.ts",
-      "reason": "Cold production Live/Source outlines independent of Preview; delayed Preview initialization, retained rows and folding, mapped navigation, mode changes, rich/Setext headings, fenced-code exclusions and empty results."
+      "reason": "Cold production Live/Source outlines independent of Preview; bounded mounted rows, deep navigation, retained keyboard focus, threshold growth, delayed Preview initialization, retained rows and folding, mapped navigation, mode changes, rich/Setext headings, fenced-code exclusions and empty results."
     },
     "scripts/test-preview-loading-presentation.ts": {
       "kind": "targeted",
       "command": "bun scripts/test-preview-loading-presentation.ts",
-      "reason": "Production Preview loading feedback: silent fast/warm activation, delayed full/side loading, editable Source, silent refresh, cancellation and failure. Captures actual loading surfaces."
+      "reason": "Production Preview loading feedback: delayed activation over retained editor content, immediate empty side/startup loading, warm full silence, editable Source, silent refresh, cancellation and failure. Captures actual loading surfaces."
     },
     "scripts/test-source-preview-edit-ownership.ts": {
       "kind": "targeted",
@@ -70,11 +105,6 @@
       "command": "bun scripts/test-footnote-code-line-reuse.ts",
       "reason": "Proven inline-only footnote substitutions reuse the code-line index; block-start references and link definitions retain fresh structural parsing. Compares 504 container/HTML/code cases to fresh masks and counts whole-document scans in real Preview preparation."
     },
-    "scripts/test-preview-image-layout.ts": {
-      "kind": "targeted",
-      "command": "bun scripts/test-preview-image-layout.ts",
-      "reason": "Actual Preview iframe reserves known natural image geometry before delayed decoding, preserves authored HTML dimensions and keeps following text stable."
-    },
     "scripts/test-image-dimensions.ts": {
       "kind": "targeted",
       "command": "bun scripts/test-image-dimensions.ts",
@@ -84,11 +114,6 @@
       "kind": "targeted",
       "command": "bun scripts/test-mermaid-elk-layout.ts",
       "reason": "ELK worker layout projection preserves Mermaid renderer aliases; checks bounded serialization, queue admission, errors/retry, stale replies, timeout, idle retirement and late disposal. Actual CSP and geometry use test-mermaid-module-runtime."
-    },
-    "scripts/test-mermaid-module-runtime.ts": {
-      "kind": "targeted",
-      "command": "bun scripts/test-mermaid-module-runtime.ts",
-      "reason": "Actual CSP module loading, lazy Source prefetch, shared runtime, bounded core payload, classic/module geometry including ELK/math and failure retry; run after build:webview."
     },
     "scripts/test-markdown-mixed-languages.ts": {
       "kind": "targeted",
@@ -119,11 +144,6 @@
       "kind": "targeted",
       "command": "bun scripts/test-live-gutter-read-budget.ts",
       "reason": "Production Live caret movement with a ready Git baseline must not enumerate every source line in an unchanged large document."
-    },
-    "scripts/test-viewport-syntax-highlighting.ts": {
-      "kind": "targeted",
-      "command": "bun scripts/test-viewport-syntax-highlighting.ts",
-      "reason": "Exact mixed-language and ancestor-style parity; actual Editor limits palette DOM to the physical viewport while retaining overscan, handles intra-buffer scrolling, deferred input, resize, modes and disposal."
     },
     "scripts/test-table-source-geometry.ts": {
       "kind": "targeted",
@@ -208,7 +228,7 @@
     "scripts/test-vscode-preview-shortcuts.ps1": {
       "kind": "native",
       "command": "./scripts/test-vscode-preview-shortcuts.ps1 -CodePath <Code.exe>",
-      "reason": "Starts the native VS Code preview shortcut acceptance host; requires a selected VS Code installation."
+      "reason": "Starts the native VS Code Preview keyboard, context-menu and clipboard acceptance host; requires a selected VS Code installation."
     },
     "scripts/test-vscode-preview-shortcuts.cjs": {
       "kind": "native",
@@ -229,6 +249,26 @@
       "kind": "targeted",
       "command": "bun scripts/test-native-input-delivery.ts",
       "reason": "Native acceptance driver preflight: real browser pointer receipts and negative controls; optional --browser-url attaches to an already scoped disposable Workbench. External application/OS acceptance remains separate, so this driver contract is not part of quick."
+    },
+    "scripts/test-mode-loading-readiness.ts": {
+      "kind": "targeted",
+      "command": "bun scripts/test-mode-loading-readiness.ts",
+      "reason": "Contract test for the shared mode-loading benchmark readiness helper: separates first content from true interactive admission, honors inherited inert/busy/loading barriers, and ignores a pending side Preview while Source is usable."
+    },
+    "scripts/test-document-views-browser.ts": {
+      "kind": "targeted",
+      "command": "MEO_EXTRAS_DIR=<companion-directory> bun scripts/test-document-views-browser.ts [--dark] [--blocks-only | --catalog-only]",
+      "reason": "Requires the separately built Markmap companion; verifies real rendering, updates, layout, navigation and removal. --blocks-only covers embedded Live/Preview blocks, fullscreen folds, PNG copying and preset fallback. --catalog-only covers repeated enable/disable updates with bounded configuration, preserved source/selection and lazy resources in ordinary/optimized documents."
+    },
+    "scripts/test-block-export-browser.ts": {
+      "kind": "targeted",
+      "command": "MEO_EXTRAS_DIR=<companion-directory> bun scripts/test-block-export-browser.ts",
+      "reason": "Requires separately built Extras; real Markmap and PlantUML plus a third renderer through the export adapter and actual HTML/PDF/Word files."
+    },
+    "scripts/test-task-overview-browser.ts": {
+      "kind": "targeted",
+      "command": "bun scripts/test-task-overview-browser.ts",
+      "reason": "Optional Extras task view against real CodeMirror, workspace adapter and background Markdown worker: current/cross-file history, native edits, filters, language, narrow layout and large files; requires MEO_EXTRAS_DIR."
     }
   },
   "repeats": [
@@ -277,6 +317,9 @@
   ],
   "resources": {
     "process": [
+      "scripts/test-history-interaction-contract.ts",
+      "scripts/test-document-content.ts",
+      "scripts/test-document-statistics.ts",
       "scripts/test-appearance-settings.ts",
       "scripts/test-appearance-webview-adapter.ts",
       "scripts/test-browser-discovery.ts",
@@ -306,6 +349,7 @@
       "scripts/test-document-session-replacement.ts",
       "scripts/test-document-session-webview-adapter.ts",
       "scripts/test-document-session.ts",
+      "scripts/test-document-views.ts",
       "scripts/test-docx-export-runtime.ts",
       "scripts/test-draft-recovery-transfer-budget.ts",
       "scripts/test-draft-recovery-transport.ts",
@@ -333,6 +377,7 @@
       "scripts/test-footnote-code-line-reuse.ts",
       "scripts/test-formatting-preservation.ts",
       "scripts/test-git-baseline-refresh-coordinator.ts",
+      "scripts/test-git-head-baseline.ts",
       "scripts/test-git-diff-line-highlights-setting.ts",
       "scripts/test-github-readme-compatibility.ts",
       "scripts/test-history-rendered-block-interaction.ts",
@@ -354,6 +399,7 @@
       "scripts/test-large-document-initial-mode.ts",
       "scripts/test-large-document-opening-migration.ts",
       "scripts/test-large-document-policy.ts",
+      "scripts/test-latex-delimiters.ts",
       "scripts/test-latex-math-scanner-integration.ts",
       "scripts/test-latex-math-scanner.ts",
       "scripts/test-line-jump.ts",
@@ -380,6 +426,7 @@
       "scripts/test-ordered-list-renumber.ts",
       "scripts/test-ordered-list-work-bound.ts",
       "scripts/test-outline-tree.ts",
+      "scripts/test-sidebar-outline.ts",
       "scripts/test-panel-session-change-echo.ts",
       "scripts/test-panel-session-external-file-notice.ts",
       "scripts/test-panel-session-reading-position.ts",
@@ -388,6 +435,7 @@
       "scripts/test-panel-session-tab-navigation.ts",
       "scripts/test-panel-session-window-focus.ts",
       "scripts/test-pending-draft-recovery.ts",
+      "scripts/test-vscode-pending-draft-shutdown-recovery.ts",
       "scripts/test-preview-code-bands.ts",
       "scripts/test-preview-container-bands.ts",
       "scripts/test-preview-export-images.ts",
@@ -395,6 +443,7 @@
       "scripts/test-preview-preset-host.ts",
       "scripts/test-preview-preset-preferences.ts",
       "scripts/test-preview-presets.ts",
+      "scripts/test-preview-reading-work.ts",
       "scripts/test-preview-rendering.ts",
       "scripts/test-preview-table-bands.ts",
       "scripts/test-preview-table-layout.ts",
@@ -447,9 +496,20 @@
       "scripts/test-webview-image-src.ts",
       "scripts/test-webview-strict-config.ts",
       "scripts/test-wiki-paths.ts",
-      "scripts/test-wiki-resources.ts"
+      "scripts/test-wiki-resources.ts",
+      "scripts/test-block-export.ts",
+      "scripts/test-workspace-documents.ts",
+      "scripts/test-workspace-documents-host.ts",
+      "scripts/test-code-mirror-history-selection-adapter.ts",
+      "scripts/test-vscode-pending-draft-recovery-adapter.ts"
     ],
     "exclusive": [
+      "scripts/test-navigation-reveal-production.ts",
+      "scripts/test-command-history-production.ts",
+      "scripts/test-mode-loading-readiness.ts",
+      "scripts/test-document-block-preview-idle.ts",
+      "scripts/test-document-statistics-selection.ts",
+      "scripts/test-vscode-document-statistics.cjs",
       "scripts/test-architecture-shared-module-contracts.ts",
       "scripts/test-background-markdown-structure.ts",
       "scripts/test-background-shiki-production.ts",
@@ -471,7 +531,9 @@
       "scripts/test-composite-block-layout.ts",
       "scripts/test-composite-render-parity.ts",
       "scripts/test-criticmarkup-review.ts",
+      "scripts/test-criticmarkup-panel.ts",
       "scripts/test-criticmarkup.ts",
+      "scripts/test-content-policy-parity.ts",
       "scripts/test-cursor-after-enter.ts",
       "scripts/test-custom-preview-presets-browser.ts",
       "scripts/test-development-style-refresh.ts",
@@ -486,6 +548,7 @@
       "scripts/test-document-session-cutover.ts",
       "scripts/test-document-sync-recovery.ts",
       "scripts/test-document-toolbar.ts",
+      "scripts/test-document-views-browser.ts",
       "scripts/test-docx-export-browser.ts",
       "scripts/test-editing-features-production.ts",
       "scripts/test-editor-background-theme.ts",
@@ -545,6 +608,7 @@
       "scripts/test-kbd-appearance.ts",
       "scripts/test-large-document-adaptation.ts",
       "scripts/test-large-document-work-budget.ts",
+      "scripts/test-scroll-style-budget.ts",
       "scripts/test-large-table-gutter-budget.ts",
       "scripts/test-large-table-row-window.ts",
       "scripts/test-line-number-layout-contract.ts",
@@ -553,9 +617,9 @@
       "scripts/test-line-number-typing-stability.ts",
       "scripts/test-link-candidates-production.ts",
       "scripts/test-link-cursor-production.ts",
-      "scripts/test-linked-image-tooltips-production.ts",
       "scripts/test-link-destinations-production.ts",
       "scripts/test-link-status-work-budget.ts",
+      "scripts/test-linked-image-tooltips-production.ts",
       "scripts/test-linked-preview-cold-scroll.ts",
       "scripts/test-list-editing-transaction.ts",
       "scripts/test-list-layout-interaction.ts",
@@ -563,9 +627,12 @@
       "scripts/test-list-work-bound-production.ts",
       "scripts/test-live-block-toolbar-visibility.ts",
       "scripts/test-live-caret-continuity.ts",
+      "scripts/test-live-code-reading-production.ts",
+      "scripts/test-live-resource-preparation-production.ts",
       "scripts/test-live-command-presentation.ts",
       "scripts/test-live-composite-lists.ts",
       "scripts/test-live-decoration-history.ts",
+      "scripts/test-live-editing-preview-production.ts",
       "scripts/test-live-embedded-input-viewport.ts",
       "scripts/test-live-gutter-read-budget.ts",
       "scripts/test-live-hex-adjuster-appearance.ts",
@@ -575,6 +642,8 @@
       "scripts/test-live-rendered-image-copy.ts",
       "scripts/test-live-table-tab-visibility.ts",
       "scripts/test-live-ui-language-switch.ts",
+      "scripts/test-live-viewport-content-production.ts",
+      "scripts/test-live-reading-paint-production.ts",
       "scripts/test-live-widget-positions.ts",
       "scripts/test-local-links-production.ts",
       "scripts/test-long-code-blocks.ts",
@@ -588,6 +657,7 @@
       "scripts/test-mermaid-editing.ts",
       "scripts/test-mermaid-layout-export.ts",
       "scripts/test-mermaid-module-runtime.ts",
+      "scripts/test-mermaid-reading-generation-production.ts",
       "scripts/test-mermaid-partial-line-input-viewport.ts",
       "scripts/test-mermaid-split-refresh.ts",
       "scripts/test-mermaid-viewport-persistence.ts",
@@ -605,6 +675,7 @@
       "scripts/test-native-save-table-flush.ts",
       "scripts/test-native-scroll-progress-production.ts",
       "scripts/test-ordered-list-sync.ts",
+      "scripts/test-sidebar-outline-browser.ts",
       "scripts/test-outline-colors-production.ts",
       "scripts/test-outline-floating-dismissal.ts",
       "scripts/test-outline-large-startup.ts",
@@ -614,6 +685,7 @@
       "scripts/test-pdf-mermaid-layout.ts",
       "scripts/test-pdf-page-background.ts",
       "scripts/test-preview-code-bands-production.ts",
+      "scripts/test-preview-code-accessibility.ts",
       "scripts/test-preview-code-copy.ts",
       "scripts/test-preview-code-highlight-layout.ts",
       "scripts/test-preview-code-update.ts",
@@ -623,6 +695,7 @@
       "scripts/test-preview-deferred-math.ts",
       "scripts/test-preview-font-refresh-browser.ts",
       "scripts/test-preview-giant-code-highlight.ts",
+      "scripts/test-preview-image-actions.ts",
       "scripts/test-preview-image-layout.ts",
       "scripts/test-preview-layout.ts",
       "scripts/test-preview-links.ts",
@@ -638,6 +711,8 @@
       "scripts/test-preview-preset-preferences-browser.ts",
       "scripts/test-preview-presets-browser.ts",
       "scripts/test-preview-reading-surface-production.ts",
+      "scripts/test-preview-resource-preparation-production.ts",
+      "scripts/test-preview-context-menu-production.ts",
       "scripts/test-preview-rendered-actions.ts",
       "scripts/test-preview-shortcuts-production.ts",
       "scripts/test-preview-table-bands-production.ts",
@@ -665,8 +740,10 @@
       "scripts/test-search-overview-ruler.ts",
       "scripts/test-search-replace-production.ts",
       "scripts/test-settings-window-production.ts",
+      "scripts/test-about-settings-copy.ts",
       "scripts/test-shiki-worker.ts",
       "scripts/test-slash-commands-production.ts",
+      "scripts/test-input-suggestion-position-production.ts",
       "scripts/test-source-active-line.ts",
       "scripts/test-source-code-window.ts",
       "scripts/test-source-diff-caret.ts",
@@ -682,6 +759,7 @@
       "scripts/test-source-preview-edit-ownership.ts",
       "scripts/test-source-preview-late-layout.ts",
       "scripts/test-source-preview-mermaid-updates.ts",
+      "scripts/test-source-preview-mode-transition.ts",
       "scripts/test-source-side-preview.ts",
       "scripts/test-source-syntax-first-paint.ts",
       "scripts/test-source-syntax-stability.ts",
@@ -715,6 +793,9 @@
       "scripts/test-table-visible-history-viewport.ts",
       "scripts/test-table-worker-history.ts",
       "scripts/test-test-inventory.ts",
+      "scripts/test-feature-coverage.ts",
+      "scripts/test-feature-coverage-report.ts",
+      "scripts/test-release-acceptance.ts",
       "scripts/test-test-workflow.ts",
       "scripts/test-theme-inheritance.ts",
       "scripts/test-toolbar-input-viewport.ts",
@@ -733,16 +814,29 @@
       "scripts/test-virtual-block-scroll-stability.ts",
       "scripts/test-vscode-auto-save-endurance.cjs",
       "scripts/test-vscode-html-copy.cjs",
+      "scripts/test-vscode-html-compatibility.ts",
+      "scripts/test-vscode-html-compatibility.cjs",
       "scripts/test-vscode-html-copy.ps1",
       "scripts/test-vscode-preview-shortcuts.cjs",
       "scripts/test-vscode-preview-shortcuts.ps1",
       "scripts/test-vscode-toolbar-viewport.cjs",
+      "scripts/test-vscode-sidebar-outline.cjs",
+      "scripts/test-vscode-sidebar-outline.ps1",
+      "scripts/test-vscode-resource-loading.cjs",
+      "scripts/test-vscode-resource-loading.ps1",
       "scripts/test-vscode-toolbar-viewport.ps1",
       "scripts/test-vsix-contents.ts",
       "scripts/test-vsix-privacy.ts",
       "scripts/test-webview-search-controls.ts",
       "scripts/test-webview-viewport.ts",
-      "scripts/test-wiki-production.ts"
+      "scripts/test-wiki-production.ts",
+      "scripts/test-block-export-browser.ts",
+      "scripts/test-task-overview-browser.ts",
+      "scripts/test-search-replace-history-production.ts",
+      "scripts/test-pending-table-mode-history-production.ts",
+      "scripts/test-clipboard-history-production.ts",
+      "scripts/test-word-deletion-history-production.ts",
+      "scripts/test-chinese-word-navigation.ts"
     ]
   }
 }

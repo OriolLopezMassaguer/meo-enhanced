@@ -1,5 +1,10 @@
 import { getMermaidPalette, mermaidThemeColorRoles } from '../shared/mermaidPalette';
+import { mermaidLabelThemeCss } from '../shared/mermaidLabelStyles';
 import { getGithubMermaidConfig } from '../preview/githubMermaid';
+import type { UiLanguage } from '../foundation/uiLanguage';
+import { buildHtmlExportContentsScript, htmlExportContentsCss } from './htmlExportContents';
+import { htmlExportScrollTopCss, htmlExportScrollTopScript } from './htmlExportScrollTop';
+import { getReadingUiStrings } from './readingUiLanguage';
 
 export type BuildExportHtmlDocumentOptions = {
   title: string;
@@ -9,8 +14,12 @@ export type BuildExportHtmlDocumentOptions = {
   hasMermaid: boolean;
   hasMath: boolean;
   mermaidRuntimeSrc?: string;
+  portableMermaidPayload?: string;
   katexStylesHref?: string;
+  katexStylesCss?: string;
   baseHref?: string;
+  uiLanguage?: UiLanguage;
+  hasTableOfContents?: boolean;
   githubStyle?: boolean;
   /** Only the built-in GitHub renderer fixes diagram colors; custom CSS supplies its own palette. */
   githubMermaid?: boolean;
@@ -19,17 +28,34 @@ export type BuildExportHtmlDocumentOptions = {
 export function buildExportHtmlDocument(options: BuildExportHtmlDocumentOptions): string {
   const title = escapeHtml(options.title || 'Markdown Export');
   const exportTarget = escapeHtmlAttr(options.target);
-  const stylesCss = serializeStyleElementText(options.stylesCss);
-  const baseTag = options.baseHref ? `<base href="${escapeHtmlAttr(options.baseHref)}" />` : '';
-  const katexStylesTag = options.hasMath && options.katexStylesHref
-    ? `<link rel="stylesheet" href="${escapeHtmlAttr(options.katexStylesHref)}" />`
-    : '';
-  const mermaidScriptTag = options.hasMermaid && options.mermaidRuntimeSrc
-    ? `<script data-meo-export-mermaid-runtime src="${escapeHtmlAttr(options.mermaidRuntimeSrc)}"></script>`
-    : '';
+  const standalone = options.target === 'html';
+  const hasSidebar = standalone && options.hasTableOfContents;
+  const language = options.uiLanguage ?? 'en';
+  const stylesCss = serializeStyleElementText(options.stylesCss
+    + (hasSidebar ? htmlExportContentsCss : '')
+    + (standalone ? htmlExportScrollTopCss : ''));
+  // Standalone files resolve resources and fragments against their actual URL.
+  // Browser-rendered print documents are staged away from the destination.
+  const baseTag = options.target !== 'html' && options.baseHref ? `<base href="${escapeHtmlAttr(options.baseHref)}" />` : '';
+  const katexStylesTag = !options.hasMath ? '' : options.katexStylesCss
+    ? `<style>${serializeStyleElementText(options.katexStylesCss)}</style>`
+    : options.katexStylesHref ? `<link rel="stylesheet" href="${escapeHtmlAttr(options.katexStylesHref)}" />` : '';
+  const mermaidScriptTag = !options.hasMermaid ? '' : options.portableMermaidPayload
+    ? `<script data-meo-export-mermaid-runtime>\n${buildPortableMermaidBootstrap(options.portableMermaidPayload)}\n    </script>`
+    : options.mermaidRuntimeSrc
+      ? `<script data-meo-export-mermaid-runtime src="${escapeHtmlAttr(options.mermaidRuntimeSrc)}"></script>`
+      : '';
   const mathViewportScriptTag = options.hasMath
     ? `<script data-meo-export-math-runtime>\n${buildMathViewportRuntimeScript()}\n    </script>`
     : '';
+  const contentsScriptTag = hasSidebar
+    ? `<script data-meo-export-contents-runtime>\n${buildHtmlExportContentsScript(language)}\n    </script>`
+    : '';
+  const backToTop = standalone ? escapeHtmlAttr(getReadingUiStrings(language).backToTop) : '';
+  const scrollTopControl = standalone ? `<button type="button" class="meo-export-scroll-top" lang="${language}" title="${backToTop}" aria-label="${backToTop}" hidden>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 5h14m-7 14V9m-4 4 4-4 4 4" /></svg>
+    </button>
+    <script data-meo-export-scroll-top-runtime>${htmlExportScrollTopScript}</script>` : '';
 
   return `<!DOCTYPE html>
 <html lang="en" data-meo-export-target="${exportTarget}">
@@ -42,11 +68,13 @@ export function buildExportHtmlDocument(options: BuildExportHtmlDocumentOptions)
     <style>${stylesCss}</style>
   </head>
   <body data-meo-export-target="${exportTarget}">
-    <div class="meo-export-page">
-      <main id="meo-export-root" class="meo-export-doc${options.githubStyle ? ' markdown-body' : ''}">
+    <div class="meo-export-page"${hasSidebar ? ' data-meo-contents="auto"' : ''}>
+      <main id="meo-export-root"${standalone ? ' tabindex="-1"' : ''} class="meo-export-doc${options.githubStyle ? ' markdown-body' : ''}">
 ${options.bodyHtml}
       </main>
     </div>
+    ${scrollTopControl}
+    ${contentsScriptTag}
     ${mermaidScriptTag}
     ${mathViewportScriptTag}
     <script data-meo-export-runtime>
@@ -58,6 +86,33 @@ ${buildRuntimeScript(options.hasMermaid, (options.githubMermaid ?? options.githu
 
 function serializeStyleElementText(value: string): string {
   return value.replace(/<\/style/gi, '<\\/style');
+}
+
+function buildPortableMermaidBootstrap(payload: string): string {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) throw new Error('Invalid embedded Mermaid payload');
+  return `(() => {
+    window.__MEO_MERMAID_READY__ = (async () => {
+      const compressed = Uint8Array.from(atob('${payload}'), character => character.charCodeAt(0));
+      const code = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'));
+      const url = URL.createObjectURL(new Blob([await new Response(code).arrayBuffer()], { type: 'text/javascript' }));
+      try {
+        await new Promise((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = url;
+          script.onload = () => { script.remove(); resolve(); };
+          script.onerror = () => { script.remove(); reject(new Error('Embedded Mermaid runtime failed to load')); };
+          document.head.appendChild(script);
+        });
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      const ready = window.__MEO_EMBEDDED_MERMAID__;
+      delete window.__MEO_EMBEDDED_MERMAID__;
+      if (!ready) throw new Error('Embedded Mermaid runtime failed to initialize');
+      return ready;
+    })();
+    window.__MEO_MERMAID_READY__.catch(() => {});
+  })();`;
 }
 
 function buildMathViewportRuntimeScript(): string {
@@ -448,11 +503,16 @@ function buildRuntimeScript(hasMermaid: boolean, githubStyle = false): string {
   };
 
   const waitForImages = async () => {
-    const images = Array.from((root || document).querySelectorAll('img'));
+    const printing = document.documentElement.dataset.meoExportTarget === 'pdf';
+    const images = Array.from((root || document).querySelectorAll('img'))
+      .filter(img => !printing || img.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
     if (!images.length) {
       return;
     }
 
+    if (printing) {
+      for (const img of images) if (img.loading === 'lazy') img.loading = 'eager';
+    }
     await Promise.all(images.map((img) => {
       if (img.complete) {
         return Promise.resolve();
@@ -616,6 +676,7 @@ function buildRuntimeScript(hasMermaid: boolean, githubStyle = false): string {
       htmlLabels: true,
       markdownAutoWrap: true,
       flowchart: { htmlLabels: true },
+      themeCSS: ${JSON.stringify(mermaidLabelThemeCss)},
       legacyMathML: true,
       forceLegacyMathML: true,
       fontFamily: bodyStyles.fontFamily || undefined
@@ -701,6 +762,7 @@ function buildRuntimeScript(hasMermaid: boolean, githubStyle = false): string {
       if (window.__MEO_EXPORT_MATH_READY__) {
         await window.__MEO_EXPORT_MATH_READY__;
       }
+      if (${mermaidFlag} && window.__MEO_MERMAID_READY__) await window.__MEO_MERMAID_READY__;
       await renderMermaidBlocks();
       await waitForImages();
     } catch (error) {

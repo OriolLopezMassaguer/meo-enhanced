@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { launchTestBrowser } from './browser-test-helpers';
+import { launchTestBrowser, closeTestBrowser } from './browser-test-helpers';
 import { renderMarkdownToHtml } from '../src/export/renderMarkdown';
 import { buildPreviewStyles } from '../src/export/exportStyles';
 
@@ -215,12 +215,325 @@ async function assertListTextSelection(page: import('puppeteer-core').Page): Pro
   }
 }
 
+async function assertListBoundaryDragging(page: import('puppeteer-core').Page): Promise<void> {
+  for (const large of [false, true]) for (const appearance of ['light', 'dark']) for (const prefix of ['1. ', '- ', '   - ']) {
+    const source = '## Heading\n\n' + prefix + '【列表标题】这里是用于拖动选择的正文。\n   - child\n2. After'
+      + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
+    const label = `${appearance}/${large ? 'optimized' : 'ordinary'}/${JSON.stringify(prefix)}`;
+    for (const gap of [-2, 1]) {
+      const point = await page.evaluate(async ({ source, appearance, gap }) => {
+        const scope = window as any, harness = scope.ListEditingHarness;
+        harness.applyBuiltInVisualBaseline(appearance);
+        document.documentElement.dataset.editorAppearance = appearance;
+        const editor = scope.__listDragEditor = harness.createEditor({
+          parent: document.getElementById('editor-host')!, text: source, initialMode: 'live', onApplyChanges() {}
+        });
+        editor.focus();
+        for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+        const view = editor.view;
+        scope.__readListDrag = () => ({
+          anchor: view.state.selection.main.anchor, head: view.state.selection.main.head,
+          markers: view.contentDOM.querySelectorAll('.meo-md-list-marker').length
+        });
+        const walker = document.createTreeWalker(view.contentDOM, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (!node.textContent?.startsWith('【列表标题】')) continue;
+          const range = document.createRange(); range.setStart(node, 0); range.setEnd(node, 1);
+          const rect = range.getBoundingClientRect();
+          return { x: Math.round(rect.left + gap), y: Math.floor((rect.top + rect.bottom) / 2),
+            expected: source.indexOf('【列表标题】'), optimized: harness.usesLargeDocumentDerivedWorkBudget(view.state) };
+        }
+        throw new Error('Missing first list-body glyph');
+      }, { source, appearance, gap });
+      let pointerHeld = false;
+      try {
+        assert.equal(point.optimized, large, label + '/actual budget');
+        await page.mouse.move(point.x, point.y); await page.mouse.down();
+        pointerHeld = true;
+        const baseline = await page.evaluate(() => (window as any).__readListDrag());
+        assert.equal(baseline.anchor, point.expected, label + '/body-gap anchor');
+        for (const delta of [12, 40, 70, 30, -4, -16, -28, 45]) {
+          await page.mouse.move(point.x + delta, point.y, { steps: 3 });
+          const held = await page.evaluate(() => (window as any).__readListDrag());
+          assert.equal(held.anchor, point.expected, label + '/held anchor');
+          assert.equal(held.markers, baseline.markers, label + '/held marker presentation');
+          if (delta >= 30) assert.ok(held.head > held.anchor, label + '/drag selects body text');
+        }
+        const held = await page.evaluate(() => (window as any).__readListDrag());
+        await page.mouse.up();
+        pointerHeld = false;
+        await page.evaluate(async () => { for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame); });
+        assert.deepEqual(await page.evaluate(() => (window as any).__readListDrag()), held, label + '/release retains selection');
+        assert.equal(await page.evaluate(() => (window as any).__listDragEditor.getText()), source, label + '/source');
+        if (process.env.MEO_TEST_SCREENSHOTS && prefix === '1. ' && gap === -2 && !large) {
+          fs.mkdirSync(process.env.MEO_TEST_SCREENSHOTS, { recursive: true });
+          await page.screenshot({ path: path.join(process.env.MEO_TEST_SCREENSHOTS, `list-boundary-drag-${appearance}.png`) });
+        }
+      } finally {
+        if (pointerHeld) await page.mouse.up();
+        await page.evaluate(() => (window as any).__listDragEditor.destroy());
+      }
+    }
+  }
+  console.log('list boundary dragging passed: prefix gaps, ordered/bullet/nested, both directions, light/dark, ordinary/optimized');
+}
+
+async function assertListEnterRules(page: import('puppeteer-core').Page): Promise<void> {
+  const fixtures = [
+    { source: '- body', head: 2, expected: '- \n- body', after: 2 },
+    { source: '7. body', head: 3, expected: '7. \n8. body', after: 3 },
+    { source: '3) [x] body', head: 7, expected: '3) [ ] \n4) [x] body', after: 7 },
+    { source: '> - [X] body', head: 8, expected: '> - [ ] \n> - [X] body', after: 8 },
+    { source: '- alpha', head: 4, expected: '- al\n- pha', after: 7 },
+    { source: '3) [x] alpha', head: 9, expected: '3) [x] al\n4) [ ] pha', after: 17 },
+    { source: '- [ ] Before\n\n- [x] alpha', head: 21, expected: '- [ ] Before\n\n- [x] a\n- [ ] lpha', after: 28 },
+    { source: '- 1. [x] alpha', head: 11, expected: '- 1. [x] al\n  2. [ ] pha', after: 21 },
+    { source: '> alpha', head: 4, expected: '> al\n> pha', after: 7 },
+    { source: '> 7. Alpha\n> 8. Beta', head: 6, expected: '> 7. A\n> 8. lpha\n> 9. Beta', after: 12 },
+    { source: '100. > - [x] First\n     > - [ ] Alpha', head: 34,
+      expected: '100. > - [x] First\n     > - [ ] Al\n     > - [ ] pha', after: 48 },
+    { source: '  - [ ] ', head: 8, expected: '', after: 0 },
+    { source: '> - [X] ', head: 8, expected: '> ', after: 2 },
+    { source: '-', head: 1, expected: '', after: 0 }
+  ];
+  for (const large of [false, true]) for (const mode of ['live', 'source']) for (const fixture of fixtures) {
+    const suffix = '\n\nKEEP' + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
+    const source = fixture.source + suffix, expected = fixture.expected + suffix;
+    const label = `${mode}/${large ? 'optimized' : 'ordinary'}/${JSON.stringify(fixture.source)}`;
+    const optimized = await page.evaluate(async ({ source, head, mode }) => {
+      const scope = window as any, harness = scope.ListEditingHarness;
+      const editor = scope.__listEnterEditor = harness.createEditor({ parent: document.getElementById('editor-host')!, text: source, initialMode: mode, onApplyChanges() {} });
+      editor.view.dispatch({ selection: { anchor: head } }); editor.focus();
+      for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+      return harness.usesLargeDocumentDerivedWorkBudget(editor.view.state);
+    }, { source, head: fixture.head, mode });
+    try {
+      assert.equal(optimized, large, label + '/actual budget');
+      await page.keyboard.press('Enter');
+      for (const operation of ['read', 'undo', 'redo'] as const) {
+        const result = await page.evaluate(async operation => {
+          const editor = (window as any).__listEnterEditor;
+          if (operation !== 'read') await editor[operation]();
+          return { text: editor.getText(), head: editor.view.state.selection.main.head };
+        }, operation);
+        assert.equal(result.text, operation === 'undo' ? source : expected, label + '/' + operation);
+        assert.equal(result.head, operation === 'undo' ? fixture.head : fixture.after, label + '/' + operation + '/caret');
+      }
+    } finally { await page.evaluate(() => (window as any).__listEnterEditor.destroy()); }
+  }
+  console.log('list Enter rules passed: start/empty items, task reset, quotes, native history, Live/Source, ordinary/optimized');
+  for (const large of [false, true]) for (const mode of ['live', 'source']) {
+    const suffix = '\n\nKEEP' + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
+    const source = '- alpha\n- beta' + suffix;
+    await page.evaluate(async ({ source, mode }) => {
+      const scope = window as any;
+      const editor = scope.__listEnterEditor = scope.ListEditingHarness.createEditor({ parent: document.getElementById('editor-host')!, text: source, initialMode: mode, onApplyChanges() {} });
+      editor.view.dispatch({ selection: { anchor: 7 } });
+      editor.executeCommand('addCursor'); editor.focus();
+      for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+    }, { source, mode });
+    try {
+      await page.keyboard.press('Enter');
+      const result = await page.evaluate(() => {
+        const editor = (window as any).__listEnterEditor;
+        return { text: editor.getText(), count: editor.view.state.selection.ranges.length };
+      });
+      assert.equal(result.text, '- alpha\n- \n- beta\n- ' + suffix, `${mode}/${large}/native multi-cursor continuation`);
+      assert.equal(result.count, 2, `${mode}/${large}/native multi-cursor selection`);
+    } finally { await page.evaluate(() => (window as any).__listEnterEditor.destroy()); }
+  }
+}
+
+async function assertListContinuationFrames(page: import('puppeteer-core').Page): Promise<void> {
+  const fixtures = [
+    { first: '1. Parent', item: '   - Child', empty: '   - ' },
+    { first: '- Parent', item: '  - Child', empty: '  - ' },
+    { first: '- Parent', item: '\t- Child', empty: '\t- ' },
+    { first: '1. Before', item: '2. Child', empty: '3. ' },
+    { first: '98. Before', item: '99. Child', empty: '100. ' },
+    { first: '- Before', item: '- [x] Child', empty: '- [ ] ' },
+    { first: '> 1. Parent', item: '>    - Child', empty: '>    - ' },
+    { first: '- Before', item: '- Child', prefix: '- ', split: 2, above: true },
+    { first: '9. Before', item: '10. Child', prefix: '10. ', split: 4, above: true,
+      successor: '11. Child' },
+    { first: '8. Before', item: '133333333. Child', prefix: '9. ', split: 11, above: true,
+      successor: '10. Child' },
+    { first: '8. Before', item: '133333333. Child', prefix: '10. ', split: 13, retained: '9. Ch' },
+    { first: '- Before', item: '- Child', prefix: '- ', split: 4 },
+    { first: '98. Before', item: '99. Child', prefix: '100. ', split: 6 },
+    { first: '> - Before', item: '> - [x] Child', prefix: '> - [ ] ', split: 10 },
+    { first: '98. Before', item: '99. [x] Child', prefix: '100. [ ] ', split: 10 },
+    { first: '- Before', item: '- 1. [x] Child word', prefix: '  2. [ ] ', split: 14, skip: 1 }
+  ];
+  for (const large of [false, true]) for (const [index, fixture] of fixtures.entries()) {
+    const source = fixture.first + '\n' + fixture.item + '\n\nKEEP NODE'
+      + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
+    const label = `${large ? 'optimized' : 'ordinary'}/continuation/${index}`;
+    const lineFrom = fixture.first.length + 1;
+    const before = lineFrom + (fixture.split ?? fixture.item.length);
+    const entered = fixture.above
+      ? source.slice(0, lineFrom) + fixture.prefix + '\n' + (fixture.successor ?? fixture.item)
+        + source.slice(lineFrom + fixture.item.length)
+      : source.slice(0, lineFrom) + (fixture.retained ?? source.slice(lineFrom, before))
+        + '\n' + (fixture.prefix ?? fixture.empty) + source.slice(before + (fixture.skip ?? 0));
+    const optimized = await page.evaluate(async ({ source, before }) => {
+      const scope = window as any, harness = scope.ListEditingHarness;
+      const editor = scope.__listContinueEditor = harness.createEditor({
+        parent: document.getElementById('editor-host')!, text: source, initialMode: 'live', onApplyChanges() {}
+      });
+      editor.view.dispatch({ selection: { anchor: before } }); editor.focus();
+      for (let i = 0; i < 8; i++) await new Promise(requestAnimationFrame);
+      const view = editor.view, keeper = view.domAtPos(source.indexOf('KEEP NODE')).node;
+      scope.__listContinueFrames = [];
+      scope.__listContinueSample = () => {
+        const text = editor.getText(), line = view.state.doc.lineAt(view.state.selection.main.head);
+        const dom = view.domAtPos(line.to).node;
+        const element = (dom.nodeType === 1 ? dom : dom.parentElement).closest('.cm-line');
+        const marker = element?.querySelector('.meo-md-list-marker, .meo-task-checkbox');
+        const companionNumber = line.number === 2 ? 3 : 2;
+        const companion = view.domAtPos(view.state.doc.line(companionNumber).to).node;
+        const companionRow = (companion.nodeType === 1 ? companion : companion.parentElement).closest('.cm-line');
+        const rect = view.coordsAtPos(line.to);
+        return { text, marker: !!marker, markerClass: marker?.className, markerText: marker?.textContent,
+          finishedTaskStyle: !!element?.querySelector('.meo-task-complete'),
+          companionMarker: !!companionRow?.querySelector('.meo-md-list-marker, .meo-task-checkbox'),
+          x: rect?.left, y: rect?.top,
+          keeper: view.domAtPos(text.indexOf('KEEP NODE')).node === keeper };
+      };
+      scope.__armListContinue = () => {
+        scope.__listContinueFrames = [];
+        const sample = () => requestAnimationFrame(() => {
+          scope.__listContinueFrames.push(scope.__listContinueSample());
+          if (scope.__listContinueFrames.length < 12) sample();
+        }); sample();
+      };
+      return harness.usesLargeDocumentDerivedWorkBudget(view.state);
+    }, { source, before });
+    try {
+      assert.equal(optimized, large, label + '/actual budget');
+      await page.evaluate(() => (window as any).__armListContinue());
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => (window as any).__listContinueFrames.length === 12);
+      const frames = await page.evaluate(() => (window as any).__listContinueFrames);
+      const accepted = frames.filter((sample: { text: string }) => sample.text === entered);
+      assert.ok(accepted.length > 0, label + '/accepted frames');
+      for (const sample of accepted) {
+        assert.equal(sample.marker, true, label + '/first-frame marker');
+        if (fixture.split !== undefined) assert.equal(sample.companionMarker, true, label + '/companion marker');
+        assert.equal(sample.finishedTaskStyle, false, label + '/new item does not inherit completed task styling');
+        assert.equal(sample.keeper, true, label + '/unchanged paragraph identity');
+        assert.equal(sample.markerClass, accepted.at(-1).markerClass, label + '/marker appearance');
+        assert.equal(sample.markerText, accepted.at(-1).markerText, label + '/marker text');
+        assert.ok(Math.abs(sample.x - accepted.at(-1).x) <= 1, label + '/stable caret x');
+      }
+      if (fixture.split !== undefined) continue;
+      await page.evaluate(before => {
+        const view = (window as any).__listContinueEditor.view;
+        view.dispatch({ selection: { anchor: before } });
+      }, before);
+      await page.keyboard.press('Delete');
+      assert.equal(await page.evaluate(() => (window as any).__listContinueEditor.getText()), source, label + '/delete empty prefix');
+      for (const operation of ['undo', 'redo'] as const) {
+        const restored = await page.evaluate(async operation => {
+          const editor = (window as any).__listContinueEditor;
+          await editor[operation]();
+          return { text: editor.getText(), head: editor.view.state.selection.main.head, focused: editor.view.hasFocus };
+        }, operation);
+        assert.equal(restored.text, operation === 'undo' ? entered : source, label + '/' + operation);
+        assert.equal(restored.head, before, label + '/' + operation + '/caret');
+        assert.equal(restored.focused, true, label + '/' + operation + '/focus');
+      }
+    } finally { await page.evaluate(() => (window as any).__listContinueEditor.destroy()); }
+  }
+  console.log('list split and continuation frames and empty-item Delete passed: nested/tab/ordered/task/quoted, node identity, native history, ordinary/optimized');
+  for (const fixture of [
+    { source: '- Body\n- ', mode: 'source', target: '- Body' },
+    { source: '- Body\n- Next', mode: 'live', target: '- Body' },
+    { source: '```text\n- Body\n- \n```', mode: 'live', target: '- Body' },
+    { source: '<div>\n- Body\n- \n</div>', mode: 'live', target: '- Body' },
+    { source: '---\n- Body\n- \n---', mode: 'live', target: '- Body' }
+  ]) {
+    const before = fixture.source.indexOf(fixture.target) + fixture.target.length;
+    await page.evaluate(async ({ source, mode, before }) => {
+      const scope = window as any;
+      const editor = scope.__listContinueEditor = scope.ListEditingHarness.createEditor({
+        parent: document.getElementById('editor-host')!, text: source, initialMode: mode, onApplyChanges() {}
+      });
+      editor.view.dispatch({ selection: { anchor: before } }); editor.focus();
+      for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+    }, { ...fixture, before });
+    try {
+      await page.keyboard.press('Delete');
+      assert.equal(await page.evaluate(() => (window as any).__listContinueEditor.getText()),
+        fixture.source.slice(0, before) + fixture.source.slice(before + 1), JSON.stringify(fixture) + '/native deletion');
+    } finally { await page.evaluate(() => (window as any).__listContinueEditor.destroy()); }
+  }
+}
+
+async function assertPendingStructureDelete(browser: Awaited<ReturnType<typeof launchTestBrowser>>, bundle: string): Promise<void> {
+  const worker = await Bun.build({ entrypoints: ['webview/src/markdownParseWorker.ts'], target: 'browser', format: 'iife' });
+  assert.ok(worker.success);
+  for (const kind of ['html', 'code', 'math', 'list']) {
+    const page = await browser.newPage();
+    try {
+      await page.setViewport({ width: 1100, height: 720 });
+      await page.setContent('<style>html,body,#app{height:100%;margin:0}</style><div id="app"></div>');
+      await page.addStyleTag({ path: path.join(repoRoot, 'webview/src/styles.css') });
+      await page.evaluate(code => {
+        const scope = window as any, NativeWorker = Worker;
+        scope.heldListStructure = 0;
+        document.body.dataset.meoMarkdownWorkerSrc = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+        window.Worker = class extends NativeWorker {
+          constructor(url: string | URL, options?: WorkerOptions) {
+            super(url, options);
+            this.addEventListener('message', event => {
+              if (scope.holdListStructure) { scope.heldListStructure++; event.stopImmediatePropagation(); }
+            });
+          }
+        };
+      }, await worker.outputs[0]!.text());
+      await page.addScriptTag({ content: bundle });
+      const block = kind === 'html' ? '<div>\n- Body\n- \n</div>' : kind === 'list' ? '- Body\nAfter'
+        : '```' + (kind === 'math' ? 'math' : 'text') + '\n- Body\n- \n```';
+      const source = 'Reading paragraph.\n\n'.repeat(800) + block + '\n\n' + 'Background paragraph.\n\n'.repeat(1200);
+      await page.evaluate(source => {
+        const scope = window as any;
+        scope.pendingListEditor = scope.ListEditingHarness.createEditor({ parent: document.getElementById('app'), text: source, initialMode: 'live' });
+      }, source);
+      assert.equal(await page.evaluate(() => (window as any).pendingListEditor.prepareLiveSyntax(() => true)), true);
+      assert.equal(await page.evaluate(() => (window as any).ListEditingHarness.usesLargeDocumentDerivedWorkBudget((window as any).pendingListEditor.view.state)), true);
+      await page.evaluate(async () => {
+        const view = (window as any).pendingListEditor.view, position = view.state.doc.toString().indexOf('- Body') + 6;
+        view.dispatch({ selection: { anchor: position }, effects: view.constructor.scrollIntoView(position, { y: 'center' }) });
+        view.focus(); for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+        (window as any).holdListStructure = true;
+      });
+      await page.keyboard.type('x');
+      await page.waitForFunction(() => (window as any).heldListStructure > 0, { timeout: 1500 });
+      assert.ok(await page.evaluate(() => (window as any).pendingListEditor.getText().includes('- Bodyx\n')), kind + '/actual input');
+      if (kind === 'list') {
+        await page.keyboard.press('Enter');
+        assert.ok(await page.evaluate(() => (window as any).pendingListEditor.getText().includes('- Bodyx\n- \nAfter')), 'A new owned continuation must precede Worker publication');
+        await page.evaluate(() => {
+          const view = (window as any).pendingListEditor.view;
+          view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf('- Bodyx') + 7 } });
+        });
+      }
+      await page.keyboard.press('Delete');
+      const actual = await page.evaluate(() => (window as any).pendingListEditor.getText());
+      const expected = kind === 'list' ? source.replace('- Body', '- Bodyx') : source.replace('- Body\n- ', '- Bodyx- ');
+      assert.ok(actual === expected, kind + '/pending Delete must consume only proven list prefixes: ' + JSON.stringify(actual.slice(16000, 16080)));
+    } finally { await page.evaluate(() => (window as any).pendingListEditor?.destroy()); await page.close(); }
+  }
+  console.log('Pending structure Delete passed: owned new list continuation; literal HTML, code and math retain their prefixes');
+}
+
 async function assertOrderedMarkerWidths(page: import('puppeteer-core').Page): Promise<void> {
   const fixtures = [
     { initial: '', prefix: '', start: 1, count: 12, suffix: '.', task: false, repeated: 1 },
     { initial: '', prefix: '> ', start: 98, count: 4, suffix: ')', task: false, repeated: 1 },
     { initial: '- parent\n\n', prefix: '  ', start: 98, count: 4, suffix: '.', task: false, repeated: 1 },
-    { initial: 'paragraph\n', prefix: '', start: 9, count: 4, suffix: '.', task: false, repeated: 9 },
+    { initial: 'paragraph\n', prefix: '', start: 9, count: 4, suffix: '.', task: false, repeated: 9, literal: true },
     { initial: '', prefix: '', start: 98, count: 4, suffix: '.', task: true, repeated: 1 }
   ];
   for (const fixture of fixtures) {
@@ -256,8 +569,9 @@ async function assertOrderedMarkerWidths(page: import('puppeteer-core').Page): P
       }
     }, { fixture, body: longText });
     assert.equal(result.text, result.original, 'display-width adjustment must preserve source numbers');
-    assert.equal(result.markers.length, fixture.task ? 0 : fixture.count);
+    assert.equal(result.markers.length, fixture.literal ? 0 : fixture.count);
     assert.equal(result.checkboxes, fixture.task ? fixture.count : 0);
+    if (fixture.literal) continue;
     for (const [index, marker] of result.markers.entries()) {
       assert.equal(marker.text, `${fixture.start + index}${fixture.suffix}`);
       assert.ok(marker.left >= marker.markerLeft - 0.5, `renumbered marker overflowed: ${JSON.stringify(marker)}`);
@@ -270,6 +584,88 @@ async function assertOrderedMarkerWidths(page: import('puppeteer-core').Page): P
   }
   console.log('ordered marker digit growth and hanging alignment checks passed');
 }
+async function assertListPasteFrames(page: import('puppeteer-core').Page): Promise<void> {
+  const fixtures = [
+    { source: '- a\n98. TARGET ' + longText, insert: '\n99. inserted', before: '98.', after: '100.', wrapped: true },
+    { source: '- a\n1. TARGET', insert: '\n1. inserted', before: '1.', after: '2.' },
+    { source: '- a\n98. TARGET', insert: '\n2. inserted', before: '98.', after: '3.' },
+    { source: '1) a\n2) TARGET', insert: '\n2) inserted', before: '2)', after: '3)' },
+    { source: '> - a\n> 98. TARGET ' + longText, insert: '\n> 99. inserted', before: '98.', after: '98.', wrapped: true },
+    { source: '1. parent\n  98. TARGET ' + longText, insert: '\n  99. inserted', before: '98.', after: '100.', wrapped: true },
+    { source: '- a\n98. [ ] TARGET ' + longText, insert: '\n99. inserted', before: '98. [ ]', after: '100. [ ]', wrapped: true },
+    { source: '- a\n98. TARGET', insert: '\n- inserted', before: '98.', after: '98.' },
+    { source: '- a\n98. TARGET ' + longText, insert: '\n99. inserted', before: '98.', after: '100.', wrapped: true, native: true },
+    { source: '- a\n98. TARGET ' + longText, insert: '\n99. <b>inserted</b>', before: '98.', after: '100.', wrapped: true, native: true }
+  ];
+  for (const large of [false, true]) for (const [index, fixture] of fixtures.entries()) {
+    const source = fixture.source + '\n\nKEEP NODE\n\n1. UNCHANGED ITEM'
+      + (large ? '\n\n' + 'padding text\n'.repeat(8100) : '');
+    const label = `${large ? 'optimized' : 'ordinary'}/paste/${index}`;
+    const result = await page.evaluate(async ({ source, insert, native }) => {
+      const harness = (window as any).ListEditingHarness;
+      const host = document.getElementById('editor-host')!; host.replaceChildren();
+      const editor = harness.createEditor({ parent: host, text: source, initialMode: 'live', onApplyChanges() {} });
+      (window as any).__listPasteEditor = editor;
+      for (let i = 0; i < 8; i++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      editor.view.focus();
+      const first = editor.view.state.doc.line(1);
+      editor.view.dispatch({ selection: { anchor: first.to } });
+      const keeper = editor.view.domAtPos(source.indexOf('KEEP NODE')).node;
+      const samples: Array<{ x: number; y: number; scroll: number; rows: number[]; marker: boolean; keeper: boolean }> = [];
+      const sample = () => {
+        const text = editor.getText(), pos = text.indexOf('TARGET'), rect = editor.view.coordsAtPos(pos)!;
+        const node = editor.view.domAtPos(pos).node;
+        const line = (node.nodeType === 1 ? node : node.parentElement).closest('.cm-line')!;
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        const rows: number[] = [];
+        for (let item = walker.nextNode(); item; item = walker.nextNode()) {
+          const at = item.textContent?.indexOf('TARGET') ?? -1;
+          if (at < 0) continue;
+          const range = document.createRange(); range.setStart(item, at); range.setEnd(item, item.textContent!.length);
+          rows.push(...[...range.getClientRects()].filter(r => r.width > 0.5).map(r => r.left));
+        }
+        samples.push({ x: rect.left, y: rect.top, scroll: editor.view.scrollDOM.scrollTop, rows,
+          marker: !!line.querySelector('.meo-md-list-marker-ordered,.meo-task-checkbox'),
+          keeper: editor.view.domAtPos(text.indexOf('KEEP NODE')).node === keeper });
+      };
+      sample();
+      if (native) {
+        const clipboardData = new DataTransfer(); clipboardData.setData('text/plain', insert);
+        editor.view.contentDOM.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+      } else editor.view.dispatch({ changes: { from: first.to, insert }, selection: { anchor: first.to + insert.length },
+        annotations: [harness.userEvent.of('input.paste'), harness.isolateHistory.of('full')] });
+      sample();
+      for (let i = 0; i < 8; i++) { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); sample(); }
+      const pasted = editor.getText(), caret = editor.view.state.selection.main.head;
+      const optimized = harness.usesLargeDocumentDerivedWorkBudget(editor.view.state);
+      await editor.undo(); const undone = editor.getText();
+      await editor.redo(); const redone = editor.getText();
+      editor.setMode('source'); editor.setMode('live');
+      for (let i = 0; i < 4; i++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      const roundtrip = editor.getText(); editor.destroy();
+      return { samples, pasted, caret, undone, redone, roundtrip, optimized, firstTo: first.to };
+    }, { source, insert: fixture.insert, native: fixture.native ?? false });
+    const expected = (source.slice(0, result.firstTo) + fixture.insert + source.slice(result.firstTo))
+      .replace(fixture.before + ' TARGET', fixture.after + ' TARGET');
+    assert.equal(result.optimized, large, label + '/actual budget');
+    assert.equal(result.pasted, expected, label + '/accepted text');
+    assert.equal(result.caret, result.firstTo + fixture.insert.length, label + '/caret');
+    assert.equal(result.undone, source, label + '/undo');
+    assert.equal(result.redone, expected, label + '/redo');
+    assert.equal(result.roundtrip, expected, label + '/mode roundtrip');
+    for (const axis of ['x', 'y', 'scroll'] as const) assertNoDirectionReversal(result.samples.map(sample => sample[axis]), label + '/' + axis);
+    for (const sample of result.samples) {
+      assert.equal(sample.marker, true, label + '/marker present on every input frame');
+      assert.equal(sample.keeper, true, label + '/unchanged paragraph node');
+      if (fixture.wrapped) {
+        assert.ok(sample.rows.length > 1, label + '/actually wrapped');
+        assert.ok(sample.rows.every(left => Math.abs(left - sample.x) <= 1), label + '/hanging rows align: ' + JSON.stringify(sample));
+      }
+    }
+  }
+  console.log('list paste frames passed: ordinary/optimized, renumber growth/shrink, wrapped/nested/quoted/task prefixes, native paste, node identity, input history and mode roundtrips');
+}
+
 async function main(): Promise<void> {
   const build = await Bun.build({
     entrypoints: [path.join(repoRoot, 'scripts', 'test-list-editing-entry.ts')],
@@ -282,6 +678,8 @@ async function main(): Promise<void> {
 
   const browser = await launchTestBrowser();
   try {
+    await assertPendingStructureDelete(browser, fs.readFileSync(path.join(tempDir, 'bundle.js'), 'utf8'));
+    if (process.argv.includes('--pending-delete-only')) return;
     const previewHtml = renderMarkdownToHtml({
       markdownText: markdown,
       markdownFilePath: 'list.md',
@@ -310,6 +708,11 @@ async function main(): Promise<void> {
     ` });
     await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
 
+    await assertListPasteFrames(page);
+    if (process.argv.includes('--paste-only')) return;
+    await assertListBoundaryDragging(page);
+    await assertListEnterRules(page);
+    await assertListContinuationFrames(page);
     await assertListTextSelection(page);
     await assertListPrefixTyping(page);
     await assertOrderedMarkerWidths(page);
@@ -747,7 +1150,7 @@ async function main(): Promise<void> {
 
     console.log('list layout and interaction Chromium checks passed');
   } finally {
-    await browser.close();
+    await closeTestBrowser(browser);
   }
 }
 

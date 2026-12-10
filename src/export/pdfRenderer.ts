@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { findPdfBrowserExecutablePath } from './browserDiscovery';
 import { DEFAULT_PDF_MARGIN_MM } from './pdfStyles';
+import type { ExportContentsEntry } from './renderMarkdown';
 
 export type HeadlessExportOptions = {
   htmlDocument: string;
@@ -14,6 +15,7 @@ export type HeadlessExportOptions = {
 
 export type RenderPdfExportOptions = HeadlessExportOptions & {
   outputPdfPath: string;
+  pdfOutline?: readonly ExportContentsEntry[];
 };
 
 let puppeteerRuntimePromise: Promise<any> | null = null;
@@ -86,10 +88,14 @@ async function resolvePdfPageMargins(page: any): Promise<PdfPageMargins> {
   }, { defaultMargin: DEFAULT_PDF_MARGIN_MM, width: A4_WIDTH_MM, height: A4_HEIGHT_MM });
 }
 
-export async function renderPdfFromHtmlExport(options: RenderPdfExportOptions): Promise<void> {
-  await withPreparedExportPage(options, async (page, margins) => {
-    await page.pdf({
-      path: options.outputPdfPath,
+export async function renderPdfFromHtmlExport(options: RenderPdfExportOptions): Promise<{ missingImages: number }> {
+  return withPreparedExportPage(options, async (page, margins) => {
+    const missingImages = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLImageElement>('.meo-export-doc img'))
+      .filter(image => !image.naturalWidth && (image.currentSrc || image.getAttribute('src') || image.getAttribute('srcset'))
+        && image.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })).length);
+    const outline = options.pdfOutline;
+    const pdf = await page.pdf({
+      path: outline?.length ? undefined : options.outputPdfPath,
       printBackground: true,
       format: 'A4',
       preferCSSPageSize: true,
@@ -100,6 +106,11 @@ export async function renderPdfFromHtmlExport(options: RenderPdfExportOptions): 
         left: `${margins.left}px`
       }
     });
+    if (outline?.length) {
+      const { addPdfOutline } = require('./pdfOutline') as typeof import('./pdfOutline');
+      await fs.writeFile(options.outputPdfPath, await addPdfOutline(pdf, outline));
+    }
+    return { missingImages };
   });
 }
 
@@ -107,6 +118,11 @@ export async function materializeDocxBodyFromHtmlExport(options: HeadlessExportO
   return withPreparedExportPage(options, async (page) => {
     await page.evaluate(() => {
       const root = document.querySelector('.meo-export-doc')!;
+      // Bound rasterization itself, not only the eventual Word image dimensions.
+      for (const image of Array.from(root.querySelectorAll<HTMLElement>('.meo-export-contributed > img'))) {
+        image.style.maxHeight = `${((297 - 40) / 25.4) * 96 - 32}px`;
+        image.style.width = 'auto';
+      }
       const transparent = (color: string) => color === 'transparent'
         || /^rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(color) || /\/\s*0(?:\.0+)?\s*\)$/.test(color);
       const entries = Array.from(root.querySelectorAll<HTMLElement>('*')).map(element => {
@@ -131,8 +147,9 @@ export async function materializeDocxBodyFromHtmlExport(options: HeadlessExportO
           element.style.removeProperty('background'); element.style.removeProperty('background-color');
         }
       }
+      root.querySelectorAll<HTMLElement>('.meo-export-math-inline').forEach(element => { element.style.display = 'inline-block'; });
     });
-    const handles = await page.$$('.meo-export-mermaid.is-rendered, .meo-export-math-display, img');
+    const handles = await page.$$('.meo-export-doc :is(.meo-export-mermaid.is-rendered, .meo-export-contributed, .meo-export-math-display, .meo-export-math-inline, svg, img):not(svg svg, .meo-export-contributed *, .meo-export-mermaid.is-rendered *, .meo-export-math-display *, .meo-export-math-inline *)');
     for (const [index, handle] of handles.entries()) {
       const bounds = await handle.boundingBox();
       if (!bounds || bounds.width <= 0 || bounds.height <= 0) continue;
@@ -151,9 +168,17 @@ export async function materializeDocxBodyFromHtmlExport(options: HeadlessExportO
         image.src = `data:image/png;base64,${captured.pngBase64}`;
         image.alt = element instanceof HTMLImageElement
           ? element.alt
-          : element.getAttribute('data-source') ?? '';
+          : element.getAttribute('aria-label') ?? element.getAttribute('data-source') ?? '';
         image.setAttribute('data-meo-docx-materialized', '');
-        if (element.classList.contains('meo-export-mermaid') && !element.classList.contains('is-math')) {
+        const original = element instanceof HTMLImageElement ? element.closest('picture') ?? element : element;
+        if (original.id || element.id) image.id = original.id || element.id;
+        const inlineMath = element.classList.contains('meo-export-math-inline');
+        if (inlineMath || original !== element || element instanceof SVGSVGElement) {
+          image.width = Math.ceil(captured.width);
+          image.height = Math.ceil(captured.height);
+          if (inlineMath) image.style.cssText = 'display:inline-block;vertical-align:middle';
+        }
+        if ((element.classList.contains('meo-export-mermaid') || element.classList.contains('meo-export-contributed')) && !element.classList.contains('is-math')) {
           // Word cannot split a drawing across pages. Match docxRuntime's A4 / 20mm
           // margins, retaining space for the image paragraph and its spacing.
           const maximumHeight = ((297 - 40) / 25.4) * 96 - 32;
@@ -162,7 +187,7 @@ export async function materializeDocxBodyFromHtmlExport(options: HeadlessExportO
           image.width = Math.floor(captured.width * scale);
           image.height = Math.floor(captured.height * scale);
         }
-        element.replaceWith(image);
+        original.replaceWith(image);
       }, { pngBase64: data, width: bounds.width, height: bounds.height });
     }
     return page.$eval('.meo-export-doc', (element: Element) => element.outerHTML);
@@ -207,13 +232,13 @@ export async function preparePdfPagination(page: any, pageHeight = PDF_VIEWPORT.
     }
 
     for (const diagram of Array.from(
-      documentRoot.querySelectorAll<HTMLElement>('.meo-export-mermaid.is-rendered:not(.is-math)')
+      documentRoot.querySelectorAll<HTMLElement>('.meo-export-mermaid.is-rendered:not(.is-math), .meo-export-contributed')
     )) {
       const preceding = diagram.previousElementSibling as HTMLElement | null;
       const description = preceding?.matches('p') && outerHeight(preceding) <= contentHeight * 0.15
         ? preceding : null;
       const heading = (description?.previousElementSibling ?? preceding) as HTMLElement | null;
-      const graphic = diagram.querySelector('.meo-export-mermaid-svg > svg') as SVGSVGElement | null;
+      const graphic = diagram.querySelector('.meo-export-mermaid-svg > svg, :scope.meo-export-contributed > img') as SVGSVGElement | HTMLImageElement | null;
       if (!graphic) continue;
 
       const graphicHeight = graphic.getBoundingClientRect().height;

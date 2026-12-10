@@ -1,5 +1,19 @@
+import { createExtensionFeatureSettings } from './adapters/extensionFeatureSettings';
+import { createVersionInformation, createVersionInformationSource } from './adapters/versionInformation';
+import { createFeedbackVersionPopover } from './adapters/feedbackVersionPopover';
+import { createWorkspaceDocumentsTransport, createDocumentOperationResponder } from './adapters/workspaceDocuments';
+import { mountDocumentViews } from './documentViews';
+import { createBlockExportAdapter } from './adapters/blockExportAdapter';
+import { renderExportBlocks } from './helpers/blockExport';
+import { createDocumentBlocks } from './documentBlocks';
+import { createDocumentContentTransport } from './adapters/documentContentTransport';
+import { createLoadingPresentation } from './adapters/loadingPresentation';
 import { effectiveShortcuts } from '../../src/application/editingPreferences';
+import { customShortcutActionTitle, customShortcutTitle, settingsText } from './application/settingsCatalog';
+import { version as productVersion } from '../../package.json';
 import type { DocumentText, DocumentTextEdit } from '../../src/foundation/documentSnapshot';
+import { createDocumentStatisticsReporter } from './adapters/documentStatistics';
+import { createSidebarOutlineReporter } from './adapters/sidebarOutline';
 import { createEditorFontWheel } from './adapters/editorFontWheel';
 import { createImageLocationSettings } from './adapters/imageLocationSettings';
 import { createImageStorageTransport } from './adapters/imageStorageTransport';
@@ -10,14 +24,19 @@ import type { UiColors } from '../../src/foundation/uiColors';
 import { createPreviewPresetSettings } from './adapters/previewPresetSettings';
 import { decodePreviewPresetPreferences, isPreviewPresetEnabled, isPreviewPresetId, previewPresets, type PreviewPresetId } from '../../src/foundation/previewPresets';
 import { createPreviewPresetTransport } from './adapters/previewPresetTransport';
-import { bindTooltips, createTooltip } from './adapters/tooltip';
+import { bindTooltips, createTooltip, type TooltipPlacement } from './adapters/tooltip';
 import { createEditingPreferencesTransport } from './adapters/editingPreferencesTransport';
 import { createPreviewFontsTransport } from './adapters/previewFontsTransport';
 import { createEditorServicesTransport } from './adapters/editorServicesTransport';
 import { defaultInputAssistance, isEditorCommandId, type EditingPreferences } from '../../src/foundation/editingPreferences';
-import { createElement, Heading, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, List, ListOrdered, SquareCheck, ListTree, Hash, Code, SquareCode, Terminal, Quote, Minus, Plus, Table2, Link, Unlink, Brackets, Image, Bold, Italic, Strikethrough, Search, FileCode2, Undo2, Redo2, RotateCcw, PanelLeftRightDashed, Settings, Settings2, Check, Ellipsis, Sun, Moon, SunMoon, Languages, Type, SlidersHorizontal, ExternalLink, History, Info, Highlighter, MessageSquareText } from 'lucide';
+import { createElement, Heading, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, List, ListOrdered, SquareCheck, ListTree, Hash, Code, SquareCode, Terminal, Quote, Minus, Plus, Table2, Link, Unlink, Brackets, Sigma, Image, Bold, Italic, Strikethrough, Search, FileCode2, Undo2, Redo2, RotateCcw, Settings, Settings2, Check, ChevronRight, Ellipsis, Sun, Moon, SunMoon, Languages, Type, SlidersHorizontal, CircleQuestionMark, Heart, History, Info, Highlighter, MessageSquareText } from 'lucide';
 import { createCodicon } from './helpers/codicons';
+import { DocumentWidth } from './helpers/documentWidthIcon';
+import { createSupportLinkIcon } from './helpers/supportLinkIcon';
+import { createContentWidthControl } from './adapters/contentWidthControl';
+import { DEFAULT_EDITOR_CONTENT_WIDTH, isEditorContentWidth } from '../../src/foundation/editorContentWidth';
 import { setImageSrcResolver, initializeImageHandling, resolveImageSrc, settleImageSrcRequest, handleSavedImagePath, handleImagePaste, refreshWikiImagePresentations } from './helpers/images';
+import { initializeHtmlStyles, acceptHtmlStyles } from './adapters/htmlStylesTransport';
 import { createGitClient } from './helpers/gitClient';
 import { createOutlineController } from './helpers/outline';
 import { normalizeWikiTarget, replaceWikiLinkStatuses, initializeWikiLinkHandling, collectWikiLinkTargets, requestWikiLinkStatuses, scheduleWikiLinkStatusRefresh, setWikiLinkRefreshContext, cancelPendingWikiStatusRefresh, handleResolvedWikiLinks } from './helpers/wikiLinks';
@@ -28,7 +47,7 @@ import { setGitDiffLineHighlightsEnabled } from './helpers/gitDiffLineHighlights
 import { applyBuiltInVisualBaseline, applyUiVisualBaseline } from './helpers/theme';
 import { setShikiTheme } from './helpers/shikiHighlighter';
 import { createFailureNoticeManager, getErrorMessage, isTransientMermaidRuntimeError, shouldAutoFallbackToSourceForLiveError, logWebviewRenderError, type EditorNoticeAction, type FailureNoticeManager } from './helpers/errors';
-import { isPrimaryModifier, isShortcutKey, handleEditorShortcut, type ShortcutHandlerContext } from './helpers/shortcuts';
+import { createCustomShortcutMatcher, isPrimaryModifier, isShortcutKey, handleEditorShortcut, webviewShortcutPlatform, type ShortcutHandlerContext } from './helpers/shortcuts';
 import { normalizeDocumentText } from '../../src/foundation/documentText';
 import { createFindPanel, createFindPanelController, type FindPanelController } from './helpers/findPanel';
 import { createSelectionMenu, createSelectionMenuController, type SelectionMenuController } from './helpers/selectionMenu';
@@ -57,7 +76,7 @@ import { createMenuSwitch } from './adapters/menuSwitch';
 import { createCodePaletteWebviewAdapter } from './adapters/codePaletteWebviewAdapter';
 import { createExportWebviewAdapter } from './adapters/exportWebviewAdapter';
 import { createDocumentSessionWebviewAdapter } from './adapters/documentSessionWebviewAdapter';
-import { codeMirrorDocumentText } from './adapters/documentSnapshot';
+import { codeMirrorDocumentText, documentSnapshotLineCount } from './adapters/documentSnapshot';
 import { createDocumentSaveFlushWebviewAdapter } from './adapters/documentSaveFlushWebviewAdapter';
 import { createPreviewWebviewAdapter } from './adapters/previewWebviewAdapter';
 import { createAppearanceWebviewAdapter } from './adapters/appearanceWebviewAdapter';
@@ -90,11 +109,12 @@ import { createEditorFocusController } from './adapters/editorFocusController';
 import { createReadingLayoutController } from './adapters/readingLayout';
 
 let settingsWindow: ReturnType<typeof createSettingsWindow> | null = null;
+let feedbackVersionPopover: ReturnType<typeof createFeedbackVersionPopover> | null = null;
 let uiColors: UiColors = { light: {}, dark: {} };
 let uiColorsPreview: UiColors | null = null;
 let editingPreferences: EditingPreferences = { input: { ...defaultInputAssistance }, shortcuts: {} };
 let editingPreferencesRevision = -1;
-let shortcutHints = effectiveShortcuts(editingPreferences.shortcuts, /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? 'mac' : 'other');
+let shortcutHints = effectiveShortcuts(editingPreferences.shortcuts, webviewShortcutPlatform, editingPreferences.customShortcuts);
 
 type CreateEditorFactory = (typeof import('./editor'))['createEditor'];
 
@@ -156,15 +176,10 @@ function createCompatibleVsCodeApi(): CompatibleVsCodeWebviewApi {
 
 const vscode = createCompatibleVsCodeApi();
 initializeImageHandling(vscode);
+initializeHtmlStyles(message => vscode.postMessage(message));
 initializeWikiLinkHandling(vscode);
 initializeLocalLinkHandling(vscode);
 
-applyBuiltInVisualBaseline(
-  document.body.classList.contains('vscode-light')
-    || document.body.classList.contains('vscode-high-contrast-light')
-    ? 'light'
-    : 'dark'
-);
 setImageSrcResolver(resolveImageSrc);
 
 const root = document.getElementById('app');
@@ -180,6 +195,11 @@ const tooltipBinding = bindTooltips(document.body, {
 });
 let activeUiLanguage: UiLanguage = 'en';
 let activeUiStrings = getUiStrings(activeUiLanguage);
+const preloadLoading = root.querySelector<HTMLElement>('.meo-startup-loading');
+const startupLoadingPresentation = createLoadingPresentation('meo-startup-loading', preloadLoading);
+startupLoadingPresentation.setLabel(preloadLoading?.textContent?.trim() || activeUiStrings.loading);
+startupLoadingPresentation.begin(() => true, () => {}, { immediate: true });
+if (!preloadLoading) root.append(startupLoadingPresentation.element);
 let activeUiLanguagePreference: UiLanguagePreference = 'auto';
 let automaticUiLanguage: UiLanguage = 'en';
 
@@ -271,15 +291,15 @@ let gitDiffComparison: ChangesReviewComparison = { baseline: 'current-edit', gen
 let gitBaselineState: GitBaselinePayload | null = null;
 let changesReviewMode: 'live' | 'source' | 'preview' = 'live';
 let contentMaxWidthEnabled = false;
-let liveStrongColoring = false;
+let contentMaxWidth = DEFAULT_EDITOR_CONTENT_WIDTH;
 let boldHeadingsEnabled = true;
 let criticMarkupEnabled = false;
 let largeDocumentOptimizationEnabled = false;
 let tableStickyHeaderEnabled = true;
+let latexDelimiters = false;
 let restoreReadingPositionOnOpen = true;
 let outlineUiState: { mode: 'floating' | 'fixed'; width: number } = { mode: 'fixed', width: 260 };
 
-const CONTENT_MAX_WIDTH_ENABLED_VALUE = '800px';
 
 const createOutlineButton = (position: 'left' | 'right') => {
   const button = document.createElement('button');
@@ -301,7 +321,7 @@ const appendMoreToolsOptionContent = (
   button: HTMLButtonElement,
   icon: Parameters<typeof createElement>[0],
   labelText: string,
-  description?: { readonly id: string; readonly text: string }
+  description?: { readonly id: string; readonly text: string; readonly placement?: TooltipPlacement }
 ) => {
   const iconElement = document.createElement('span');
   iconElement.className = 'more-tools-option-icon';
@@ -320,7 +340,7 @@ const appendMoreToolsOptionContent = (
   info.className = 'more-tools-option-info';
   info.appendChild(createElement(Info, { width: 13, height: 13, 'aria-hidden': 'true' }));
   const tooltip = createTooltip(info, {
-    id: description.id, content: { text: description.text, kind: 'description' }, focusTarget: button
+    id: description.id, content: { text: description.text, kind: 'description' }, focusTarget: button, placement: description.placement
   });
   info.addEventListener('click', (event) => event.stopPropagation());
   text.append(label, info);
@@ -343,23 +363,37 @@ contentMaxWidthBtn.type = 'button';
 contentMaxWidthBtn.className = 'more-tools-option more-tools-toggle-option';
 contentMaxWidthBtn.dataset.action = 'contentMaxWidth';
 contentMaxWidthBtn.setAttribute('role', 'menuitemcheckbox');
-appendMoreToolsOptionContent(contentMaxWidthBtn, PanelLeftRightDashed, activeUiStrings.constrainWidth);
+contentMaxWidthBtn.setAttribute('aria-label', activeUiStrings.constrainWidth);
+const contentMaxWidthTooltip = appendMoreToolsOptionContent(
+  contentMaxWidthBtn, DocumentWidth, activeUiStrings.constrainWidth,
+  { id: 'document-width-tooltip', text: activeUiStrings.constrainWidthHint, placement: 'top' }
+);
+const contentMaxWidthControl = createContentWidthControl({
+  get: () => contentMaxWidth, set: value => setContentMaxWidthValue(value),
+  enabled: () => contentMaxWidthEnabled, language: activeUiLanguage
+});
+const contentMaxWidthRow = document.createElement('div');
+contentMaxWidthRow.className = 'more-tools-width-row';
+contentMaxWidthRow.dataset.contentWidthRow = '';
+const contentMaxWidthLabel = document.createElement('span');
+contentMaxWidthLabel.className = 'more-tools-control-label';
+contentMaxWidthLabel.id = 'meo-content-width-label';
+contentMaxWidthLabel.textContent = activeUiStrings.contentMaxWidthLabel;
+contentMaxWidthRow.setAttribute('role', 'group');
+contentMaxWidthRow.setAttribute('aria-labelledby', contentMaxWidthLabel.id);
+contentMaxWidthRow.append(contentMaxWidthLabel, contentMaxWidthControl.element);
+contentMaxWidthRow.hidden = true;
 
-const liveStrongColoringBtn = document.createElement('button');
-liveStrongColoringBtn.type = 'button';
-liveStrongColoringBtn.className = 'more-tools-option more-tools-toggle-option';
-liveStrongColoringBtn.dataset.action = 'liveStrongColoring';
-liveStrongColoringBtn.setAttribute('role', 'menuitemcheckbox');
-liveStrongColoringBtn.setAttribute('aria-checked', 'false');
-appendMoreToolsOptionContent(liveStrongColoringBtn, Bold, activeUiStrings.strongColoring);
-
-const boldHeadingsBtn = document.createElement('button');
-boldHeadingsBtn.type = 'button';
-boldHeadingsBtn.className = 'more-tools-option more-tools-toggle-option is-active';
-boldHeadingsBtn.dataset.action = 'boldHeadings';
-boldHeadingsBtn.setAttribute('role', 'menuitemcheckbox');
-boldHeadingsBtn.setAttribute('aria-checked', 'true');
-appendMoreToolsOptionContent(boldHeadingsBtn, Heading, activeUiStrings.boldHeadings);
+const latexDelimitersBtn = document.createElement('button');
+latexDelimitersBtn.type = 'button';
+latexDelimitersBtn.className = 'more-tools-option more-tools-toggle-option';
+latexDelimitersBtn.dataset.action = 'latexDelimiters';
+latexDelimitersBtn.setAttribute('role', 'menuitemcheckbox');
+latexDelimitersBtn.setAttribute('aria-checked', 'false');
+const latexDelimitersTooltip = appendMoreToolsOptionContent(
+  latexDelimitersBtn, Sigma, activeUiStrings.latexMathDelimitersShort,
+  { id: 'latex-delimiters-tooltip', text: activeUiStrings.latexMathDelimitersDescription, placement: 'top' }
+);
 
 const criticMarkupBtn = document.createElement('button');
 criticMarkupBtn.type = 'button';
@@ -374,7 +408,6 @@ criticCommentsBtn.type = 'button';
 criticCommentsBtn.className = 'more-tools-option';
 criticCommentsBtn.dataset.action = 'criticComments';
 criticCommentsBtn.setAttribute('role', 'menuitem');
-criticCommentsBtn.disabled = true;
 appendMoreToolsOptionContent(criticCommentsBtn, MessageSquareText, activeUiStrings.criticComments);
 
 const sourceLineNumbersBtn = document.createElement('button');
@@ -403,14 +436,6 @@ const largeDocumentTooltip = appendMoreToolsOptionContent(
   activeUiStrings.largeDocumentStartup,
   { id: 'large-document-startup-tooltip', text: activeUiStrings.largeDocumentStartupHint }
 );
-
-const tableStickyHeaderBtn = document.createElement('button');
-tableStickyHeaderBtn.type = 'button';
-tableStickyHeaderBtn.className = 'more-tools-option more-tools-toggle-option is-active';
-tableStickyHeaderBtn.dataset.action = 'tableStickyHeader';
-tableStickyHeaderBtn.setAttribute('role', 'menuitemcheckbox');
-tableStickyHeaderBtn.setAttribute('aria-checked', 'true');
-appendMoreToolsOptionContent(tableStickyHeaderBtn, Table2, activeUiStrings.stickyTableHeader);
 
 const restoreReadingPositionBtn = document.createElement('button');
 restoreReadingPositionBtn.type = 'button';
@@ -493,6 +518,9 @@ const setFixedBaselineState = (pinned: boolean, active: boolean, updatedAt?: num
 const updateContentMaxWidthUI = () => {
   contentMaxWidthBtn.classList.toggle('is-active', contentMaxWidthEnabled);
   contentMaxWidthBtn.setAttribute('aria-checked', contentMaxWidthEnabled ? 'true' : 'false');
+  contentMaxWidthRow.hidden = !contentMaxWidthEnabled;
+  contentMaxWidthControl.present(activeUiLanguage);
+  settingsWindow?.present();
 };
 
 const syncGitDiffLineHighlights = () => {
@@ -522,16 +550,6 @@ const setGitDiffDetailsVisibleState = (
   if (post) vscode.postMessage({ type: 'setGitDiffDetailsVisible', visible: gitDiffDetailsVisible });
 };
 
-const setLiveStrongColoring = (enabled: boolean, { post = true }: PostUpdateOptions = {}) => {
-  const nextEnabled = enabled === true;
-  const changed = nextEnabled !== liveStrongColoring;
-  liveStrongColoring = nextEnabled;
-  document.documentElement.classList.toggle('meo-live-strong-coloring', liveStrongColoring);
-  liveStrongColoringBtn.classList.toggle('is-active', liveStrongColoring);
-  liveStrongColoringBtn.setAttribute('aria-checked', liveStrongColoring ? 'true' : 'false');
-  if (post && changed) vscode.postMessage({ type: 'setLiveStrongColoring', enabled: liveStrongColoring });
-};
-
 const setBoldHeadingsEnabled = (enabled: boolean, { post = true }: PostUpdateOptions = {}) => {
   const nextEnabled = enabled === true;
   const changed = nextEnabled !== boldHeadingsEnabled;
@@ -544,8 +562,6 @@ const setBoldHeadingsEnabled = (enabled: boolean, { post = true }: PostUpdateOpt
   } else {
     mutate();
   }
-  boldHeadingsBtn.classList.toggle('is-active', nextEnabled);
-  boldHeadingsBtn.setAttribute('aria-checked', nextEnabled ? 'true' : 'false');
   if (post && changed) vscode.postMessage({ type: 'setBoldHeadings', enabled: nextEnabled });
 };
 
@@ -557,7 +573,6 @@ const setCriticMarkupEnabled = (enabled: boolean, { post = true }: PostUpdateOpt
   document.documentElement.classList.toggle('meo-critic-markup', nextEnabled);
   criticMarkupBtn.classList.toggle('is-active', nextEnabled);
   criticMarkupBtn.setAttribute('aria-checked', nextEnabled ? 'true' : 'false');
-  criticCommentsBtn.disabled = !nextEnabled;
   if (post && changed) vscode.postMessage({ type: 'setCriticMarkup', enabled: nextEnabled });
 };
 
@@ -573,11 +588,6 @@ const setLargeDocumentOptimizationEnabled = (
   if (post && changed) {
     vscode.postMessage({ type: 'setLargeDocumentOptimization', enabled: nextEnabled });
   }
-};
-
-const updateTableStickyHeaderUI = () => {
-  tableStickyHeaderBtn.classList.toggle('is-active', tableStickyHeaderEnabled);
-  tableStickyHeaderBtn.setAttribute('aria-checked', tableStickyHeaderEnabled ? 'true' : 'false');
 };
 
 const updateRestoreReadingPositionUI = () => {
@@ -608,29 +618,50 @@ const setGitChangesGutterVisible = (visible: boolean, { post = true }: PostUpdat
 
 const setContentMaxWidthEnabled = (
   enabled: boolean,
-  { post = true, persist = true }: PersistedPostUpdateOptions = {}
+  { post = true, persist = true, width = contentMaxWidth }: PersistedPostUpdateOptions & { width?: number } = {}
 ) => {
   const nextEnabled = enabled === true;
-  const changed = nextEnabled !== contentMaxWidthEnabled;
+  const changed = nextEnabled !== contentMaxWidthEnabled || width !== contentMaxWidth;
+  const anchor = changed && editor && getActiveEditorMode() !== 'preview'
+    ? editor.captureViewportAnchorToken?.('editor') : null;
+  contentMaxWidth = isEditorContentWidth(width) ? width : contentMaxWidth;
   if (changed) {
     contentMaxWidthEnabled = nextEnabled;
   }
   document.documentElement.classList.toggle('meo-content-max-width-enabled', contentMaxWidthEnabled);
   if (contentMaxWidthEnabled) {
-    document.documentElement.style.setProperty('--meo-content-max-width', CONTENT_MAX_WIDTH_ENABLED_VALUE);
+    document.documentElement.style.setProperty('--meo-content-max-width', `${contentMaxWidth}px`);
   } else {
     document.documentElement.style.removeProperty('--meo-content-max-width');
   }
   // Reading-area padding can rewrap lines/widgets without resizing the outer
   // scroller. Refresh their height map together before gutter paint.
   if (changed) refreshEditorSurface();
+  if (anchor) editor?.restoreViewportAnchorToken?.(anchor, 'editor');
   updateContentMaxWidthUI();
   if (persist) {
     persistUiState();
   }
   if (post && changed) {
-    vscode.postMessage({ type: 'setContentMaxWidth', enabled: contentMaxWidthEnabled });
+    vscode.postMessage({ type: 'setContentMaxWidth', enabled: contentMaxWidthEnabled, width: contentMaxWidth });
   }
+};
+
+const setContentMaxWidthValue = (width: number) => {
+  if (isEditorContentWidth(width)) setContentMaxWidthEnabled(contentMaxWidthEnabled, { width });
+};
+
+const setLatexDelimiters = (enabled: boolean, { post = true }: { post?: boolean } = {}) => {
+  const changed = latexDelimiters !== enabled;
+  latexDelimiters = enabled;
+  latexDelimitersBtn.classList.toggle('is-active', enabled);
+  latexDelimitersBtn.setAttribute('aria-checked', enabled ? 'true' : 'false');
+  if (changed) {
+    editor?.setLatexDelimiters(enabled);
+    previewAdapter.refreshVisible(getCurrentEditorText(), { preserveViewport: true });
+  }
+  if (post) vscode.postMessage({ type: 'setLatexDelimiters', enabled });
+  settingsWindow?.present();
 };
 
 const setTableStickyHeaderEnabled = (
@@ -640,7 +671,6 @@ const setTableStickyHeaderEnabled = (
   const nextEnabled = enabled === true;
   const changed = nextEnabled !== tableStickyHeaderEnabled;
   tableStickyHeaderEnabled = nextEnabled;
-  updateTableStickyHeaderUI();
   if (changed) editor?.setTableStickyHeaderEnabled(tableStickyHeaderEnabled);
   if (post && changed) {
     vscode.postMessage({ type: 'setTableStickyHeader', enabled: tableStickyHeaderEnabled });
@@ -906,9 +936,15 @@ saveBtn.type = 'button';
 saveBtn.className = 'format-button';
 saveBtn.dataset.action = 'save';
 saveBtn.dataset.tooltipCommand = 'save';
+saveBtn.dataset.tooltipLiveUpdate = 'true';
 saveBtn.dataset.tooltip = activeUiStrings.save;
 saveBtn.setAttribute('aria-label', activeUiStrings.saveDocument);
 saveBtn.appendChild(createCodicon('save'));
+const refreshSaveButton = (unsaved = saveBtn.classList.contains('has-unsaved-changes')): void => {
+  saveBtn.classList.toggle('has-unsaved-changes', unsaved);
+  saveBtn.dataset.tooltip = unsaved ? activeUiStrings.saveUnsavedChanges : activeUiStrings.save;
+  saveBtn.setAttribute('aria-label', unsaved ? activeUiStrings.saveUnsavedChanges : activeUiStrings.saveDocument);
+};
 
 const saveAsBtn = document.createElement('button');
 saveAsBtn.type = 'button';
@@ -1172,23 +1208,19 @@ toolbarOverflowSection.id = 'toolbar-overflow-panel';
 toolbarOverflowSection.setAttribute('role', 'group');
 toolbarOverflowSection.setAttribute('aria-label', activeUiStrings.toolbarOverflow);
 toolbarOverflowSection.hidden = true;
-const displaySettingsHeading = document.createElement('div');
-displaySettingsHeading.className = 'more-tools-section-label';
-displaySettingsHeading.textContent = activeUiStrings.documentDisplaySettings;
+const quickSettingsHeading = document.createElement('div');
+quickSettingsHeading.className = 'more-tools-section-label';
+quickSettingsHeading.textContent = activeUiStrings.quickSettings;
 const preferencesHeading = document.createElement('div');
 preferencesHeading.className = 'more-tools-section-label';
-const preferencesRow = document.createElement('div'); preferencesRow.className = 'more-tools-preferences';
 const preferencesLabel = document.createElement('span'); preferencesLabel.className = 'more-tools-preferences-label';
-const moreSettingsButton = document.createElement('button'); moreSettingsButton.type = 'button'; moreSettingsButton.className = 'settings-button more-tools-settings-button';
-const moreSettingsButtonLabel = document.createElement('span');
-moreSettingsButton.append(moreSettingsButtonLabel);
-preferencesRow.append(createMoreToolsControlHeading(SlidersHorizontal, preferencesLabel), moreSettingsButton);
+const moreSettingsButton = document.createElement('button'); moreSettingsButton.type = 'button'; moreSettingsButton.className = 'more-tools-option more-tools-navigation-option more-tools-settings-button';
+moreSettingsButton.setAttribute('role', 'menuitem');
+moreSettingsButton.setAttribute('aria-haspopup', 'dialog');
+moreSettingsButton.append(createMoreToolsControlHeading(SlidersHorizontal, preferencesLabel), createElement(ChevronRight, { width: 16, height: 16, 'aria-hidden': 'true' }));
 const openingDocumentsHeading = document.createElement('div');
 openingDocumentsHeading.className = 'more-tools-section-label';
 openingDocumentsHeading.textContent = activeUiStrings.openingDocumentsSettings;
-const interfaceSettingsHeading = document.createElement('div');
-interfaceSettingsHeading.className = 'more-tools-section-label';
-interfaceSettingsHeading.textContent = activeUiStrings.interfaceSettings;
 const editorAppearanceControl = createSegmentedControl<EditorAppearance>({
   ariaLabel: activeUiStrings.editorAppearance,
   className: 'editor-appearance-control',
@@ -1256,12 +1288,13 @@ editorFontSizeStepper.append(decreaseEditorFontSizeBtn, editorFontSizeValue, inc
 
 const applyUiLanguage = (language: UiLanguage): void => {
   const strings = getUiStrings(language);
-  preferencesHeading.textContent = language === 'zh-CN' ? '更多设置' : 'More settings';
-  preferencesLabel.textContent = language === 'zh-CN' ? '外观与编辑' : 'Appearance & editing';
-  moreSettingsButtonLabel.textContent = language === 'zh-CN' ? '打开设置' : 'Open settings';
+  preferencesHeading.textContent = strings.allSettings;
+  preferencesLabel.textContent = language === 'zh-CN' ? '外观 · 输入 · 快捷键 · 其他' : 'Appearance · Input · Shortcuts · etc.';
   settingsWindow?.setLanguage(language);
   activeUiLanguage = language;
+  documentBlocks.refreshAppearance();
   activeUiStrings = strings;
+  startupLoadingPresentation.setLabel(strings.loading);
   updateTableGridHighlight(selectedTableCols, selectedTableRows);
   editor?.setUiLanguage?.(language);
   document.documentElement.lang = language;
@@ -1292,8 +1325,7 @@ const applyUiLanguage = (language: UiLanguage): void => {
   tableBtn.dataset.tooltip = strings.table;
   lineJumpInput.placeholder = strings.line;
   lineJumpInput.setAttribute('aria-label', strings.goToLine);
-  saveBtn.dataset.tooltip = strings.save;
-  saveBtn.setAttribute('aria-label', strings.saveDocument);
+  refreshSaveButton();
   for (const [button, text] of [[saveAsBtn, strings.saveAs], [undoBtn, strings.undo], [redoBtn, strings.redo]] as const) {
     button.dataset.tooltip = text;
     button.setAttribute('aria-label', text);
@@ -1302,16 +1334,19 @@ const applyUiLanguage = (language: UiLanguage): void => {
     ? strings.reloadDiskVersionDoubleClick
     : strings.reloadDiskVersion;
   discardBtn.setAttribute('aria-label', strings.reloadDiskVersion);
+  contentMaxWidthBtn.setAttribute('aria-label', strings.constrainWidth);
   contentMaxWidthBtn.querySelector<HTMLElement>('.more-tools-option-label')!.textContent = strings.constrainWidth;
+  contentMaxWidthTooltip?.setContent({ text: strings.constrainWidthHint, kind: 'description' });
+  contentMaxWidthLabel.textContent = strings.contentMaxWidthLabel;
+  contentMaxWidthControl.present(language);
   sourceLineNumbersBtn.querySelector<HTMLElement>('.more-tools-option-label')!.textContent = strings.showLineNumbers;
-  liveStrongColoringBtn.querySelector<HTMLElement>('.more-tools-option-label')!.textContent = strings.strongColoring;
-  boldHeadingsBtn.querySelector<HTMLElement>('.more-tools-option-label')!.textContent = strings.boldHeadings;
+  latexDelimitersBtn.querySelector<HTMLElement>('.more-tools-option-label')!.textContent = strings.latexMathDelimitersShort;
+  latexDelimitersTooltip?.setContent({ text: strings.latexMathDelimitersDescription, kind: 'description' });
   criticMarkupBtn.querySelector<HTMLElement>('.more-tools-option-label')!.textContent = strings.criticMarkup;
   criticCommentsBtn.querySelector<HTMLElement>('.more-tools-option-label')!.textContent = strings.criticComments;
   longCodeBlockFoldingBtn.querySelector<HTMLElement>('.more-tools-option-label')!.textContent = strings.foldLongCodeBlocks;
   largeDocumentOptimizationBtn.querySelector<HTMLElement>('.more-tools-option-label')!.textContent = strings.largeDocumentStartup;
   largeDocumentTooltip?.setContent({ text: strings.largeDocumentStartupHint, kind: 'description' });
-  tableStickyHeaderBtn.querySelector<HTMLElement>('.more-tools-option-label')!.textContent = strings.stickyTableHeader;
   restoreReadingPositionBtn.querySelector<HTMLElement>('.more-tools-option-label')!.textContent = strings.resumeReadingPositionLabel;
   changesReviewControl.setUiLanguage(language);
   updateGitChangesGutterUI();
@@ -1344,12 +1379,14 @@ const applyUiLanguage = (language: UiLanguage): void => {
   moreToolsButton.dataset.tooltip = strings.more;
   moreToolsButton.setAttribute('aria-label', strings.moreTools);
   moreToolsPanel.setAttribute('aria-label', strings.moreTools);
-  displaySettingsHeading.textContent = strings.documentDisplaySettings;
+  quickSettingsHeading.textContent = strings.quickSettings;
   openingDocumentsHeading.textContent = strings.openingDocumentsSettings;
-  interfaceSettingsHeading.textContent = strings.interfaceSettings;
+  supportHeading.textContent = strings.supportHeading;
   feedbackPrompt.textContent = strings.feedbackPrompt;
-  reportIssueButton.setAttribute('aria-label', strings.reportIssue);
   reportIssueLabel.textContent = strings.reportIssue;
+  feedbackVersionPopover?.setLanguage(language);
+  sponsorProjectLabel.textContent = strings.sponsorProject;
+  sponsorActionLabel.textContent = strings.sponsorAction;
   toolbarOverflowIndicator.dataset.tooltip = strings.toolbarOverflow;
   toolbarOverflowIndicator.setAttribute('aria-label', strings.toolbarOverflow);
   toolbarOverflowSection.setAttribute('aria-label', strings.toolbarOverflow);
@@ -1375,6 +1412,12 @@ const applyUiLanguage = (language: UiLanguage): void => {
   toolbarOverflowLayoutKey = '';
   syncToolbarOverflow();
 };
+const acceptUiLanguageSettings = (settings: Pick<InitMessage, 'uiLanguage' | 'uiLanguagePreference' | 'automaticUiLanguage'>, initial = false): void => {
+  activeUiLanguagePreference = settings.uiLanguagePreference;
+  automaticUiLanguage = settings.automaticUiLanguage;
+  uiLanguageControl.setActive(activeUiLanguagePreference);
+  if (initial || activeUiLanguage !== settings.uiLanguage) applyUiLanguage(settings.uiLanguage);
+};
 const editorAppearanceRow = document.createElement('div');
 editorAppearanceRow.className = 'more-tools-appearance-row';
 const editorAppearanceLabel = document.createElement('span');
@@ -1396,40 +1439,53 @@ const editorFontSizeControls = document.createElement('div');
 editorFontSizeControls.className = 'editor-font-size-controls';
 editorFontSizeControls.append(editorFontSizeModeControl.element, editorFontSizeStepper);
 editorFontSizeRow.append(createMoreToolsControlHeading(Type, editorFontSizeLabel), editorFontSizeControls);
-const feedbackSeparator = document.createElement('div');
-feedbackSeparator.className = 'more-tools-separator';
-feedbackSeparator.setAttribute('role', 'separator');
-const feedbackRow = document.createElement('div');
-feedbackRow.className = 'more-tools-feedback';
+const supportHeading = document.createElement('div');
+supportHeading.className = 'more-tools-section-label more-tools-support-heading';
+supportHeading.textContent = activeUiStrings.supportHeading;
 const feedbackPrompt = document.createElement('span');
-feedbackPrompt.className = 'more-tools-feedback-prompt';
+feedbackPrompt.className = 'more-tools-option-label more-tools-feedback-prompt';
 feedbackPrompt.textContent = activeUiStrings.feedbackPrompt;
 const reportIssueButton = document.createElement('button');
 reportIssueButton.type = 'button';
-reportIssueButton.className = 'more-tools-feedback-link';
-reportIssueButton.setAttribute('aria-label', activeUiStrings.reportIssue);
+reportIssueButton.className = 'more-tools-option more-tools-navigation-option more-tools-feedback-link';
+reportIssueButton.setAttribute('role', 'menuitem');
+const reportIssueAction = document.createElement('span');
+reportIssueAction.className = 'more-tools-navigation-action more-tools-feedback-action';
 const reportIssueLabel = document.createElement('span');
 reportIssueLabel.textContent = activeUiStrings.reportIssue;
-reportIssueButton.append(reportIssueLabel, createElement(ExternalLink, { width: 13, height: 13 }));
-feedbackRow.append(feedbackPrompt, reportIssueButton);
+reportIssueAction.append(reportIssueLabel, createSupportLinkIcon());
+reportIssueButton.append(createMoreToolsControlHeading(CircleQuestionMark, feedbackPrompt), reportIssueAction);
+const sponsorProjectLabel = document.createElement('span');
+sponsorProjectLabel.className = 'more-tools-option-label';
+sponsorProjectLabel.textContent = activeUiStrings.sponsorProject;
+const sponsorProjectButton = document.createElement('button');
+sponsorProjectButton.type = 'button';
+sponsorProjectButton.className = 'more-tools-option more-tools-navigation-option more-tools-sponsor-button';
+sponsorProjectButton.setAttribute('role', 'menuitem');
+sponsorProjectButton.setAttribute('aria-haspopup', 'dialog');
+const sponsorProjectAction = document.createElement('span');
+sponsorProjectAction.className = 'more-tools-navigation-action more-tools-sponsor-action';
+const sponsorActionLabel = document.createElement('span');
+sponsorActionLabel.textContent = activeUiStrings.sponsorAction;
+sponsorProjectAction.append(sponsorActionLabel, createSupportLinkIcon());
+sponsorProjectButton.append(createMoreToolsControlHeading(Heart, sponsorProjectLabel), sponsorProjectAction);
 moreToolsPanel.append(
-  displaySettingsHeading,
+  quickSettingsHeading,
   sourceLineNumbersBtn,
   longCodeBlockFoldingBtn,
   contentMaxWidthBtn,
-  liveStrongColoringBtn,
-  boldHeadingsBtn,
+  contentMaxWidthRow,
+  latexDelimitersBtn,
   criticMarkupBtn,
   criticCommentsBtn,
-  tableStickyHeaderBtn,
-  interfaceSettingsHeading,
   editorAppearanceRow,
   uiLanguageRow,
   editorFontSizeRow,
   preferencesHeading,
-  preferencesRow,
-  feedbackSeparator,
-  feedbackRow
+  moreSettingsButton,
+  supportHeading,
+  reportIssueButton,
+  sponsorProjectButton
 );
 
 const moreToolsWrapper = document.createElement('div');
@@ -1437,10 +1493,12 @@ moreToolsWrapper.className = 'more-tools-wrapper';
 moreToolsWrapper.append(moreToolsButton, moreToolsPanel);
 
 const rightToolsSeparator = document.createElement('div');
-rightToolsSeparator.className = 'format-separator preview-hidden-toolbar-control';
+rightToolsSeparator.className = 'format-separator right-tools-separator';
 rightToolsSeparator.setAttribute('role', 'separator');
+rightToolsSeparator.hidden = true;
 
 const setMoreToolsVisible = (visible: boolean) => {
+  if (!visible) feedbackVersionPopover?.hide();
   moreToolsPanel.hidden = !visible;
   moreToolsPanel.style.transform = '';
   if (visible) {
@@ -1455,6 +1513,7 @@ const setMoreToolsVisible = (visible: boolean) => {
   }
   moreToolsButton.classList.toggle('is-active', visible);
   moreToolsButton.setAttribute('aria-expanded', visible ? 'true' : 'false');
+  feedbackVersionPopover?.reposition();
 };
 
 moreToolsButton.addEventListener('click', () => {
@@ -1468,9 +1527,10 @@ reportIssueButton.addEventListener('click', () => {
   });
   setMoreToolsVisible(false);
 });
+sponsorProjectButton.addEventListener('click', () => { setMoreToolsVisible(false); getSettingsWindow().open('about'); });
 
 document.addEventListener('pointerdown', (event) => {
-  if (!moreToolsWrapper.contains(event.target as Node)) {
+  if (!moreToolsWrapper.contains(event.target as Node) && !feedbackVersionPopover?.contains(event.target as Node)) {
     setMoreToolsVisible(false);
   }
 }, true);
@@ -1521,9 +1581,8 @@ const presentModePreparation = (mode: 'live' | 'source' | null): void => {
 const sourcePreviewButton = document.createElement('button');
 sourcePreviewButton.type = 'button';
 sourcePreviewButton.className = 'format-button source-preview-button';
-sourcePreviewButton.dataset.tooltip = activeUiStrings.showSidePreview;
-sourcePreviewButton.dataset.tooltipLiveUpdate = 'true';
-sourcePreviewButton.setAttribute('aria-label', activeUiStrings.showSidePreview);
+sourcePreviewButton.dataset.tooltip = activeUiStrings.sidePreview;
+sourcePreviewButton.setAttribute('aria-label', activeUiStrings.sidePreview);
 sourcePreviewButton.setAttribute('aria-pressed', 'false');
 sourcePreviewButton.appendChild(createCodicon('open-preview'));
 rightGroup.insertBefore(sourcePreviewButton, changesControls);
@@ -1604,12 +1663,7 @@ const findPanelController = createFindPanelController(
     if (getActiveEditorMode() === 'preview') {
       return previewController.getSelectedText();
     }
-    for (const textarea of root.querySelectorAll<HTMLTextAreaElement>('.meo-md-html-table textarea')) {
-      if (textarea.selectionEnd > textarea.selectionStart) {
-        return textarea.value.slice(textarea.selectionStart, textarea.selectionEnd);
-      }
-    }
-    return '';
+    return editor?.getSelectedText() ?? '';
   },
   activeUiLanguage,
   () => {
@@ -1656,6 +1710,14 @@ const moveToolbarItemToOverflow = (item: HTMLElement): void => {
 };
 
 const syncToolbarOverflow = () => {
+  // Separate search from preceding actions only when one is actually visible,
+  // including contributed entries in Preview mode.
+  let hasLeadingAction = false;
+  for (let item = rightToolsSeparator.previousElementSibling; item; item = item.previousElementSibling) {
+    const buttons = item.matches('button') ? [item] : Array.from(item.querySelectorAll('button'));
+    if (buttons.some(button => button.getClientRects().length > 0)) { hasLeadingAction = true; break; }
+  }
+  rightToolsSeparator.hidden = !hasLeadingAction;
   const nextLayoutKey = `${toolbar.clientWidth}:${rightGroup.offsetWidth}:${root.dataset.mode ?? ''}:${activeUiLanguage}:${previewController.getPresetState().preset}`;
   if (nextLayoutKey === toolbarOverflowLayoutKey) return;
   toolbarOverflowLayoutKey = nextLayoutKey;
@@ -1704,23 +1766,40 @@ const syncToolbarOverflow = () => {
   if (!moreToolsPanel.hidden) setMoreToolsVisible(true);
 };
 
-const toolbarResizeObserver = new ResizeObserver(syncToolbarOverflow);
+let toolbarOverflowFrame: number | null = null;
+const requestToolbarOverflow = () => {
+  if (toolbarOverflowFrame !== null) return;
+  toolbarOverflowFrame = requestAnimationFrame(() => {
+    toolbarOverflowFrame = null;
+    syncToolbarOverflow();
+  });
+};
+// Moving controls changes the observed groups themselves. Write before the next
+// frame's layout, rather than re-entering ResizeObserver's delivery loop.
+const toolbarResizeObserver = new ResizeObserver(requestToolbarOverflow);
 toolbarResizeObserver.observe(toolbar);
 toolbarResizeObserver.observe(formatGroup);
 toolbarResizeObserver.observe(previewFormatGroup);
 toolbarResizeObserver.observe(rightGroup);
 toolbarResizeObserver.observe(modeGroup);
-requestAnimationFrame(syncToolbarOverflow);
+requestToolbarOverflow();
 
 const existingEditorWrapper = root.querySelector('.editor-wrapper');
 const editorWrapper = existingEditorWrapper instanceof HTMLElement ? existingEditorWrapper : document.createElement('div');
 editorWrapper.classList.add('editor-wrapper', 'meo-preload-editor-shell');
 editorWrapper.setAttribute('aria-hidden', 'true');
-const revealInitialShell = (): void => {
+const prepareInitialShell = (): void => {
   toolbar.classList.remove('meo-preload-toolbar');
   toolbar.removeAttribute('aria-hidden');
   editorWrapper.classList.remove('meo-preload-editor-shell');
+};
+const revealInitialShell = (): void => {
+  if (!startupLoadingPresentation.pending) return;
+  prepareInitialShell();
+  startupLoadingPresentation.finish();
+  startupLoadingPresentation.element.remove();
   editorWrapper.removeAttribute('aria-hidden');
+  documentStatistics.schedule();
 };
 
 const existingEditorHost = editorWrapper.querySelector('.editor-host');
@@ -1736,6 +1815,7 @@ editorHost.appendChild(editorScrollToTopController.button);
 let editor: any = null;
 let readingPositionLifecycle: ReadingPositionLifecycle | null = null;
 let outlineController: ReturnType<typeof createOutlineController>;
+let sidebarOutline: ReturnType<typeof createSidebarOutlineReporter> | null = null;
 const mermaidDiagramRenderPool = createMermaidDiagramRenderPool({
   initialize: initializeMermaidEditorRuntime,
   render: renderMermaidRuntime
@@ -1771,30 +1851,15 @@ let applyCodeThemeForPreview = (appearance: 'light' | 'dark') => {
   setShikiTheme(codePaletteAdapter.resolve(undefined, appearance).sourceTheme, 'preview');
 };
 let previewPaintReady = false;
-let resolveInitialPreviewPaint: (() => void) | null = null;
-const waitForInitialPreviewPaint = (): Promise<void> => {
-  if (previewPaintReady) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      if (resolveInitialPreviewPaint === finish) resolveInitialPreviewPaint = null;
-      resolve();
-    };
-    resolveInitialPreviewPaint = finish;
-    window.setTimeout(() => {
-      if (!settled && getActiveEditorMode() === 'preview') {
-        // A throttled paint callback must not leave the inert Live surface covering Preview.
-        editorHost.removeAttribute('data-preview-cover');
-        outlineController?.refreshAppearance();
-      }
-      finish();
-    }, 600);
-  });
-};
 let previewViewportInteractionGeneration = 0;
 const previewFontsTransport = createPreviewFontsTransport(request => vscode.postMessage(request));
+const documentContentTransport = createDocumentContentTransport(request => vscode.postMessage(request));
+const blockContentTransport = createDocumentContentTransport(request => vscode.postMessage(request), 'block');
+const documentBlocks = createDocumentBlocks({
+  renderContent: text => blockContentTransport.render(text), getLanguage: () => activeUiLanguage,
+  getState: () => (vscode.getState() as { documentBlockViews?: unknown } | undefined)?.documentBlockViews,
+  saveState: documentBlockViews => vscode.setState({ ...(vscode.getState() as object ?? {}), documentBlockViews })
+});
 let imageDimensionDocumentId: string | null = null;
 const imageIntrinsicSizes = new Map<string, ImageIntrinsicSize>();
 const acceptImageIntrinsicSizes = (entries: readonly ImageIntrinsicSize[]) => {
@@ -1806,23 +1871,27 @@ const acceptImageIntrinsicSizes = (entries: readonly ImageIntrinsicSize[]) => {
   }
   editor?.setImageIntrinsicSizes(entries);
 };
+let documentViews: ReturnType<typeof mountDocumentViews> | null = null;
 const previewController = createPreviewController({
+  refreshDocumentBlocks: documentBlocks.refreshPreview,
   getImageIntrinsicSize: src => imageIntrinsicSizes.get(imageDimensionSourceKey(src)) ?? null,
-  onFontSizeWheel: event => editorFontWheel.handleWheel(event),
+  bindFontSizeWheel: (document, signal) => editorFontWheel.bind(document, { signal, capture: false }),
   requestFonts: previewFontsTransport.request,
   vscode,
   optionsMenu: previewOptionsPanel,
   uiLanguage: activeUiLanguage,
+  getLatexDelimiters: () => latexDelimiters,
   getEditorAppearance: () => resolveEditorAppearanceForPreview(),
   isCurrentText: (text) => normalizeDocumentText(getCurrentEditorText()) === text,
+  confirmedRevisionFor: text => documentSessionAdapter.confirmedRevisionFor(text),
   getCodePalette: (appearance) => resolveCodePaletteForPreview(appearance),
   applyCodeTheme: (appearance) => applyCodeThemeForPreview(appearance),
-  onManagePresets: () => { setMoreToolsVisible(false); settingsWindow?.open('presets'); },
+  onManagePresets: () => { setMoreToolsVisible(false); getSettingsWindow().open('presets'); },
   onPresetPreferencesChanged: () => {
     persistUiState();
     syncToolbarOverflow();
   },
-  onPaletteChanged: () => outlineController?.refreshAppearance(),
+  onPaletteChanged: () => { outlineController?.refreshAppearance(); documentViews?.refreshAppearance(); documentBlocks.refreshAppearance(); },
   mermaidRenderResources: mermaidDiagramRenderPool,
   // The side Preview is also read-only, even while Source is the active mode.
   onShortcut: event => handleEditorShortcut(event, { ...shortcutHandlerContext, editorSurfaceActive: false }),
@@ -1840,23 +1909,28 @@ const previewController = createPreviewController({
   },
   onPaintReady: () => {
     previewPaintReady = true;
-    resolveInitialPreviewPaint?.();
     editorHost.removeAttribute('data-preview-cover');
-    editorSurface.removeAttribute('data-source-preview-exit-cover');
+    editorSurface.removeAttribute('data-preview-preparing');
     const splitWillReveal = pendingSourcePreviewReveal !== null;
     markSourcePreviewSurfaceReady();
-    if (!splitWillReveal) previewController.finishLoadingPresentation();
-    outlineController?.refreshAppearance();
+    // A ready frame must not start a new spinner while split linkage settles.
+    // Preserve an already visible cover until the atomic reveal completes.
+    previewController.finishLoadingPresentation({ keepVisible: splitWillReveal });
+    documentStatistics.schedule();
+    outlineController?.refreshAppearance(); documentViews?.refreshAppearance();
     if (getActiveEditorMode() === 'preview' && outlineController?.isVisible()) outlineController.refreshViewport();
+    if (getActiveEditorMode() === 'preview') sidebarOutline?.refreshViewport();
     if (getActiveEditorMode() === 'preview') findPanelController.refreshForModeChange();
+    // Preview owns its first accepted paint independently of the background
+    // text editor. Keep one document-wide cover until that paint or error state.
+    if (getActiveEditorMode() === 'preview') revealInitialShell();
   },
   onLoadingVisible: () => {
     if (getActiveEditorMode() === 'preview') {
       editorHost.removeAttribute('data-preview-cover');
-      editorSurface.removeAttribute('data-source-preview-exit-cover');
-      // Initial Preview also waits for paint under the bootstrap shell. A real
-      // loading surface must be visible while that first frame is still pending.
-      revealInitialShell();
+      // Lay out the destination behind the original startup cover. Toolbar
+      // controls remain available to cancel a pending first presentation.
+      prepareInitialShell();
     } else if (isSidePreviewVisible()) {
       previewController.host.style.removeProperty('visibility');
       // The loading status remains accessible while the unfinished iframe
@@ -1868,6 +1942,7 @@ const previewController = createPreviewController({
     if (outlineController?.isVisible()) {
       outlineController.refresh();
     }
+    sidebarOutline?.schedule();
     editor?.linkedPreviewReady?.(options?.skipLinkedViewportProjection !== true);
     readingPositionLifecycle?.surfaceReady();
   },
@@ -1888,6 +1963,7 @@ const previewController = createPreviewController({
   },
   onGeometryChanged: () => {
     if (getActiveEditorMode() === 'preview' && outlineController?.isVisible()) outlineController.refreshViewport();
+    if (getActiveEditorMode() === 'preview') sidebarOutline?.refreshViewport();
     if (isSidePreviewVisible()) editor?.linkedPreviewReady?.();
   },
   runViewportTransaction: (mutate, documentChange) => {
@@ -1919,8 +1995,36 @@ previewWidthSlot.replaceWith(previewController.widthControl);
 previewSourceColoringSlot.replaceWith(previewController.sourceColoringControl);
 previewShowCommentsSlot.replaceWith(previewController.showCommentsControl);
 previewController.host.append(sourcePreviewTools);
+const criticReviewPanel = createCriticCommentsPanel({
+  docked: true,
+  reveal: (from, to) => {
+    // scrollToLine settles Live's virtual viewport; the real range is selected afterwards, without scrolling again.
+    const view = editor?.view as import('@codemirror/view').EditorView | undefined;
+    if (!editor || !view) return;
+    editor.scrollToLine(view.state.doc.lineAt(from).number, 'center');
+    view.dispatch({ selection: { anchor: from, head: to } });
+  },
+  getView: () => (editor?.view as import('@codemirror/view').EditorView | undefined) ?? null,
+  getStrings: () => {
+    const strings = getUiStrings(activeUiLanguage);
+    return {
+      title: strings.criticComments, empty: strings.criticCommentsEmpty, acceptAll: strings.criticAcceptAll,
+      rejectAll: strings.criticRejectAll, hideResolved: strings.criticHideResolved, markResolved: strings.criticMarkResolved,
+      changes: strings.criticChanges, changesEmpty: strings.criticChangesEmpty, accept: strings.criticAccept, reject: strings.criticReject,
+      kindAdd: strings.criticKindAdd, kindDel: strings.criticKindDel, kindSub: strings.criticKindSub, kindHl: strings.criticKindHl, kindComment: strings.criticKindComment,
+      insertAdd: strings.criticInsertAdd, insertDel: strings.criticInsertDel, insertSub: strings.criticInsertSub, insertHl: strings.criticInsertHl, insertComment: strings.criticComment,
+      noType: strings.criticNoType, filterLabel: strings.criticFilterLabel, insertLabel: strings.criticInsertLabel, resetFilters: strings.criticResetFilters
+    };
+  }
+});
 outlineController = createOutlineController({
   root,
+  panes: [{
+    id: 'review',
+    element: criticReviewPanel.element,
+    label: (language) => getUiStrings(language).criticReview,
+    onActivate: () => criticReviewPanel.render()
+  }],
   editorWrapper,
   outlineButton: outlineBtn,
   outlineLeftButton: outlineLeftBtn,
@@ -1934,19 +2038,9 @@ outlineController = createOutlineController({
     const split = editorSurface.hasAttribute('data-source-preview');
     const usePreview = previewVisible && (
       editorSurface.hasAttribute('data-source-preview-preparing')
-      || (editorCover
-        ? editorSurface.hasAttribute('data-source-preview-exit-cover') && position === 'right'
-        : !split || position === 'right')
+      || (!editorCover && (!split || position === 'right'))
     );
-    const editorStyles = getComputedStyle(editorHost);
-    const content = editorHost.querySelector('.cm-content');
-    const foreground = content ? getComputedStyle(content).color : getComputedStyle(document.body).color;
-    if (!usePreview) return { background: editorStyles.backgroundColor, foreground };
-    const previewStyles = getComputedStyle(previewController.host);
-    return {
-      background: previewStyles.getPropertyValue('--meo-preview-background').trim() || editorStyles.backgroundColor,
-      foreground: previewStyles.getPropertyValue('--meo-preview-foreground').trim() || foreground
-    };
+    return getDocumentSurfacePalette(usePreview);
   },
   onVisibilityRequest: (visible) => {
     vscode.postMessage({ type: 'setOutlineVisible', visible });
@@ -1970,39 +2064,35 @@ outlineController = createOutlineController({
     }
   }
 });
+sidebarOutline = createSidebarOutlineReporter(
+  () => getActiveEditorMode() === 'preview' ? previewController.getOutlineAdapter() : editor,
+  message => vscode.postMessage(message)
+);
 
 const editorSurface = document.createElement('div');
 editorSurface.className = 'editor-surface';
-const editorLoading = document.createElement('div');
-editorLoading.className = 'editor-loading';
-editorLoading.hidden = true;
-editorLoading.setAttribute('role', 'status');
-editorLoading.setAttribute('aria-live', 'polite');
-const editorLoadingSpinner = document.createElement('span');
-editorLoadingSpinner.className = 'editor-loading-spinner';
-editorLoadingSpinner.setAttribute('aria-hidden', 'true');
-const editorLoadingLabel = document.createElement('span');
-editorLoading.append(editorLoadingSpinner, editorLoadingLabel);
+const editorLoadingPresentation = createLoadingPresentation('editor-loading');
+const editorLoading = editorLoadingPresentation.element;
 editorSurface.append(editorHost, previewController.host, editorLoading);
 let editorInteractive = true;
 let initialEditorPresentationPending = true;
-let pendingEditorLoading: { mode: 'live' | 'source'; intent: number; timer: number | null } | null = null;
+let pendingEditorLoading: { mode: 'live' | 'source'; intent: number } | null = null;
 const refreshEditorLoadingLabel = (): void => {
-  editorLoadingLabel.textContent = pendingEditorLoading?.mode === 'source'
-    ? activeUiStrings.sourceLoading : activeUiStrings.liveLoading;
+  editorLoadingPresentation.setLabel(pendingEditorLoading?.mode === 'source'
+    ? activeUiStrings.sourceLoading : activeUiStrings.liveLoading);
 };
 const finishEditorLoading = (): void => {
   const wasVisible = !editorLoading.hidden;
-  const timer = pendingEditorLoading?.timer;
-  if (timer !== null && timer !== undefined) window.clearTimeout(timer);
+  editorLoadingPresentation.finish();
   pendingEditorLoading = null;
-  editorLoading.hidden = true;
   editorHost.removeAttribute('aria-busy');
   editorHost.inert = !editorInteractive;
   // Inert can move focus to the body. Restore only that lost editor focus;
   // never take it from a mode button, search field or another user action.
   if (wasVisible && editorInteractive && document.hasFocus() && document.activeElement === document.body
     && editorModeApplication.getState().mode !== 'preview') editor?.focus();
+  // Resume statistics that waited for this presentation owner to accept the surface.
+  documentStatistics.schedule();
 };
 const editorPresentationPending = (mode: 'live' | 'source', intent: number): boolean => {
   const state = editorModeApplication.getState();
@@ -2019,37 +2109,40 @@ const beginEditorLoading = (mode: 'live' | 'source'): void => {
   // clearing it here would briefly expose the old, unprepared editor.
   const retainStartupCover = initialEditorPresentationPending && !editorLoading.hidden;
   if (retainStartupCover) {
-    const timer = pendingEditorLoading?.timer;
-    if (timer !== null && timer !== undefined) window.clearTimeout(timer);
+    editorLoadingPresentation.finish(true);
     pendingEditorLoading = null;
   } else finishEditorLoading();
   if (!editorPresentationPending(mode, intent)) return;
-  const loading = { mode, intent, timer: null as number | null };
+  const loading = { mode, intent };
   pendingEditorLoading = loading;
   refreshEditorLoadingLabel();
   // The existing mode intent owns this deadline. Edits and parser publications
   // do not start another loading presentation or restart its quiet window.
-  loading.timer = window.setTimeout(() => {
-    loading.timer = null;
-    if (pendingEditorLoading !== loading) return;
-    if (!editorPresentationPending(mode, intent)) { finishEditorLoading(); return; }
-    editorLoading.hidden = false;
+  editorLoadingPresentation.begin(() => {
+    if (pendingEditorLoading !== loading) return false;
+    if (!editorPresentationPending(mode, intent)) { finishEditorLoading(); return false; }
+    return true;
+  }, () => {
     editorHost.setAttribute('aria-busy', 'true');
     editorHost.inert = true;
-    revealInitialShell();
-  }, 200);
+    prepareInitialShell();
+  }, { immediate: initialEditorPresentationPending || (!editor && previewController.host.hidden) });
 };
 editorWrapper.replaceChildren(editorSurface, outlineController.sidebar, selectionMenuElements.menu);
-// Keep the shared popup outside toolbar stacking and inside editor focus ownership.
-root.replaceChildren(toolbar, editorNoticeBanner, editorWrapper, previewOptionsPanel);
+// Keep the popup inside editor focus ownership and the startup cover connected,
+// so assembling the final-width shell does not restart its spinner animation.
+root.prepend(toolbar, editorNoticeBanner, editorWrapper, previewOptionsPanel);
 
 const editorModeApplication = createEditorModeApplication();
 let editorModeRuntime: EditorModeRuntime;
 let sourcePreviewEnabled = false;
+
 // This preference belongs to one open document session. Keep it out of
 // WebviewUiState so reopening the document starts from synchronized scrolling.
 let sourcePreviewScrollSyncEnabled = true;
 let sourcePreviewPosition = { line: 1, active: false };
+let documentViewPreviewPosition: { line: number; text: string } | null = null;
+let documentViewPreviewPositionTimer: ReturnType<typeof setTimeout> | undefined;
 let splitModeTransition: {
   readonly viewport: EditorModeViewportToken;
   readonly editorScrollTop: number;
@@ -2090,6 +2183,7 @@ const editorFocusController = createEditorFocusController({
 });
 // These inputs share the Webview lifetime; disposal clears their registrations.
 editorFocusController.registerInput(lineJumpInput);
+editorFocusController.registerInput(contentMaxWidthControl.input);
 editorFocusController.registerInput(findPanelElements.findInput);
 editorFocusController.registerInput(findPanelElements.replaceInput);
 for (const input of previewController.fontSearchInputs) editorFocusController.registerInput(input);
@@ -2099,19 +2193,23 @@ const isSidePreviewVisible = (): boolean => (
 const isPreviewSurfaceVisible = (): boolean => (
   getActiveEditorMode() === 'preview' || isSidePreviewVisible()
 );
-const presentSourcePreviewPosition = (revealIfOutside = false, deferLayout = false): boolean => (
-  previewController.setSourcePositionMarker({
-    visible: isSidePreviewVisible(),
-    line: sourcePreviewPosition.line,
-    active: sourcePreviewPosition.active
-  }, { revealIfOutside, deferLayout }) === true
-);
+const presentSourcePreviewPosition = (revealIfOutside = false, deferLayout = false): boolean => {
+  if (documentViewPreviewPosition && (getActiveEditorMode() !== 'preview'
+    || documentViewPreviewPosition.text !== getCurrentEditorText())) {
+    documentViewPreviewPosition = null;
+    clearTimeout(documentViewPreviewPositionTimer);
+  }
+  const documentPosition = getActiveEditorMode() === 'preview' ? documentViewPreviewPosition : null;
+  return previewController.setSourcePositionMarker({
+    visible: isSidePreviewVisible() || documentPosition !== null,
+    line: documentPosition?.line ?? sourcePreviewPosition.line,
+    active: documentPosition !== null || sourcePreviewPosition.active
+  }, { revealIfOutside, deferLayout }) === true;
+};
 function presentSourcePreviewControls(): void {
   const split = isSidePreviewVisible();
   previewController.setSourcePreviewControls(split, sourcePreviewScrollSyncEnabled);
-  const sourcePreviewLabel = split
-    ? activeUiStrings.hideSidePreview
-    : activeUiStrings.showSidePreview;
+  const sourcePreviewLabel = activeUiStrings.sidePreview;
   sourcePreviewButton.dataset.tooltip = sourcePreviewLabel;
   sourcePreviewButton.setAttribute('aria-label', sourcePreviewLabel);
 
@@ -2165,7 +2263,8 @@ const finishSourcePreviewReveal = (): void => {
     previewController.finishLoadingPresentation();
     previewController.host.inert = false;
     previewController.host.style.removeProperty('visibility');
-    outlineController.refreshAppearance();
+    revealInitialShell();
+    outlineController.refreshAppearance(); documentViews?.refreshAppearance();
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       if (reveal.generation === sourcePreviewRevealGeneration && isSidePreviewVisible()) {
         presentSourcePreviewPosition();
@@ -2183,6 +2282,7 @@ const markSourcePreviewEditorReady = (): void => {
   pendingSourcePreviewReveal.editorReady = true;
   finishSourcePreviewReveal();
 };
+let lastBlockPresentation = '';
 const presentPreviewSurface = (
   fullPreview: boolean,
   {
@@ -2194,22 +2294,28 @@ const presentPreviewSurface = (
   } = {}
 ): { readonly split: boolean; readonly visible: boolean } => {
   const split = !fullPreview && isSidePreviewVisible();
+  const blockPresentation = `${getActiveEditorMode()}:${fullPreview}:${split}`;
+  if (lastBlockPresentation !== blockPresentation) documentBlocks.closeFullscreen();
+  lastBlockPresentation = blockPresentation;
   const visible = fullPreview || split;
   const hadSplit = editorSurface.hasAttribute('data-source-preview');
   const splitGeometryChanged = split !== hadSplit;
-  // Keep the Source cover in its already-painted split column while the
-  // existing Preview iframe adopts full width underneath it. Expanding the
-  // cover itself would reflow CodeMirror and expose a different Source
-  // position for the one or two frames before Preview is ready.
-  editorSurface.toggleAttribute('data-source-preview-exit-cover', fullPreview && hadSplit);
-  if (visible !== !previewController.host.hidden || splitGeometryChanged) {
-    previewPaintReady = false;
-    if (visible) previewController.beginLoadingPresentation();
-  }
+  // A half-width Source cover would expose the other half of the iframe while
+  // it reflows underneath. Use the Preview background until the final-width
+  // frame is painted, with immediate feedback instead of a silent background.
+  editorSurface.toggleAttribute('data-preview-preparing', fullPreview && hadSplit);
+  const loadingNeeded = visible && (previewController.host.hidden || splitGeometryChanged);
+  if (visible !== !previewController.host.hidden || splitGeometryChanged) previewPaintReady = false;
+  const beginPreviewLoading = () => {
+    if (loadingNeeded) previewController.beginLoadingPresentation({
+      immediate: initialEditorPresentationPending || (fullPreview && hadSplit) || (atomicSplit && split)
+    });
+  };
   editorSurface.removeAttribute('data-source-preview-preparing');
   editorSurface.toggleAttribute('data-source-preview', split);
   sourcePreviewButton.classList.toggle('is-active', split);
   sourcePreviewButton.setAttribute('aria-pressed', split ? 'true' : 'false');
+  if (visible) previewController.setLayout(split ? 'side' : 'full');
   presentSourcePreviewControls();
   if (!fullPreview) previewOptionsMenu.close();
   previewOptionsPanel.classList.toggle('source-preview-more-panel', split);
@@ -2235,11 +2341,13 @@ const presentPreviewSurface = (
     previewAdapter.setActive({ active: true, text: getCurrentEditorText() });
     presentSourcePreviewPosition(false, true);
     previewController.host.inert = true;
-    outlineController.refreshAppearance();
+    beginPreviewLoading();
+    outlineController.refreshAppearance(); documentViews?.refreshAppearance();
     return { split, visible };
   }
   cancelSourcePreviewReveal();
   previewAdapter.setActive({ active: visible, text: getCurrentEditorText() });
+  beginPreviewLoading();
   if (split && !deferSplitLinkage) {
     activateSourcePreviewLinkage(
       deferEditorViewportUntilPreviewExit ? 'last-interaction' : 'editor'
@@ -2247,7 +2355,7 @@ const presentPreviewSurface = (
   }
   else editor?.setLinkedPreviewEnabled?.(false);
   presentSourcePreviewPosition(false, true);
-  outlineController.refreshAppearance();
+  outlineController.refreshAppearance(); documentViews?.refreshAppearance();
   return { split, visible };
 };
 const getActiveEditableMode = (): 'live' | 'source' => {
@@ -2256,6 +2364,7 @@ const getActiveEditableMode = (): 'live' | 'source' => {
 };
 let pendingInitialText: string | null = null;
 let pendingSourceLineNumbers: InitMessage['sourceLineNumbers'] = 'on';
+let scrollBeyondLastLine = false;
 let previousVisibleSourceLineNumbers: Exclude<InitMessage['sourceLineNumbers'], 'off'> = 'on';
 let longCodeBlockFoldingEnabled = true;
 let gitClient: any = null;
@@ -2321,7 +2430,7 @@ const switchToSourceAction = (emphasis: 'primary' | 'secondary' = 'secondary'): 
 const applyEditorLineHeight = (value: number, { post = false, refreshPreview = true } = {}): void => {
   editorLineHeight = normalizeEditorLineHeight(value);
   const mutate = () => document.documentElement.style.setProperty('--meo-user-editor-line-height', String(editorLineHeight));
-  if (editor?.preserveViewport) editor.preserveViewport(mutate, true); else mutate();
+  if (editor?.preserveViewport) editor.preserveViewport(mutate, true, { resizeTableRows: true }); else mutate();
   if (refreshPreview) previewAdapter.refreshVisible(getCurrentEditorText(), { preserveViewport: true, preserveFrame: true });
   if (post) vscode.postMessage({ type: 'setEditorLineHeight', value: editorLineHeight });
   settingsWindow?.present();
@@ -2353,7 +2462,7 @@ const applyEditorFontSizePreference = (
       document.documentElement.style.removeProperty('--meo-user-editor-font-size');
     }
   };
-  if (editor?.preserveViewport) editor.preserveViewport(mutate, true);
+  if (editor?.preserveViewport) editor.preserveViewport(mutate, true, { resizeTableRows: true });
   else mutate();
   syncEditorFontSizeControls();
   if (refreshPreview) {
@@ -2383,10 +2492,7 @@ const editorFontWheel = createEditorFontWheel({
   apply: preference => applyEditorFontSizePreference(preference),
   save: () => vscode.postMessage({ type: 'setEditorFontSize', ...editorFontSizePreference })
 });
-const fontWheelAbort = new AbortController();
-document.addEventListener('wheel', event => {
-  if (event.target instanceof Element && event.target.closest('.editor-host')) editorFontWheel.handleWheel(event);
-}, { capture: true, passive: false, signal: fontWheelAbort.signal });
+editorFontWheel.bind(document, { accepts: event => event.target instanceof Element && !!event.target.closest('.editor-host') });
 
 editorAppearanceControl.element.addEventListener('click', (event) => {
   const button = event.target instanceof Element
@@ -2470,6 +2576,11 @@ const scheduleEditorBundleWarmupAfterReady = () => {
 };
 
 const READY_RETRY_DELAYS_MS = [120, 300, 700, 1300] as const;
+// This value is created once per iframe evaluation. It distinguishes a ready
+// retransmission from Developer: Reload Webviews, whose Host panel survives.
+const webviewPageId = `page_${typeof globalThis.crypto?.randomUUID === 'function'
+  ? globalThis.crypto.randomUUID()
+  : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`}`;
 let readyHandshakeAcknowledged = false;
 let initReceived = false;
 const readyRetryTimers = new Set<number>();
@@ -2485,7 +2596,7 @@ const postReadyMessage = () => {
   if (readyHandshakeAcknowledged) {
     return;
   }
-  vscode.postMessage({ type: 'ready' });
+  vscode.postMessage({ type: 'ready', pageId: webviewPageId });
 };
 
 const scheduleReadyHandshake = () => {
@@ -2505,10 +2616,12 @@ const acknowledgeReadyHandshake = () => {
 };
 
 type WebviewUiState = {
+  documentBlockViews?: unknown;
   previewPresetState?: import('../../src/foundation/previewPresets').PreviewPresetState;
   mode?: 'live' | 'source' | 'preview';
   lastEditableMode?: 'live' | 'source';
   contentMaxWidthEnabled?: boolean;
+  contentMaxWidth?: number;
   outlineMode?: 'floating' | 'fixed';
   outlineWidth?: number;
 };
@@ -2521,10 +2634,12 @@ const persistUiState = (
   // Do not turn that temporary default into a preference for the next reload.
   if (editorModeApplication.getState().lifecycle !== 'ready') return;
   const state: WebviewUiState = {
+    documentBlockViews: (vscode.getState() as WebviewUiState | undefined)?.documentBlockViews,
     previewPresetState: previewController.getPresetState(),
     mode,
     lastEditableMode,
     contentMaxWidthEnabled,
+    contentMaxWidth,
     outlineMode: outlineUiState.mode,
     outlineWidth: outlineUiState.width
   };
@@ -2618,7 +2733,7 @@ readingPositionLifecycle = createReadingPositionLifecycle({
       return true;
     }
     if (!editor) return false;
-    editor.restoreTopLine(position.line, position.lineOffset, { syncCursor: false });
+    editor.restoreTopLine(position.line, position.lineOffset, { syncCursor: false, revealFoldedLine: true });
     return true;
   },
   post: (position) => vscode.postMessage({ type: 'readingPositionChanged', position })
@@ -2792,7 +2907,8 @@ const retryDocumentUpdateAction = (
 const setEditorTextSafely = async (
   text: string,
   context: string,
-  resetHistory = false
+  resetHistory = false,
+  presentation: { preservePendingNativeHistory?: boolean } = {}
 ): Promise<boolean> => {
   const basisManualIntentId = editorModeApplication.getState().manualIntent?.id ?? 0;
   if (!editor) {
@@ -2800,7 +2916,7 @@ const setEditorTextSafely = async (
   }
 
   try {
-    editor.setText(text, resetHistory);
+    editor.setText(text, resetHistory, presentation);
     failureNotice.clearFailureNotice(editorNoticeIssue.documentPresentation);
     if (getActiveEditorMode() === 'live') {
       failureNotice.clearFailureNotice(editorNoticeIssue.liveModeUnavailable);
@@ -2811,7 +2927,7 @@ const setEditorTextSafely = async (
 
     if (getActiveEditorMode() === 'live') {
       try {
-        editor.setText(text, resetHistory);
+        editor.setText(text, resetHistory, presentation);
         failureNotice.clearFailureNotice(editorNoticeIssue.documentPresentation);
         failureNotice.clearFailureNotice(editorNoticeIssue.liveModeUnavailable);
         return true;
@@ -2846,7 +2962,7 @@ const setEditorTextSafely = async (
         return false;
       }
       try {
-        editor.setText(text, resetHistory);
+        editor.setText(text, resetHistory, presentation);
         failureNotice.clearFailureNotice(editorNoticeIssue.documentPresentation);
         return true;
       } catch (retryError) {
@@ -2863,7 +2979,7 @@ const setEditorTextSafely = async (
     }
 
     try {
-      editor.setText(text, resetHistory);
+      editor.setText(text, resetHistory, presentation);
       failureNotice.clearFailureNotice(editorNoticeIssue.documentPresentation);
       return true;
     } catch (retryError) {
@@ -2886,6 +3002,8 @@ const runDocumentDerivedUiRefresh = (): void => {
   const text = pendingDocumentDerivedText.toString();
   const operations: ReadonlyArray<readonly [string, () => void]> = [
     ['outline', () => { if (outlineController.isVisible()) outlineController.refresh(); }],
+    ['sidebarOutline', () => sidebarOutline?.schedule()],
+    ['criticReview', () => { if (outlineController.isVisible() && outlineController.getActivePane() === 'review') criticReviewPanel.render(); }],
     ['wikiLinks', () => scheduleWikiLinkStatusRefresh(text)],
     ['localLinks', () => scheduleLocalLinkStatusRefresh(text)],
     ['findSummary', () => findPanelController.updateFindStatusSummary()]
@@ -2899,6 +3017,9 @@ const runDocumentDerivedUiRefresh = (): void => {
   }
 };
 const scheduleDocumentDerivedUiRefresh = (text: DocumentText): void => {
+  documentViews?.documentChanged();
+  documentBlocks.closeFullscreen();
+  documentStatistics.schedule();
   pendingDocumentDerivedText = text;
   editor?.requestDerivedWork(runDocumentDerivedUiRefresh);
 };
@@ -2909,6 +3030,8 @@ const presentDocumentText = async (
 ): Promise<boolean> => {
   if (!editor) {
     pendingInitialText = text;
+    scheduleDocumentDerivedUiRefresh(text);
+    if (isPreviewSurfaceVisible()) previewAdapter.refreshVisible(text, { preserveViewport: true });
     return true;
   }
 
@@ -2920,7 +3043,9 @@ const presentDocumentText = async (
     : editor.captureDocumentPresentationAnchorToken(owner);
   let presented = false;
   const present = async (isViewportCurrent: () => boolean): Promise<void> => {
-    presented = await setEditorTextSafely(text, `documentSession.${source}`, source === 'disk-reload');
+    presented = await setEditorTextSafely(text, `documentSession.${source}`, source === 'disk-reload', {
+      preservePendingNativeHistory: source === 'rebased-draft'
+    });
     if (!presented) throw viewportPresentationFailed;
     if (previewVisible) {
       if (source === 'disk-reload' && pendingReloadPreviewViewport) {
@@ -2952,6 +3077,30 @@ const presentDocumentText = async (
   scheduleDocumentDerivedUiRefresh(text);
   return true;
 };
+
+const workspaceDocumentsTransport = createWorkspaceDocumentsTransport(message => vscode.postMessage(message));
+const documentOperationResponder = createDocumentOperationResponder({
+  post: message => vscode.postMessage(message), idle: () => documentSessionAdapter.whenIdle(),
+  read: () => editor?.getText() ?? pendingInitialText,
+  edit: operation => { if (!editor) throw new Error('Editor is not ready'); editor.applyContributedEdit(operation); },
+  reveal: async line => {
+    if (getActiveEditorMode() === 'preview') await previewController.revealSourcePosition(line, () => true, 'upper');
+    else editor?.scrollToLine(line, 'upper');
+  }
+});
+const documentStatistics = createDocumentStatisticsReporter(() => {
+  if (startupLoadingPresentation.pending) return null;
+  const mode = getActiveEditorMode();
+  if (mode === 'preview' ? !previewController.isReadingSurfaceReady()
+    : !editor || !editorInteractive || editorLoadingPresentation.pending) return null;
+  const text = documentSessionAdapter.readCurrentText();
+  if (text === null) return null;
+  const lines = documentSnapshotLineCount(text);
+  if (lines === null) return null;
+  const selection = mode === 'preview' || !editor
+    ? { selections: [], line: null } : editor.readStatisticsSelection();
+  return { text, lines, ...selection };
+}, message => vscode.postMessage(message));
 
 const documentCopyTransport = createDocumentCopyTransport({
   getUiLanguage: () => activeUiLanguage,
@@ -2986,6 +3135,7 @@ const saveCopyAction = (emphasis: 'primary' | 'secondary' = 'primary'): EditorNo
   }
 });
 const documentSessionAdapter = createDocumentSessionWebviewAdapter({
+  pageId: webviewPageId,
   postMessage: (message) => vscode.postMessage(message),
   presentText: presentDocumentText,
   restoreReloadedView: (message) => {
@@ -3081,26 +3231,49 @@ for (const [button, direction] of [[undoBtn, 'undo'], [redoBtn, 'redo']] as cons
   });
 }
 
+const customShortcutMatcher = createCustomShortcutMatcher();
 const shortcutHandlerContext: ShortcutHandlerContext = {
   get editor() { return editor; },
   get editableMode() { return getActiveEditableMode(); },
   get shortcuts() { return editingPreferences.shortcuts; },
-  requestPreview: () => { void editorModeRuntime.dispatch({ type: 'requestMode', mode: getActiveEditorMode() === 'preview' ? getActiveEditableMode() : 'preview', source: 'user' }); },
-  requestPlainPaste: () => { void pastePlainFromHost(); },
-  requestTableCopy: format => { void copyTableToHost(format); },
+  get customShortcuts() { return editingPreferences.customShortcuts; },
+  customShortcutMatcher,
+  reportCustomShortcutError(rule, index, error) {
+    console.error('[MEO webview] Custom action step failed', { id: rule.id, step: index + 1, error });
+    failureNotice.setFailureNotice(() => {
+      const language = activeUiLanguage;
+      const name = customShortcutTitle(rule, language);
+      const step = customShortcutActionTitle(rule.actions[index], language);
+      return {
+        title: settingsText(language, '自定义动作执行失败', 'Custom action failed'),
+        message: settingsText(language, `「${name}」在第 ${index + 1} 步「${step}」停止。前面已完成的修改会保留。`,
+          `“${name}” stopped at step ${index + 1}, “${step}”. Changes already made are kept.`)
+      };
+    }, 'error');
+  },
+  canInsertSnippet: template => editor?.canInsertSnippet(template, imageDimensionDocumentId ?? '') ?? false,
+  insertSnippet: template => editor?.insertSnippet(template, imageDimensionDocumentId ?? '') ?? false,
+  setMode: mode => editorModeRuntime.dispatch({ type: 'requestMode', mode, source: 'user' }),
+  requestPreview: () => editorModeRuntime.dispatch({ type: 'requestMode', mode: getActiveEditorMode() === 'preview' ? getActiveEditableMode() : 'preview', source: 'user' }),
+  requestPlainPaste: () => pastePlainFromHost(),
+  requestTableCopy: format => copyTableToHost(format),
+  requestWorkbenchAction: type => vscode.postMessage({ type }),
   get editorSurfaceActive() { return getActiveEditorMode() !== 'preview'; },
   requestSave,
   requestSaveAs,
   openFindPanel: (target) => findPanelController.open(target),
-  requestMode: (mode) => {
-    void editorModeRuntime.dispatch({ type: 'requestMode', mode, source: 'user' });
-  }
+  requestMode: mode => editorModeRuntime.dispatch({ type: 'requestMode', mode, source: 'user' })
 };
 
 const handleLocalEditorChange = (edit: DocumentTextEdit) => {
   documentSessionAdapter.localDraftChanged(edit);
+  documentStatistics.recordEdit(edit);
   scheduleDocumentDerivedUiRefresh(edit.after);
-  if (isSidePreviewVisible()) previewAdapter.scheduleVisibleRefresh(edit.after);
+  if (isPreviewSurfaceVisible()) previewAdapter.scheduleVisibleRefresh(edit.after);
+};
+
+const handleRecoveryOnlyEditorChange = (source: DocumentText, edit: DocumentTextEdit) => {
+  documentSessionAdapter.localRecoveryDraftChanged(source, edit);
 };
 
 const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal): Promise<void> => {
@@ -3116,17 +3289,22 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
   if (initialDocument === null) throw new Error('Document Session is not initialized');
 
   editor = createEditor({
+    documentBlocks: documentBlocks.port,
     parent: editorHost,
     text: codeMirrorDocumentText(initialDocument),
     initialMode: mode,
     initialInputAssistance: editingPreferences.input,
     requestLinkCandidates: async input => { const result = await editorServicesTransport.request({ action: 'links', ...input }); return result && 'candidates' in result ? result.candidates : []; },
+    openInputSuggestionSettings: setting => getSettingsWindow().openTypingSetting(setting),
     initialGitGutter: gitChangesGutterVisible,
     initialLongCodeBlockFolding: longCodeBlockFoldingEnabled,
     initialTableStickyHeaderEnabled: tableStickyHeaderEnabled,
+    initialLatexDelimiters: latexDelimiters,
     initialDiagnostics: pendingDiagnostics,
     initialImageIntrinsicSizes: [...imageIntrinsicSizes.values()],
     onApplyTransaction: handleLocalEditorChange,
+    onRecoveryDraftChanged: handleRecoveryOnlyEditorChange,
+    onStatisticsChange: () => documentStatistics.schedule(),
     onOpenLink: (href: string) => vscode.postMessage({ type: 'openLink', href }),
     onCommentBlocked: () => editorNotice.setEditorNotice(activeUiStrings.commentSelectionBlocked),
     onSelectionChange: (state: any) => selectionMenuController.update(state),
@@ -3146,6 +3324,7 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
     mermaidDiagramPresentationFactory,
     uiLanguage: activeUiLanguage,
     sourceLineNumbers: pendingSourceLineNumbers,
+    initialScrollBeyondLastLine: scrollBeyondLastLine,
     onGitDiffSummaryChange: (summary, comparison) => {
       gitDiffSummary = summary;
       gitDiffComparison = comparison;
@@ -3154,11 +3333,9 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
     onViewportChange: () => readingPositionLifecycle?.viewportChanged(),
     previewViewportSurface: {
       isCurrentDocument: () => previewController.isCurrentDocument(),
-      revealSourcePosition: (line, isCurrent) => previewController.revealSourcePosition(line, isCurrent),
-      isLinkedSourceLine: line => previewController.isLinkedSourceLine(line),
-      isSameSourceFootnote: (fromLine, line) => previewController.isSameSourceFootnote(fromLine, line),
+      revealSourcePosition: (line, isCurrent, intent) => previewController.revealSourcePosition(line, isCurrent, intent),
       restoreLinkedPosition: (position, isCurrent) => previewController.restoreLinkedPosition(position, isCurrent),
-      captureVisualReadingAnchor: ratio => previewController.captureVisualReadingAnchor(ratio),
+      captureVisualReadingAnchor: previewController.captureVisualReadingAnchor,
       isInteracting: () => previewController.isViewportInteracting(),
       isScrollbarDragging: () => previewController.isScrollbarDragging(),
       captureTopVisiblePosition(viewportOffset) {
@@ -3177,8 +3354,8 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
           editorLineOffset: position.editorLineOffset, viewportOffset: position.viewportOffset,
           sourceRange: position.sourceRange } : null;
       },
-      captureReadingPosition(viewportRatio) {
-        const position = previewController.getReadingPosition(viewportRatio);
+      captureReadingPosition(viewportRatio, preferNavigation) {
+        const position = previewController.getReadingPosition(viewportRatio, preferNavigation);
         return position ? {
           line: position.topLine,
           lineOffset: position.topLineOffset,
@@ -3197,6 +3374,9 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
       captureLinkedGeometry() {
         return previewController.captureLinkedGeometry();
       },
+      scrollEndRange() {
+        return previewController.scrollEndRange();
+      },
       readScrollTop() {
         return previewController.readScrollTop();
       },
@@ -3206,9 +3386,11 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
     }
   });
   editorScrollToTopController.setScrollElement(editor.view.scrollDOM);
+  documentStatistics.schedule();
   if (gitChangesGutterVisible) gitClient?.applyBaselineToEditor(editor);
   syncGitDiffDetails();
   syncGitDiffLineHighlights();
+  if (initialEditorPresentationPending) editorFocusController.armInitialEditorFocus();
   editor.focus();
   pendingInitialText = null;
   failureNotice.clearFailureNotice(editorNoticeIssue.editorMount);
@@ -3219,6 +3401,7 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
   if (pendingRevealDocumentFragment) applyRevealDocumentFragmentFromHost(pendingRevealDocumentFragment);
   if (pendingEditorFocus) focusEditorFromHost();
   if (outlineController.isVisible()) outlineController.refresh();
+  sidebarOutline?.schedule();
   failureNotice.updateEditorNotice();
   setWikiLinkRefreshContext({ refreshDecorations: () => editor?.refreshDecorations?.() });
   setLocalLinkRefreshContext({ refreshDecorations: () => editor?.refreshDecorations?.() });
@@ -3252,6 +3435,7 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
   mountEditor: mountEditorForMode,
   async applyEditorMode(mode, viewport) {
     if (!editor) throw new Error('Editor is not mounted');
+    editorFocusController.cancelInitialEditorFocus();
     const preparingEditor = editor;
     const intent = editorModeApplication.getState().intentId;
     const isCurrent = () => editor === preparingEditor
@@ -3259,7 +3443,14 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
       && editorModeApplication.getState().intentId === intent;
     presentModePreparation(mode);
     beginEditorLoading(mode);
+    let revealPreparedEditor = false;
     try {
+      if (mode === 'source' && deferEditorViewportUntilPreviewExit && pendingEditorViewportAfterPreviewExit) {
+        // Claim the destination before syntax preparation yields. A canceled
+        // full-layout response must not replace the retained side payload.
+        await previewController.prepareLayout(getCurrentEditorText(), 'side');
+        if (!isCurrent()) return;
+      }
       const prepared = mode === 'source'
         ? await preparingEditor.prepareSourceSyntax(isCurrent)
         : await preparingEditor.prepareLiveSyntax(isCurrent);
@@ -3286,8 +3477,8 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
         (editor.view as typeof editor.view & { measure(flush?: boolean): void }).measure(false);
       }
       if (
-        !preparingAtomicSourcePreview && !previewController.host.hidden &&
-        (mode === 'live' || (mode === 'source' && editorHost.inert))
+        !preparingAtomicSourcePreview && (startupLoadingPresentation.pending || (!previewController.host.hidden &&
+        (mode === 'live' || (mode === 'source' && editorHost.inert))))
       ) {
         await editor.whenVisiblePresentationReady(LIVE_PRESENTATION_REVEAL_WAIT_MS);
       }
@@ -3297,18 +3488,22 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
       syncGitDiffDetails();
       syncGitDiffLineHighlights();
       if (outlineController.isVisible()) outlineController.refresh();
+      sidebarOutline?.schedule();
       failureNotice.clearFailureNotice(editorNoticeIssue.editorModeTransition);
       if (mode === 'live') failureNotice.clearFailureNotice(editorNoticeIssue.liveModeUnavailable);
       failureNotice.updateEditorNotice();
+      revealPreparedEditor = !preparingAtomicSourcePreview;
     } finally {
       // An older preparation must not clear the newer intent's indicator.
       if (isCurrent()) {
         presentModePreparation(null);
         finishEditorLoading();
+        if (revealPreparedEditor) revealInitialShell();
       }
     }
   },
   setPreviewActive(active, presentation) {
+    if (active) editorFocusController.cancelInitialEditorFocus();
     const atomicSplit = !active
       && presentation?.mode === 'source'
       && presentation.previousMode !== 'source'
@@ -3358,7 +3553,9 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
       && !previewController.host.hidden
       && !editorSurface.hasAttribute('data-source-preview');
     editorSurface.toggleAttribute('data-source-preview-preparing', preparingSourceSplit);
-    editorHost.toggleAttribute('data-preview-cover', !visible && !previewPaintReady);
+    editorHost.toggleAttribute('data-preview-cover', !visible && !previewPaintReady
+      && !editorSurface.hasAttribute('data-preview-preparing')
+      && !previewController.isLoadingPresentationVisible());
     editorInteractive = interactive;
     editorHost.inert = !interactive || !editorLoading.hidden;
     editorHost.hidden = !visible;
@@ -3366,7 +3563,7 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
     if (preparingSourceSplit && editor) {
       (editor.view as typeof editor.view & { measure(flush?: boolean): void }).measure(false);
     }
-    outlineController.refreshAppearance();
+    outlineController.refreshAppearance(); documentViews?.refreshAppearance();
   },
   presentModeControl(mode) {
     if (mode !== 'preview' && !isSidePreviewVisible()) previewController.finishLoadingPresentation();
@@ -3375,7 +3572,7 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
     if (mode === 'preview') finishEditorLoading();
     else beginEditorLoading(mode);
     refreshDocumentActionButtons();
-    outlineController.refreshAppearance();
+    outlineController.refreshAppearance(); documentViews?.refreshAppearance();
     modeControl.setActive(mode);
     changesReviewMode = mode;
     presentChangesReview();
@@ -3387,13 +3584,16 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
   },
   setOutlineOwner: () => {
     if (outlineController.isVisible()) outlineController.refresh();
+    sidebarOutline?.schedule();
   },
   setReplaceEnabled(enabled) {
+    if (!enabled) findPanelController.closeReplacementReview();
     for (const control of [
       findPanelElements.replaceInput,
       findPanelElements.replaceClearBtn,
       findPanelElements.replaceBtn,
-      findPanelElements.replaceAllBtn
+      findPanelElements.replaceAllBtn,
+      findPanelElements.replaceReviewBtn
     ]) control.disabled = !enabled;
   },
   hideSelectionMenu: () => selectionMenuController.hide(),
@@ -3444,7 +3644,7 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
   },
   focusEditor: () => editor?.focus(),
   persistMode: (mode, lastEditableMode) => persistUiState(mode, lastEditableMode),
-  postMode: (mode) => vscode.postMessage({ type: 'setMode', mode }),
+  postMode: (mode) => { vscode.postMessage({ type: 'setMode', mode }); documentStatistics.schedule(); },
   showNotice(notice) {
     finishEditorLoading();
     if (notice === 'transient-live') {
@@ -3508,17 +3708,17 @@ const handleInit = (message: InitMessage) => {
   acceptImageIntrinsicSizes(message.imageIntrinsicSizes ?? []);
   editorFontWheel.flush();
   editorMouseWheelZoom = message.editorMouseWheelZoom ?? true;
+  editorFontWheel.refresh();
   applyEditorLineHeight(message.editorLineHeight ?? DEFAULT_EDITOR_LINE_HEIGHT, { refreshPreview: false });
   acceptEditingPreferences(message.editingPreferences, message.editingPreferencesRevision ?? 0);
-  activeUiLanguagePreference = message.uiLanguagePreference;
-  automaticUiLanguage = message.automaticUiLanguage;
-  uiLanguageControl.setActive(activeUiLanguagePreference);
-  applyUiLanguage(message.uiLanguage);
+  acceptUiLanguageSettings(message, true);
   applyEditorFontSizePreference({
     mode: message.editorFontSizeMode,
     value: message.editorFontSize
   }, { refreshPreview: false });
   pendingSourceLineNumbers = message.sourceLineNumbers;
+  scrollBeyondLastLine = message.scrollBeyondLastLine ?? false;
+  previewController.setScrollBeyondLastLine(scrollBeyondLastLine);
   if (message.sourceLineNumbers !== 'off') {
     previousVisibleSourceLineNumbers = message.sourceLineNumbers;
   }
@@ -3526,7 +3726,7 @@ const handleInit = (message: InitMessage) => {
   sourceLineNumbersBtn.setAttribute('aria-checked', message.sourceLineNumbers !== 'off' ? 'true' : 'false');
   longCodeBlockFoldingBtn.setAttribute('aria-checked', longCodeBlockFoldingEnabled ? 'true' : 'false');
   setTableStickyHeaderEnabled(message.tableStickyHeaderEnabled, { post: false });
-  setLiveStrongColoring(message.liveStrongColoring, { post: false });
+  setLatexDelimiters(message.latexDelimiters === true, { post: false });
   setBoldHeadingsEnabled(message.boldHeadingsEnabled, { post: false });
   setCriticMarkupEnabled(message.criticMarkupEnabled, { post: false });
   setCriticCommentAuthor(message.criticMarkupAuthor);
@@ -3539,7 +3739,7 @@ const handleInit = (message: InitMessage) => {
     transientRestore: message.saveAsViewState?.position
   });
   if (typeof message.contentMaxWidthEnabled === 'boolean') {
-    setContentMaxWidthEnabled(message.contentMaxWidthEnabled, { post: false });
+    setContentMaxWidthEnabled(message.contentMaxWidthEnabled, { post: false, width: message.contentMaxWidth });
   }
   if (!editor) {
     pendingInitialText = message.text;
@@ -3578,15 +3778,20 @@ const handleInit = (message: InitMessage) => {
   if (editor && outlineController.isVisible()) {
     outlineController.refresh();
   }
+  sidebarOutline?.schedule();
   scheduleEditorSurfaceRecovery();
   scheduleWikiLinkStatusRefresh(message.text);
   scheduleLocalLinkStatusRefresh(message.text);
   findPanelController.updateFindStatusSummary();
 };
 
+const blockExportAdapter = createBlockExportAdapter(message => vscode.postMessage(message),
+  (payload, signal) => renderExportBlocks(payload, text => blockContentTransport.render(text), signal));
 const exportAdapter = createExportWebviewAdapter({
+  getBlockRenderers: documentBlocks.getDescriptors,
   postMessage: (message) => vscode.postMessage(message),
   getCurrentText: getCurrentEditorText,
+  getLatexDelimiters: () => latexDelimiters,
   whenDocumentIdle: () => documentSessionAdapter.whenIdle(),
   getPreviewAppearance: () => previewAdapter.getAppearance(),
   getUiLanguage: () => activeUiLanguage,
@@ -3607,11 +3812,11 @@ const themeAdapter = createAppearanceWebviewAdapter({
   applyCodePalette: palette => {
     codePaletteAdapter.apply(palette);
     applyUiVisualBaseline(themeAdapter.getAppearance(), uiColorsPreview ?? uiColors);
-    outlineController.refreshAppearance();
+    outlineController.refreshAppearance(); documentViews?.refreshAppearance();
   },
   refreshMermaidTheme: () => mermaidDiagramRenderPool.refreshTheme(),
   applyWithEditorViewportPreserved: (action) => {
-    if (editor) editor.preserveViewport(action, true);
+    if (editor) editor.preserveViewport(action, true, { resizeTableRows: true });
     else action();
   },
   refreshEditorDecorations: () => editor?.refreshDecorations(),
@@ -3638,8 +3843,22 @@ const acceptEditingPreferences = (preferences: EditingPreferences, revision: num
   else if (getActiveEditorMode() !== 'preview') editor?.refreshSelectionOverlay();
   settingsWindow?.present(); refreshShortcutHints();
 };
-const editingPreferencesTransport = createEditingPreferencesTransport({ post: request => vscode.postMessage(request), onSnapshot: acceptEditingPreferences });
+const editingPreferencesTransport = createEditingPreferencesTransport({
+  post: request => vscode.postMessage({ ...request, platform: webviewShortcutPlatform }),
+  onSnapshot: acceptEditingPreferences
+});
 const editorServicesTransport = createEditorServicesTransport(request => vscode.postMessage(request));
+const versionInformationSource = createVersionInformationSource({
+  productVersion,
+  readEnvironment: async () => { const result = await editorServicesTransport.request({ action: 'environment' }); return result && 'environment' in result ? result.environment : null; },
+  copyText: async text => { const result = await editorServicesTransport.request({ action: 'writeClipboard', text }); return !!result && 'text' in result; }
+});
+feedbackVersionPopover = createFeedbackVersionPopover({
+  anchor: reportIssueButton, menu: moreToolsPanel,
+  information: createVersionInformation({ ...versionInformationSource, compact: true }),
+  focusNext: () => sponsorProjectButton.focus()
+});
+feedbackVersionPopover.setLanguage(activeUiLanguage);
 const reportClipboardFailure = () => failureNotice.setFailureNotice(() => ({ title: activeUiLanguage === 'zh-CN' ? '剪贴板操作失败' : 'Clipboard operation failed', message: activeUiLanguage === 'zh-CN' ? '请重试。' : 'Please retry.' }), 'warning');
 const pastePlainFromHost = async () => {
   const activeEditor = editor;
@@ -3670,7 +3889,7 @@ const refreshUiColors = () => {
     mermaidDiagramRenderPool.refreshTheme();
   }
   previewController.refreshDocumentBackground(refreshMermaid);
-  outlineController.refreshAppearance();
+  outlineController.refreshAppearance(); documentViews?.refreshAppearance();
 };
 const imageLocationSettings = createImageLocationSettings({ language: activeUiLanguage, request: request => imageStorageTransport.request(request) });
 const previewPresetTransport = createPreviewPresetTransport(request => vscode.postMessage(request));
@@ -3679,52 +3898,61 @@ const previewPresetSettings = createPreviewPresetSettings({
   getDiagnostics: () => previewController.getPresetDiagnostics(),
   changed: () => settingsWindow?.present()
 });
-settingsWindow = createSettingsWindow({
-  appearance: {
-    getColors: () => uiColors, getMode: () => themeAdapter.getPreference(), getScheme: () => themeAdapter.getAppearance(),
-    getFontSize: () => editorFontSizePreference,
-    mac: /Mac|iPhone|iPad|iPod/.test(navigator.platform),
-    getMouseWheelZoom: () => editorMouseWheelZoom,
-    setMouseWheelZoom: enabled => {
-      editorFontWheel.flush();
-      editorMouseWheelZoom = enabled;
-      vscode.postMessage({ type: 'setEditorMouseWheelZoom', enabled });
+const extensionFeatureSettings = createExtensionFeatureSettings(request => vscode.postMessage(request), () => settingsWindow?.present());
+function getSettingsWindow(): ReturnType<typeof createSettingsWindow> {
+  return settingsWindow ??= createSettingsWindow({
+    // Keep the optional Extras panel out of settings until it is published.
+    ...versionInformationSource,
+    openLink: href => vscode.postMessage({ type: 'openLink', href }),
+    logoUrl: document.querySelector<HTMLMetaElement>('meta[name="meo-logo"]')?.content ?? '',
+    appearance: {
+      getColors: () => uiColors, getMode: () => themeAdapter.getPreference(), getScheme: () => themeAdapter.getAppearance(),
+      getFontSize: () => editorFontSizePreference,
+      mac: /Mac|iPhone|iPad|iPod/.test(navigator.platform),
+      getMouseWheelZoom: () => editorMouseWheelZoom,
+      setMouseWheelZoom: enabled => {
+        editorFontWheel.flush();
+        editorMouseWheelZoom = enabled;
+        editorFontWheel.refresh();
+        vscode.postMessage({ type: 'setEditorMouseWheelZoom', enabled });
+      },
+      setFontSize: value => applyEditorFontSizePreference(value, { post: true }),
+      getLineHeight: () => editorLineHeight,
+      setLineHeight: value => applyEditorLineHeight(value, { post: true }),
+      reportSaveError: message => failureNotice.setFailureNotice(() => ({ title: activeUiLanguage === 'zh-CN' ? '外观设置保存失败' : 'Unable to save appearance settings', message }), 'error', 'appearance-settings'),
+      clearSaveError: () => failureNotice.clearFailureNotice('appearance-settings'),
+      setMode: mode => themeAdapter.setAppearance(mode, { post: true }),
+      preview: colors => { uiColorsPreview = colors; refreshUiColors(); },
+      update: colors => uiColorsTransport.update(colors)
     },
-    setFontSize: value => applyEditorFontSizePreference(value, { post: true }),
-    getLineHeight: () => editorLineHeight,
-    setLineHeight: value => applyEditorLineHeight(value, { post: true }),
-    reportSaveError: message => failureNotice.setFailureNotice(() => ({ title: activeUiLanguage === 'zh-CN' ? '外观设置保存失败' : 'Unable to save appearance settings', message }), 'error', 'appearance-settings'),
-    clearSaveError: () => failureNotice.clearFailureNotice('appearance-settings'),
-    setMode: mode => themeAdapter.setAppearance(mode, { post: true }),
-    preview: colors => { uiColorsPreview = colors; refreshUiColors(); },
-    update: colors => uiColorsTransport.update(colors)
-  },
-  previewPresets: previewPresetSettings,
-  registerInput: input => editorFocusController.registerInput(input),
-  imageLocation: imageLocationSettings,
-  initialLanguage: activeUiLanguage, platform: /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? 'mac' : 'other',
-  getPreferences: () => editingPreferences, update: change => editingPreferencesTransport.update(change), returnFocus: () => getActiveEditorMode() === 'preview' ? moreToolsButton : editor ?? moreToolsButton,
-  getGeneral: language => {
-    const strings = getUiStrings(language);
-    const switchItem = (id: GeneralSetting['id'], section: 'display' | 'opening', title: string, get: () => boolean, set: (value: boolean) => void, description?: string): GeneralSetting => ({ id, section, title, description, control: { kind: 'switch', get, set } });
-    return [
-      switchItem('lineNumbers', 'display', strings.showLineNumbers, () => pendingSourceLineNumbers !== 'off', () => sourceLineNumbersBtn.click()),
-      switchItem('foldCode', 'display', strings.foldLongCodeBlocks, () => longCodeBlockFoldingEnabled, () => longCodeBlockFoldingBtn.click()),
-      switchItem('width', 'display', strings.constrainWidth, () => contentMaxWidthEnabled, setContentMaxWidthEnabled),
-      switchItem('strongColor', 'display', strings.strongColoring, () => liveStrongColoring, setLiveStrongColoring),
-      switchItem('boldHeadings', 'display', strings.boldHeadings, () => boldHeadingsEnabled, setBoldHeadingsEnabled),
-      switchItem('criticMarkup', 'display', strings.criticMarkup, () => criticMarkupEnabled, setCriticMarkupEnabled, strings.criticMarkupDescription),
-      switchItem('stickyHeader', 'display', strings.stickyTableHeader, () => tableStickyHeaderEnabled, setTableStickyHeaderEnabled),
-      switchItem('restorePosition', 'opening', strings.resumeReadingPositionLabel, () => restoreReadingPositionOnOpen, setRestoreReadingPositionOnOpen),
-      switchItem('largeDocument', 'opening', strings.largeDocumentStartup, () => largeDocumentOptimizationEnabled, setLargeDocumentOptimizationEnabled, strings.largeDocumentStartupDescription),
-      { id: 'language', section: 'interface', title: strings.interfaceLanguage, control: { kind: 'choice', get: () => activeUiLanguagePreference, set: value => { activeUiLanguagePreference = value as UiLanguagePreference; uiLanguageControl.setActive(activeUiLanguagePreference); applyUiLanguage(value === 'auto' ? automaticUiLanguage : value as UiLanguage); vscode.postMessage({ type: 'setUiLanguagePreference', language: activeUiLanguagePreference }); }, options: [{ value: 'auto', label: strings.auto }, { value: 'zh-CN', label: '简体中文' }, { value: 'en', label: 'English' }] } },
-    ];
-  }
-});
-moreSettingsButton.addEventListener('click', () => { setMoreToolsVisible(false); settingsWindow?.open(); });
-preferencesHeading.textContent = 'More settings';
-preferencesLabel.textContent = 'Appearance & editing';
-moreSettingsButtonLabel.textContent = 'Open settings';
+    previewPresets: previewPresetSettings,
+    registerInput: input => editorFocusController.registerInput(input),
+    imageLocation: imageLocationSettings,
+    initialLanguage: activeUiLanguage, platform: webviewShortcutPlatform,
+    getPreferences: () => editingPreferences, update: change => editingPreferencesTransport.update(change), returnFocus: () => getActiveEditorMode() === 'preview' ? moreToolsButton : editor ?? moreToolsButton,
+    getGeneral: language => {
+      const strings = getUiStrings(language);
+      const switchItem = (id: GeneralSetting['id'], section: 'display' | 'math' | 'opening', title: string, get: () => boolean, set: (value: boolean) => void, description?: string): GeneralSetting => ({ id, section, title, description, control: { kind: 'switch', get, set } });
+      return [
+        switchItem('lineNumbers', 'display', strings.showLineNumbers, () => pendingSourceLineNumbers !== 'off', () => sourceLineNumbersBtn.click()),
+        switchItem('foldCode', 'display', strings.foldLongCodeBlocks, () => longCodeBlockFoldingEnabled, () => longCodeBlockFoldingBtn.click()),
+        switchItem('width', 'display', strings.constrainWidth, () => contentMaxWidthEnabled, setContentMaxWidthEnabled),
+        { id: 'widthValue', parent: 'width', section: 'display', title: strings.contentMaxWidthLabel, description: strings.contentMaxWidthDescription,
+          control: { kind: 'contentWidth', get: () => contentMaxWidth, set: setContentMaxWidthValue, enabled: () => contentMaxWidthEnabled } },
+        switchItem('boldHeadings', 'display', strings.boldHeadings, () => boldHeadingsEnabled, setBoldHeadingsEnabled),
+        switchItem('criticMarkup', 'display', strings.criticMarkup, () => criticMarkupEnabled, setCriticMarkupEnabled, strings.criticMarkupDescription),
+        switchItem('stickyHeader', 'display', strings.stickyTableHeader, () => tableStickyHeaderEnabled, setTableStickyHeaderEnabled),
+        switchItem('latexDelimiters', 'math', strings.latexMathDelimiters, () => latexDelimiters, setLatexDelimiters, strings.latexMathDelimitersDescription),
+        switchItem('restorePosition', 'opening', strings.resumeReadingPositionLabel, () => restoreReadingPositionOnOpen, setRestoreReadingPositionOnOpen),
+        switchItem('largeDocument', 'opening', strings.largeDocumentStartup, () => largeDocumentOptimizationEnabled, setLargeDocumentOptimizationEnabled, strings.largeDocumentStartupDescription),
+        { id: 'language', section: 'interface', title: strings.interfaceLanguage, control: { kind: 'choice', get: () => activeUiLanguagePreference, set: value => { activeUiLanguagePreference = value as UiLanguagePreference; uiLanguageControl.setActive(activeUiLanguagePreference); applyUiLanguage(value === 'auto' ? automaticUiLanguage : value as UiLanguage); vscode.postMessage({ type: 'setUiLanguagePreference', language: activeUiLanguagePreference }); }, options: [{ value: 'auto', label: strings.auto }, { value: 'zh-CN', label: '简体中文' }, { value: 'en', label: 'English' }] } },
+      ];
+    }
+  });
+}
+moreSettingsButton.addEventListener('click', () => { setMoreToolsVisible(false); getSettingsWindow().open(); });
+preferencesHeading.textContent = activeUiStrings.allSettings;
+preferencesLabel.textContent = 'Appearance · Input · Shortcuts · etc.';
 
 const withMessageErrorBoundary = (context: string, action: () => void): void => {
   try {
@@ -3742,19 +3970,38 @@ window.addEventListener('message', (event) => {
   }
 
   const message = decodeHostToWebviewMessage(rawMessage);
+  if (message?.type === 'workspaceDocumentsResult' || message?.type === 'workspaceDocumentsChanged') { workspaceDocumentsTransport.accept(message); return; }
+  if (message?.type === 'documentOperationRequest') { documentOperationResponder.accept(message); return; }
+  if (message?.type === 'documentViewsChanged') {
+    documentViews?.setViews(message.views); documentBlocks.setViews(message.views);
+    editor?.refreshDocumentBlocks(); return;
+  }
   if (!message) {
     return;
   }
 
   queueMicrotask(() => { if (settingsWindow?.isOpen()) settingsWindow.present(); });
   if (message.type === 'webviewVisibilityResult') { readingLayout.accept(message); return; }
-  if (message.type === 'webviewVisibilityChanged') { readingLayout.refresh(); return; }
+  if (message.type === 'webviewVisibilityChanged') {
+    documentStatistics.setVisible(message.visible);
+    readingLayout.refresh();
+    return;
+  }
   if (message.type === 'editorLineHeightChanged') { applyEditorLineHeight(message.value); return; }
-  if (message.type === 'editorMouseWheelZoomChanged') { editorFontWheel.flush(); editorMouseWheelZoom = message.enabled; return; }
+  if (message.type === 'uiLanguageChanged') { acceptUiLanguageSettings(message); return; }
+  if (message.type === 'editorMouseWheelZoomChanged') { editorFontWheel.flush(); editorMouseWheelZoom = message.enabled; editorFontWheel.refresh(); return; }
+  if (message.type === 'scrollBeyondLastLineChanged') {
+    scrollBeyondLastLine = message.enabled;
+    editor?.setScrollBeyondLastLine(scrollBeyondLastLine);
+    previewController.setScrollBeyondLastLine(scrollBeyondLastLine);
+    return;
+  }
   if (message.type === 'uiColorsResult') { uiColorsTransport.accept(message); return; }
   if (message.type === 'uiColorsChanged') { uiColors = message.colors; refreshUiColors(); return; }
-  if (message.type === 'openPreviewPresetSettings') { setMoreToolsVisible(false); settingsWindow?.open('presets'); return; }
+  if (message.type === 'openPreviewPresetSettings') { setMoreToolsVisible(false); getSettingsWindow().open('presets'); return; }
+  if (message.type === 'documentContentResult') { documentContentTransport.accept(message); blockContentTransport.accept(message); return; }
   if (message.type === 'previewFontsResult') { previewFontsTransport.accept(message); return; }
+  if (message.type === 'extensionFeaturesChanged' || message.type === 'extensionFeaturesResult') { extensionFeatureSettings.accept(message); return; }
   if (message.type === 'previewPresetResult') { previewPresetTransport.accept(message); return; }
   if (message.type === 'imageLocationResult') { imageStorageTransport.accept(message); return; }
   if (message.type === 'imageStorageChanged') { if (settingsWindow?.isOpen()) void imageLocationSettings.refresh(); return; }
@@ -3772,11 +4019,16 @@ window.addEventListener('message', (event) => {
     return;
   }
 
+  if (message.type === 'documentSaveStateChanged') {
+    refreshSaveButton(message.isDirty);
+    return;
+  }
   if (message.type === 'imageIntrinsicSizes') {
     if (message.documentId === imageDimensionDocumentId) acceptImageIntrinsicSizes(message.entries);
     return;
   }
   if (message.type === 'init') {
+    if (message.pageId !== webviewPageId) return;
     // Host retries must not reset a mode change or an in-flight Preview render.
     if (initReceived) return;
     initReceived = true;
@@ -3853,15 +4105,13 @@ window.addEventListener('message', (event) => {
             });
           }
           readingPositionLifecycle?.surfaceReady();
-          if (initializedMode === 'preview') {
-            await waitForInitialPreviewPaint();
-          } else {
+          if (initializedMode !== 'preview') {
             await editor?.whenVisiblePresentationReady(LIVE_PRESENTATION_REVEAL_WAIT_MS);
           }
           initialEditorPresentationPending = false;
           const initialPresentationCurrent = editorModeApplication.getState().intentId === initialPresentationIntent;
           if (initialPresentationCurrent) finishEditorLoading();
-          revealInitialShell();
+          if (initialPresentationCurrent && (initializedMode !== 'preview' || previewPaintReady)) revealInitialShell();
           failureNotice.updateEditorNotice();
         })
         .catch((error) => {
@@ -3979,10 +4229,14 @@ window.addEventListener('message', (event) => {
   }
 
   if (message.type === 'contentMaxWidthChanged') {
-    setContentMaxWidthEnabled(message.enabled, { post: false });
+    setContentMaxWidthEnabled(message.enabled, { post: false, width: message.width });
     return;
   }
 
+  if (message.type === 'latexDelimitersChanged') {
+    setLatexDelimiters(message.enabled, { post: false });
+    return;
+  }
   if (message.type === 'tableStickyHeaderChanged') {
     setTableStickyHeaderEnabled(message.enabled, { post: false });
     return;
@@ -4031,6 +4285,17 @@ window.addEventListener('message', (event) => {
     return;
   }
 
+  if (message.type === 'sidebarOutlineSubscription') {
+    sidebarOutline?.setEnabled(message.enabled);
+    return;
+  }
+
+  if (message.type === 'revealOutlineHeading') {
+    readingPositionLifecycle?.explicitNavigation();
+    sidebarOutline?.reveal(message.key, message.snapshot);
+    return;
+  }
+
   if (message.type === 'gitBaselineChanged') {
     if (message.payload.mode === 'git-head') {
       gitBaselineState = message.payload;
@@ -4052,6 +4317,14 @@ window.addEventListener('message', (event) => {
 
   if (message.type === 'resolvedImageSrc') {
     settleImageSrcRequest(message);
+    return;
+  }
+  if (message.type === 'resolvedHtmlStyles') {
+    acceptHtmlStyles(message);
+    return;
+  }
+  if (message.type === 'htmlStylesChanged') {
+    window.dispatchEvent(new Event('meo-html-styles-changed'));
     return;
   }
 
@@ -4089,6 +4362,7 @@ window.addEventListener('message', (event) => {
     return;
   }
 
+  if (blockExportAdapter.accept(message)) return;
   if (exportAdapter.accept(message)) {
     return;
   }
@@ -4100,6 +4374,10 @@ window.addEventListener('keydown', (event) => {
   if (event.target instanceof HTMLIFrameElement && event.target.classList.contains('preview-frame')) return;
   handleEditorShortcut(event, shortcutHandlerContext);
 }, { capture: true });
+
+for (const type of ['blur', 'focusout', 'pointerdown', 'compositionstart']) {
+  window.addEventListener(type, customShortcutMatcher.cancel, { capture: true });
+}
 
 window.addEventListener('paste', async (event) => {
   if (!editor || getActiveEditorMode() === 'preview' || !(event.target instanceof Node) || !editor.view.dom.contains(event.target)) {
@@ -4159,21 +4437,38 @@ window.addEventListener('focus', () => {
   scheduleEditorSurfaceRecovery();
 });
 
-window.addEventListener('beforeunload', () => {
+let webviewSessionTerminationHandled = false;
+const terminateWebviewSession = () => {
+  if (webviewSessionTerminationHandled) return;
+  webviewSessionTerminationHandled = true;
+  // Accept confirmed native input while the document/recovery owners are
+  // still alive. Session disposal performs its final synchronous handoff.
+  commitEditorTransientEdits();
+  workspaceDocumentsTransport.dispose();
+  documentOperationResponder.dispose();
+  documentViews?.dispose();
+  documentBlocks.dispose();
+  documentContentTransport.cancel();
+  blockContentTransport.cancel();
   readingLayout.dispose();
   previewFontsTransport.dispose();
-  fontWheelAbort.abort();
   editorFontWheel.dispose();
   settingsWindow?.dispose();
+  contentMaxWidthControl.dispose();
+  contentMaxWidthTooltip?.dispose();
+  feedbackVersionPopover?.dispose();
   largeDocumentTooltip?.dispose();
   tooltipBinding.dispose();
   imageLocationSettings.dispose();
   imageStorageTransport.dispose();
   previewPresetSettings.dispose();
   previewPresetTransport.dispose();
+  extensionFeatureSettings.dispose();
   editingPreferencesTransport.dispose();
   uiColorsTransport.dispose();
   editorServicesTransport.dispose();
+  documentStatistics.dispose();
+  sidebarOutline?.dispose();
   clearReadyRetryTimers();
   cancelPendingWikiStatusRefresh();
   cancelPendingLocalLinkStatusRefresh();
@@ -4183,17 +4478,27 @@ window.addEventListener('beforeunload', () => {
   documentSaveAsTransport.dispose();
   previewAdapter.dispose();
   exportAdapter.dispose();
+  blockExportAdapter.dispose();
   editorFocusController.dispose();
   changesReviewControl.destroy();
   if (pendingEditorSurfaceRecoveryRaf !== null) {
     window.cancelAnimationFrame(pendingEditorSurfaceRecoveryRaf);
     pendingEditorSurfaceRecoveryRaf = null;
   }
-  commitEditorTransientEdits();
   editorModeRuntime.dispose();
   mermaidDiagramPresentationFactory.dispose();
   mermaidDiagramRenderPool.dispose();
+};
+
+window.addEventListener('beforeunload', terminateWebviewSession);
+window.addEventListener('pagehide', (event) => {
+  // A persisted page remains recoverable through bfcache. VS Code tears down
+  // a removed webview iframe with a non-persisted pagehide instead.
+  if (!event.persisted) terminateWebviewSession();
 });
+// iframe removal in Chromium emits pagehide followed by unload, but retain the
+// same idempotent owner as a final fallback for a terminal unload without it.
+window.addEventListener('unload', terminateWebviewSession);
 
 window.addEventListener('resize', () => {
   readingLayout.refresh();
@@ -4216,7 +4521,8 @@ if (state && (state.mode === 'live' || state.mode === 'source' || state.mode ===
   });
 }
 if (typeof state?.contentMaxWidthEnabled === 'boolean') {
-  setContentMaxWidthEnabled(state.contentMaxWidthEnabled, { post: false, persist: false });
+  setContentMaxWidthEnabled(state.contentMaxWidthEnabled, { post: false, persist: false,
+    width: isEditorContentWidth(state.contentMaxWidth) ? state.contentMaxWidth : DEFAULT_EDITOR_CONTENT_WIDTH });
 }
 if (state?.outlineMode === 'floating' || state?.outlineMode === 'fixed') {
   outlineUiState.mode = state.outlineMode;
@@ -4245,7 +4551,8 @@ sourceButton.addEventListener('click', () => {
 
 sourcePreviewButton.addEventListener('click', () => {
   if (getActiveEditorMode() !== 'source' || !editor) return;
-  const viewport = editor.captureViewportAnchorToken?.('editor') ?? null;
+  documentViews?.close(false);
+  const viewport = editor.captureViewportAnchorToken?.('editor', true) ?? null;
   sourcePreviewEnabled = !sourcePreviewEnabled;
   const { split } = presentPreviewSurface(false, { atomicSplit: sourcePreviewEnabled });
   editor.focus();
@@ -4430,30 +4737,19 @@ outlineBtn.addEventListener('click', () => showOutlineAt('right'));
 contentMaxWidthBtn.addEventListener('click', () => {
   setContentMaxWidthEnabled(!contentMaxWidthEnabled);
 });
-liveStrongColoringBtn.addEventListener('click', () => {
-  setLiveStrongColoring(!liveStrongColoring);
-});
-boldHeadingsBtn.addEventListener('click', () => {
-  setBoldHeadingsEnabled(!boldHeadingsEnabled);
+latexDelimitersBtn.addEventListener('click', () => {
+  setLatexDelimiters(!latexDelimiters);
 });
 criticMarkupBtn.addEventListener('click', () => {
   setCriticMarkupEnabled(!criticMarkupEnabled);
 });
-const criticCommentsPanel = createCriticCommentsPanel({
-  getView: () => (editor?.view as import('@codemirror/view').EditorView | undefined) ?? null,
-  getStrings: () => {
-    const strings = getUiStrings(activeUiLanguage);
-    return {
-      title: strings.criticComments, empty: strings.criticCommentsEmpty, acceptAll: strings.criticAcceptAll,
-      rejectAll: strings.criticRejectAll, hideResolved: strings.criticHideResolved, markResolved: strings.criticMarkResolved
-    };
-  }
-});
-document.body.append(criticCommentsPanel.element);
 criticCommentsBtn.addEventListener('click', () => {
   setMoreToolsVisible(false);
-  if (!criticMarkupEnabled || getActiveEditorMode() === 'preview') return;
-  criticCommentsPanel.open();
+  // Opening the review list is a request to review, so it turns CriticMarkup on instead of staying greyed out.
+  if (!criticMarkupEnabled) setCriticMarkupEnabled(true);
+  // The review tab lives in the outline sidebar, at whichever side it is docked.
+  setOutlineVisible(true);
+  outlineController.showPane('review');
 });
 sourceLineNumbersBtn.addEventListener('click', () => {
   const nextMode = pendingSourceLineNumbers === 'off' ? previousVisibleSourceLineNumbers : 'off';
@@ -4473,9 +4769,6 @@ longCodeBlockFoldingBtn.addEventListener('click', () => {
 largeDocumentOptimizationBtn.addEventListener('click', () => {
   setLargeDocumentOptimizationEnabled(!largeDocumentOptimizationEnabled);
 });
-tableStickyHeaderBtn.addEventListener('click', () => {
-  setTableStickyHeaderEnabled(!tableStickyHeaderEnabled);
-});
 restoreReadingPositionBtn.addEventListener('click', () => {
   setRestoreReadingPositionOnOpen(!restoreReadingPositionOnOpen);
 });
@@ -4483,7 +4776,7 @@ restoreReadingPositionBtn.addEventListener('click', () => {
 for (const eventName of ['wheel', 'pointerdown', 'keydown', 'touchstart']) {
   root.addEventListener(eventName, (event) => {
     if (event.isTrusted) readingPositionLifecycle?.userInteracted();
-  }, { capture: true });
+  }, { capture: true, passive: true });
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -4493,7 +4786,66 @@ window.addEventListener('pagehide', () => readingPositionLifecycle?.flush());
 scheduleReadyHandshake();
 scheduleEditorBundleWarmupAfterReady();
 
+function getDocumentSurfacePalette(usePreview: boolean) {
+  const editorStyles = getComputedStyle(editorHost);
+  const content = editorHost.querySelector('.cm-content');
+  const foreground = content ? getComputedStyle(content).color : getComputedStyle(document.body).color;
+  if (!usePreview) return { background: editorStyles.backgroundColor, foreground };
+  const previewStyles = getComputedStyle(previewController.host);
+  return { background: previewStyles.getPropertyValue('--meo-preview-background').trim() || editorStyles.backgroundColor,
+    foreground: previewStyles.getPropertyValue('--meo-preview-foreground').trim() || foreground };
+}
+documentViews = mountDocumentViews({
+      openWorkspace: viewId => workspaceDocumentsTransport.open(viewId),
+      renderContent: text => documentContentTransport.render(text),
+      cancelContent: () => documentContentTransport.cancel(),
+      root, editorSurface: editorWrapper, contentSurface: editorSurface,
+      entryContainer: rightGroup,
+      getPalette: () => getDocumentSurfacePalette(getActiveEditorMode() === 'preview'),
+      disableSidePreview() {
+        if (!sourcePreviewEnabled) return;
+        const anchor = editor?.captureViewportAnchorToken?.('editor');
+        sourcePreviewEnabled = false;
+        presentPreviewSurface(getActiveEditorMode() === 'preview');
+        editor?.refreshLayout?.();
+        if (anchor) editor?.restoreViewportAnchorToken?.(anchor, 'editor');
+      },
+      getText: getCurrentEditorText,
+      getReadingLine: () => getActiveEditorMode() === 'preview'
+        ? previewController.getTopVisiblePosition()?.topLine ?? 1
+        : editor?.getTopVisibleLine() ?? 1,
+      getLanguage: () => activeUiLanguage,
+      async revealLine(line) {
+        if (getActiveEditorMode() !== 'preview') { editor?.scrollToLine(line, 'upper'); return; }
+        clearTimeout(documentViewPreviewPositionTimer);
+        const position = { line, text: getCurrentEditorText() };
+        documentViewPreviewPosition = position;
+        const isCurrent = () => documentViewPreviewPosition === position
+          && getActiveEditorMode() === 'preview' && getCurrentEditorText() === position.text;
+        // Share the side preview's source mapping, reveal and background marker.
+        presentSourcePreviewPosition(false, true);
+        try { await previewController.revealSourcePosition(line, isCurrent, 'upper'); }
+        catch (error) { console.error('Document view navigation failed', error); }
+        finally {
+          if (documentViewPreviewPosition === position) {
+            documentViewPreviewPositionTimer = setTimeout(() => {
+              if (documentViewPreviewPosition !== position) return;
+              documentViewPreviewPosition = null;
+              presentSourcePreviewPosition();
+            }, 1000);
+          }
+        }
+      },
+      preserveReading() {
+        const owner = root.dataset.mode === 'preview' ? 'preview' : 'editor';
+        const anchor = editor?.captureModeTransitionAnchorToken?.(owner);
+        return () => {
+          if (anchor) editor?.restoreViewportAnchorToken?.(anchor, owner);
+        };
+      }
+});
+
 function refreshShortcutHints(): void {
-  shortcutHints = effectiveShortcuts(editingPreferences.shortcuts, /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? 'mac' : 'other');
+  shortcutHints = effectiveShortcuts(editingPreferences.shortcuts, webviewShortcutPlatform, editingPreferences.customShortcuts);
   tooltipBinding.refreshShortcuts();
 }

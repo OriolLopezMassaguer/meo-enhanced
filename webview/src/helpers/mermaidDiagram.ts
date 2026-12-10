@@ -1,10 +1,13 @@
+import { mountGraphCanvasPointer } from './graphCanvasPointer';
+import { createGraphBlockControls } from './graphBlockControls';
 import { WidgetType, type EditorView } from '@codemirror/view';
-import { createElement, ZoomIn, ZoomOut, RotateCcw, Maximize2 } from 'lucide';
 import type { EditorState } from '@codemirror/state';
 import type { SyntaxNodeRef } from '@lezer/common';
 import type { MermaidConfig } from 'mermaid';
 import { getMermaidColorVariables, getMermaidPalette } from '../../../src/shared/mermaidPalette';
+import { mermaidLabelThemeCss } from '../../../src/shared/mermaidLabelStyles';
 import { getViewportController } from './viewportController';
+import { observeReadingViewport, type ReadingViewportObserver } from '../editor/readingViewportObserver';
 import { applyLiveBlockIndent, getCodeBlockSourceLines } from './blockIndent';
 import { getFencedCodeBodyRange } from './markdownSyntax';
 import type { MermaidDiagramRenderRequest } from '../application/mermaidDiagramRenderResources';
@@ -15,10 +18,10 @@ import type {
 import { getUiStrings, type UiLanguage } from '../application/uiLanguage';
 import { openMermaidFullscreen, type MermaidFullscreenViewer, type MermaidFullscreenExitCause } from './mermaidFullscreen';
 import { focusRenderedBlockAction } from './renderedBlockActionFocus';
-import { mountMermaidPreviewControls } from './renderedBlockModeControls';
+import { measureMermaidPreviewViewport, mountMermaidPreviewControls } from './renderedBlockModeControls';
 import { estimateBlockWidgetHeight } from '../editor/blockWidgetHeight';
-import { usesLargeDocumentDerivedWorkBudget } from '../editor/liveInputDerivedWork';
-import { stepVisualZoom } from './visualZoom';
+import { requestLiveInputDerivedWorkOnFrame, usesLargeDocumentDerivedWorkBudget } from '../editor/liveInputDerivedWork';
+import { stepVisualZoom, visualZoomPanAtPoint } from './visualZoom';
 
 declare global {
   interface Window {
@@ -73,9 +76,12 @@ type MermaidFullscreenSession = {
 };
 
 export const MERMAID_EDITOR_CONFIG_KEY = 'editor-v1';
+/** These use the pinned common DOM renderer and its off-thread default layout.
+ * Explicit configuration and other engines keep their original gesture gate. */
+export function canPrepareMermaidWhileScrolling(source: string): boolean {
+  return source.length <= 32_768 && /^\s*(?:flowchart|graph)\b/i.test(source) && !/%%\{/.test(source);
+}
 const MERMAID_MATH_CLASS = 'meoMath';
-const MERMAID_LABEL_WRAP_THEME_CSS =
-  '.nodeLabel p{white-space:normal!important;overflow-wrap:anywhere!important;word-break:break-word!important;}';
 const MERMAID_DIAGRAM_START_RE =
   /^(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|mindmap|timeline|gitGraph|quadrantChart|requirementDiagram|c4Context|xychart(?:-beta)?|sankey-beta|block-beta|packet-beta|radar-beta)\b/i;
 const MERMAID_DISPLAY_MATH_RE = /^\$\$[\s\S]*\$\$$/;
@@ -314,7 +320,7 @@ function getMermaidThemeConfig(): { signature: string; config: MermaidRuntimeCon
       },
       htmlLabels: true,
       markdownAutoWrap: true,
-      themeCSS: MERMAID_LABEL_WRAP_THEME_CSS,
+      themeCSS: mermaidLabelThemeCss,
       flowchart: {
         htmlLabels: true,
         wrappingWidth: 200
@@ -345,10 +351,74 @@ function getMermaidRuntime() {
   return runtime;
 }
 
-type MermaidRuntimeScript = HTMLScriptElement & { runtimePromise?: Promise<MermaidRuntime> };
-type MermaidRuntimeModule = HTMLMetaElement & { runtimePromise?: Promise<MermaidRuntime> };
+type MermaidRuntimeLoader = {
+  runtimePromise?: Promise<MermaidRuntime>;
+  abandonRuntimeLoad?: () => void;
+  signalWaiterCount?: number;
+  hasUncancelledWaiter?: boolean;
+};
+type MermaidRuntimeScript = HTMLScriptElement & MermaidRuntimeLoader;
+type MermaidRuntimeModule = HTMLMetaElement & MermaidRuntimeLoader;
 
-export function loadMermaidRuntime(): Promise<MermaidRuntime> {
+const MERMAID_RUNTIME_LOAD_ATTEMPT_DATASET = 'meoMermaidRuntimeLoadAttempt';
+
+function abortError(signal?: AbortSignal): unknown {
+  return signal?.reason ?? new Error('Mermaid runtime load was abandoned');
+}
+
+function nextMermaidRuntimeLoadUrl(source: string): string {
+  const rawAttempt = Number(document.documentElement.dataset[MERMAID_RUNTIME_LOAD_ATTEMPT_DATASET] ?? '0');
+  const attempt = Number.isSafeInteger(rawAttempt) && rawAttempt > 0 ? rawAttempt : 0;
+  if (attempt === 0) return source;
+  const separator = source.includes('?') ? '&' : '?';
+  return `${source}${separator}meoMermaidLoadAttempt=${attempt}`;
+}
+
+function abandonMermaidRuntimeLoadAttempt(): void {
+  const rawAttempt = Number(document.documentElement.dataset[MERMAID_RUNTIME_LOAD_ATTEMPT_DATASET] ?? '0');
+  const attempt = Number.isSafeInteger(rawAttempt) && rawAttempt >= 0 ? rawAttempt : 0;
+  document.documentElement.dataset[MERMAID_RUNTIME_LOAD_ATTEMPT_DATASET] = String(attempt + 1);
+}
+
+function awaitMermaidRuntimeLoad(
+  loader: MermaidRuntimeLoader,
+  signal?: AbortSignal
+): Promise<MermaidRuntime> {
+  const pending = loader.runtimePromise!;
+  // Preserve the public shared-Promise contract for ordinary callers. A
+  // caller without a cancellation boundary keeps the shared attempt alive.
+  if (!signal) {
+    loader.hasUncancelledWaiter = true;
+    return pending;
+  }
+  if (signal.aborted) {
+    if ((loader.signalWaiterCount ?? 0) === 0 && !loader.hasUncancelledWaiter) loader.abandonRuntimeLoad?.();
+    return Promise.reject(abortError(signal));
+  }
+  loader.signalWaiterCount = (loader.signalWaiterCount ?? 0) + 1;
+  return new Promise<MermaidRuntime>((resolve, reject) => {
+    let released = false;
+    const release = (abandonIfLastWaiter: boolean) => {
+      if (released) return;
+      released = true;
+      loader.signalWaiterCount = Math.max(0, (loader.signalWaiterCount ?? 1) - 1);
+      if (abandonIfLastWaiter && loader.signalWaiterCount === 0 && !loader.hasUncancelledWaiter) {
+        loader.abandonRuntimeLoad?.();
+      }
+    };
+    const rejectForAbort = () => {
+      release(true);
+      reject(abortError(signal));
+    };
+    signal.addEventListener('abort', rejectForAbort, { once: true });
+    void pending.then(
+      value => { release(false); signal.removeEventListener('abort', rejectForAbort); resolve(value); },
+      error => { release(false); signal.removeEventListener('abort', rejectForAbort); reject(error); }
+    );
+  });
+}
+
+export function loadMermaidRuntime(signal?: AbortSignal): Promise<MermaidRuntime> {
   const existing = getMermaidRuntime();
   if (existing) {
     return Promise.resolve(existing);
@@ -357,29 +427,46 @@ export function loadMermaidRuntime(): Promise<MermaidRuntime> {
   const moduleSrc = document.body.dataset.meoMermaidModuleSrc;
   if (moduleSrc) {
     const pending = document.querySelector<MermaidRuntimeModule>('meta[data-meo-mermaid-module-loader]');
-    if (pending?.content === moduleSrc && pending.runtimePromise) return pending.runtimePromise;
+    if (pending?.content === moduleSrc && pending.runtimePromise) return awaitMermaidRuntimeLoad(pending, signal);
     // The document owns pending resource loading, as with the classic script.
     // An inert marker shares that promise without mutable module-wide state.
     const marker: MermaidRuntimeModule = document.createElement('meta');
     marker.dataset.meoMermaidModuleLoader = '';
     marker.content = moduleSrc;
-    const promise: Promise<MermaidRuntime> = import(moduleSrc).then(module => {
+    let rejectAbandoned!: (reason: unknown) => void;
+    const abandoned = new Promise<never>((_resolve, reject) => { rejectAbandoned = reject; });
+    marker.abandonRuntimeLoad = () => {
+      if (!marker.isConnected) return;
+      abandonMermaidRuntimeLoadAttempt();
+      marker.remove();
+      rejectAbandoned(new Error('Mermaid runtime load was abandoned'));
+    };
+    const promise: Promise<MermaidRuntime> = Promise.race([
+      import(nextMermaidRuntimeLoadUrl(moduleSrc)),
+      abandoned
+    ]).then(module => {
       const runtime: MermaidRuntime | undefined = module.default;
       if (!runtime || typeof runtime.render !== 'function' || typeof runtime.initialize !== 'function') {
         throw new Error('Loaded Mermaid runtime unavailable');
       }
-      window.mermaid = runtime;
+      // A late abandoned import may still resolve, but it must not replace the
+      // runtime selected by a newer load attempt.
+      if (marker.isConnected) window.mermaid = runtime;
       return runtime;
     }).catch(error => {
       throw new Error('Mermaid runtime failed to load', { cause: error });
-    }).finally(() => marker.remove());
+    }).finally(() => {
+      marker.abandonRuntimeLoad = undefined;
+      marker.signalWaiterCount = 0;
+      marker.remove();
+    });
     marker.runtimePromise = promise;
     document.head.appendChild(marker);
-    return promise;
+    return awaitMermaidRuntimeLoad(marker, signal);
   }
 
   const pending = document.querySelector<MermaidRuntimeScript>('script[data-meo-mermaid-runtime-loader]');
-  if (pending?.runtimePromise) return pending.runtimePromise;
+  if (pending?.runtimePromise) return awaitMermaidRuntimeLoad(pending, signal);
   const src = document.body.dataset.meoMermaidSrc;
   if (!src) return Promise.reject(new Error('Mermaid runtime URL unavailable'));
 
@@ -394,11 +481,20 @@ export function loadMermaidRuntime(): Promise<MermaidRuntime> {
       script.onerror = null;
       script.remove();
     };
-    script.onload = () => {
+    script.abandonRuntimeLoad = () => {
+      if (!script.isConnected) return;
+      abandonMermaidRuntimeLoadAttempt();
       cleanup();
-      const runtime = getMermaidRuntime();
-      if (runtime) resolve(runtime);
-      else reject(new Error('Loaded Mermaid runtime unavailable'));
+      reject(new Error('Mermaid runtime load was abandoned'));
+    };
+    script.onload = () => {
+      const ready = (window as typeof window & { __MEO_MERMAID_READY__?: Promise<MermaidRuntime> }).__MEO_MERMAID_READY__;
+      void Promise.resolve(ready).then(() => {
+        cleanup();
+        const runtime = getMermaidRuntime();
+        if (runtime) resolve(runtime);
+        else reject(new Error('Loaded Mermaid runtime unavailable'));
+      }, error => { cleanup(); reject(error); });
     };
     script.onerror = () => {
       cleanup();
@@ -406,7 +502,7 @@ export function loadMermaidRuntime(): Promise<MermaidRuntime> {
     };
     document.head.appendChild(script);
   });
-  return script.runtimePromise;
+  return awaitMermaidRuntimeLoad(script, signal);
 }
 
 export function getMermaidEditorPresentationIdentity(): {
@@ -421,9 +517,11 @@ export function getMermaidEditorPresentationIdentity(): {
 
 export async function initializeMermaidEditorRuntime(
   _themeKey: string,
-  configKey: string
+  configKey: string,
+  signal?: AbortSignal
 ): Promise<void> {
-  const runtime = await loadMermaidRuntime();
+  const runtime = await loadMermaidRuntime(signal);
+  signal?.throwIfAborted();
   const { config } = getMermaidThemeConfig();
   if (configKey !== MERMAID_EDITOR_CONFIG_KEY) throw new Error('Unsupported Mermaid editor config');
   runtime.initialize(config);
@@ -572,6 +670,8 @@ export function getFencedCodeContent(state: EditorState, node: SyntaxNodeRef): s
 }
 
 export class MermaidDiagramWidget extends WidgetType {
+  private pendingPresentation: Promise<void> | null = null;
+  private completePendingPresentation: (() => void) | null = null;
   private container: HTMLElement | null = null;
   diagramText: string;
   startLine: number;
@@ -594,8 +694,10 @@ export class MermaidDiagramWidget extends WidgetType {
   uiLanguage: UiLanguage;
   embeddedInteractionCleanup: () => void;
   embeddedControlsCleanup: () => void;
-  private visibilityObserver: IntersectionObserver | null = null;
+  private visibilityObserver: ReadingViewportObserver | null = null;
   private requestCurrentPresentation: (refresh?: boolean) => void = () => {};
+  private cancelScrollWait: (() => void) | null = null;
+  private cancelSizeHold: (() => void) | null = null;
 
   constructor(
     diagramText: string,
@@ -683,6 +785,18 @@ export class MermaidDiagramWidget extends WidgetType {
     );
   }
 
+  private finishPendingPresentation(): void {
+    const complete = this.completePendingPresentation;
+    this.pendingPresentation = null;
+    this.completePendingPresentation = null;
+    complete?.();
+  }
+
+  /** Admitted work owns its paint acknowledgement; callers do not count frames. */
+  waitForPendingPresentation(): Promise<void> | null {
+    return this.pendingPresentation;
+  }
+
   /** Update an embedded split preview without discarding its SVG or camera. */
   updateSource(diagramText: string, startLine: number, endLine: number): void {
     const sourceChanged = this.diagramText !== diagramText;
@@ -703,13 +817,19 @@ export class MermaidDiagramWidget extends WidgetType {
   }
 
   toDOM(view?: EditorView) {
+    this.cancelSizeHold?.();
+    this.cancelSizeHold = null;
+    this.cancelScrollWait?.();
+    this.cancelScrollWait = null;
     const container = document.createElement('div');
     this.container = container;
+    this.finishPendingPresentation();
     const gated = !!view && usesLargeDocumentDerivedWorkBudget(view.state) && typeof IntersectionObserver !== 'undefined';
     let nearScreen = !gated;
     let presentationGeneration = 0;
     let releaseBusyAfterLayout = false;
     const finishPresentation = () => {
+      this.finishPendingPresentation();
       presentationGeneration += 1;
       releaseBusyAfterLayout = false;
       container.removeAttribute('aria-busy');
@@ -783,6 +903,8 @@ export class MermaidDiagramWidget extends WidgetType {
     this.presentationHandle = this.presentationFactory.create({
       hasDiagram: () => Boolean(container.querySelector('.meo-mermaid-svg-wrapper')),
       showPending: () => {
+        this.finishPendingPresentation();
+        this.pendingPresentation = new Promise(resolve => { this.completePendingPresentation = resolve; });
         container.dataset.meoMermaidRendering = 'true';
         presentationGeneration += 1;
         releaseBusyAfterLayout = false;
@@ -804,6 +926,33 @@ export class MermaidDiagramWidget extends WidgetType {
       },
       showDiagram: (svg) => {
         releaseBusyAfterLayout = true;
+        const viewport = view && getViewportController(view);
+        if (!this.isDisplayMath && this.startLine > 0 && this.endLine > 0 && viewport?.isUserScrolling() && !this.cancelSizeHold
+          && container.getBoundingClientRect().top < view!.scrollDOM.getBoundingClientRect().bottom) {
+          const height = container.getBoundingClientRect().height;
+          if (height > 0) {
+            container.style.setProperty('--meo-reading-height', `${height}px`);
+            container.classList.add('meo-reading-size-held');
+            const release = () => {
+              container.classList.remove('meo-reading-size-held');
+              container.style.removeProperty('--meo-reading-height');
+            };
+            let cancel: () => void;
+            const finish = () => {
+              if (this.container !== container || !container.isConnected) { release(); return; }
+              const from = view!.state.doc.line(Math.min(this.startLine, view!.state.doc.lines)).from;
+              const to = view!.state.doc.line(Math.min(this.endLine, view!.state.doc.lines)).to;
+              viewport.preserveLayoutChange({ element: container, from, to }, () => {
+                if (this.container !== container || !container.isConnected) { release(); return; }
+                if (viewport.isUserScrolling()) { cancel = viewport.afterUserScroll(finish); return; }
+                if (this.container === container) this.cancelSizeHold = null;
+                release();
+              });
+            };
+            cancel = viewport.afterUserScroll(finish);
+            this.cancelSizeHold = () => { cancel(); release(); };
+          }
+        }
         const contentWidth = currentMermaidContentWidth(container);
         const estimatedHeight = estimateCachedMermaidHeight(svg, contentWidth);
         this.intrinsicSvg = svg;
@@ -818,16 +967,24 @@ export class MermaidDiagramWidget extends WidgetType {
         this.renderSvg(container, svg, view);
         const presentedSource = this.diagramText;
         const presentedTheme = this.themeSignature;
+        const generation = presentationGeneration;
         const presentedWrapper = container.querySelector('.meo-mermaid-svg-wrapper');
         // Let the replacement paint before deferred document work resumes.
         // A newer source/theme or replacement must retain its own wait marker.
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-          if (container.isConnected && this.diagramText === presentedSource
-            && this.themeSignature === presentedTheme
-            && container.querySelector('.meo-mermaid-svg-wrapper') === presentedWrapper) {
-            delete container.dataset.meoMermaidRendering;
-          }
-        }));
+        requestAnimationFrame(() => {
+          // The next input may proceed after this SVG has a paint opportunity.
+          // Keep copy/geometry readiness on its existing second-frame guard.
+          window.setTimeout(() => {
+            if (this.container === container && presentationGeneration === generation) this.finishPendingPresentation();
+          }, 0);
+          requestAnimationFrame(() => {
+            if (container.isConnected && this.diagramText === presentedSource
+              && this.themeSignature === presentedTheme
+              && container.querySelector('.meo-mermaid-svg-wrapper') === presentedWrapper) {
+              delete container.dataset.meoMermaidRendering;
+            }
+          });
+        });
       },
       showError: (_source, error) => {
         finishPresentation();
@@ -896,25 +1053,55 @@ export class MermaidDiagramWidget extends WidgetType {
     this.requestCurrentPresentation = (refresh = false) => {
       if (refresh) needsPresentation = true;
       if (!needsPresentation || (!nearScreen && !this.fullscreenSession) || this.container !== container || !this.presentationHandle) return;
-      if (this.staleSvg && !container.querySelector('.meo-mermaid-svg-wrapper')) {
-        this.renderSvg(container, this.staleSvg, view, false);
-        container.style.removeProperty('min-height');
+      const viewport = view && getViewportController(view);
+      const present = () => {
+        if (!needsPresentation || (!nearScreen && !this.fullscreenSession)
+          || this.container !== container || (gated && !container.isConnected) || !this.presentationHandle) return;
+        const identity = getMermaidEditorPresentationIdentity();
+        if (!refresh && gated && !this.fullscreenSession && viewport?.isUserScrolling()
+          && !canPrepareMermaidWhileScrolling(this.diagramText)
+          && !this.presentationFactory.getCached(mermaidRenderRequest(this.diagramText, identity.themeKey))) {
+          // A frame checkpoint does not authorize expensive cold generation.
+          // The viewport owns the shared gesture deadline, including momentum.
+          if (!this.cancelScrollWait) this.cancelScrollWait = viewport.afterUserScroll(() => {
+            this.cancelScrollWait = null;
+            if (this.container === container && container.isConnected) {
+              requestLiveInputDerivedWorkOnFrame(view!, this, present);
+            }
+          });
+          return;
+        }
+        this.cancelScrollWait?.();
+        this.cancelScrollWait = null;
+        if (this.staleSvg && !container.querySelector('.meo-mermaid-svg-wrapper')) {
+          this.renderSvg(container, this.staleSvg, view, false);
+          container.style.removeProperty('min-height');
+        }
+        needsPresentation = false;
+        this.presentationHandle.present(this.diagramText, identity.themeKey, identity.configKey);
+      };
+      if (!refresh && gated && !this.fullscreenSession && viewport?.isUserScrolling()) {
+        // Cached content still fills during reading through the existing frame
+        // budget. Recheck the cache and gesture at that checkpoint.
+        queueMicrotask(() => {
+          if (this.container !== container || !container.isConnected) return;
+          requestLiveInputDerivedWorkOnFrame(view!, this, present);
+        });
+        return;
       }
-      const identity = getMermaidEditorPresentationIdentity();
-      needsPresentation = false;
-      this.presentationHandle.present(this.diagramText, identity.themeKey, identity.configKey);
+      present();
     };
     this.visibilityObserver?.disconnect();
     this.visibilityObserver = null;
     if (gated) {
-      // CodeMirror mounts DOM beyond the screen. Retain its height, but keep
-      // Mermaid's synchronous layout and cached SVG DOM out of that overscan.
-      this.visibilityObserver = new IntersectionObserver(entries => {
+      // Begin within a bounded approach band while the existing frame budget
+      // still owns admission. CodeMirror retains more distant geometry only.
+      this.visibilityObserver = observeReadingViewport(container.ownerDocument, entries => {
         if (this.container !== container || !container.isConnected) return;
         nearScreen = entries.some(entry => entry.target === container && entry.isIntersecting);
         if (nearScreen) this.requestCurrentPresentation();
-      }, { root: view!.scrollDOM, rootMargin: '80px 0px' });
-      this.visibilityObserver.observe(container);
+      }, view!.scrollDOM);
+      this.visibilityObserver?.observe(container);
     } else this.requestCurrentPresentation();
     this.unsubscribeThemeRefresh();
     this.unsubscribeThemeRefresh = this.presentationFactory.subscribeThemeRefresh(() => {
@@ -963,57 +1150,11 @@ export class MermaidDiagramWidget extends WidgetType {
       }
     }
     this.applyTransform(svgWrapper);
-    if (currentPresentation) this.keepDiagramInReach(container, svgWrapper, view);
 
     const controls = this.createZoomControls(svgWrapper);
     container.appendChild(controls);
     this.embeddedControlsCleanup = mountMermaidPreviewControls(container, controls, view);
     this.attachEmbeddedInteractions(container, svgWrapper);
-  }
-
-  private keepDiagramInReach(container: HTMLElement, wrapper: HTMLElement, view?: EditorView): void {
-    if (!this.panX && !this.panY) return;
-    const read = () => {
-      if (!wrapper.isConnected || this.fullscreenSession || (!this.panX && !this.panY)) return null;
-      const svg = wrapper.querySelector('svg');
-      if (!svg) return null;
-      const bounds = container.getBoundingClientRect();
-      let content = svg.getBoundingClientRect();
-      try {
-        const box = svg.getBBox();
-        const matrix = svg.getScreenCTM();
-        if (matrix && box.width > 0 && box.height > 0) {
-          const points = [new DOMPoint(box.x, box.y), new DOMPoint(box.x + box.width, box.y),
-            new DOMPoint(box.x, box.y + box.height), new DOMPoint(box.x + box.width, box.y + box.height)]
-            .map(point => point.matrixTransform(matrix));
-          const left = Math.min(...points.map(point => point.x));
-          const top = Math.min(...points.map(point => point.y));
-          content = new DOMRect(left, top, Math.max(...points.map(point => point.x)) - left,
-            Math.max(...points.map(point => point.y)) - top);
-        }
-      } catch {
-        // Detached or not-yet-measurable SVGs can still use their viewport box.
-      }
-      if (bounds.width <= 0 || bounds.height <= 0 || content.width <= 0 || content.height <= 0) return null;
-      const scaleX = bounds.width / (container.offsetWidth || bounds.width);
-      const scaleY = bounds.height / (container.offsetHeight || bounds.height);
-      const visible = 24;
-      // Do not recenter after ordinary edits. Move the minimum distance only
-      // when the entire diagram has fallen outside the newly sized viewport.
-      const dx = content.right <= bounds.left ? bounds.left + visible - content.right
-        : content.left >= bounds.right ? bounds.right - visible - content.left : 0;
-      const dy = content.bottom <= bounds.top ? bounds.top + visible - content.bottom
-        : content.top >= bounds.bottom ? bounds.bottom - visible - content.top : 0;
-      return { dx: dx / scaleX, dy: dy / scaleY };
-    };
-    const write = (correction: ReturnType<typeof read>) => {
-      if (!correction || !wrapper.isConnected) return;
-      this.panX += correction.dx;
-      this.panY += correction.dy;
-      this.applyTransform(wrapper);
-    };
-    if (view) view.requestMeasure({ key: wrapper, read, write });
-    else requestAnimationFrame(() => write(read()));
   }
 
   attachEmbeddedInteractions(container: HTMLElement, svgWrapper: HTMLElement): void {
@@ -1022,27 +1163,22 @@ export class MermaidDiagramWidget extends WidgetType {
     let lastX = 0;
     let lastY = 0;
 
-    const finish = (event: PointerEvent) => {
-      if (pointerId !== event.pointerId) return;
-      if (container.hasPointerCapture(event.pointerId)) {
-        container.releasePointerCapture(event.pointerId);
-      }
-      pointerId = null;
-      container.classList.remove('meo-mermaid-dragging');
-    };
+    const pointer = mountGraphCanvasPointer(container, { onEnd() {
+      const captured = pointerId; pointerId = null;
+      if (captured !== null && container.hasPointerCapture(captured)) container.releasePointerCapture(captured);
+    } });
     const down = (event: PointerEvent) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (event.button !== 0 || target?.closest('.meo-mermaid-zoom-controls')) return;
+      if (event.button !== 0 || event.ctrlKey || target?.closest('.meo-mermaid-zoom-controls')) return;
       event.preventDefault();
       event.stopPropagation();
       pointerId = event.pointerId;
       lastX = event.clientX;
       lastY = event.clientY;
-      container.classList.add('meo-mermaid-dragging');
       container.setPointerCapture(event.pointerId);
     };
     const move = (event: PointerEvent) => {
-      if (pointerId !== event.pointerId) return;
+      if (pointerId !== event.pointerId || !pointer.isDragging()) return;
       this.panX += event.clientX - lastX;
       this.panY += event.clientY - lastY;
       lastX = event.clientX;
@@ -1051,18 +1187,10 @@ export class MermaidDiagramWidget extends WidgetType {
     };
     container.addEventListener('pointerdown', down);
     container.addEventListener('pointermove', move);
-    container.addEventListener('pointerup', finish);
-    container.addEventListener('pointercancel', finish);
     this.embeddedInteractionCleanup = () => {
-      if (pointerId !== null && container.hasPointerCapture(pointerId)) {
-        container.releasePointerCapture(pointerId);
-      }
-      pointerId = null;
-      container.classList.remove('meo-mermaid-dragging');
+      pointer.dispose();
       container.removeEventListener('pointerdown', down);
       container.removeEventListener('pointermove', move);
-      container.removeEventListener('pointerup', finish);
-      container.removeEventListener('pointercancel', finish);
       this.embeddedInteractionCleanup = () => undefined;
     };
   }
@@ -1228,76 +1356,13 @@ export class MermaidDiagramWidget extends WidgetType {
   }
 
   createZoomControls(svgContainer: HTMLElement): HTMLElement {
-    const strings = getUiStrings(this.uiLanguage);
-    const controls = document.createElement('div');
-    controls.className = 'meo-visual-controls meo-mermaid-zoom-controls';
-    controls.setAttribute('role', 'group');
-    controls.setAttribute('aria-label', strings.previewTools);
+    const controls = createGraphBlockControls(document, this.uiLanguage, {
+      zoomIn: () => this.setZoom(svgContainer, stepVisualZoom(this.zoom, 1)),
+      zoomOut: () => this.setZoom(svgContainer, stepVisualZoom(this.zoom, -1)),
+      fit: () => { this.zoom = 1; this.panX = 0; this.panY = 0; this.applyTransform(svgContainer); },
+      fullscreen: pointer => this.toggleFullscreen(svgContainer, pointer)
+    }).element;
     applyMermaidThemeClass(controls);
-
-    const zoomIn = document.createElement('button');
-    zoomIn.type = 'button';
-    zoomIn.className = 'meo-visual-control-btn meo-mermaid-zoom-btn';
-    zoomIn.appendChild(createElement(ZoomIn, { width: 16, height: 16 }));
-    zoomIn.setAttribute('aria-label', strings.zoomIn);
-
-    const zoomOut = document.createElement('button');
-    zoomOut.type = 'button';
-    zoomOut.className = 'meo-visual-control-btn meo-mermaid-zoom-btn';
-    zoomOut.appendChild(createElement(ZoomOut, { width: 16, height: 16 }));
-    zoomOut.setAttribute('aria-label', strings.zoomOut);
-
-    const reset = document.createElement('button');
-    reset.type = 'button';
-    reset.className = 'meo-visual-control-btn meo-mermaid-zoom-btn';
-    reset.appendChild(createElement(RotateCcw, { width: 16, height: 16 }));
-    reset.setAttribute('aria-label', strings.resetZoom);
-
-    const fullscreen = document.createElement('button');
-    fullscreen.type = 'button';
-    fullscreen.className = 'meo-visual-control-btn meo-mermaid-zoom-btn meo-mermaid-fullscreen-btn';
-    fullscreen.appendChild(createElement(Maximize2, { width: 16, height: 16 }));
-    fullscreen.setAttribute('aria-label', strings.fullscreen);
-
-    zoomIn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.setZoom(svgContainer, stepVisualZoom(this.zoom, 1));
-    });
-
-    zoomOut.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.setZoom(svgContainer, stepVisualZoom(this.zoom, -1));
-    });
-
-    reset.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.zoom = 1;
-      this.panX = 0;
-      this.panY = 0;
-      this.applyTransform(svgContainer);
-    });
-
-    fullscreen.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.toggleFullscreen(svgContainer, e.detail > 0);
-    });
-
-    controls.addEventListener('pointerdown', (event) => {
-      event.preventDefault(); event.stopPropagation();
-    });
-    for (const button of [zoomIn, zoomOut, reset, fullscreen]) {
-      button.dataset.tooltip = button.getAttribute('aria-label')!;
-    }
-
-    controls.appendChild(zoomIn);
-    controls.appendChild(zoomOut);
-    controls.appendChild(reset);
-    controls.appendChild(fullscreen);
-
     return controls;
   }
 
@@ -1408,26 +1473,17 @@ export class MermaidDiagramWidget extends WidgetType {
 
   setZoom(
     svgContainer: HTMLElement,
-    newZoom: number,
-    centerX: number | null = null,
-    centerY: number | null = null
+    newZoom: number
   ): void {
-    if (centerX !== null && centerY !== null) {
-      const rect = svgContainer.getBoundingClientRect();
-      const parent = svgContainer.parentElement;
-      if (!parent) {
-        throw new Error('Mermaid zoom target must be mounted');
-      }
-      const containerRect = parent.getBoundingClientRect();
-
-      const pointX = centerX - (rect.left - containerRect.left);
-      const pointY = centerY - (rect.top - containerRect.top);
-
-      const scale = newZoom / this.zoom;
-      this.panX = pointX - (pointX - this.panX) * scale;
-      this.panY = pointY - (pointY - this.panY) * scale;
-    }
-
+    const parent = svgContainer.parentElement;
+    if (!parent) return;
+    const viewport = measureMermaidPreviewViewport(parent);
+    if (!viewport) return;
+    const pan = visualZoomPanAtPoint(svgContainer, this.viewportState, newZoom, {
+      x: viewport.left + viewport.width / 2, y: viewport.top + viewport.height / 2
+    });
+    this.panX = pan.panX;
+    this.panY = pan.panY;
     this.zoom = newZoom;
     this.applyTransform(svgContainer);
   }
@@ -1458,6 +1514,11 @@ export class MermaidDiagramWidget extends WidgetType {
   }
 
   destroy() {
+    this.finishPendingPresentation();
+    this.cancelSizeHold?.();
+    this.cancelSizeHold = null;
+    this.cancelScrollWait?.();
+    this.cancelScrollWait = null;
     this.container = null;
     this.visibilityObserver?.disconnect();
     this.visibilityObserver = null;

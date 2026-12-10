@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { launchTestBrowser, closeTestBrowser } from './browser-test-helpers';
+import sharp from 'sharp';
+import type { Page } from 'puppeteer-core';
+import { installEditorCaretProbe, launchTestBrowser, closeTestBrowser } from './browser-test-helpers';
 import { createAppearanceSettingsOwner, type AppearanceSettingsStore } from '../src/host/appearanceSettings';
 import { decodeWebviewToHostMessage } from '../src/protocol/messages';
 import type { UpdateUiColorsRequest, UiColorsResult } from '../src/protocol/uiColors';
@@ -26,11 +28,12 @@ try {
     catch (error) { return { type: 'uiColorsResult', requestId: input.requestId, result: { ok: false, error: { code: 'operation-failed', message: String(error) } } }; }
   });
   await page.exposeFunction('__savedColors', () => owner.getUiColors());
-  const openFixture = async () => {
-    await page.setViewport({ width: 1100, height: 820 });
+  const openFixture = async (page: Page, caretFixture = false) => {
+    if (!caretFixture) await page.setViewport({ width: 1100, height: 820 });
     await page.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}</style><body class="vscode-dark"><div id="app"></div></body>');
+    await installEditorCaretProbe(page);
     await page.addStyleTag({ path: 'webview/src/styles.css' });
-    await page.addStyleTag({ content: ':root{--vscode-editor-background:#22272e;--vscode-editorWidget-background:#22272e;--vscode-foreground:#e5e5e5;--vscode-editor-foreground:#ddd;--vscode-textLink-foreground:#79b8ff;--vscode-button-background:#2472c8;--vscode-font-family:Arial;--vscode-editor-font-family:monospace;--vscode-editor-font-size:14px}' });
+    await page.addStyleTag({ content: ':root{--vscode-editor-background:#22272e;--vscode-editorWidget-background:#22272e;--vscode-foreground:#e5e5e5;--vscode-editor-foreground:#ddd;--vscode-editorCursor-foreground:#45D1BB;--vscode-textLink-foreground:#79b8ff;--vscode-button-background:#2472c8;--vscode-font-family:Arial;--vscode-editor-font-family:monospace;--vscode-editor-font-size:14px}' });
     await page.addScriptTag({ content: `
       window.__messages=[];
       window.acquireVsCodeApi=()=>({getState(){},setState(){},postMessage(message){
@@ -44,13 +47,14 @@ try {
       }});
     ` });
     await page.addScriptTag({ content: await build.outputs[0].text() });
-    await page.evaluate(colors => {
-      const global = window as any; const text = '# Heading\n\nbody text\n\n- List item';
+    await page.evaluate((colors, caretFixture) => {
+      const global = window as any;
+      const text = '# Heading\n\nbody' + ' '.repeat(caretFixture ? 20 : 1) + 'text\n\n- List item';
       window.dispatchEvent(new MessageEvent('message', { data: { type: 'init', documentId: 'file:///colors.md', text, version: 1, savedRevision: { version: 1, text }, diagnostics: [], mode: 'source', uiLanguage: 'zh-CN', sourceLineNumbers: 'on', previewAppearance: 'light', previewFontFamily: '', previewSourceColoring: true, editorAppearance: 'auto', uiColors: colors, gitChangesGutter: false, gitDiffLineHighlights: false, gitDiffDetailsVisible: false, diffBaselineMode: 'current-edit', fixedBaselinePinned: false, fixedBaselineActive: false, contentMaxWidthEnabled: false, findOptions: { wholeWord: false, caseSensitive: false }, outlinePosition: 'right', outlineVisible: false, outlineWidth: 260, vscodeTheme: {name: 'fixture', type: 'dark', colors: {}, tokenColors: []}, editingPreferences: {input: {...global.EditingSettingsHarness.defaultInputAssistance},shortcuts:{}} } }));
-    }, owner.getUiColors());
+    }, owner.getUiColors(), caretFixture);
     await page.waitForFunction(() => !document.querySelector('.mode-toolbar')?.classList.contains('meo-preload-toolbar'));
   };
-  const openSettings = async () => { await page.click('.more-tools-wrapper > .format-button'); await page.click('.more-tools-settings-button'); await page.click('[data-tab="appearance"]'); };
+  const openSettings = async (target = page) => { await target.click('.more-tools-wrapper > .format-button'); await target.click('.more-tools-settings-button'); await target.click('[data-tab="appearance"]'); };
   const input = (key: string) => `[data-setting="${key}"] .appearance-color-hex`;
   const edit = async (key: string, color: string) => {
     await page.click(input(key), {clickCount: 3}); await page.keyboard.type(color);
@@ -58,11 +62,33 @@ try {
   };
   const value = (key: string) => page.$eval(input(key), element => (element as HTMLInputElement).value);
   const role = (key: string) => page.evaluate(key => { const probe = document.createElement('span'); probe.style.color = 'var(--meo-ui-' + key + ')'; document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; }, key);
+  const caret = () => page.$eval('.cm-editor > .cm-scroller > .cm-content', element => window.readEditorCaretColor(element));
   const channels = (color: string) => color.match(/[\d.]+/g)!.slice(0, 3).map(Number);
   const saturation = (color: string) => { const rgb = channels(color); return (Math.max(...rgb) - Math.min(...rgb)) / Math.max(...rgb); };
   const luminance = (color: string) => channels(color).map(value => {
     const channel = value / 255; return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
   }).reduce((total, value, index) => total + value * [0.2126, 0.7152, 0.0722][index]!, 0);
+  const checkPlaceholders = async (label: string, minimum = 4.5) => {
+    const fields = await page.$$eval('.find-input, .line-jump-input, .settings-search, .appearance-color-hex', elements => elements.map(field => {
+      const style = getComputedStyle(field);
+      const placeholder = getComputedStyle(field, '::placeholder');
+      let background = style.backgroundColor;
+      for (let parent = field.parentElement; parent && background === 'rgba(0, 0, 0, 0)'; parent = parent.parentElement) {
+        background = getComputedStyle(parent).backgroundColor;
+      }
+      return { name: field.getAttribute('placeholder'), background, ink: style.color, hint: placeholder.color, opacity: placeholder.opacity };
+    }));
+    assert.ok(fields.length > 4, `${label}: settings, search, and line jump fields are mounted`);
+    const placeholderColor = await role('text-placeholder');
+    for (const { name, background, ink, hint, opacity } of fields) {
+      const surface = luminance(background);
+      const contrastOnField = (color: string) => (Math.max(luminance(color), surface) + 0.05) / (Math.min(luminance(color), surface) + 0.05);
+      assert.equal(hint, placeholderColor, `${label}/${name}: shared placeholder color`);
+      assert.equal(opacity, '1', `${label}/${name}: the browser does not dim the color again`);
+      assert.ok(contrastOnField(hint) >= minimum, `${label}/${name}: the placeholder remains readable on ${background}`);
+      assert.ok(contrastOnField(ink) > contrastOnField(hint) + 0.25, `${label}/${name}: the placeholder is visibly quieter than entered text`);
+    }
+  };
   const checkSemanticColors = async (label: string) => {
     const surfaces = await Promise.all(['surface', 'surface-raised', 'surface-field', 'surface-hover'].map(role));
     for (const [name, floor] of [['success', 0.60], ['warning', 0.85], ['danger', 0.55]] as const) {
@@ -82,7 +108,97 @@ try {
   };
   const resetColors = '.appearance-footer > button:first-child';
   const source = () => page.$$eval('.cm-content, .cm-line, .cm-line span, .cm-gutters', elements => elements.map(element => [element.textContent, getComputedStyle(element).color, getComputedStyle(element).backgroundColor]));
-  await openFixture(); await openSettings();
+  const focusCaret = async (target: Page, mode: string) => {
+    await target.click(`[data-mode="${mode}"]`);
+    const editor = `.cm-editor.meo-mode-${mode}`;
+    const line = editor + ' .cm-line:nth-child(3)';
+    await target.waitForSelector(line, { visible: true });
+    await target.click(line);
+    const cursor = editor + ' > .cm-scroller > .cm-cursorLayer .cm-cursor-primary';
+    await target.waitForSelector(cursor, { visible: true });
+    await target.keyboard.press('Home');
+    // Put the caret in a blank strip away from glyphs and the gutter.
+    for (let step = 0; step < 8; step++) await target.keyboard.press('ArrowRight');
+    return cursor;
+  };
+  const measureCaret = (target: Page, cursor: string) => target.$eval(cursor, async (marker: HTMLElement) => {
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    const box = marker.getBoundingClientRect();
+    return { left: box.left, middle: box.top + box.height / 2,
+      width: box.width, inlineWidth: marker.style.width, color: getComputedStyle(marker).backgroundColor };
+  });
+
+  await page.setViewport({ width: 1100, height: 820, deviceScaleFactor: 1 });
+  await openFixture(page, true);
+  for (const mode of ['source', 'live']) {
+    const cursor = await focusCaret(page, mode);
+    for (const scale of [1.25, 1]) {
+      const ratio = await page.evaluate(() => devicePixelRatio);
+      await page.setViewport({ width: 1100, height: 820, deviceScaleFactor: scale });
+      const probe = await measureCaret(page, cursor);
+      assert.notEqual(scale, ratio);
+      assert.ok(Math.abs(probe.width - 1) <= 1 / 64, `${mode}: stationary caret is ${probe.width} CSS px after a density change`);
+      assert.equal(probe.inlineWidth, '', `${mode}: CSS owns the caret width`);
+    }
+  }
+
+  // Exercise the width using Chrome's startup scale and verify actual paint at 1×.
+  for (const scale of [1, 1.25, 1.5, 1.75, 1.8, 2, 0.8]) {
+    const paintBrowser = await launchTestBrowser(undefined, scale);
+    try {
+      const target = await paintBrowser.newPage();
+      const session = await target.createCDPSession();
+      try {
+        const { windowId } = await session.send('Browser.getWindowForTarget');
+        await session.send('Browser.setContentsSize', { windowId, width: 1100, height: 820 });
+      } finally {
+        await session.detach();
+      }
+      await target.waitForFunction(() => innerWidth >= 1100 && innerHeight >= 820);
+      await openFixture(target, true);
+      await target.addStyleTag({ content: '.cm-cursorLayer{animation:none!important}' });
+      assert.ok(Math.abs(await target.evaluate(() => devicePixelRatio) - scale) < 0.0001);
+      for (const [appearance, color] of [['dark', 'rgb(69, 209, 187)'], ['light', 'rgb(32, 32, 32)']]) {
+        await openSettings(target);
+        await target.click(`[data-appearance-mode="${appearance}"]`);
+        await target.click('.settings-close');
+        for (const mode of ['source', 'live']) {
+          const cursor = await focusCaret(target, mode);
+          for (const position of ['initial', 'moved']) {
+            if (position === 'moved') await target.keyboard.press('ArrowRight');
+            const probe = await measureCaret(target, cursor);
+            const label = `${appearance}/${mode}, ${scale}×, ${position}`;
+            assert.equal(probe.color, color, label);
+            assert.ok(Math.abs(probe.width - 1) <= 1 / 64, `${label}: caret width ${probe.width} CSS px`);
+            assert.equal(probe.inlineWidth, '', `${label}: CSS owns the caret width`);
+            if (scale !== 1 || position !== 'initial') continue;
+            const painted = await sharp(await target.screenshot()).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+            const hide = await target.addStyleTag({ content: '.cm-cursor-primary{visibility:hidden!important}' });
+            const hidden = await sharp(await target.screenshot()).removeAlpha().raw().toBuffer();
+            await hide.evaluate(style => style.remove());
+            const row = Math.floor(probe.middle) * painted.info.width;
+            const left = Math.round(probe.left);
+            const samples = [-2, -1, 0, 1, 2, 3].map((delta) => {
+              const x = left + delta;
+              const offset = (row + x) * painted.info.channels;
+              return { x, shown: painted.data.subarray(offset, offset + 3), hidden: hidden.subarray(offset, offset + 3) };
+            });
+            const changed = samples.filter(({ shown, hidden }) => !shown.equals(hidden));
+            assert.equal(changed.length, 1, `${label}: exactly one painted column ${JSON.stringify({ probe, samples })}`);
+            assert.ok(Math.abs(changed[0]!.x - probe.left) <= 1, `${label}: the painted column is at the caret position`);
+            assert.deepEqual([...changed[0]!.shown], channels(color), `${label}: the caret is solid`);
+          }
+        }
+      }
+    } finally {
+      await closeTestBrowser(paintBrowser);
+    }
+  }
+  console.log('Live and Source 1 CSS px caret passed at seven scales, with light/dark paint and stationary density changes');
+  await page.click('[data-mode="source"]');
+  await openSettings();
+  await page.click('[data-appearance-mode="auto"]');
   assert.equal(await page.$eval(input('surface'), element => element.getAttribute('title')), null,
     'color inputs must not display native rectangular hints');
   await page.hover(input('surface'));
@@ -90,9 +206,11 @@ try {
   assert.equal(await page.$$eval('.meo-tooltip.is-visible', elements => elements.length), 1, 'color guidance uses the one shared hint');
   await page.mouse.move(0, 0);
   await checkSemanticColors('native dark');
-  assert.deepEqual(await page.$$eval('.settings-tab-label', elements => elements.map(e => e.textContent)), ['常规', '外观', '输入', '预览预设', '快捷键']);
+  await checkPlaceholders('native dark');
+  assert.deepEqual(await page.$$eval('.settings-tab-label', elements => elements.map(e => e.textContent)), ['常规', '外观', '输入', '预览预设', '快捷键', '关于']);
+  assert.equal(await page.$('.settings-tab[data-tab="extensions"]'), null, 'Theme changes keep unpublished Extras hidden');
   await page.click('[data-tab="general"]'); await page.keyboard.press('ArrowLeft');
-  assert.equal(await page.$eval('.settings-tab[aria-selected="true"]', e => (e as HTMLElement).dataset.tab), 'shortcuts');
+  assert.equal(await page.$eval('.settings-tab[aria-selected="true"]', e => (e as HTMLElement).dataset.tab), 'about');
   await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowRight');
   assert.equal(await page.$eval('.settings-tab[aria-selected="true"]', e => (e as HTMLElement).dataset.tab), 'appearance');
   assert.equal(await value('surface'), '');
@@ -131,6 +249,9 @@ try {
   assert.deepEqual(await page.$$eval('.settings-jump', elements => elements.map(e => e.textContent)), ['界面模式', '文档排版', '基础颜色', '高级颜色']);
   const screenshots = process.env.MEO_UI_COLORS_SCREENSHOT_DIR;
   if (screenshots) await fs.mkdir(screenshots, { recursive: true });
+  assert.equal(await caret(), 'rgb(69, 209, 187)', 'Source follows the distinct native cursor color');
+  assert.equal(await value('caret'), '', 'the theme cursor is not stored as an override');
+  assert.equal(await page.$eval('[data-setting="caret"] .appearance-color-swatch', element => (element as HTMLInputElement).value), '#45d1bb');
   for (const [index, tab] of ['general', 'appearance', 'typing', 'presets', 'shortcuts'].entries()) {
     await page.click(`[data-tab="${tab}"]`);
     assert.deepEqual(await page.evaluate(() => {
@@ -155,8 +276,14 @@ try {
   await page.click('.settings-search'); await page.keyboard.type('危险');
   assert.deepEqual(await page.$$eval('.settings-jump', elements => elements.map(e => e.textContent)), ['高级颜色'], 'filtered navigation contains only matching sections');
   await page.click('.settings-search-clear');
+  await page.click('.settings-search'); await page.keyboard.type('光标');
+  assert.deepEqual(await page.$$eval('.appearance-item', elements => elements.map(e => (e as HTMLElement).dataset.setting)), ['caret']);
+  await page.click('.settings-search-clear');
   await page.click('[data-tab="general"]'); await page.click('[data-setting="language"] [data-value="en"]'); await page.click('[data-tab="appearance"]');
   assert.equal(await page.$eval('[data-appearance-mode="auto"]', e => e.textContent), 'Auto');
+  await page.click('.settings-search'); await page.keyboard.type('cursor color');
+  assert.deepEqual(await page.$$eval('.appearance-item', elements => elements.map(e => (e as HTMLElement).dataset.setting)), ['caret']);
+  await page.click('.settings-search-clear');
   await checkControlLayout();
   await checkColorFocus();
   if (screenshots) await page.screenshot({ path: path.join(screenshots, '058-appearance-english.png') });
@@ -168,7 +295,7 @@ try {
   await page.setViewport({width: 1100, height: 820});
   await page.click('[data-tab="general"]'); await page.click('[data-setting="language"] [data-value="zh-CN"]'); await page.click('[data-tab="appearance"]');
   // A manual appearance must not inherit UI colors from the opposite host.
-  const hostInputs = ['editor-background', 'editorWidget-background', 'foreground', 'button-background', 'textLink-foreground', 'testing-iconPassed', 'editorWarning-foreground', 'errorForeground'];
+  const hostInputs = ['editor-background', 'editorWidget-background', 'foreground', 'button-background', 'textLink-foreground', 'testing-iconPassed', 'editorWarning-foreground', 'errorForeground', 'editorCursor-foreground'];
   const originalHostInputs = await page.evaluate(ids => ids.map(id => {
     const key = '--vscode-' + id; const style = document.documentElement.style;
     return [key, style.getPropertyValue(key), style.getPropertyPriority(key)];
@@ -183,11 +310,13 @@ try {
     .map(key => [key, document.documentElement.style.getPropertyValue(key)]));
   await page.click('[data-appearance-mode="light"]');
   assert.equal(await role('accent'), 'rgb(0, 105, 204)', 'VS Code dark/MEO light uses the Light 2026 accent');
+  assert.equal(await caret(), 'rgb(32, 32, 32)', 'opposite appearance uses its bundled cursor color');
   assert.equal(await page.$eval(input('surface'), e => (e as HTMLInputElement).placeholder), '默认浅色配色');
   assert.match(await page.$eval('.appearance-color-reset', e => e.getAttribute('aria-label')!), /默认浅色配色/);
   if (screenshots) await page.screenshot({path: path.join(screenshots, '064-default-light.png')});
   const defaultLightRoles = await uiRoles(); const lightSource = await source();
   await checkSemanticColors('default light');
+  await checkPlaceholders('default light');
   if (screenshots) {
     await page.click('[data-section="appearanceAdvanced"]');
     await page.screenshot({path: path.join(screenshots, '066-semantic-light.png')});
@@ -200,12 +329,15 @@ try {
   assert.equal(await role('accent'), 'rgb(136, 68, 170)', 'custom input overrides the bundled default');
   await page.click(resetColors);
   assert.deepEqual(await uiRoles(), defaultLightRoles, 'reset restores the default palette');
-  await changeHost('light', '#33BB88'); await page.click('[data-appearance-mode="dark"]');
+  await changeHost('light', '#33BB88');
+  assert.equal(await caret(), 'rgb(51, 187, 136)', 'Source follows the light VS Code cursor when the appearances match');
+  await page.click('[data-appearance-mode="dark"]');
   assert.equal(await role('accent'), 'rgb(41, 122, 160)', 'VS Code light/MEO dark uses the Dark 2026 accent');
   assert.equal(await page.$eval(input('surface'), e => (e as HTMLInputElement).placeholder), '默认深色配色');
   if (screenshots) await page.screenshot({path: path.join(screenshots, '065-default-dark.png')});
   const defaultDarkRoles = await uiRoles(); const darkSource = await source();
   await checkSemanticColors('default dark');
+  await checkPlaceholders('default dark');
   if (screenshots) {
     await page.click('[data-section="appearanceAdvanced"]');
     await page.screenshot({path: path.join(screenshots, '067-semantic-dark.png')});
@@ -225,7 +357,7 @@ try {
   assert.match(await page.$eval('.appearance-note', e => e.textContent!), /dark default palette/);
   assert.match(await page.$eval('.appearance-color-reset', e => e.getAttribute('aria-label')!), /Default dark palette/);
   await page.click('.settings-search'); await page.keyboard.type('Default dark palette');
-  assert.equal(await page.$$eval('.appearance-item', elements => elements.length), 9, 'default palette searches expose all color inputs');
+  assert.equal(await page.$$eval('.appearance-item', elements => elements.length), 10, 'default palette searches expose all color inputs');
   await page.click('.settings-search-clear');
   await page.evaluate(inputs => { for (const [key, value, priority] of inputs) document.documentElement.style.setProperty(key!, value!, priority!); }, originalHostInputs);
   await changeHost('dark'); await page.click('[data-appearance-mode="auto"]');
@@ -315,11 +447,16 @@ try {
   assert.equal(owner.getUiColors().dark.textEmphasis, undefined);
   fail = false; await page.click('.appearance-save-retry'); await saved('dark', 'textEmphasis', '#99CCAA');
   await page.waitForFunction(() => document.querySelector<HTMLElement>('.appearance-save-retry')!.hidden);
-  await page.click('.settings-close'); await openFixture(); await openSettings();
+  await edit('caret', '#FFAA44');
+  assert.equal(await caret(), 'rgb(255, 170, 68)', 'a custom cursor previews in Source');
+  await saved('dark', 'caret', '#FFAA44');
+  await page.click('.settings-close'); await openFixture(page); await openSettings();
   assert.equal(await value('surface'), '#122739', 'reload receives persisted values');
   assert.equal(await value('textEmphasis'), '#99CCAA');
+  assert.equal(await value('caret'), '#FFAA44', 'the cursor override survives a reload');
   await page.click('.settings-close'); await page.click('[data-mode="live"]');
   await page.waitForSelector('.meo-md-heading-content');
+  assert.equal(await caret(), 'rgb(255, 170, 68)', 'Live uses the same saved cursor override');
   assert.equal(await page.$eval('.meo-md-heading-content', e => getComputedStyle(e).color), await role('text-emphasis-content'), 'saved content emphasis projects its contrast-corrected role onto the actual Live heading');
   const headingContrast = await page.evaluate(() => {
     const ink = getComputedStyle(document.querySelector('.meo-md-heading-content')!).color;
@@ -335,6 +472,9 @@ try {
   await openSettings();
   await page.click('[data-appearance-mode="light"]');
   assert.equal(await value('surface'), '', 'light and dark profiles are independent');
+  assert.equal(await value('caret'), '', 'the dark cursor override stays in its own profile');
+  await edit('caret', '#9B3000'); await saved('light', 'caret', '#9B3000');
+  assert.equal(await caret(), 'rgb(155, 48, 0)', 'Live applies the light cursor override');
   await checkControlLayout(); await checkColorFocus();
   await edit('surface', '#F8F4EF'); await saved('light', 'surface', '#F8F4EF');
   if (screenshots) await page.screenshot({path: path.join(screenshots, '060-appearance-light.png')});
@@ -355,11 +495,26 @@ try {
   await saved('light', 'accent', '#005588');
   assert.equal(await value('accent'), '#005588', 'late acknowledgements preserve the latest intent');
   await page.click('[data-appearance-mode="auto"]');
-  await page.evaluate(() => { document.body.className = 'vscode-high-contrast'; window.dispatchEvent(new MessageEvent('message', {data: {type: 'vscodeCodeThemeChanged', appearance: 'dark', vscodeTheme: {name: 'HC', type: 'dark', colors: {}, tokenColors: []}}})); });
+  await page.evaluate(() => {
+    document.body.className = 'vscode-high-contrast';
+    document.documentElement.style.setProperty('--vscode-editorCursor-foreground', '#FFFF00');
+    window.dispatchEvent(new MessageEvent('message', {data: {type: 'vscodeCodeThemeChanged', appearance: 'dark', vscodeTheme: {name: 'HC', type: 'dark', colors: {}, tokenColors: []}}}));
+  });
   assert.equal(await role('surface'), 'rgb(34, 39, 46)', 'high contrast uses the native palette');
+  assert.equal(await caret(), 'rgb(255, 255, 0)', 'the high-contrast theme takes precedence over the cursor override');
   assert.ok(await page.$eval('.appearance-note', e => e.textContent?.includes('高对比度')));
-  await page.evaluate(() => { document.body.className = 'vscode-dark'; window.dispatchEvent(new MessageEvent('message', {data: {type: 'vscodeCodeThemeChanged', appearance: 'dark', vscodeTheme: {name: 'dark', type: 'dark', colors: {}, tokenColors: []}}})); });
+  await checkPlaceholders('native high contrast', 7);
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, 'appearance-high-contrast.png') });
+  await page.evaluate(() => {
+    document.body.className = 'vscode-dark';
+    document.documentElement.style.setProperty('--vscode-editorCursor-foreground', '#98D2FF');
+    window.dispatchEvent(new MessageEvent('message', {data: {type: 'vscodeCodeThemeChanged', appearance: 'dark', vscodeTheme: {name: 'dark', type: 'dark', colors: {}, tokenColors: []}}}));
+  });
   assert.equal(await value('surface'), '#122739');
+  assert.equal(await caret(), 'rgb(255, 170, 68)', 'returning to a regular theme restores the override');
+  await page.click('[data-setting="caret"] .appearance-color-reset'); await saved('dark', 'caret', null);
+  assert.equal(await caret(), 'rgb(152, 210, 255)', 'reset follows the newly applied VS Code theme in Live');
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, 'appearance-cursor-dark.png') });
   await page.click(resetColors); await saved('dark', 'surface', null); await saved('light', 'surface', null);
   assert.deepEqual(owner.getUiColors(), {light: {}, dark: {}}, 'reset immediately clears both profiles');
   // Distinct syntax colors must reach actual reading content, not just swatches.
@@ -441,15 +596,54 @@ try {
       const link = document.querySelector('.meo-md-link')!;
       const before = getComputedStyle(link).color;
       const top = view.scrollDOM.scrollTop;
-      window.dispatchEvent(new MessageEvent('message', {data: {type: 'uiColorsChanged', colors: {light: {link: '#660033'}, dark: {}}}}));
+      window.dispatchEvent(new MessageEvent('message', {data: {type: 'uiColorsChanged', colors: {light: {link: '#660033', caret: '#9B3000'}, dark: {}}}}));
       await frame(); await frame();
       return {state: view.state === state, line: document.querySelector('.cm-line') === line,
         link: document.querySelector('.meo-md-link') === link, scroll: Math.abs(view.scrollDOM.scrollTop - top) < 1,
-        recolored: getComputedStyle(link).color !== before};
+        recolored: getComputedStyle(link).color !== before,
+        caret: window.readEditorCaretColor(view.contentDOM)};
     });
-    assert.deepEqual(stable, {state: true, line: true, link: true, scroll: true, recolored: true}, `${large ? 'large' : 'ordinary'} document color changes preserve editor state, DOM and viewport`);
+    assert.deepEqual(stable, {state: true, line: true, link: true, scroll: true, recolored: true, caret: 'rgb(155, 48, 0)'}, `${large ? 'large' : 'ordinary'} document color changes preserve editor state, DOM and viewport`);
     await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {data: {type: 'uiColorsChanged', colors: {light: {}, dark: {}}}})));
   }
+  const checkFeedbackAction = async (label: string, blue = true) => {
+    const color = await page.$eval('.more-tools-feedback-action', element => getComputedStyle(element).color);
+    const [red, green, blueChannel] = channels(color);
+    if (blue) assert.ok(blueChannel! > green! && green! > red!, `${label}: the feedback action stays blue (${color})`);
+    for (const name of ['surface-raised', 'surface-hover', 'surface-pressed']) {
+      const values = [luminance(color), luminance(await role(name))];
+      assert.ok((Math.max(...values) + 0.05) / (Math.min(...values) + 0.05) >= 4.5, `${label}: feedback text stays readable on ${name}`);
+    }
+    return color;
+  };
+  for (const appearance of ['light', 'dark']) {
+    await openFixture(page);
+    await page.evaluate(appearance => {
+      document.body.className = 'vscode-' + appearance;
+      const root = document.documentElement.style;
+      root.setProperty('--vscode-editor-background', appearance === 'light' ? '#FFFFFF' : '#22272E');
+      root.setProperty('--vscode-editorWidget-background', appearance === 'light' ? '#FAFAFD' : '#22272E');
+      window.dispatchEvent(new MessageEvent('message', {data: {type: 'uiColorsChanged', colors: {light: {}, dark: {}}}}));
+      window.dispatchEvent(new MessageEvent('message', {data: {type: 'vscodeCodeThemeChanged', appearance, vscodeTheme: {name: 'Feedback blue', type: appearance, colors: {}, tokenColors: []}}}));
+    }, appearance);
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.editorAppearance), appearance);
+    const initial = await checkFeedbackAction(appearance);
+    await page.evaluate(appearance => window.dispatchEvent(new MessageEvent('message', {data: {type: 'uiColorsChanged', colors: {
+      light: {}, dark: {}, [appearance]: {accent: '#DD0088', textEmphasis: '#00FF00', link: '#FF0000'}
+    }}})), appearance);
+    assert.equal(await checkFeedbackAction(appearance + '/custom accent and content'), initial,
+      'Feedback blue is independent of custom accent, heading and document link colors');
+    await page.evaluate(appearance => window.dispatchEvent(new MessageEvent('message', {data: {type: 'uiColorsChanged', colors: {
+      light: {}, dark: {}, [appearance]: {surface: '#777777'}
+    }}})), appearance);
+    await checkFeedbackAction(appearance + '/custom surface');
+  }
+  await page.evaluate(() => {
+    document.body.className = 'vscode-high-contrast';
+    document.documentElement.style.setProperty('--vscode-textLink-foreground', '#FFFF00');
+    window.dispatchEvent(new MessageEvent('message', {data: {type: 'vscodeCodeThemeChanged', appearance: 'dark', vscodeTheme: {name: 'HC feedback', type: 'dark', colors: {}, tokenColors: []}}}));
+  });
+  assert.equal(await checkFeedbackAction('high contrast', false), 'rgb(255, 255, 0)', 'High contrast keeps the native accessible link color');
   assert.deepEqual(errors, []);
-  console.log('Production appearance: bilingual light/dark layout, defaults, semantic colors, drag projection/coalescing, autosave, all close paths, validation, retry, reload, external changes, delayed acknowledgements and high contrast passed');
+  console.log('Production appearance: bilingual light/dark layout, defaults, semantic colors, drag projection/coalescing, autosave, all close paths, validation, retry, reload, external changes, delayed acknowledgements, high contrast and contrast-corrected feedback blue passed');
 } finally { await closeTestBrowser(browser); }

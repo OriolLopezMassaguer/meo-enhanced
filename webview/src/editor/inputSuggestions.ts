@@ -1,5 +1,6 @@
 import { createRequestPrefix } from '../adapters/requestIdentity';
-import { EditorSelection, EditorState, Transaction, StateEffect, type Extension, type TransactionSpec } from '@codemirror/state';
+import { ArrowUpDown, createElement } from 'lucide';
+import { EditorSelection, EditorState, Transaction, StateEffect, type Annotation, type Extension, type TransactionSpec } from '@codemirror/state';
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { CompletionContext, type Completion } from '@codemirror/autocomplete';
@@ -7,7 +8,8 @@ import { htmlCompletionSource, htmlLanguage } from '@codemirror/lang-html';
 import { parser } from '@lezer/markdown';
 import { isolateHistory } from '@codemirror/commands';
 import type { LinkCandidate } from '../../../src/protocol/editorServices';
-import { detectSuggestionContext, emojiSuggestions, isSuggestionAddress, type SuggestionContext } from '../application/inputSuggestions';
+import { detectSuggestionContext, emojiSuggestions, inputSuggestionSetting, isSuggestionAddress, type SuggestionContext } from '../application/inputSuggestions';
+import type { InputSuggestionSetting } from '../../../src/foundation/editingPreferences';
 import { inputAssistanceFacet } from './typingAssistance';
 import { isCodeInput } from './pasteAssistance';
 import { uiLanguageFacet } from './uiLanguage';
@@ -16,7 +18,7 @@ import { beginHtmlCommentTemplate } from './htmlCommentEditing';
 import { nativeSymbolInput } from './nativeTypingAssistance';
 import { addAutomaticSymbolPair } from './typingAssistance';
 import { sourceTableAt } from './sourceTableCommands';
-import { blockInsertion, type MarkdownInputContext } from './blockInsertion';
+import { blockInsertionLocation, insertedTableLineCount, planMarkdownBlockInsertion, type BlockInsertionLocation, type MarkdownBlockGuard, type MarkdownInputContext } from './blockInsertion';
 import { encodeMarkdownPath } from '../../../src/foundation/linkDestination';
 import { scanHtmlTags } from '../../../src/foundation/htmlSyntax';
 import { candidateMatchPositions, candidateTextMatch } from '../../../src/foundation/candidateText';
@@ -28,6 +30,8 @@ export const refreshInputSuggestions = StateEffect.define<null>();
 type Suggestion = LinkCandidate & { readonly caret?: number; readonly slash?: SlashCommand; readonly math?: MathCompletion };
 type HtmlCompletionContext = { readonly type: 'html'; readonly from: number; readonly to: number; readonly query: string; readonly options: readonly Completion[] };
 type InputSuggestionContext = SuggestionContext | MathCompletionContext | HtmlCompletionContext;
+type SlashActivation = { readonly state: EditorState; readonly from: number; readonly replacedTo: number; end: number;
+  scope?: MarkdownInputContext; location?: BlockInsertionLocation | null };
 
 /** Markdown recognizes some opening tags only after `>`; complete the unfinished token independently. */
 function incompleteHtmlCompletion(state: EditorState, position: number, explicit: boolean, inputContext: (state: EditorState, position: number) => MarkdownInputContext) {
@@ -44,14 +48,18 @@ function incompleteHtmlCompletion(state: EditorState, position: number, explicit
 }
 
 export function createInputSuggestions(options: {
+  readonly openSettings?: (setting: InputSuggestionSetting) => void;
   readonly inputContext: (state: EditorState, position: number) => MarkdownInputContext;
+  readonly protectedBlockRange: MarkdownBlockGuard;
   readonly mathContext: (state: EditorState, position: number) => MathCompletionBody | null;
   readonly renderMathPreview: (source: string) => string | null;
   readonly requestLinks?: (context: { kind: 'documents' | 'paths' | 'headings'; query: string; target: string; wiki?: boolean }) => Promise<readonly LinkCandidate[]>;
   readonly replaceCell?: (input: HTMLTextAreaElement, value: string, anchor: number, head?: number) => boolean;
-  readonly focusTable?: () => void;
-  readonly focusMath?: () => boolean;
-  readonly cellCoords?: (input: HTMLTextAreaElement, offset: number) => { left: number; top: number };
+  readonly insertSlash?: (from: number, to: number, insert: (acceptLayout: () => void) => boolean, target: 'caret' | 'cell') => boolean;
+  readonly focusTable?: (acceptLayout: () => void) => void;
+  readonly focusMath?: (acceptLayout: () => void) => void;
+  /** Viewport coordinates of the painted cell caret. */
+  readonly cellCoords?: (input: HTMLTextAreaElement, offset: number) => { left: number; top: number; paintedElement: HTMLElement };
   readonly currentHeadings: () => readonly LinkCandidate[];
 }): Extension {
   const plugin = ViewPlugin.fromClass(class {
@@ -59,20 +67,55 @@ export function createInputSuggestions(options: {
     ariaInput: HTMLElement | null = null;
     timer: ReturnType<typeof setTimeout> | null = null;
     generation = 0; disposed = false; index = 0;
-    slashFrom: number | null = null;
+    slash: SlashActivation | null = null;
+    get slashFrom() { return this.slash?.from ?? null; }
+    startSlash(state: EditorState, from: number, replacedTo: number, end: number) {
+      this.slash = { state, from, replacedTo, end };
+      this.selectedCommand = ''; this.resolvedQuery = ''; this.above = null;
+    }
+    slashBlockLocation(): BlockInsertionLocation | null {
+      const slash = this.slash;
+      if (!slash || slash.from !== slash.replacedTo || this.cellFrom !== null) return null;
+      if (slash.location === undefined) slash.location = blockInsertionLocation(slash.state, slash.from, options.inputContext, options.protectedBlockRange, false);
+      return slash.location;
+    }
+    slashScope(): MarkdownInputContext {
+      const slash = this.slash;
+      if (!slash) return 'excluded';
+      if (slash.scope === undefined) {
+        const scope = options.inputContext(slash.state, slash.from);
+        slash.scope = scope === 'excluded' && this.slashBlockLocation()?.point === slash.from ? 'block' : scope;
+      }
+      return slash.scope;
+    }
     htmlActivation: 'typing' | 'explicit' | null = null;
     cellFrom: number | null = null; cellInput: HTMLTextAreaElement | null = null;
     fieldInput: HTMLTextAreaElement | null = null; fieldValue = '';
     selectedCommand = ''; resolvedQuery = '';
-    positionFrame: number | null = null; above: boolean | null = null;
+    positionQueued = false; above: boolean | null = null;
     tooltipFrame: number | null = null;
     selectedTooltip: ReturnType<typeof createTooltip> | null = null;
     dismissed = false;
     selectedCandidate = '';
     candidateKey(item: Suggestion) { return this.context?.type === 'documents' || this.context?.type === 'paths' ? item.detail || item.insert : item.detail + '#' + (item.anchor ?? item.insert); }
-    readonly windowBlur = () => { this.dismissed = true; this.htmlActivation = null; this.clear(); };
+    readonly windowBlur = () => { this.dismissed = true; this.htmlActivation = null; this.slash = null; this.clear(); };
     readonly nativeEvent = (event: Event) => {
       const input = event.target;
+      if (event instanceof MouseEvent && event.type === 'click' && event.isTrusted && event.button === 0 && input instanceof Element) {
+        const table = input.closest('.meo-md-html-table-wrap');
+        if (!table) return;
+        // The cell can switch from painted text to a textarea during the click.
+        // Read the accepted focus and caret after the table finishes that switch.
+        queueMicrotask(() => {
+          const document = this.view.dom.ownerDocument;
+          const active = document.activeElement;
+          if (this.disposed || !(active instanceof HTMLTextAreaElement) || !table.contains(active)
+            || document.elementFromPoint(event.clientX, event.clientY) !== active) return;
+          this.dismissed = false;
+          this.schedule();
+        });
+        return;
+      }
       if (!(input instanceof HTMLTextAreaElement) || !input.closest('.meo-md-html-table-wrap') || !this.view.dom.contains(input)) return;
       if (event.type === 'keydown') {
         if (this.keydown(event as KeyboardEvent)) event.stopImmediatePropagation();
@@ -103,10 +146,12 @@ export function createInputSuggestions(options: {
       this.schedule();
     };
     readonly reposition = () => {
-      const window = this.view.dom.ownerDocument.defaultView;
-      if (!window || this.popup.hidden || this.positionFrame !== null) return;
-      this.positionFrame = window.requestAnimationFrame(() => {
-        this.positionFrame = null;
+      if (this.popup.hidden || this.positionQueued) return;
+      this.positionQueued = true;
+      // Run after the current editor DOM writes and before paint. Waiting for
+      // another animation frame leaves a visible gap after deferred indentation.
+      queueMicrotask(() => {
+        this.positionQueued = false;
         if (!this.disposed && !this.popup.hidden) this.position();
       });
     };
@@ -117,10 +162,10 @@ export function createInputSuggestions(options: {
     get reverseOrder() { return this.view.state.facet(inputAssistanceFacet).slashPreferAbove; }
     items: readonly Suggestion[] = []; context: InputSuggestionContext | null = null; head = 0;
     constructor(readonly view: EditorView) {
-      this.popup.className = 'meo-input-suggestions'; this.popup.hidden = true; this.popup.setAttribute('role', 'listbox');
+      this.popup.className = 'meo-input-suggestions'; this.popup.hidden = true; this.popup.setAttribute('role', 'group');
       this.popup.id = 'meo-input-suggestions-' + createRequestPrefix();
       view.dom.ownerDocument.body.append(this.popup);
-      for (const type of ['input', 'keydown', 'select', 'pointerup', 'compositionstart', 'compositionend', 'focusout']) view.dom.addEventListener(type, this.nativeEvent, type === 'keydown' || type.startsWith('composition'));
+      for (const type of ['input', 'keydown', 'select', 'pointerup', 'click', 'compositionstart', 'compositionend', 'focusout']) view.dom.addEventListener(type, this.nativeEvent, type === 'keydown' || type.startsWith('composition'));
       view.dom.ownerDocument.addEventListener('scroll', this.reposition, true);
       view.dom.ownerDocument.defaultView?.addEventListener('resize', this.reposition);
       view.dom.ownerDocument.defaultView?.addEventListener('blur', this.windowBlur);
@@ -131,7 +176,6 @@ export function createInputSuggestions(options: {
     }
     update(update: ViewUpdate) {
       if ((update.docChanged || update.selectionSet) && !update.transactions.some(transaction => transaction.isUserEvent('input.complete'))) this.dismissed = false;
-      if (this.slashFrom !== null && update.docChanged) this.slashFrom = update.changes.mapPos(this.slashFrom, -1);
       if (!this.fieldInput && this.fields.length && update.docChanged) {
         this.fields = this.fields.map(field => ({ from: update.changes.mapPos(field.from, -1), to: update.changes.mapPos(field.to, 1) }));
         this.templateEnd = update.changes.mapPos(this.templateEnd, 1);
@@ -140,23 +184,39 @@ export function createInputSuggestions(options: {
           templateEnd: update.changes.mapPos(parent.templateEnd, 1) }));
       }
       for (const transaction of update.transactions) {
-        if (transaction.isUserEvent('input.complete')) { this.htmlActivation = null; this.slashFrom = null; this.clear(); return; }
+        if (transaction.isUserEvent('input.complete')) { this.htmlActivation = null; this.slash = null; this.clear(); return; }
         if (transaction.isUserEvent('input.type')) this.htmlActivation ??= 'typing';
         if (transaction.isUserEvent('undo') || transaction.isUserEvent('redo') || transaction.reconfigured) this.htmlActivation = null;
-        if (transaction.isUserEvent('undo') || transaction.isUserEvent('redo') || transaction.reconfigured) { this.slashFrom = null; this.resetFields(); }
+        if (transaction.isUserEvent('undo') || transaction.isUserEvent('redo') || transaction.reconfigured) { this.slash = null; this.resetFields(); }
         if (transaction.reconfigured && this.context?.type === 'math') { this.dismissed = true; this.clear(); return; }
-        if (transaction.isUserEvent('input.type')) transaction.changes.iterChanges((_from, _to, from, to, inserted) => {
-          if (this.slashFrom === null && inserted.toString() === '/' && to === update.state.selection.main.head) { this.slashFrom = from; this.selectedCommand = ''; this.resolvedQuery = ''; this.above = null; }
-        });
+        if (!transaction.docChanged) continue;
+        const slash = this.slash;
+        if (slash) {
+          transaction.changes.iterChangedRanges((from, to) => {
+            if (from < slash.from || to > slash.end) this.slash = null;
+          });
+          if (this.slash) slash.end = transaction.changes.mapPos(slash.end, 1);
+        } else if (transaction.isUserEvent('input.type')) {
+          let edits = 0;
+          transaction.changes.iterChanges((from, to, start, end, inserted) => {
+            edits++;
+            if (start === from && inserted.toString() === '/' && (end === transaction.newSelection.main.head
+                || this.composing && start === transaction.newSelection.main.head)) this.startSlash(transaction.startState, from, to, end);
+          });
+          if (edits !== 1) this.slash = null;
+        }
       }
-      if (update.selectionSet && !update.docChanged && !this.composing) this.slashFrom = null;
+      if (update.selectionSet && !update.docChanged && !this.composing && update.state.selection.main.head !== this.slash?.end) this.slash = null;
       if (update.selectionSet && !update.docChanged && !this.composing) this.htmlActivation = null;
       if (!this.fieldInput && this.fields.length && update.selectionSet) {
         const selection = update.state.selection.main, field = this.fields[this.fieldIndex];
         if (!field || selection.from < field.from || selection.to > field.to || update.state.selection.ranges.length !== 1) this.resetFields();
       }
       if (update.docChanged || update.selectionSet || update.focusChanged || update.transactions.some(transaction => transaction.reconfigured || transaction.effects.some(effect => effect.is(refreshInputSuggestions)))) this.schedule();
-      else if (update.geometryChanged || update.viewportChanged) this.reposition();
+      // Deferred presentation can move text horizontally without changing the
+      // document, viewport or block heights (for example a lazy list continuation).
+      // Measure visible menus after every editor update, once DOM writes finish.
+      else this.reposition();
     }
     getContext() {
       if (this.disposed || this.dismissed) return null;
@@ -184,7 +244,7 @@ export function createInputSuggestions(options: {
       }
       this.cellInput = null;
       if (this.disposed || this.view.state.readOnly || !selection.main.empty && !this.composing || selection.ranges.length !== 1 || !this.view.hasFocus || active !== this.view.contentDOM) {
-        this.slashFrom = null; return null;
+        this.slash = null; return null;
       }
       const range = selection.main, line = this.view.state.doc.lineAt(this.composing ? range.to : range.head), preferences = this.view.state.facet(inputAssistanceFacet);
       const position = this.composing ? range.to : range.head;
@@ -193,7 +253,7 @@ export function createInputSuggestions(options: {
       const unfinishedHtml = !htmlActive && preferences.html && this.htmlActivation && !this.composing && !this.view.compositionStarted
         ? incompleteHtmlCompletion(this.view.state, position, this.htmlActivation === 'explicit', options.inputContext) : null;
       if (htmlActive || unfinishedHtml) {
-        this.slashFrom = null;
+        this.slash = null;
         if (!preferences.html || !this.htmlActivation) return null;
         // Composition updates retain the last query; preedit text never changes candidates or accepts an item.
         if (this.composing || this.view.compositionStarted) return this.context?.type === 'html' ? this.context : null;
@@ -204,16 +264,19 @@ export function createInputSuggestions(options: {
       if (preferences.math) {
         const position = this.composing ? range.to : range.head;
         const math = detectMathCompletion(this.view.state, position, () => options.mathContext(this.view.state, position));
-        if (math && !sourceTableAt(this.view.state, range.head)) { this.slashFrom = null; return math; }
+        if (math && !sourceTableAt(this.view.state, range.head)) { this.slash = null; return math; }
       }
       if (this.slashFrom !== null) {
         const from = this.slashFrom;
         const head = this.composing ? range.to : range.head;
         const value = from >= line.from && from < head ? this.view.state.sliceDoc(from, head) : '';
         const query = readSlashQuery(value);
-        if (preferences.slash && query !== null && this.view.state.sliceDoc(from - (from > 0 ? 1 : 0), from) !== '/' && options.inputContext(this.view.state, from + 1) !== 'excluded')
+        if (this.composing && head === from) return null;
+        if (preferences.slash && query !== null && head === this.slash!.end
+            && this.view.state.sliceDoc(from - (from > 0 ? 1 : 0), from) !== '/'
+            && !isSuggestionAddress(this.view.state.sliceDoc(line.from, from + 1)) && this.slashScope() !== 'excluded')
           return { type: 'slash', query, target: '', length: value.length, wiki: false } as SuggestionContext;
-        this.slashFrom = null;
+        this.slash = null;
       }
       if (isCodeInput(this.view)) return null;
       const context = detectSuggestionContext(this.view.state.sliceDoc(line.from, this.composing ? range.to : range.head), preferences, this.composing || this.view.compositionStarted);
@@ -236,8 +299,6 @@ export function createInputSuggestions(options: {
     }
     clear() {
       this.generation++; if (this.timer !== null) clearTimeout(this.timer); this.timer = null;
-      if (this.positionFrame !== null) this.view.dom.ownerDocument.defaultView?.cancelAnimationFrame(this.positionFrame);
-      this.positionFrame = null;
       if (this.tooltipFrame !== null) this.view.dom.ownerDocument.defaultView?.cancelAnimationFrame(this.tooltipFrame);
       this.tooltipFrame = null; this.selectedTooltip?.dispose(); this.selectedTooltip = null;
       this.popup.hidden = true; this.items = []; this.context = null;
@@ -256,8 +317,9 @@ export function createInputSuggestions(options: {
         .slice(0, 100).map(({ option }) => ({ label: option.label, insert: typeof option.apply === 'string' ? option.apply : option.label, detail: '' }));
       else if (context.type === 'emoji') items = emojiSuggestions.filter(item => item.name.startsWith(context.query.toLowerCase())).map(item => ({ label: ':' + item.name + ':', insert: item.value, detail: item.value }));
       else if (context.type === 'slash') {
-        const scope = this.cellFrom !== null ? 'inline' : options.inputContext(this.view.state, this.slashFrom! + 1);
-        items = scope === 'excluded' ? [] : slashCommandSuggestions(context.query, scope).map(slash => ({ label: slash.label, insert: slash.insert, detail: language === 'zh-CN' ? slash.zh : slash.en, caret: slash.caret, slash }));
+        const scope = this.cellFrom !== null ? 'inline' : this.slashScope();
+        items = scope === 'excluded' ? [] : slashCommandSuggestions(context.query, scope, () => this.slashBlockLocation() !== null)
+          .map(slash => ({ label: slash.label, insert: slash.insert, detail: language === 'zh-CN' ? slash.zh : slash.en, caret: slash.caret, slash }));
       } else if (context.type === 'headings' && !context.target) items = options.currentHeadings().filter(item => candidateMatchPositions(item.label, context.query).length || !context.query).slice(0, 50)
         .map(item => context.wiki ? { ...item, insert: item.anchor ?? item.insert } : item);
       else {
@@ -293,6 +355,8 @@ export function createInputSuggestions(options: {
       this.popup.classList.toggle('meo-narrow-suggestions', this.context?.type === 'emoji');
       this.popup.style.removeProperty('--meo-suggestion-max-height'); this.popup.style.removeProperty('max-width');
       const list = document.createElement('div'); list.className = 'meo-suggestion-list';
+      list.id = this.popup.id + '-list'; list.setAttribute('role', 'listbox');
+      list.setAttribute('aria-label', this.popup.lang === 'zh-CN' ? '输入候选' : 'Input suggestions');
       if (slash || this.context?.type === 'math') list.classList.add('meo-slash-list');
       this.popup.append(list);
       const font = getComputedStyle(this.view.contentDOM);
@@ -367,10 +431,37 @@ export function createInputSuggestions(options: {
         });
         if (this.reverseOrder) list.prepend(row); else list.append(row);
       });
+      this.renderGuidance();
       this.popup.hidden = false; this.ariaInput = this.cellInput ?? this.view.contentDOM;
-      this.ariaInput.setAttribute('aria-controls', this.popup.id); this.ariaInput.setAttribute('aria-activedescendant', this.popup.id + '-' + this.index);
+      this.ariaInput.setAttribute('aria-controls', list.id); this.ariaInput.setAttribute('aria-activedescendant', this.popup.id + '-' + this.index);
       this.position();
       if (!this.popup.hidden) { this.scrollSelection(); this.position(); }
+    }
+    renderGuidance() {
+      const zh = this.popup.lang === 'zh-CN', footer = document.createElement('div');
+      footer.className = 'meo-suggestion-guidance';
+      const keys = document.createElement('span'); keys.className = 'meo-suggestion-keys';
+      for (const [key, label] of [['↑↓', zh ? '移动' : 'Move'], ['Enter', zh ? '选择' : 'Select'], ['Esc', zh ? '关闭' : 'Close']]) {
+        const group = document.createElement('span'), cap = document.createElement('kbd');
+        group.className = 'meo-suggestion-key'; cap.dataset.key = key;
+        if (key === '↑↓') {
+          cap.setAttribute('aria-label', zh ? '上、下方向键' : 'Up and down arrow keys');
+          cap.append(createElement(ArrowUpDown, { width: 14, height: 14, 'aria-hidden': 'true' }));
+        } else {
+          const text = document.createElement('span'); text.className = 'meo-suggestion-key-text'; text.textContent = key; cap.append(text);
+        }
+        group.append(cap, document.createTextNode(label)); keys.append(group);
+      }
+      const settings = document.createElement('button'); settings.type = 'button'; settings.className = 'meo-suggestion-settings';
+      settings.textContent = zh ? '设置…' : 'Settings…'; settings.disabled = !options.openSettings;
+      settings.dataset.tooltip = zh ? '前往设置关闭此类候选' : 'Turn off these suggestions in settings';
+      settings.addEventListener('click', () => {
+        if (!this.context) return;
+        const setting = inputSuggestionSetting(this.context.type);
+        this.dismissed = true; this.htmlActivation = null; this.slash = null; this.cellFrom = null; this.cellInput = null;
+        this.clear(); options.openSettings?.(setting);
+      });
+      footer.append(keys, settings); this.popup.append(footer);
     }
     select(index: number, scroll: boolean) {
       this.index = index;
@@ -420,16 +511,19 @@ export function createInputSuggestions(options: {
       const slash = this.context?.type === 'slash', document = this.view.dom.ownerDocument;
       const close = () => {
         this.dismissed = true;
-        if (slash) { this.slashFrom = null; this.cellFrom = null; this.cellInput = null; }
+        if (slash) { this.slash = null; this.cellFrom = null; this.cellInput = null; }
         this.clear();
       };
-      const native = this.cellInput ? options.cellCoords?.(this.cellInput, slash ? this.cellFrom! : this.head) : null;
+      const anchor = slash ? this.cellInput ? this.cellFrom! : this.slashFrom!
+        : this.context?.type === 'math' || this.context?.type === 'html' ? this.context.from
+        : this.head - (this.context?.length ?? 0);
+      const native = this.cellInput ? options.cellCoords?.(this.cellInput, anchor) : null;
       const coords = native ? {
-        left: native.left - this.cellInput!.scrollLeft,
-        right: native.left - this.cellInput!.scrollLeft + this.view.defaultCharacterWidth,
-        top: native.top - this.cellInput!.scrollTop,
-        bottom: native.top - this.cellInput!.scrollTop + (parseFloat(getComputedStyle(this.cellInput!).lineHeight) || this.view.defaultLineHeight)
-      } : this.view.coordsAtPos(slash ? this.slashFrom! : this.context?.type === 'math' ? this.context.from : this.head);
+        left: native.left,
+        right: native.left + this.view.defaultCharacterWidth,
+        top: native.top,
+        bottom: native.top + (parseFloat(getComputedStyle(this.cellInput!).lineHeight) || this.view.defaultLineHeight)
+      } : this.view.coordsAtPos(anchor);
       if (!coords) { close(); return; }
       const viewport = document.documentElement;
       const scroller = this.view.scrollDOM, scroll = scroller.getBoundingClientRect();
@@ -449,7 +543,8 @@ export function createInputSuggestions(options: {
       let visibleTop = top, visibleBottom = bottom, visibleLeft = left - 8, visibleRight = right + 8;
       // A cell can be clipped by its own scroll or by a horizontally scrolling table.
       // The menu still uses the editor viewport, so it can extend beyond the small cell.
-      for (let node: HTMLElement | null = this.cellInput; node && node !== scroller; node = node.parentElement) {
+      // A projected caret is painted by the preview, outside the transparent textarea.
+      for (let node = native?.paintedElement ?? this.cellInput; node && node !== scroller; node = node.parentElement) {
         const style = getComputedStyle(node), bounds = node.getBoundingClientRect();
         if (node === this.cellInput || /auto|scroll|hidden|clip/.test(style.overflowY)) {
           visibleTop = Math.max(visibleTop, bounds.top + node.clientTop);
@@ -480,6 +575,7 @@ export function createInputSuggestions(options: {
       // Stay on this side while it meets the target; equal row capacities must not cause a flip.
       const currentRows = this.above ? aboveRows : belowRows, otherRows = this.above ? belowRows : aboveRows;
       if (currentRows < minimumRows && otherRows > currentRows) this.above = !this.above;
+      this.popup.dataset.placement = this.above ? 'above' : 'below';
       const available = this.above ? above : below;
       const rows = Math.floor((Math.min(preferred, available) - chrome + 0.001) / first.height);
       if (rows < 1) { close(); return; }
@@ -515,7 +611,7 @@ export function createInputSuggestions(options: {
         const active = this.fields[this.fieldIndex];
         const nested = !this.fieldInput && active && plan.from >= active.from && plan.to <= active.to;
         if (!nested) this.resetFields();
-        this.clear(); this.slashFrom = null; this.dismissed = true;
+        this.clear(); this.slash = null; this.dismissed = true;
         this.view.dispatch({ changes: { from: plan.from, to: plan.to, insert: plan.insert },
           selection: EditorSelection.cursor(plan.fields[0]?.from ?? plan.end),
           effects: plan.pairs.map(pair => addAutomaticSymbolPair.of(pair)),
@@ -573,26 +669,42 @@ export function createInputSuggestions(options: {
       const command = item.slash;
       let fields = command?.fields?.map(([start, end]) => ({ from: from + start, to: from + end }));
       let templateEnd = from + insert.length;
+      let insertionPoint: number | undefined;
       let transaction: TransactionSpec = { changes: { from, to, insert }, selection: EditorSelection.cursor(caret) };
+      const annotations: Annotation<unknown>[] = [Transaction.userEvent.of('input.complete'), isolateHistory.of('full')];
       if (item.slash?.scope === 'block') {
-        const plan = blockInsertion(this.view.state, from, this.head, insert, item.caret!, options.inputContext(this.view.state, from));
-        if (!plan) { this.slashFrom = null; this.clear(); return; }
-        transaction = plan.transaction;
+        const location = this.slashBlockLocation(), slash = this.slash;
+        if (!location || !slash || slash.from !== from || slash.end !== to) { this.slash = null; this.clear(); return; }
+        const plan = planMarkdownBlockInsertion(slash.state, location, insert, item.caret!);
+        const removeQuery = this.view.state.changes({ from, to });
+        transaction = { ...plan.transaction, changes: removeQuery.compose(slash.state.changes(plan.transaction.changes)) };
         fields = command?.fields?.map(([start, end]) => ({ from: plan.positionAt(start), to: plan.positionAt(end) }));
         templateEnd = plan.positionAt(insert.length);
+        if (command?.id === 'table') annotations.push(insertedTableLineCount.of(plan.lineCount));
+        if (location.point !== from) insertionPoint = location.point + (location.point > from ? to - from : 0);
       }
-      this.slashFrom = null; this.clear();
+      this.slash = null; this.clear();
       this.dismissed = item.kind !== 'directory';
-      this.view.dispatch({ ...transaction, effects: command?.id === 'comment' ? [beginHtmlCommentTemplate.of({ from: caret, to: caret, end: templateEnd }), addAutomaticSymbolPair.of({ from, to: templateEnd, open: '<!--', close: '-->' })] : transaction.effects, annotations: [Transaction.userEvent.of('input.complete'), isolateHistory.of('full')] });
-      if (fields) {
-        this.fieldInput = null;
-        this.fields = fields; this.fieldIndex = 0; this.templateEnd = templateEnd;
-        const field = this.fields[0]; this.view.dispatch({ selection: EditorSelection.range(field.from, field.to) });
-      }
-      this.view.focus();
+      const complete = (acceptLayout: () => void) => {
+        this.view.dispatch({ ...transaction, effects: command?.id === 'comment' ? [beginHtmlCommentTemplate.of({ from: caret, to: caret, end: templateEnd }), addAutomaticSymbolPair.of({ from, to: templateEnd, open: '<!--', close: '-->' })] : transaction.effects, annotations });
+        if (fields) {
+          this.fieldInput = null;
+          this.fields = fields; this.fieldIndex = 0; this.templateEnd = templateEnd;
+          const field = this.fields[0]; this.view.dispatch({ selection: EditorSelection.range(field.from, field.to) });
+        }
+        if (command?.id === 'table' && options.focusTable) {
+          this.view.focus();
+          options.focusTable(acceptLayout);
+        } else if (command?.id === 'blockMath' && options.focusMath) options.focusMath(acceptLayout);
+        else {
+          acceptLayout();
+          this.view.focus();
+        }
+        return true;
+      };
+      if (command && options.insertSlash) options.insertSlash(insertionPoint ?? from, insertionPoint ?? to, complete, command.id === 'table' ? 'cell' : 'caret');
+      else complete(() => {});
       if (item.kind === 'directory') this.schedule();
-      if (command?.id === 'blockMath') options.focusMath?.();
-      if (command?.id === 'table') options.focusTable?.();
     }
     keydown(event: KeyboardEvent) {
       if (event.isComposing || this.composing || this.view.compositionStarted || event.keyCode === 229) return false;
@@ -630,9 +742,9 @@ export function createInputSuggestions(options: {
         }
         return true;
       }
-      if (event.key === 'Escape' && (this.slashFrom !== null || this.cellFrom !== null || !this.popup.hidden || this.fields.length)) { event.preventDefault(); this.dismissed = true; this.htmlActivation = null; this.slashFrom = null; this.cellFrom = null; this.cellInput = null; this.resetFields(); this.clear(); return true; }
+      if (event.key === 'Escape' && (this.slashFrom !== null || this.cellFrom !== null || !this.popup.hidden || this.fields.length)) { event.preventDefault(); this.dismissed = true; this.htmlActivation = null; this.slash = null; this.cellFrom = null; this.cellInput = null; this.resetFields(); this.clear(); return true; }
       if (this.popup.hidden) return false;
-      if (event.key === 'Escape') { event.preventDefault(); this.dismissed = true; this.slashFrom = null; this.cellFrom = null; this.cellInput = null; this.fields = []; this.clear(); return true; }
+      if (event.key === 'Escape') { event.preventDefault(); this.dismissed = true; this.slash = null; this.cellFrom = null; this.cellInput = null; this.fields = []; this.clear(); return true; }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         const direction = event.key === 'ArrowDown' ? 1 : -1;
@@ -647,7 +759,7 @@ export function createInputSuggestions(options: {
     }
     destroy() {
       this.disposed = true; this.clear(); this.popup.remove();
-      for (const type of ['input', 'keydown', 'select', 'pointerup', 'compositionstart', 'compositionend', 'focusout']) this.view.dom.removeEventListener(type, this.nativeEvent, type === 'keydown' || type.startsWith('composition'));
+      for (const type of ['input', 'keydown', 'select', 'pointerup', 'click', 'compositionstart', 'compositionend', 'focusout']) this.view.dom.removeEventListener(type, this.nativeEvent, type === 'keydown' || type.startsWith('composition'));
       this.view.dom.ownerDocument.removeEventListener('scroll', this.reposition, true);
       this.view.dom.ownerDocument.defaultView?.removeEventListener('resize', this.reposition);
       this.view.dom.ownerDocument.defaultView?.removeEventListener('blur', this.windowBlur);
@@ -655,14 +767,16 @@ export function createInputSuggestions(options: {
     }
   }, { eventHandlers: {
     keydown(event) { return this.keydown(event); },
-    blur() { this.dismissed = true; this.htmlActivation = null; this.slashFrom = null; this.resetFields(); this.clear(); return false; },
+    blur() { this.dismissed = true; this.htmlActivation = null; this.slash = null; this.resetFields(); this.clear(); return false; },
     compositionstart() { this.composing = true; return false; },
     compositionend(event) {
       this.composing = false;
       const head = this.view.state.selection.main.head;
       // IME confirmation can move the caret without inserting the slash again.
       if (this.slashFrom === null && event.data === '/' && this.view.state.selection.main.empty && head > 0 && this.view.state.sliceDoc(head - 1, head) === '/') {
-        this.slashFrom = head - 1; this.selectedCommand = ''; this.resolvedQuery = ''; this.above = null;
+        const from = head - 1;
+        const origin = this.view.state.update({ changes: { from, to: head }, filter: false }).state;
+        this.startSlash(origin, from, from, head);
       }
       this.schedule(); return false;
     }

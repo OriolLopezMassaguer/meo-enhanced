@@ -1,16 +1,41 @@
 # Mermaid rendering
 
-The extension ships Mermaid 12.0.0's official single-file browser runtime. ELK is
-bundled and is the default for flowcharts, state, class and ER diagrams. Leave the
+The extension ships one lazy module graph built from Mermaid 12.0.0. SystemJS
+loads the same graph in the editor and exported HTML, including directly opened
+local files. The editor's native ESM entry and the export script are small
+bridges to that graph. ELK is the default for flowcharts, state, class and ER diagrams. Leave the
 global layout unset so mindmaps retain their dedicated cose-bilkent layout.
 The host selects `classic` and the customizable `base` theme. Diagram authors can
 still override the layout, theme, look and `classDef` colors in their source.
 
 Live, Preview and export share the editor's gray surfaces and blue accents in
 `src/shared/mermaidPalette.ts`. Preview follows its selected light/dark appearance;
-HTML, PDF and Word retain the existing light export page. Fonts continue to follow
-the reading surface. The build copies the official runtime into the extension;
-rendering does not need a CDN or an additional ELK loader.
+HTML and PDF follow the selected reading appearance; Word uses a light page. Fonts continue to follow
+the reading surface. The build preserves all diagram loaders and wraps the unchanged official ELK
+worker source in a loadable module. Layout still runs in a dedicated Blob Worker,
+with the existing queue, timeout, cancellation and idle-retirement policy.
+Rendering loads only packaged resources.
+
+Ordinary HTML labels wrap at natural boundaries and preserve authored line
+breaks and paragraphs. The renderer measures intact words before laying out the
+graph and can grow the default label width up to twice its usual value. An
+explicit `flowchart.wrappingWidth` sets the maximum width of node labels. Edge
+labels keep their adaptive width. Identifiers wider than their label's limit
+break at hyphens or underscores where possible, with character wrapping for
+segments that still exceed the limit. The GitHub README preset uses its own
+label styles.
+
+Live, full Preview and Source split Preview prepare a bounded SVG cache while
+idle, independently of mounted diagram DOM. The shared cache approach band is
+2400–4800px on either side of the viewport; each pass warms at most two missing
+diagrams, with speculative sources limited to 32K UTF-16 code units. Windowed Preview reads at
+most four nearby chunks through its existing cache without mounting them. Visible
+demand takes precedence over those reads and background layout. Cold generation
+still yields to native gestures; cached Preview results below the screen can
+commit through the existing reading queue during wheel motion. Held pointers,
+visible geometry changes, stale revisions, themes and disposal retain their
+existing admission and cancellation rules. Distant jumps and giant graphs can
+still require a cold render.
 
 Ordinary diagrams use neutral nodes, text and sequence notes; connections use the
 existing blue accent. Pie charts use twelve opaque official Catppuccin Mocha

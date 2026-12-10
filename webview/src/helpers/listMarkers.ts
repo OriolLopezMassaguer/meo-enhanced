@@ -1,14 +1,22 @@
 import { documentLines } from './documentLines';
+import { hasMarkdownListPrefix, readMarkdownContainerPrefixes, readMarkdownListPrefix, type MarkdownContainerPrefix, type MarkdownListPrefix } from '../../../src/foundation/markdownListPrefix';
 import type { ChangeDesc } from '@codemirror/state';
 import { mapLiveWidgetPositions } from '../editor/liveWidgetPositions';
+import { sourcePresentationSelection } from '../editor/livePointerSelection';
+import { isolateHistory } from '@codemirror/commands';
+import { language, syntaxTree } from '@codemirror/language';
+import type { SyntaxNode, Tree } from '@lezer/common';
+import { listHistoryFocusEffect } from '../adapters/codeMirrorListHistoryFocus';
 import {
   StateField,
   RangeSetBuilder,
   EditorState,
   Transaction,
   Annotation,
+  countColumn,
   type Extension,
   type Line,
+  type StateCommand,
   type Text,
   type Range
 } from '@codemirror/state';
@@ -16,26 +24,23 @@ import { Decoration, WidgetType, EditorView, type DecorationSet } from '@codemir
 import { getUiStrings } from '../application/uiLanguage';
 import { UiLanguageSensitiveWidget, uiLanguageFacet } from '../editor/uiLanguage';
 import { parseFrontmatter, isInsideFrontmatterContent } from './frontmatter';
+import { resolvedSyntaxTreeAt } from './markdownSyntax';
+import { completedBackgroundMarkdownStructure, isBackgroundMarkdownPreparationPending } from '../editor/backgroundMarkdownStructure';
+import { inputAssistanceFacet } from '../editor/typingAssistance';
 
-interface ListMarkerData {
-  fromOffset: number;
-  leadingWhitespace: string;
+interface ListMarkerData extends MarkdownListPrefix {
   indentLevel: number;
   indentColumns: number;
-  markerEndOffset: number;
-  toOffset: number;
   contentOffsetColumns: number;
   displayExtraColumns: number;
   markerText: string;
   classes: string;
-  orderedNumber: string | undefined;
   isTask: boolean;
   taskHiddenPrefixColumns: number;
-  taskBracketStart?: number;
   taskStatus?: TaskStatus;
 }
 
-type TaskStatus = 'todo' | 'inprogress' | 'done' | 'dropped';
+type TaskStatus = 'todo' | 'done';
 type OrderedDisplayIndex = string | number | null;
 
 interface ListIndentStyle {
@@ -43,17 +48,8 @@ interface ListIndentStyle {
   insert: string;
 }
 
-interface ParsedListMarkerParts {
-  leadingWhitespace: string;
-  bullet: string | undefined;
-  orderedNumber: string | undefined;
-  orderedSuffix: string | undefined;
-  hasTask: boolean;
-}
-
 interface ListMarkerDecorationOptions {
   useSourceStyleLiteral?: boolean;
-  showTaskListMarker?: boolean;
 }
 
 interface ListTextChange {
@@ -71,14 +67,12 @@ interface ListTextDeletion {
 const sourceListMarkerDeco = Decoration.mark({ class: 'meo-md-list-prefix' });
 const sourceTaskBracketDeco = Decoration.mark({ class: 'meo-md-task-bracket' });
 const taskCompleteDeco = Decoration.mark({ class: 'meo-task-complete' });
-const taskDroppedDeco = Decoration.mark({ class: 'meo-task-dropped' });
-const listItemRegex = /^(\s*)(?:[-+*]|\d+[.)])(?:\s+|$)/;
-const listMarkerRegex = /^(\s*)(?:([-+*])|(\d+)([.)]))(?:\s+(?:\[([ xX~\-])\]\s+)?|$)/;
 const TWO_SPACE_INDENT = '  ';
 const FOUR_SPACE_INDENT = '    ';
 const TAB_INDENT = '\t';
 const TWO_SPACE_INDENT_COLUMNS = 2;
 const FOUR_SPACE_INDENT_COLUMNS = 4;
+const LIST_CODE_PARSE_LIMIT = 32_768;
 const orderedListNormalizationIntent = Annotation.define<{
   resetNestedStartsAtLines: readonly number[];
 }>();
@@ -99,18 +93,6 @@ const listIndentStyle = {
 };
 
 const defaultListIndentStyle = listIndentStyle.twoSpaces;
-const taskStatusByMarker: Record<string, TaskStatus> = {
-  x: 'done',
-  '~': 'inprogress',
-  '-': 'dropped',
-  ' ': 'todo'
-};
-const taskStatusClassByStatus: Record<TaskStatus, string> = {
-  todo: 'is-todo',
-  inprogress: 'is-inprogress',
-  done: 'is-done',
-  dropped: 'is-dropped'
-};
 
 function forEachSelectionLine(state: EditorState, callback: (line: Line) => void): void {
   const seen = new Set<number>();
@@ -136,18 +118,17 @@ function lineIsInFrontmatterContent(
 }
 
 function isListLine(lineText: string): boolean {
-  return listItemRegex.test(lineText);
+  return hasMarkdownListPrefix(lineText);
 }
 
 function inferListIndentStyle(listLineTexts: readonly string[]): ListIndentStyle {
   const spaceIndents: number[] = [];
   for (const lineText of listLineTexts) {
-    const match = listItemRegex.exec(lineText);
-    if (!match || !match[1]) {
+    if (!isListLine(lineText)) {
       continue;
     }
-
-    const leadingWhitespace = match[1];
+    const leadingWhitespace = /^\s*/.exec(lineText)![0];
+    if (!leadingWhitespace) continue;
     if (leadingWhitespace.includes('\t')) {
       return listIndentStyle.tabs;
     }
@@ -201,10 +182,12 @@ function lineIndentStyle(
   return stylesByLine?.get(lineNumber) ?? defaultListIndentStyle;
 }
 
+export type OrderedListSequence = Array<{ number: number; suffix: string | undefined } | null>;
+
 export function nextOrderedSequenceNumber(
-  orderedCountsByLevel: Array<number | null>,
+  orderedCountsByLevel: OrderedListSequence,
   level: number,
-  orderedNumber: string | null | undefined,
+  { orderedNumber, orderedSuffix }: Pick<MarkdownListPrefix, 'orderedNumber' | 'orderedSuffix'>,
   preserveNestedExplicitStart = true
 ): { expected: number | null; isAnchor: boolean } {
   orderedCountsByLevel.length = level + 1;
@@ -214,15 +197,15 @@ export function nextOrderedSequenceNumber(
   }
 
   const current = orderedCountsByLevel[level];
-  if (current === null || current === undefined) {
+  if (!current || current.suffix !== orderedSuffix) {
     const isAnchor = level === 0 || preserveNestedExplicitStart;
     const parsed = isAnchor ? Number.parseInt(orderedNumber, 10) : 1;
-    orderedCountsByLevel[level] = parsed;
+    orderedCountsByLevel[level] = { number: parsed, suffix: orderedSuffix };
     return { expected: parsed, isAnchor };
   }
 
-  const next = current + 1;
-  orderedCountsByLevel[level] = next;
+  const next = current.number + 1;
+  current.number = next;
   return { expected: next, isAnchor: false };
 }
 
@@ -273,6 +256,7 @@ export function indentListByTwoSpaces(view: EditorView): boolean {
 
   view.dispatch({
     changes,
+    userEvent: 'input.list',
     annotations: orderedListNormalizationIntent.of({ resetNestedStartsAtLines })
   });
   return true;
@@ -285,12 +269,12 @@ export function outdentListByTwoSpaces(view: EditorView): boolean {
 
   forEachSelectionLine(state, (line) => {
     const lineText = state.doc.sliceString(line.from, line.to);
-    const listMatch = listItemRegex.exec(lineText);
-    if (!listMatch || !listMatch[1].length) {
+    const marker = readMarkdownListPrefix(lineText);
+    if (!marker?.leadingWhitespace.length) {
       return;
     }
 
-    const leadingWhitespace = listMatch[1];
+    const leadingWhitespace = marker.leadingWhitespace;
     const style = lineIndentStyle(line.number, stylesByLine);
     const deleteLength = listIndentDeleteLength(leadingWhitespace, style);
     if (!deleteLength) {
@@ -304,7 +288,7 @@ export function outdentListByTwoSpaces(view: EditorView): boolean {
     return false;
   }
 
-  view.dispatch({ changes });
+  view.dispatch({ changes, userEvent: 'input.list' });
   return true;
 }
 
@@ -359,50 +343,26 @@ function collectNestedListHoistChanges(
   return changes;
 }
 
-function parseListMarkerParts(lineText: string): ParsedListMarkerParts | null {
-  const match = listMarkerRegex.exec(lineText);
-  if (!match) {
-    return null;
-  }
-
-  return {
-    leadingWhitespace: match[1],
-    bullet: match[2],
-    orderedNumber: match[3],
-    orderedSuffix: match[4],
-    hasTask: match[5] !== undefined
-  };
-}
-
 function taskStatusFromMarker(markerChar: string): TaskStatus {
-  return taskStatusByMarker[markerChar.toLowerCase()] ?? 'todo';
+  return markerChar.toLowerCase() === 'x' ? 'done' : 'todo';
 }
 
 function taskStatusCssClass(status: TaskStatus): string {
-  return taskStatusClassByStatus[status];
+  return `is-${status}`;
 }
 
-function buildListMarkerText(
-  parts: ParsedListMarkerParts | null,
-  orderedNumber: string | undefined = parts?.orderedNumber
-): string | null {
-  if (!parts) {
-    return null;
+function siblingListPrefix(lineText: string, marker: MarkdownListPrefix, advance: boolean, keepOriginalItemSuffix = false): string | null {
+  let number = marker.orderedNumber;
+  if (advance && number !== undefined) {
+    const next = Number.parseInt(number, 10) + 1;
+    if (!Number.isFinite(next)) return null;
+    number = String(next);
   }
-
-  if (parts.bullet) {
-    return parts.hasTask
-      ? `${parts.leadingWhitespace}${parts.bullet} [ ] `
-      : `${parts.leadingWhitespace}${parts.bullet} `;
-  }
-
-  if (!orderedNumber || !parts.orderedSuffix) {
-    return null;
-  }
-
-  return parts.hasTask
-    ? `${parts.leadingWhitespace}${orderedNumber}${parts.orderedSuffix} [ ] `
-    : `${parts.leadingWhitespace}${orderedNumber}${parts.orderedSuffix} `;
+  const markerText = marker.bullet ?? `${number}${marker.orderedSuffix}`;
+  const separator = keepOriginalItemSuffix
+    ? lineText.slice(marker.markerEndOffset, marker.toOffset)
+    : marker.taskMarker === undefined ? ' ' : ' [ ] ';
+  return lineText.slice(0, marker.fromOffset) + markerText + separator;
 }
 
 export function listMarkerData(
@@ -411,16 +371,12 @@ export function listMarkerData(
   style: ListIndentStyle = defaultListIndentStyle,
   markerOffset = 0
 ): ListMarkerData | null {
-  const match = listMarkerRegex.exec(lineText.slice(markerOffset));
-  if (!match) {
+  const prefix = readMarkdownListPrefix(lineText, markerOffset);
+  if (!prefix) {
     return null;
   }
 
-  const indent = match[1].length;
-  const leadingWhitespace = match[1];
-  const orderedNumber = match[3];
-  const orderedSuffix = match[4];
-  const taskMarker = match[5];
+  const { leadingWhitespace, orderedNumber, orderedSuffix, taskMarker } = prefix;
 
   let markerText = '•';
   let classes = 'meo-md-list-marker-bullet';
@@ -430,24 +386,20 @@ export function listMarkerData(
     classes = 'meo-md-list-marker-ordered';
   }
 
-  const markerCharLength = match[2]?.length ?? (orderedNumber?.length ?? 0) + (orderedSuffix?.length ?? 0);
-  const markerEndOffset = indent + markerCharLength;
+  const markerCharLength = prefix.markerEndOffset - prefix.fromOffset;
   const indentColumns = indentationColumns(leadingWhitespace, style);
   // CommonMark display numbers can outgrow repeated source markers such as 1.
   const displayExtraColumns = Math.max(0, markerText.length - markerCharLength);
-  const contentOffsetColumns = markerOffset + indentColumns + (match[0].length - indent) + displayExtraColumns;
+  const contentOffsetColumns = markerOffset + indentColumns + (prefix.toOffset - prefix.fromOffset) + displayExtraColumns;
   const indentLevel = Math.floor(indentColumns / style.columns);
   if (!orderedNumber && indentLevel % 2 === 1) {
     classes += ' meo-md-list-marker-bullet-hollow';
   }
 
   const result: ListMarkerData = {
-    fromOffset: markerOffset + indent,
-    leadingWhitespace,
+    ...prefix,
     indentLevel,
     indentColumns,
-    markerEndOffset: markerOffset + markerEndOffset,
-    toOffset: markerOffset + match[0].length,
     contentOffsetColumns,
     displayExtraColumns,
     markerText,
@@ -458,20 +410,21 @@ export function listMarkerData(
   };
 
   if (taskMarker !== undefined) {
-    const hiddenTaskPrefixLength = Math.max(0, (match[0].length - indent) - 1);
-    result.taskBracketStart = markerOffset + markerEndOffset + 1;
+    const hiddenFrom = orderedNumber ? prefix.taskBracketStart! : prefix.fromOffset;
+    const hiddenTaskPrefixLength = Math.max(0, prefix.toOffset - hiddenFrom - 1);
     result.taskStatus = taskStatusFromMarker(taskMarker);
     result.isTask = true;
-    result.taskHiddenPrefixColumns = hiddenTaskPrefixLength + displayExtraColumns;
+    result.taskHiddenPrefixColumns = hiddenTaskPrefixLength;
   }
 
   return result;
 }
 
-function quotePrefixOffset(lineText: string): number {
+function quotePrefixOffset(lineText: string, allowContainerIndent = false): number {
   let offset = 0;
+  const quote = allowContainerIndent ? /^[ \t]*>[ \t]?/ : /^[ \t]{0,3}>[ \t]?/;
   while (true) {
-    const match = /^[ \t]{0,3}>[ \t]?/.exec(lineText.slice(offset));
+    const match = quote.exec(lineText.slice(offset));
     if (!match) return offset;
     offset += match[0].length;
   }
@@ -479,6 +432,18 @@ function quotePrefixOffset(lineText: string): number {
 
 export function listMarkerDataInContainerLine(lineText: string): ListMarkerData | null {
   return listMarkerData(lineText, null, defaultListIndentStyle, quotePrefixOffset(lineText));
+}
+
+export function isOrderedParagraphContinuation(
+  state: EditorState, line: Line, marker: MarkdownListPrefix, tree: Tree = syntaxTree(state)
+): boolean {
+  // An empty 1. can become a real item as soon as the user starts its body.
+  if (marker.orderedNumber === undefined || Number(marker.orderedNumber) === 1) return false;
+  for (let node: SyntaxNode | null = tree.resolveInner(line.from + marker.fromOffset, 1); node; node = node.parent) {
+    if (node.name === 'Paragraph') return node.from < line.from;
+    if (node.name === 'ListMark') return false;
+  }
+  return false;
 }
 
 class ListMarkerWidget extends WidgetType {
@@ -530,6 +495,10 @@ class ListMarkerWidget extends WidgetType {
     appendSourceGap();
     return marker;
   }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
 }
 
 export class CheckboxWidget extends UiLanguageSensitiveWidget {
@@ -570,12 +539,35 @@ export class CheckboxWidget extends UiLanguageSensitiveWidget {
     checkbox.setAttribute('aria-label', isDone ? strings.markTaskIncomplete : strings.markTaskComplete);
 
     // Rebind the current immutable widget, including rebased source positions.
+    let pointerActivation = false;
+    checkbox.onclick = event => { pointerActivation = event.detail > 0; };
     checkbox.onchange = () => {
+      const keyboardActivation = !pointerActivation && checkbox === checkbox.ownerDocument.activeElement;
+      pointerActivation = false;
       const newChar = checkbox.checked ? 'x' : ' ';
+      const line = view.state.doc.lineAt(this.bracketStart);
+      // Read only the current separator, not a cached decoration boundary or
+      // a copy of the whole task body. Pending input can extend that separator.
+      let body = this.bracketStart + 3;
+      const suffix = view.state.doc.iterRange(body, line.to);
+      while (!suffix.next().done) {
+        const spaces = /^[ \t]*/.exec(suffix.value)![0].length;
+        body += spaces;
+        if (spaces !== suffix.value.length) break;
+      }
+      const selection = view.state.selection.main;
+      const inBody = selection.from >= body && selection.to <= line.to;
+      const target = inBody ? selection.head : body;
       view.dispatch({
         changes: { from: this.bracketStart + 1, to: this.bracketStart + 2, insert: newChar },
+        // Pointer activation adopts this task; keyboard activation keeps the
+        // native checkbox focused and leaves its text selection untouched.
+        selection: keyboardActivation || inBody ? undefined : { anchor: body },
+        effects: listHistoryFocusEffect(line.from, target, target, inBody),
+        annotations: isolateHistory.of('full'),
         userEvent: 'input.task'
       });
+      if (!keyboardActivation) view.focus();
     };
     return true;
   }
@@ -583,6 +575,14 @@ export class CheckboxWidget extends UiLanguageSensitiveWidget {
   ignoreEvent(): boolean {
     return false;
   }
+}
+
+export function selectionEditsListMarker(from: number, to: number, markerFrom: number, markerTo: number): boolean {
+  // A caret on either edge leaves the marker rendered. A selection
+  // confined to the marker can include those edges to edit the whole prefix.
+  return from === to
+    ? from > markerFrom && from < markerTo
+    : from >= markerFrom && to <= markerTo;
 }
 
 export function addListMarkerDecoration(
@@ -605,12 +605,9 @@ export function addListMarkerDecoration(
   const markerEnd = line.from + marker.markerEndOffset;
   const markerTo = line.from + marker.toOffset;
 
-  // A caret or a precise marker-only selection needs editable source. A text
-  // selection spanning the item keeps its marker and stable reading geometry.
   // A prefix without a separator also has no room for the widget's trailing gap.
-  const editingMarker = state.selection.ranges.some(range => range.empty
-    ? range.head > indentEnd && range.head < markerTo
-    : range.from >= indentEnd && range.to <= markerTo);
+  const editingMarker = sourcePresentationSelection(state).ranges.some(({ from, to }) =>
+    selectionEditsListMarker(from, to, indentEnd, markerTo));
   if (options?.useSourceStyleLiteral || marker.toOffset === marker.markerEndOffset || editingMarker) {
     if (markerTo > indentEnd) {
       builder.push(sourceListMarkerDeco.range(indentEnd, markerTo));
@@ -621,13 +618,9 @@ export function addListMarkerDecoration(
   if (marker.taskBracketStart !== undefined) {
     const bracketStart = line.from + marker.taskBracketStart;
     const taskStatus = marker.taskStatus ?? 'todo';
-    if (options?.showTaskListMarker) {
+    if (marker.orderedNumber) {
       builder.push(Decoration.replace({
-        widget: new ListMarkerWidget(
-          marker.markerText,
-          marker.classes,
-          marker.taskBracketStart - marker.fromOffset + marker.displayExtraColumns
-        ),
+        widget: new ListMarkerWidget(marker.markerText, marker.classes, bracketStart - indentEnd + marker.displayExtraColumns),
         inclusive: false
       }).range(indentEnd, bracketStart));
     }
@@ -635,13 +628,13 @@ export function addListMarkerDecoration(
       Decoration.replace({
         widget: new CheckboxWidget(taskStatus, bracketStart),
         inclusive: false
-      }).range(options?.showTaskListMarker ? bracketStart : indentEnd, markerTo)
+      }).range(marker.orderedNumber ? bracketStart : indentEnd, markerTo)
     );
 
-    if (taskStatus === 'done' || taskStatus === 'dropped') {
+    if (taskStatus === 'done') {
       const textStart = line.from + marker.toOffset;
       if (textStart < line.to) {
-        builder.push((taskStatus === 'done' ? taskCompleteDeco : taskDroppedDeco).range(textStart, line.to));
+        builder.push(taskCompleteDeco.range(textStart, line.to));
       }
     }
   } else if (markerEnd > indentEnd) {
@@ -659,101 +652,136 @@ export function addListMarkerDecoration(
 
 }
 
-export function continuedListMarker(lineText: string): string | null {
-  const prefixOffset = quotePrefixOffset(lineText);
-  const parts = parseListMarkerParts(lineText.slice(prefixOffset));
-  if (!parts) {
-    return null;
-  }
-  const marker = listMarkerDataInContainerLine(lineText);
-  if (!marker) {
-    return null;
-  }
-
-  const hasContent = lineText.slice(marker.toOffset).trim().length > 0;
-  if (!hasContent) {
-    return null;
-  }
-
-  if (!parts.orderedNumber) {
-    const next = buildListMarkerText(parts);
-    return next === null ? null : lineText.slice(0, prefixOffset) + next;
-  }
-
-  const nextNumber = Number.parseInt(parts.orderedNumber, 10) + 1;
-  if (!Number.isFinite(nextNumber)) {
-    return null;
-  }
-  const next = buildListMarkerText(parts, String(nextNumber));
-  return next === null ? null : lineText.slice(0, prefixOffset) + next;
+export function isListMarkerDecoration(decoration: Decoration): boolean {
+  return decoration.spec.widget instanceof ListMarkerWidget || decoration.spec.widget instanceof CheckboxWidget;
 }
 
-function sameLevelListMarker(lineText: string): string | null {
-  const prefixOffset = quotePrefixOffset(lineText);
-  const marker = buildListMarkerText(parseListMarkerParts(lineText.slice(prefixOffset)));
-  return marker === null ? null : lineText.slice(0, prefixOffset) + marker;
+/** Retain an untouched marker beside an indentation edit, or rebuild an ordered
+ * marker whose digits changed. This projects accepted prefixes only; the regular
+ * renderer still owns container interpretation and its authoritative refresh. */
+export function projectChangedListMarkerDecoration(
+  decoration: Decoration,
+  transaction: Transaction,
+  from: number,
+  to: number
+): Range<Decoration> | undefined {
+  if (!isListMarkerDecoration(decoration)) return;
+  const oldPrefix = transaction.startState.doc.sliceString(from, to);
+  const mappedFrom = transaction.changes.mapPos(from, 1), mappedTo = transaction.changes.mapPos(to, -1);
+  if (mappedTo > mappedFrom && oldPrefix === transaction.newDoc.sliceString(mappedFrom, mappedTo)) {
+    const widget = decoration.spec.widget;
+    return Decoration.replace({ ...decoration.spec,
+      widget: widget?.[mapLiveWidgetPositions]?.(transaction.changes) ?? widget
+    }).range(mappedFrom, mappedTo);
+  }
+  const previous = readMarkdownListPrefix(oldPrefix);
+  if (!previous?.orderedNumber || previous.fromOffset !== 0
+    || previous.toOffset !== oldPrefix.length || previous.toOffset === previous.markerEndOffset) return;
+  const nextFrom = transaction.changes.mapPos(from, -1), nextTo = transaction.changes.mapPos(to, 1);
+  const nextText = transaction.newDoc.sliceString(nextFrom, nextTo);
+  // A prefix split belongs to structural refresh, rather than one inline widget.
+  if (/[\r\n]/.test(nextText)) return;
+  const next = readMarkdownListPrefix(nextText);
+  if (!next?.orderedNumber || next.fromOffset !== 0 || next.toOffset !== nextText.length
+    || next.toOffset === next.markerEndOffset || next.orderedNumber === previous.orderedNumber
+    || next.orderedSuffix !== previous.orderedSuffix) return;
+  const ranges: Array<Range<Decoration>> = [];
+  const line = transaction.newDoc.lineAt(nextFrom);
+  addListMarkerDecoration(ranges, transaction.state, nextFrom, null, defaultListIndentStyle, null, nextFrom - line.from);
+  return ranges.find(range => range.from === nextFrom && range.to === nextTo
+    && isListMarkerDecoration(range.value)
+    && (range.value.spec.widget instanceof CheckboxWidget) === (decoration.spec.widget instanceof CheckboxWidget));
 }
 
-export function handleEnterContinueList(view: EditorView): boolean {
-  const { state } = view;
+export function continuedListMarker(lineText: string, advance = true): string | null {
+  const marker = readMarkdownListPrefix(lineText, quotePrefixOffset(lineText));
+  return marker && lineText.slice(marker.toOffset).trim() ? siblingListPrefix(lineText, marker, advance) : null;
+}
+
+function continuedContainerPrefix(text: string, prefixes: readonly MarkdownContainerPrefix[], tabSize: number): string {
+  let result = '';
+  for (const prefix of prefixes) {
+    if (prefix.kind === 'quote') {
+      result += text.slice(prefix.from, prefix.to);
+    } else {
+      const startColumn = countColumn(text, tabSize, prefix.marker.fromOffset);
+      const endColumn = countColumn(text, tabSize, prefix.to);
+      result += prefix.marker.leadingWhitespace + ' '.repeat(endColumn - startColumn);
+    }
+  }
+  return result;
+}
+
+/** Continue the innermost list or quote and keep its outer containers. */
+export function handleEnterInList({ state, dispatch }: Parameters<StateCommand>[0], tableCell = false): boolean {
   const selection = state.selection.main;
-  if (!selection.empty) {
-    return false;
+  if (state.readOnly || state.selection.ranges.length !== 1 || !selection.empty) return false;
+  const line = state.doc.lineAt(selection.head);
+  const prefixes = readMarkdownContainerPrefixes(line.text);
+  // Wide indentation can belong to a surrounding list or be literal text.
+  // Only the syntax owner can distinguish the two.
+  for (const prefix of prefixes) {
+    if (prefix.kind !== 'quote') continue;
+    const indent = countColumn(line.text, state.tabSize, prefix.markOffset)
+      - countColumn(line.text, state.tabSize, prefix.from);
+    if (indent > 3 && syntaxTree(state).resolveInner(line.from + prefix.markOffset, 1).name !== 'QuoteMark') return false;
+  }
+  const inner = prefixes.at(-1);
+  if (!inner) return false;
+  if (!tableCell && inner.kind === 'list' && isOrderedParagraphContinuation(state, line, inner.marker)) return false;
+  const contentStart = line.from + inner.to;
+  if (!line.text.slice(inner.to).trim()) {
+    if (selection.head !== contentStart && selection.head !== line.to) return false;
+    dispatch(state.update({
+      changes: { from: line.from + inner.from, to: line.to, insert: '' },
+      selection: { anchor: line.from + inner.from },
+      userEvent: 'input.list.enter'
+    }));
+    return true;
+  }
+  if (selection.head < contentStart) return false;
+
+  const ancestors = continuedContainerPrefix(line.text, prefixes.slice(0, -1), state.tabSize);
+  const atStart = selection.head === contentStart;
+  const sibling = inner.kind === 'list' ? siblingListPrefix(line.text, inner.marker, true, atStart) : line.text.slice(0, inner.to);
+  if (sibling === null) return false;
+  const continued = ancestors + sibling.slice(inner.from);
+  if (atStart) {
+    const empty = inner.kind === 'list' ? siblingListPrefix(line.text, inner.marker, false) : line.text.slice(0, inner.to);
+    if (empty === null) return false;
+    dispatch(state.update({
+      changes: { from: line.from, to: contentStart, insert: empty + '\n' + continued },
+      selection: { anchor: line.from + empty.length },
+      userEvent: 'input.list.enter'
+    }));
+    return true;
   }
 
-  const position = selection.head;
-  const line = state.doc.lineAt(position);
-  if (position !== line.to) {
-    return false;
-  }
-
-  const lineText = state.doc.sliceString(line.from, line.to);
-  const marker = continuedListMarker(lineText);
-  if (!marker) {
-    return false;
-  }
-
-  const insert = `\n${marker}`;
-  view.dispatch({
-    changes: { from: position, insert },
-    selection: { anchor: position + insert.length }
-  });
+  const split = selection.head - line.from;
+  const atEnd = selection.head === line.to;
+  const from = atEnd ? selection.head : contentStart + line.text.slice(inner.to, split).trimEnd().length;
+  const to = selection.head + (/^[ \t]*/.exec(line.text.slice(split))?.[0].length ?? 0);
+  dispatch(state.update({
+    changes: { from, to, insert: '\n' + continued },
+    selection: { anchor: from + 1 + continued.length },
+    userEvent: 'input.list.enter'
+  }));
   return true;
 }
 
-export function handleEnterOnEmptyListItem(view: EditorView): boolean {
-  const { state } = view;
-  const selection = state.selection.main;
-  if (!selection.empty) {
-    return false;
+/** The end of an open fence or indented block still belongs to its code. */
+function isInCodeBlock(tree: Tree, position: number): boolean {
+  for (const side of [1, -1] as const) {
+    for (let node: SyntaxNode | null = tree.resolveInner(position, side); node; node = node.parent) {
+      if (node.name !== 'FencedCode' && node.name !== 'CodeBlock') continue;
+      const last = node.lastChild;
+      return position < node.to || last?.name !== 'CodeMark' || last.from === node.from;
+    }
   }
-
-  const position = selection.head;
-  const line = state.doc.lineAt(position);
-  const lineText = state.doc.sliceString(line.from, line.to);
-  const marker = listMarkerDataInContainerLine(lineText);
-  if (!marker) {
-    return false;
-  }
-
-  const contentStart = line.from + marker.toOffset;
-  if (position !== contentStart && position !== line.to) {
-    return false;
-  }
-
-  if (lineText.slice(marker.toOffset).trim().length > 0) {
-    return false;
-  }
-
-  view.dispatch({
-    changes: { from: line.from + quotePrefixOffset(lineText), to: contentStart, insert: '' },
-    selection: { anchor: line.from + quotePrefixOffset(lineText) }
-  });
-  return true;
+  return false;
 }
 
-export function handleBackspaceAtListContentStart(view: EditorView): boolean {
-  const { state } = view;
+export const handleBackspaceAtListContentStart: StateCommand = ({ state, dispatch }) => {
   const selection = state.selection.main;
   if (!selection.empty) {
     return false;
@@ -780,6 +808,9 @@ export function handleBackspaceAtListContentStart(view: EditorView): boolean {
   if (!isAtContentStart && !isAtEmptyItemMarkerEnd) {
     return false;
   }
+
+  if (isBackgroundMarkdownPreparationPending(state)
+    || isInCodeBlock(resolvedSyntaxTreeAt(state, line.to), line.from + marker.fromOffset)) return false;
 
   const deletingEmptyLine = !content.trim();
   const nextLine = line.number < state.doc.lines ? state.doc.line(line.number + 1) : null;
@@ -808,9 +839,34 @@ export function handleBackspaceAtListContentStart(view: EditorView): boolean {
     }
   }
 
-  view.dispatch({
+  dispatch(state.update({
     changes,
-    selection: { anchor: selectionAnchor }
+    selection: { anchor: selectionAnchor },
+    effects: listHistoryFocusEffect(line.from, selection.head, selectionAnchor),
+    annotations: isolateHistory.of('full'),
+    userEvent: 'delete.backward'
+  }));
+  return true;
+};
+
+export function handleDeleteBeforeEmptyListItem(view: EditorView): boolean {
+  const { state } = view;
+  if (state.readOnly || state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
+  const position = state.selection.main.head;
+  const line = state.doc.lineAt(position);
+  if (position !== line.to || line.number === state.doc.lines) return false;
+  const marker = listMarkerDataInContainerLine(line.text);
+  if (!marker || lineIsInFrontmatterContent(parseFrontmatter(state), line)) return false;
+  const nextLine = state.doc.line(line.number + 1);
+  const nextMarker = listMarkerDataInContainerLine(nextLine.text);
+  if (!nextMarker || nextLine.text.slice(nextMarker.toOffset).trim()
+    || line.text.slice(0, quotePrefixOffset(line.text)) !== nextLine.text.slice(0, quotePrefixOffset(nextLine.text))) return false;
+  view.dispatch({
+    changes: { from: line.to, to: nextLine.to },
+    selection: { anchor: position },
+    effects: listHistoryFocusEffect(line.from, position, position),
+    annotations: isolateHistory.of('full'),
+    userEvent: 'delete.forward'
   });
   return true;
 }
@@ -865,108 +921,46 @@ export function handleArrowRightAtListLineStart(view: EditorView): boolean {
   return true;
 }
 
-export function handleEnterAtListContentStart(view: EditorView): boolean {
-  const { state } = view;
-  const selection = state.selection.main;
-  if (!selection.empty) {
-    return false;
-  }
-
-  const position = selection.head;
-  const line = state.doc.lineAt(position);
-  const lineText = state.doc.sliceString(line.from, line.to);
-  const marker = listMarkerDataInContainerLine(lineText);
-  if (!marker) {
-    return false;
-  }
-
-  const contentStart = line.from + marker.toOffset;
-  if (position !== contentStart) {
-    return false;
-  }
-
-  const content = lineText.slice(marker.toOffset).trim();
-  if (!content) {
-    return false;
-  }
-
-  const sameMarker = sameLevelListMarker(lineText);
-  if (!sameMarker) {
-    return false;
-  }
-
-  const insert = `${sameMarker}\n`;
-  view.dispatch({
-    changes: { from: line.from, insert },
-    selection: { anchor: line.from + sameMarker.length }
-  });
-  return true;
-}
-
-export function handleEnterBeforeNestedList(view: EditorView): boolean {
-  const { state } = view;
-  const selection = state.selection.main;
-  if (!selection.empty) {
-    return false;
-  }
-
-  const position = selection.head;
-  const line = state.doc.lineAt(position);
-  if (position !== line.to || line.number >= state.doc.lines) {
-    return false;
-  }
-
-  const currentText = state.doc.sliceString(line.from, line.to);
-  const nextLine = state.doc.line(line.number + 1);
-  const nextText = state.doc.sliceString(nextLine.from, nextLine.to);
-
-  if (!/^[ \t]+(?:[-+*]|\d+[.)])\s+/.test(nextText)) {
-    return false;
-  }
-
-  const marker = continuedListMarker(currentText);
-  if (!marker) {
-    return false;
-  }
-
-  const insert = `\n${marker}`;
-  view.dispatch({
-    changes: { from: position, insert },
-    selection: { anchor: position + insert.length }
-  });
-  return true;
-}
-
 interface ListLineRecord {
   readonly line: Line;
   readonly text: string;
+  readonly prefixOffset: number;
+  readonly quoteScope: string;
 }
 
-function readListLine(doc: Text, lineNumber: number): ListLineRecord {
+function readListLine(doc: Text, lineNumber: number, includeQuotes: boolean): ListLineRecord {
   const line = doc.line(lineNumber);
-  return { line, text: doc.sliceString(line.from, line.to) };
+  const text = line.text;
+  const prefixOffset = includeQuotes ? quotePrefixOffset(text, true) : 0;
+  const quoteScope = prefixOffset
+    ? text.slice(0, text.indexOf('>')) + text.slice(0, prefixOffset).replace(/[ \t]/g, '')
+    : '';
+  return { line, text, prefixOffset, quoteScope };
 }
 
 function collectContiguousListLines(
   doc: Text,
-  lineNumber: number
+  lineNumber: number,
+  includeQuotes: boolean
 ): ListLineRecord[] | null {
-  const current = readListLine(doc, lineNumber);
-  if (!isListLine(current.text)) {
+  const current = readListLine(doc, lineNumber, includeQuotes);
+  const inRun = (row: ListLineRecord) => row.quoteScope === current.quoteScope
+    && isListLine(row.text.slice(row.prefixOffset));
+  if (!inRun(current)) {
     return null;
   }
 
   const lines: ListLineRecord[] = [];
   for (let previousLine = lineNumber - 1; previousLine >= 1; previousLine -= 1) {
-    const previous = readListLine(doc, previousLine);
-    if (!isListLine(previous.text)) break;
+    const previous = readListLine(doc, previousLine, includeQuotes);
+    if (!inRun(previous)) break;
     lines.push(previous);
   }
   lines.reverse();
   lines.push(current);
   for (let nextLine = lineNumber + 1; nextLine <= doc.lines; nextLine += 1) {
-    const next = readListLine(doc, nextLine);
-    if (!isListLine(next.text)) break;
+    const next = readListLine(doc, nextLine, includeQuotes);
+    if (!inRun(next)) break;
     lines.push(next);
   }
   return lines;
@@ -977,11 +971,11 @@ function collectOrderedListRenumberChangesInLines(
   resetNestedStartsAtLines: ReadonlySet<number>
 ): ListTextChange[] {
   const changes: ListTextChange[] = [];
-  const style = inferListIndentStyle(lines.map(({ text }) => text));
-  const orderedCountsByLevel: Array<number | null> = [];
+  const style = inferListIndentStyle(lines.map(({ text, prefixOffset }) => text.slice(prefixOffset)));
+  const orderedCountsByLevel: OrderedListSequence = [];
 
-  for (const { line, text } of lines) {
-    const marker = listMarkerData(text, null, style);
+  for (const { line, text, prefixOffset } of lines) {
+    const marker = listMarkerData(text, null, style, prefixOffset);
     if (!marker) {
       orderedCountsByLevel.length = 0;
       continue;
@@ -990,14 +984,14 @@ function collectOrderedListRenumberChangesInLines(
     const { expected, isAnchor } = nextOrderedSequenceNumber(
       orderedCountsByLevel,
       marker.indentLevel,
-      marker.orderedNumber,
+      marker,
       !resetNestedStartsAtLines.has(line.number)
     );
     if (expected === null || isAnchor || marker.orderedNumber === undefined) continue;
 
     const expectedText = String(expected);
     if (marker.orderedNumber !== expectedText) {
-      const from = line.from + marker.leadingWhitespace.length;
+      const from = line.from + marker.fromOffset;
       changes.push({ from, to: from + marker.orderedNumber.length, insert: expectedText });
     }
   }
@@ -1031,13 +1025,75 @@ function collectOrderedListRenumberChangesForTransaction(
   const changes: ListTextChange[] = [];
   for (const lineNumber of [...candidateLines].sort((left, right) => left - right)) {
     if (handledLines.has(lineNumber)) continue;
-    const lines = collectContiguousListLines(doc, lineNumber);
+    const lines = collectContiguousListLines(doc, lineNumber, transaction.isUserEvent('input.list.enter'));
     if (!lines) continue;
     for (const { line } of lines) handledLines.add(line.number);
     changes.push(...collectOrderedListRenumberChangesInLines(lines, resetNestedStartsAtLines));
   }
 
-  return changes;
+  return changes.length ? excludeCodeBlockChanges(transaction, changes) : changes;
+}
+
+/** Check the changed lines and the following line, which can enter or leave
+ * a code block when its preceding line is edited. */
+function touchesPossibleCode(doc: Text, from: number, to: number): boolean {
+  const first = doc.lineAt(from);
+  const next = doc.line(Math.min(doc.lines, doc.lineAt(to).number + 1));
+  return next.to - first.from > LIST_CODE_PARSE_LIMIT
+    || /`{3}|~{3}|(?:^|\n)(?:[ \t]*>)*[ \t]?(?: {4}| {0,3}\t)/.test(doc.sliceString(first.from, next.to));
+}
+
+function preservesListCodeOwnership(transaction: Transaction, oldFrom: number, oldTo: number, from: number, to: number): boolean {
+  const state = transaction.startState;
+  const line = state.doc.lineAt(oldFrom);
+  if (oldTo > line.to) return false;
+  const singleLine = to <= transaction.newDoc.lineAt(from).to;
+  if (!singleLine && (oldFrom !== line.to || !transaction.isUserEvent('input.list.enter'))) return false;
+  const offset = oldFrom - line.from;
+  if (offset > LIST_CODE_PARSE_LIMIT) return false;
+  const beforeEdit = line.text.slice(0, offset);
+  const prefix = readMarkdownContainerPrefixes(beforeEdit).at(-1);
+  if (prefix?.kind !== 'list') return false;
+  const firstBodyCharacter = beforeEdit[prefix.to];
+  // Text before this edit already rules out introducing a fence or HTML opener.
+  if (!firstBodyCharacter || '<~`'.includes(firstBodyCharacter)) return false;
+  if (singleLine) return true;
+
+  // Enter at the end of a confirmed item inserts an empty sibling. If the
+  // following line is already its sibling, neither body's code ownership moves.
+  if (line.number === state.doc.lines || prefix.marker.orderedNumber === undefined) return false;
+  const following = state.doc.line(line.number + 1);
+  const tree = completedBackgroundMarkdownStructure(state) ?? syntaxTree(state);
+  const marker = tree.resolveInner(line.from + prefix.marker.fromOffset, 1);
+  const item = marker.parent;
+  const next = item?.nextSibling;
+  return marker.name === 'ListMark' && item?.name === 'ListItem' && item.parent?.name === 'OrderedList'
+    && next?.name === 'ListItem' && next.from >= following.from && next.from < following.to;
+}
+
+/** Existing code ownership can be reused for ordinary typing. When a fence or
+ * indented block might change, confirm ownership in the edited revision. */
+function excludeCodeBlockChanges(transaction: Transaction, changes: readonly ListTextChange[]): ListTextChange[] {
+  const { startState, newDoc } = transaction;
+  const parser = startState.facet(language)?.parser;
+  if (!parser) return [...changes];
+  // Missing syntax does not prove a list. A later edit in the run renumbers it.
+  if (isBackgroundMarkdownPreparationPending(startState)) return [];
+  let mayChangeCode = false;
+  transaction.changes.iterChangedRanges((oldFrom, oldTo, from, to) => {
+    if (mayChangeCode || preservesListCodeOwnership(transaction, oldFrom, oldTo, from, to)) return;
+    mayChangeCode = touchesPossibleCode(startState.doc, oldFrom, oldTo) || touchesPossibleCode(newDoc, from, to);
+  });
+  if (mayChangeCode) {
+    // Keep this synchronous parse bounded. Ambiguous large edits preserve the
+    // source digits until an edit has an accepted tree to consult.
+    if (newDoc.length > LIST_CODE_PARSE_LIMIT) return [];
+    const tree = parser.parse(newDoc.toString());
+    return changes.filter(({ from }) => !isInCodeBlock(tree, from));
+  }
+  const toOld = transaction.changes.invertedDesc;
+  const tree = resolvedSyntaxTreeAt(startState, toOld.mapPos(changes.at(-1)!.from, 1));
+  return changes.filter(({ from }) => !isInCodeBlock(tree, toOld.mapPos(from, 1)));
 }
 
 /**
@@ -1051,6 +1107,7 @@ export function orderedListRenumberTransactionFilter(
     if (
       !transaction.docChanged ||
       !shouldNormalize() ||
+      !transaction.startState.facet(inputAssistanceFacet).renumberOrderedLists ||
       transaction.annotation(Transaction.addToHistory) === false ||
       transaction.isUserEvent('undo') ||
       transaction.isUserEvent('redo')

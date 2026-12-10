@@ -53,6 +53,18 @@ try {
   };
   const text = () => page.evaluate(() => (window as any).editor.getText());
   const command = (command: string) => page.evaluate(command => (window as any).editor.executeCommand(command), command);
+  for (const mode of ['live', 'source']) {
+    for (const prefix of ['- ', '+ ', '* ', '1. ', '1) ', '  4. ']) {
+      const source = prefix + '[X] task body';
+      await prepare(mode, source);
+      assert.equal(await command('taskDone'), true);
+      assert.equal(await text(), prefix + '[ ] task body', `${mode}/${prefix}/task completion uses the same two-state rule`);
+      await page.evaluate(() => (window as any).editor.undo());
+      assert.equal(await text(), source, `${mode}/${prefix}/task completion undo`);
+      await command('bullet');
+      assert.equal(await text(), prefix.startsWith('  ') ? '  - task body' : '- task body', `${mode}/${prefix}/list conversion consumes the whole task prefix`);
+    }
+  }
   const paste = (text: string, html = '', custom = '') => page.evaluate(({ text, html, custom }) => {
     const clipboard = new DataTransfer(); clipboard.setData('text/plain', text);
     if (html) clipboard.setData('text/html', html);
@@ -144,14 +156,13 @@ try {
     await prepare(mode, 'replace me', 0, 10, { pasteHtml: true }); await paste(mixedPlain, mixedHtml);
     assert.equal(await text(), mixedMarkdown, mode + ': mixed paste replaces exactly the selected text');
     await page.evaluate(() => (window as any).editor.undo()); await waitText('replace me');
-    await prepare(mode, '', 0, 0, { pasteHtml: true }); await paste('word\tv', '<table><tr><td><strong>word</strong></td><td>v</td></tr></table>'); assert.equal(await text(), '| **word** | v |\n| --- | --- |');
-    await prepare(mode); await paste('word\tv', '<table><tr><td><strong>word</strong></td><td>v</td></tr></table>'); assert.equal(await text(), '| word | v |\n| --- | --- |', 'default paste drops HTML formatting while retaining table conversion');
+    await prepare(mode); await paste('word\tv', '<table><tr><td><strong>word</strong></td><td>v</td></tr></table>'); assert.equal(await text(), '| **word** | v |\n| --- | --- |', 'default paste preserves HTML formatting within spreadsheet cells');
     await prepare(mode, '', 0, 0, { pasteHtml: false }); await paste('word\tv', '<table><tr><td><strong>word</strong></td><td>v</td></tr></table>'); assert.equal(await text(), '| word | v |\n| --- | --- |');
     await prepare(mode, '```\n\n```', 4); await paste('A\tB', '<b>bold</b>'); assert.equal(await text(), '```\nA\tB\n```');
     await prepare(mode, 'word', 0, 4); assert.equal(await paste('https://example.test/a(b)'), true); assert.equal(await text(), '[word](https://example.test/a%28b%29)');
     await prepare(mode, 'word', 0, 4, { pasteUrl: false }); await paste('https://example.test'); assert.equal(await text(), 'https://example.test');
-    await prepare(mode); await paste('bold and italic', '<p><strong>bold</strong> and <em>italic</em></p>'); assert.equal(await text(), 'bold and italic', 'HTML formatting is disabled by default');
-    await prepare(mode, '', 0, 0, { pasteHtml: true }); assert.equal(await paste('bold', '<p><strong>bold</strong> and <em>italic</em></p>'), true); assert.equal(await text(), '**bold** and *italic*');
+    await prepare(mode); await paste('bold and italic', '<p><strong>bold</strong> and <em>italic</em></p>'); assert.equal(await text(), '**bold** and *italic*', 'HTML formatting is enabled by default');
+    await prepare(mode, '', 0, 0, { pasteHtml: false }); await paste('bold and italic', '<p><strong>bold</strong> and <em>italic</em></p>'); assert.equal(await text(), 'bold and italic', 'turning off rich paste uses the clipboard text');
     await prepare(mode); await page.evaluate(() => (window as any).editor.pastePlainText('A\tB\r\n1\t2')); assert.equal(await text(), 'A\tB\n1\t2');
     await prepare(mode, table, table.indexOf('x'), table.indexOf('x'), { convertTables: false });
     if (mode === 'source') { assert.equal(await paste('u\tv\ny\tz'), true); assert.equal(await text(), '| A | B |  |\n| --- | --- | --- |\n|  | u | v |\n|  | y | z |'); }
@@ -177,7 +188,74 @@ try {
     await page.evaluate(() => (window as any).editor.undo()); await waitText('before after');
     await page.evaluate(() => (window as any).editor.redo());
     assert.ok((await text()).startsWith('before\n\n|'), 'table redo preserves surrounding text');
+    const insertedTable = '|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |';
+    for (const [inline, offset, beforeInline] of [
+      ['**bold**', 2, true], ['**bold**', 4, false], ['**bold**', 8, false],
+      ['**bold `code`**', 10, false], ['[label](file.md)', 3, false],
+      ['[label](file.md)', 11, false], ['`literal`', 3, false], ['~sub~', 3, false],
+      ['~~struck~~', 5, false], ['<u>underline</u>', 6, false],
+      ['<u>literal `<b>` word</u>', 19, false], ['<u>first\nsecond</u>', 13, false]
+    ] as const) {
+      const source = 'before ' + inline + ' after';
+      await prepare(mode, source, 'before '.length + offset);
+      assert.equal(await command('insertTable'), true, `${mode}: table insertion near ${inline} at ${offset}`);
+      await waitText(beforeInline
+        ? 'before \n\n' + insertedTable + '\n\n' + inline + ' after'
+        : 'before ' + inline + '\n\n' + insertedTable + '\n\n after');
+      if (mode === 'live') {
+        await page.waitForFunction(() => {
+          const input = document.activeElement;
+          return input instanceof HTMLTextAreaElement && input.dataset.tableRow === '0'
+            && input.dataset.tableCol === '0' && input.selectionStart === 0 && input.selectionEnd === 0;
+        });
+      }
+      await page.evaluate(() => (window as any).editor.undo()); await waitText(source);
+    }
     await prepare(mode, 'word', 0, 4); await command('blockMath'); assert.equal(await text(), '$$\nword\n$$'); await command('blockMath'); assert.equal(await text(), 'word');
+    for (const [action, fixture, block] of [
+      ['insertTable', 'before\n\n¦## title', insertedTable],
+      ['insertTable', 'before\n\n## ti¦tle', insertedTable],
+      ['codeBlock', 'before [**wo¦rd**](file.md) after', '```\n\n```'],
+      ['blockMath', 'before **wo¦rd** after', '$$\n\n$$'],
+      ['rule', 'title¦\n-----', '---'],
+      ['rule', '> first\nlazy wo¦rd', '---']
+    ] as const) {
+      const [left, right] = fixture.split('¦'), source = left + right;
+      await prepare(mode, source, left.length);
+      assert.equal(await command(action), true, `${mode}: ${action} in ${fixture}`);
+      const expected = fixture.includes('¦##') ? 'before\n\n' + block + '\n\n## title'
+        : fixture.includes(' after') ? source.slice(0, -6) + '\n\n' + block + '\n\n after'
+        : fixture.startsWith('>') ? '> first\nlazy wo\n> \n> ---\n> \n> rd' : source + '\n\n' + block + (action === 'rule' ? '\n\n' : '');
+      await waitText(expected);
+      await page.evaluate(() => (window as any).editor.undo()); await waitText(source);
+    }
+    for (const fixture of ['| A | B |\n| --- | --- |\n| wor¦d | x |', '---\nname: wor¦d\n---', '$$\nx+¦2\n$$', '<div>wor¦d</div>']) {
+      const [left, right] = fixture.split('¦'), source = left + right;
+      for (const action of ['codeBlock', 'blockMath', 'heading2', 'quote', 'rule']) {
+        await prepare(mode, source, left.length);
+        assert.equal(await command(action), false, `${mode}: ${action} protects ${fixture}`);
+        assert.equal(await text(), source);
+      }
+    }
+    for (const action of ['codeBlock', 'blockMath']) {
+      const source = 'before **word** after', start = source.indexOf('word');
+      await prepare(mode, source, start + 1, start + 3);
+      assert.equal(await command(action), false, `${mode}: a partial formatted selection cannot be wrapped`);
+      assert.equal(await text(), source);
+      const list = '- alpha\n- beta';
+      await prepare(mode, list, 3, list.length - 1);
+      assert.equal(await command(action), false, `${mode}: wrapping may not join two list items`);
+      assert.equal(await text(), list);
+      await prepare(mode, '> word', 2, 6);
+      assert.equal(await command(action), true);
+      const marker = action === 'codeBlock' ? '```' : '$$';
+      await waitText(`> ${marker}\n> word\n> ${marker}`);
+      assert.equal(await command(action), true);
+      await waitText('> word');
+    }
+    await prepare(mode, '> - word', 4);
+    assert.equal(await command('rule'), true);
+    await waitText('> - \n>   ---\n>   \n>   word');
     await prepare(mode, '**word**', 4); await command('expandSelection'); await command('shrinkSelection');
     assert.equal(await page.evaluate(() => (window as any).editor.view.state.selection.main.head), 4);
     await prepare(mode, '$x$', 0, 3); await command('inlineMath'); assert.equal(await text(), 'x');
@@ -286,6 +364,23 @@ try {
   for (const lists of [true, false]) {
     await prepare('live', table, 0, 0, { lists }); await openCell(); await page.keyboard.type('- item'); await command('cellBreak');
     assert.equal(await cell(), lists ? '- item<br>\n- ' : '- item<br>\n');
+  }
+  for (const renumberOrderedLists of [true, false]) {
+    const input = { renumberOrderedLists };
+    await prepare('live', table.replace('|  | x |', '| 1. first<br>2. second | x |'), 0, 0, input);
+    await openCell();
+    await page.evaluate(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(8, 8));
+    await command('cellBreak');
+    assert.equal(await cell(), '1. first<br>\n2. <br>\n' + (renumberOrderedLists ? '3.' : '2.') + ' second');
+
+    await prepare('live', table.replace('|  | x |', '| 1. first<br>  9. second | x |'), 0, 0, input);
+    await openCell();
+    await page.evaluate(() => {
+      const input = document.activeElement as HTMLTextAreaElement;
+      input.setSelectionRange(input.value.length, input.value.length);
+    });
+    await page.keyboard.down('Alt'); await page.keyboard.press('['); await page.keyboard.up('Alt');
+    assert.equal(await cell(), '1. first<br>\n' + (renumberOrderedLists ? '2.' : '9.') + ' second');
   }
   await prepare('live', table, 0); await openCell(); await page.keyboard.type('('); await page.evaluate(() => (window as any).editor.getTextForSave());
   await page.keyboard.press('Backspace'); await page.evaluate(() => (window as any).editor.getTextForSave());
@@ -396,8 +491,9 @@ try {
       const { width: slashWidth, rowPadding: slashPadding, rowHeight: slashHeight, ...slashSurface } = expectedSurface;
       const documents = kind === 'documents';
       assert.deepEqual(sharedSurface, slashSurface, [mode, appearance, language, kind].join(':') + ': shares slash shell and editor font');
-      const expectedWidth = kind === 'emoji' ? 14.15 * 17 : kind === 'paths' ? 300
+      const contentWidth = kind === 'emoji' ? 14.15 * 17 : kind === 'paths' ? 300
         : kind === 'headings' ? (language === 'en' ? 27.69 : 20.92) * 17 : 416;
+      const expectedWidth = Math.max(contentWidth, language === 'en' ? 304 : 288);
       assert.ok(Math.abs(parseFloat(width) - expectedWidth) < 0.1, kind + ': width follows the candidate content and editor font');
       assert.equal(rowPadding, documents ? '5px 8px' : slashPadding);
       if (documents) assert.ok(rowHeight > slashHeight * 1.5, 'Wiki document rows reserve two full text lines');
@@ -463,15 +559,18 @@ try {
     await page.evaluate(() => { (window as any).editor.view.dispatch({ scrollIntoView: true }); });
     await settleSuggestions();
     const placeCaret = async (top: number) => {
-      await page.evaluate(top => {
-        const editor = (window as any).editor, view = editor.view;
-        // This fixture owns a new reading position, just like a user scroll.
-        // Retire the preceding input's deferred caret reveal before placing it.
-        editor.markViewportInteraction();
-        view.dispatch({ effects: (window as any).EditingFeaturesHarness.EditorView.scrollIntoView(view.state.selection.main.head, {
-          y: 'start', yMargin: top - view.scrollDOM.getBoundingClientRect().top
-        }) });
+      const gesture = await page.evaluate(top => {
+        const view = (window as any).editor.view;
+        const caret = view.coordsAtPos(view.state.selection.main.head);
+        if (!caret) throw new Error('The candidate input caret must be mounted before scrolling');
+        const viewport = view.scrollDOM.getBoundingClientRect();
+        return { x: viewport.right - 30, y: viewport.top + viewport.height / 2, deltaY: caret.top - top };
       }, top);
+      // Scroll the document surface away from the open candidate list.
+      if (Math.abs(gesture.deltaY) > 1) {
+        await page.mouse.move(gesture.x, gesture.y);
+        await page.mouse.wheel({ deltaY: gesture.deltaY });
+      }
       await settleSuggestions();
       await page.waitForFunction(top => {
         const view = (window as any).editor.view, coords = view.coordsAtPos(view.state.selection.main.head);

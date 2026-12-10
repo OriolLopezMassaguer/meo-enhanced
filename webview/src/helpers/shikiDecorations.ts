@@ -1,3 +1,4 @@
+import { mathDelimiterLength } from './math';
 import { readDocumentTextProjection } from '../application/documentTextProjection';
 import {
   RangeSetBuilder,
@@ -9,11 +10,12 @@ import {
 } from '@codemirror/state';
 import { Decoration, ViewPlugin, EditorView, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
-import type { SyntaxNode, SyntaxNodeRef } from '@lezer/common';
+import { IterMode, type SyntaxNode, type SyntaxNodeRef } from '@lezer/common';
 import {
   resolveShikiLang,
   getShikiTokens,
   requestShikiTokens,
+  canPrepareShikiTokensDuringScroll,
   activateShikiCodeHighlighting,
   isShikiThemeReady,
   subscribeShikiRefresh,
@@ -32,6 +34,7 @@ import {
 import { getFencedCodeBodyRange, getFencedCodeInfo, syntaxTreeChanged } from './markdownSyntax';
 import { getCodeBlockSourceLines } from './blockIndent';
 import { getViewportController } from './viewportController';
+import { isLivePointerSelectionActive } from '../editor/livePointerSelection';
 import { collectDocumentMathRanges, getDisplayMathCopySource, getDisplayMathSource, getMathCompletionBody } from './displayMathBlocks';
 
 export const shikiRefreshEffect = StateEffect.define<null>();
@@ -39,6 +42,8 @@ export const shikiRefreshEffect = StateEffect.define<null>();
 const FONT_STYLE_ITALIC = 1;
 const FONT_STYLE_BOLD = 2;
 const FONT_STYLE_UNDERLINE = 4;
+const MAX_READING_PROJECTION_MARKS = 512;
+type TokenNeeded = (language: string, code: string) => boolean;
 const pendingTokenDecoration = Decoration.mark({
   attributes: {
     style: 'color:var(--meo-token-foreground-color,var(--vscode-editor-foreground))'
@@ -50,6 +55,7 @@ function pendingDocumentTokenDecoration(language: string): Decoration {
     attributes: {
       style: 'color:var(--meo-token-foreground-color,var(--vscode-editor-foreground))'
     },
+    shikiPending: true,
     shikiLanguage: language,
     shikiThemeVersion: getShikiThemeVersion()
   });
@@ -167,10 +173,14 @@ function addTokenDecorations(
   contentTo: number,
   previous: DecorationSet = Decoration.none,
   allowUnseen: () => boolean = () => true,
-  isNeeded: () => boolean = () => true,
+  isNeeded: TokenNeeded = () => true,
   sourceLines?: readonly { from: number; to: number }[]
 ): void {
-  const tokens = getShikiTokens(lang, code);
+  const requestIsNeeded = () => isNeeded(lang, code);
+  const tokens = getShikiTokens(lang, code, 'editor', 1);
+  // A prefix still belongs to pending work. Register this visible surface even
+  // when another preparation caller requested the first batch and later retires.
+  if (tokens && requestIsNeeded()) requestShikiTokens(lang, code, 'editor', requestIsNeeded);
   if (!tokens) {
     // Keep the mapped presentation until this revision's tokens are ready.
     // Only matching language/theme identities may enter the rebuilt result.
@@ -183,13 +193,16 @@ function addTokenDecorations(
       const end = Math.min(contentTo, to);
       if (start < end) {
         preservedPresentation = true;
-        builder.add(start, end, decoration);
+        // Retained colors still await this revision's result. They must also
+        // keep a visible/preceding block out of scrolling-time projection.
+        builder.add(start, end, decoration.spec.shikiPending ? decoration
+          : Decoration.mark({ ...decoration.spec, shikiPending: true }));
       }
     });
     // A hidden editor's mapped viewport may cover the whole replacement document.
     // Maintain known blocks and a bounded preparation of newly introduced code.
     if (!hadPresentation && !allowUnseen()) return;
-    if (isNeeded()) requestShikiTokens(lang, code, 'editor', isNeeded);
+    if (requestIsNeeded()) requestShikiTokens(lang, code, 'editor', requestIsNeeded);
     // On first paint there is no completed Shiki presentation to preserve.
     // Cover the block with one neutral foreground until the requested token
     // set arrives, so CodeMirror's language parser cannot briefly expose a
@@ -284,6 +297,25 @@ function addTokenDecorations(
     }
     if (sourceLines) lineOffset += codeLines[index]!.length + 1;
   }
+  // A first batch colors the beginning of a slow fence while its unchanged
+  // remainder keeps the same neutral pending palette. It is never a complete
+  // cache entry, and only completion replaces this tail with final tokens.
+  const lastToken = tokens.at(-1)?.at(-1);
+  if (lastToken && lastToken.offset + lastToken.content.length >= code.length) return;
+  let pendingOffset = 0;
+  for (let index = 0; index < tokens.length && pendingOffset < code.length; index++) {
+    const end = code.indexOf('\n', pendingOffset);
+    pendingOffset = end < 0 ? code.length : end + 1;
+  }
+  if (pendingOffset < code.length) {
+    const pending = pendingDocumentTokenDecoration(lang);
+    if (sourceLines) {
+      for (let index = tokens.length; index < sourceLines.length; index++) {
+        const line = codeLines[index]!;
+        if (line.length) builder.add(sourceLines[index]!.from, sourceLines[index]!.from + line.length, pending);
+      }
+    } else builder.add(contentFrom + pendingOffset, contentTo, pending);
+  }
 }
 
 function addMathTokenDecorations(
@@ -295,7 +327,7 @@ function addMathTokenDecorations(
   prefix: string,
   previous: DecorationSet,
   allowUnseen: () => boolean,
-  isNeeded: () => boolean
+  isNeeded: TokenNeeded
 ): void {
   if (from >= to) return;
   const doc = view.state.doc, lines: Array<{ from: number; to: number }> = [];
@@ -323,7 +355,7 @@ function addBlockDecorations(
   markCache: Map<string, Decoration>,
   previous: DecorationSet,
   allowUnseen: () => boolean,
-  isNeeded: () => boolean
+  isNeeded: TokenNeeded
 ): void {
   const { state } = view;
   if (node.name === 'CodeBlock') {
@@ -371,7 +403,7 @@ function buildDecorations(
   view: EditorView,
   previous: DecorationSet,
   allowUnseen: () => boolean,
-  canHighlight: () => boolean
+  canPrepare: TokenNeeded
 ): DecorationSet {
   if (!isShikiThemeReady()) {
     return Decoration.none;
@@ -379,13 +411,13 @@ function buildDecorations(
   const builder = new RangeSetBuilder<Decoration>();
   const markCache = new Map<string, Decoration>();
   const doc = view.state.doc;
-  const isNeeded = () => view.state.doc === doc && canHighlight();
+  const isNeeded: TokenNeeded = (language, code) => view.state.doc === doc && canPrepare(language, code);
   try {
     const math = collectDocumentMathRanges(view.state);
     const bodies = math.map(range => {
       const source = range.fencedDisplay ? getDisplayMathCopySource(view.state, range) : null;
-      return { from: source?.from ?? range.from + (range.mode === 'display' ? 2 : 1),
-        to: source?.to ?? range.to - (range.mode === 'display' ? 2 : 1),
+      return { from: source?.from ?? range.from + mathDelimiterLength(range),
+        to: source?.to ?? range.to - mathDelimiterLength(range),
         prefix: range.fencedDisplay ? getDisplayMathSource(view.state, range)?.prefix ?? '' : '' };
     });
     const head = view.state.selection.main.head;
@@ -398,7 +430,11 @@ function buildDecorations(
     syntaxTree(view.state).iterate({
       from: view.viewport.from,
       to: view.viewport.to,
+      mode: IterMode.IgnoreMounts,
       enter(node) {
+        // Code blocks can occur in containers, but prose/heading inline trees
+        // cannot own them. Math bodies already come from their shared index.
+        if (node.name === 'Paragraph' || node.name.startsWith('ATXHeading') || node.name.startsWith('SetextHeading')) return false;
         if (node.name === 'FencedCode' || node.name === 'CodeBlock') {
           if (!bodies.some(body => body.from < node.to && body.to > node.from)) {
             entries.push({ from: node.from, to: node.to, node: node.node.cursor() });
@@ -426,6 +462,7 @@ const shikiPlugin = ViewPlugin.fromClass(
     private caretFrame: number | null = null;
     private caretPending = false;
     private highlightRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    private themeVersion = getShikiThemeVersion();
     private readonly canHighlight = (): boolean => {
       if (this.destroyed) return false;
       if (!(usesLargeDocumentDerivedWorkBudget(this.view.state)
@@ -442,6 +479,30 @@ const shikiPlugin = ViewPlugin.fromClass(
       }
       return false;
     };
+    private canPrepareWhileScrolling(): boolean {
+      const viewport = getViewportController(this.view);
+      // Warm, bounded Worker work may finish ahead of the reader. Keep cold
+      // initialization, held pointers and input under their existing owners.
+      return !this.destroyed && this.view.inView && !this.view.composing && !this.caretPending
+        && !isLiveInputDerivedWorkPending(this.view.state) && !isLivePointerSelectionActive(this.view.state)
+        && viewport?.isUserScrolling() === true && !viewport.isScrollbarDragging();
+    }
+    private readonly canPrepare: TokenNeeded = (language, code) => this.canHighlight()
+      || this.canPrepareWhileScrolling() && canPrepareShikiTokensDuringScroll(language, code);
+    private canProjectAhead(): boolean {
+      if (!this.canPrepareWhileScrolling()) return false;
+      const bottom = this.view.scrollDOM.getBoundingClientRect().bottom;
+      const documentTop = this.view.documentTop;
+      let pending = false, safe = true, inspected = 0;
+      this.decorations.between(this.view.viewport.from, this.view.viewport.to, (from, _to, decoration) => {
+        // Dense decoration sets keep the original idle-time projection path.
+        if (++inspected > MAX_READING_PROJECTION_MARKS) { safe = false; return false; }
+        if (!decoration.spec.shikiPending) return;
+        pending = true;
+        if (documentTop + this.view.lineBlockAt(from).top < bottom) { safe = false; return false; }
+      });
+      return pending && safe;
+    }
     deferHighlightForCaret(): void {
       if (!usesLargeDocumentDerivedWorkBudget(this.view.state)) return;
       if (this.caretFrame !== null) window.cancelAnimationFrame(this.caretFrame);
@@ -470,8 +531,15 @@ const shikiPlugin = ViewPlugin.fromClass(
         return allowed;
       };
       this.releaseHighlighting = activateShikiCodeHighlighting();
-      this.decorations = buildDecorations(view, Decoration.none, this.allowUnseen, this.canHighlight);
+      this.decorations = buildDecorations(view, Decoration.none, this.allowUnseen, this.canPrepare);
       this.unsubscribe = subscribeShikiRefresh(() => {
+        if (this.destroyed) return;
+        const version = getShikiThemeVersion(), paletteChanged = version !== this.themeVersion;
+        this.themeVersion = version;
+        // Visible/preceding results wait for native motion; an entirely
+        // downstream preparation may finish before it reaches the screen.
+        // Explicit palette changes retain their immediate projection.
+        if (!paletteChanged && usesLargeDocumentDerivedWorkBudget(view.state) && !this.canHighlight() && !this.canProjectAhead()) return;
         view.dispatch({ effects: shikiRefreshEffect.of(null) });
       });
     }
@@ -498,7 +566,7 @@ const shikiPlugin = ViewPlugin.fromClass(
           || syntaxTreeChanged(transaction)
       );
       if (update.docChanged || update.selectionSet || update.viewportChanged || refreshed || becameVisible) {
-        this.decorations = buildDecorations(update.view, this.decorations, this.allowUnseen, this.canHighlight);
+        this.decorations = buildDecorations(update.view, this.decorations, this.allowUnseen, this.canPrepare);
       }
     }
 

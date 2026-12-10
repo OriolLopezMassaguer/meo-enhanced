@@ -4,6 +4,7 @@ import {
   findYamlMappingSeparator,
   isYamlFrontmatterValid,
   isYamlBlockScalarValue,
+  yamlFrontmatterFieldOffsets,
   yamlIndentationWidth
 } from '../../../src/shared/yamlFrontmatter';
 
@@ -20,18 +21,6 @@ export interface FrontmatterInfo {
   closingTo: number;
   from: number;
   to: number;
-}
-
-interface YamlFieldOffsets {
-  keyFromOffset: number;
-  keyToOffset: number;
-  valueFromOffset: number | null;
-}
-
-interface YamlArrayValue {
-  fromOffset: number;
-  toOffset: number;
-  items: Array<{ fromOffset: number; toOffset: number; text: string }>;
 }
 
 interface LineInfo {
@@ -144,124 +133,6 @@ function sourceFrontmatterValueDeco(value: string): Decoration {
   }
   if (/^(?:https?:\/\/|mailto:|\[\[)/i.test(normalized)) return sourceFrontmatterValueDecos.link;
   return sourceFrontmatterValueDecos.string;
-}
-
-export function yamlFrontmatterFieldOffsets(lineText: string): YamlFieldOffsets | null {
-  let offset = 0;
-  while (offset < lineText.length && (lineText[offset] === ' ' || lineText[offset] === '\t')) {
-    offset += 1;
-  }
-
-  if (lineText[offset] === '-' && /\s/.test(lineText[offset + 1] ?? '')) {
-    offset += 1;
-    while (offset < lineText.length && (lineText[offset] === ' ' || lineText[offset] === '\t')) {
-      offset += 1;
-    }
-  }
-
-  if (offset >= lineText.length || lineText[offset] === '#') {
-    return null;
-  }
-
-  const colonOffset = findYamlMappingSeparator(lineText, offset);
-  if (colonOffset < 0) {
-    return null;
-  }
-
-  let keyEndOffset = colonOffset;
-  while (keyEndOffset > offset && (lineText[keyEndOffset - 1] === ' ' || lineText[keyEndOffset - 1] === '\t')) {
-    keyEndOffset -= 1;
-  }
-  if (keyEndOffset <= offset) {
-    return null;
-  }
-
-  let valueStartOffset = colonOffset + 1;
-  while (
-    valueStartOffset < lineText.length &&
-    (lineText[valueStartOffset] === ' ' || lineText[valueStartOffset] === '\t')
-  ) {
-    valueStartOffset += 1;
-  }
-
-  return {
-    keyFromOffset: offset,
-    keyToOffset: colonOffset + 1,
-    valueFromOffset: valueStartOffset < lineText.length ? valueStartOffset : null
-  };
-}
-
-export function parseSimpleYamlFlowArrayValue(lineText: string, valueFromOffset: number | null): YamlArrayValue | null {
-  if (
-    valueFromOffset === null ||
-    valueFromOffset < 0 ||
-    valueFromOffset >= lineText.length ||
-    lineText[valueFromOffset] !== '['
-  ) {
-    return null;
-  }
-
-  let arrayToOffset = lineText.length;
-  while (arrayToOffset > valueFromOffset && (lineText[arrayToOffset - 1] === ' ' || lineText[arrayToOffset - 1] === '\t')) {
-    arrayToOffset -= 1;
-  }
-
-  if (arrayToOffset <= valueFromOffset + 1 || lineText[arrayToOffset - 1] !== ']') {
-    return null;
-  }
-
-  const innerFromOffset = valueFromOffset + 1;
-  const innerToOffset = arrayToOffset - 1;
-  if (innerToOffset <= innerFromOffset) {
-    return null;
-  }
-
-  for (let i = innerFromOffset; i < innerToOffset; i += 1) {
-    const ch = lineText[i];
-    if (ch === '"' || ch === '\'' || ch === '[' || ch === ']' || ch === '{' || ch === '}') {
-      return null;
-    }
-  }
-
-  const items: Array<{ fromOffset: number; toOffset: number; text: string }> = [];
-  let partFromOffset = innerFromOffset;
-  for (let i = innerFromOffset; i <= innerToOffset; i += 1) {
-    const atEnd = i === innerToOffset;
-    if (!atEnd && lineText[i] !== ',') {
-      continue;
-    }
-
-    let itemFromOffset = partFromOffset;
-    let itemToOffset = i;
-    while (itemFromOffset < itemToOffset && (lineText[itemFromOffset] === ' ' || lineText[itemFromOffset] === '\t')) {
-      itemFromOffset += 1;
-    }
-    while (itemToOffset > itemFromOffset && (lineText[itemToOffset - 1] === ' ' || lineText[itemToOffset - 1] === '\t')) {
-      itemToOffset -= 1;
-    }
-
-    if (itemFromOffset >= itemToOffset) {
-      return null;
-    }
-
-    items.push({
-      fromOffset: itemFromOffset,
-      toOffset: itemToOffset,
-      text: lineText.slice(itemFromOffset, itemToOffset)
-    });
-
-    partFromOffset = i + 1;
-  }
-
-  if (!items.length) {
-    return null;
-  }
-
-  return {
-    fromOffset: valueFromOffset,
-    toOffset: arrayToOffset,
-    items
-  };
 }
 
 function frontmatterContentLineRange(state: EditorState, frontmatter: FrontmatterInfo | null): { startLineNo: number; endLineNo: number } | null {

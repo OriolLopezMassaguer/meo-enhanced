@@ -1,3 +1,4 @@
+import { isGraphBlockLanguage } from '../editor/documentBlocks';
 import { editorScrollIntoView } from '../editor/scrollEffects';
 import { EditorState, Facet, StateEffect, StateField, Transaction } from '@codemirror/state';
 import { sourceLinePositionAtTarget } from '../editor/domSourceLine';
@@ -46,7 +47,7 @@ type LongCodeBlockRecord = LongCodeBlockDescriptor & {
   wasLong: boolean;
   manualCollapsed: boolean;
   temporaryTarget: boolean;
-  temporaryTargetKind: 'selection' | 'search' | null;
+  temporaryTargetKind: 'selection' | 'search' | 'reading' | null;
   collapsed: boolean;
 };
 
@@ -59,23 +60,20 @@ type LongCodeBlockState = {
 };
 
 const toggleLongCodeBlockEffect = StateEffect.define<{ anchor: number; collapsed: boolean }>();
+const revealLongCodeReadingTargetEffect = StateEffect.define<number>();
 /** These effects change this module's own folding decorations, not Markdown's
  * source-dependent presentation. Other fields can retain their current value. */
 export function isLongCodeBlockInteractionEffect(effect: StateEffect<unknown>): boolean {
-  return effect.is(toggleLongCodeBlockEffect);
+  return effect.is(toggleLongCodeBlockEffect) || effect.is(revealLongCodeReadingTargetEffect);
 }
 export const longCodeBlockEnabledFacet = Facet.define<boolean, boolean>({
   combine: (values) => values.at(-1) ?? true
 });
 
-function isMermaidLanguage(info: string | null): boolean {
-  return info === 'mermaid';
-}
-
 function collectLongCodeBlockDescriptors(state: EditorState): LongCodeBlockDescriptor[] {
   const descriptors: LongCodeBlockDescriptor[] = [];
   for (const fence of readCodeFenceSource(state)) {
-    if (isMermaidLanguage(fence.language)) continue;
+    if (isGraphBlockLanguage(state, fence.language)) continue;
     const { contentStartLine, ...source } = fence;
     const isLong = source.lineCount > LONG_CODE_LINE_THRESHOLD;
     descriptors.push({ ...source, language: source.language || 'Plain text',
@@ -363,14 +361,14 @@ function buildLongCodeState(
 }
 
 function hasLongCodeImmediateEffect(transaction: Transaction): boolean {
-  return transaction.effects.some(effect => effect.is(toggleLongCodeBlockEffect)
+  return transaction.effects.some(effect => isLongCodeBlockInteractionEffect(effect)
     || effect.is(setLivePointerSelectionActiveEffect) && !effect.value.active);
 }
 
 function applyTemporaryTarget(
   blocks: LongCodeBlockRecord[],
   target: LongCodeBlockRecord | null,
-  kind: 'selection' | 'search'
+  kind: NonNullable<LongCodeBlockRecord['temporaryTargetKind']>
 ): boolean {
   let changed = false;
   for (const block of blocks) {
@@ -419,6 +417,9 @@ function reduceLongCodeInteractions(
         target.collapsed = effect.value.collapsed;
         presentationChanged = true;
       }
+    } else if (effect.is(revealLongCodeReadingTargetEffect)) {
+      const target = blocks.find(block => block.anchor === effect.value);
+      if (target && applyTemporaryTarget(blocks, target, 'reading')) presentationChanged = true;
     }
   }
 
@@ -434,9 +435,9 @@ function reduceLongCodeInteractions(
     }
   }
 
-  const toggleEffectPresent = transaction.effects.some((effect) => effect.is(toggleLongCodeBlockEffect));
+  const explicitFoldEffect = transaction.effects.some(isLongCodeBlockInteractionEffect);
   const pointerReleased = transaction.effects.some(effect => effect.is(setLivePointerSelectionActiveEffect) && !effect.value.active);
-  if ((transaction.selection || pointerReleased) && !searchReveal && !searchClear && !toggleEffectPresent) {
+  if ((transaction.selection || pointerReleased) && !searchReveal && !searchClear && !explicitFoldEffect) {
     const selection = sourcePresentationSelection(transaction.state).main;
     const target = findBlockIntersectingHiddenRange(blocks, selection.from, selection.to);
     if (applyTemporaryTarget(blocks, target, 'selection')) presentationChanged = true;
@@ -509,6 +510,13 @@ const longCodeBlockStateField = StateField.define<LongCodeBlockState>({
     return EditorView.decorations.from(field, (value) => value.decorations);
   }
 });
+
+export function revealFoldedCodeLine(view: EditorView, position: number): void {
+  if (!view.state.facet(longCodeBlockEnabledFacet)) return;
+  const folded = view.state.field(longCodeBlockStateField, false)?.blocks
+    .find(block => block.collapsed && position >= block.collapsedFrom && position < block.contentTo);
+  if (folded) view.dispatch({ effects: revealLongCodeReadingTargetEffect.of(folded.anchor) });
+}
 
 export function codeEditingBlockAt(state: EditorState, position: number) {
   const block = state.field(longCodeBlockStateField, false)?.blocks.find(block => position >= block.start && position <= block.end);

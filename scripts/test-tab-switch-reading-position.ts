@@ -7,7 +7,7 @@ import exportRuntime from '../src/export/runtime';
 const vscodeWindow: { activeTextEditor: any; visibleTextEditors: any[] } = {
   activeTextEditor: undefined, visibleTextEditors: []
 };
-mock.module('vscode', () => ({ window: vscodeWindow }));
+mock.module('vscode', () => ({ EndOfLine: { LF: 1, CRLF: 2 }, window: vscodeWindow }));
 const { createVscodeViewNavigationAdapter } = await import('../src/host/vscodeViewNavigationAdapter');
 const uri = { scheme: 'file', fsPath: 'C:/tmp/tab-reading.md', fragment: '', toString: () => 'file:///tab-reading.md' };
 const text = Array.from({ length: 180 }, (_, index) => `Paragraph ${index + 1}: reading position witness.\n`).join('\n');
@@ -151,6 +151,12 @@ try {
             previewDocument.scrollingElement!.scrollTop = 1100;
           });
         } else {
+          await frame.waitForFunction(() => {
+            const host = document.querySelector<HTMLElement>('.editor-host');
+            const content = host?.querySelector<HTMLElement>('.cm-content');
+            return host && !host.hidden && !host.inert && content?.isContentEditable
+              && content.getBoundingClientRect().height > 0;
+          });
           await frame.focus('.cm-content');
           const bounds = await frame.$eval('.cm-scroller', element => { const rect = element.getBoundingClientRect(); return { x: rect.x + 200, y: rect.y + 150 }; });
           await page.mouse.move(bounds.x, bounds.y);

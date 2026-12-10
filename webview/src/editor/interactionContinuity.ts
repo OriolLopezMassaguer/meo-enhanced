@@ -1,4 +1,5 @@
 import { editorViewportBounds } from './editorViewportBounds';
+import type { Transaction } from '@codemirror/state';
 import type { EditorView, ViewUpdate } from '@codemirror/view';
 import { isLiveInputDerivedWorkRefresh } from './liveInputDerivedWork';
 
@@ -51,6 +52,8 @@ type ActiveMainInput = ActiveInput & {
   lastMeasuredScrollTop: number;
   scrollTopBeforeInput: number;
   viewportMoved: boolean;
+  insertedContentStart: { position: number; top: number } | null;
+  appendAnchor: { position: number; top: number } | null;
 };
 
 type ActiveNestedInput = ActiveInput & {
@@ -59,6 +62,9 @@ type ActiveNestedInput = ActiveInput & {
 };
 
 type MainInputMeasurement = {
+  // Undefined uses normal input settlement. Null is an append with no scroll needed.
+  appendScrollOrigin: number | null | undefined;
+  insertedContentTop: number | null;
   caretTop: number | null;
   inputLineHeight: number;
   inputLineNumber: number;
@@ -81,7 +87,11 @@ export function createEditorInteractionContinuity(input: {
   readonly view: EditorView;
   readonly viewport: InteractionContinuityViewport;
   readonly getMode: () => 'live' | 'source';
-}): EditorInteractionContinuity {
+  readonly scrollPastEndEnabled?: () => boolean;
+}): EditorInteractionContinuity & {
+  captureBeforeTransactions(transactions: readonly Transaction[]): void;
+  hasAppendInputAnchor(): boolean;
+} {
   const { view, viewport, getMode } = input;
   let nextGeneration = 0;
   let active: ActiveMainInput | null = null;
@@ -90,11 +100,13 @@ export function createEditorInteractionContinuity(input: {
   let pendingCaretVisibleBeforeInput: boolean | null = null;
   let pendingInputLineHeight: number | null = null;
   let pendingInputLineNumber: number | null = null;
+  let pendingAppendAnchor: ActiveMainInput['appendAnchor'] = null;
   let inputSessionScrollTop: number | null = null;
   let inputSessionCaretTop: number | null = null;
   let inputSessionCaretVisible: boolean | null = null;
   let inputSessionRetainingCaretTop = false;
   let inputSessionPosition: number | null = null;
+  let inputSessionAppendAnchor: ActiveMainInput['appendAnchor'] = null;
   let disposed = false;
 
   const cancelActive = (): void => {
@@ -112,11 +124,13 @@ export function createEditorInteractionContinuity(input: {
     pendingCaretVisibleBeforeInput = null;
     pendingInputLineHeight = null;
     pendingInputLineNumber = null;
+    pendingAppendAnchor = null;
     inputSessionScrollTop = null;
     inputSessionCaretTop = null;
     inputSessionCaretVisible = null;
     inputSessionRetainingCaretTop = false;
     inputSessionPosition = null;
+    inputSessionAppendAnchor = null;
   };
 
   const isCurrent = (candidate: ActiveMainInput): boolean => (
@@ -143,23 +157,74 @@ export function createEditorInteractionContinuity(input: {
           const inputLineNumber = view.state.doc.lineAt(position).number;
           const coords = view.coordsAtPos(position);
           const scroller = view.scrollDOM.getBoundingClientRect();
+          const scrollTop = view.scrollDOM.scrollTop;
+          const anchor = candidate.appendAnchor;
+          const anchorTop = anchor ? view.coordsAtPos(anchor.position, 1)?.top : undefined;
+          let appendScrollOrigin: MainInputMeasurement['appendScrollOrigin'];
+          if (anchor && anchorTop !== undefined && coords) {
+            // Measure against the unchanged text. New wrapped rows can grow
+            // below it without turning the old caret row into a scroll target.
+            const bounds = editorViewportBounds(view);
+            const shift = anchorTop - anchor.top;
+            const fits = coords.top - shift >= bounds.top && coords.bottom - shift <= bounds.bottom;
+            const origin = fits ? scrollTop + shift / view.scaleY : scrollTop;
+            appendScrollOrigin = coords.top < bounds.top || coords.bottom > bounds.bottom
+              || Math.abs(origin - scrollTop) > 0.5 ? origin : null;
+          }
           return {
+            appendScrollOrigin,
+            insertedContentTop: candidate.insertedContentStart
+              ? view.coordsAtPos(candidate.insertedContentStart.position)?.top ?? null : null,
             caretTop: coords?.top ?? null,
             inputLineHeight,
             inputLineNumber,
             position,
-            scrollTop: view.scrollDOM.scrollTop,
+            scrollTop,
             visible: Boolean(coords && coords.top >= scroller.top && coords.bottom <= scroller.bottom),
             viewportMoved: candidate.viewportMoved || (
-              Math.abs(view.scrollDOM.scrollTop - candidate.scrollTopBeforeInput) > 0.5
+              Math.abs(scrollTop - candidate.scrollTopBeforeInput) > 0.5
             )
           };
         },
         write: (measurement: MainInputMeasurement | null) => {
           if (!measurement || !isCurrent(candidate)) return;
           if (animationFrame) candidate.remainingFrames -= 1;
+          const continueSettlement = () => {
+            if (!animationFrame) {
+              // Only a new animation frame can satisfy the stability budget.
+              candidate.stableFrames = 0;
+              schedule(candidate);
+              return;
+            }
+            if (candidate.remainingFrames <= 0 || candidate.stableFrames >= REQUIRED_STABLE_FRAMES) {
+              // A late resource measurement may come after the input frames.
+              // Keep the anchor available without polling until a new intent.
+              if (!candidate.awaitingDerivedPresentation && !candidate.appendAnchor) active = null;
+              return;
+            }
+            schedule(candidate);
+          };
+          if (measurement.appendScrollOrigin !== undefined) {
+            if (measurement.appendScrollOrigin !== null) {
+              candidate.stableFrames = 0;
+              viewport.revealCaret(measurement.position, () => isCurrent(candidate), measurement.appendScrollOrigin);
+            } else {
+              candidate.stableFrames += 1;
+            }
+            continueSettlement();
+            return;
+          }
           candidate.viewportMoved = measurement.viewportMoved;
-          const inputLineReflowed = (
+          // A multiline insertion can acquire a block preview before the caret
+          // after the source lines have already settled. If its start stayed
+          // fixed, that extra height belongs to the edit, not upstream drift.
+          const insertedContentReflowed = candidate.insertedContentStart !== null
+            && measurement.insertedContentTop !== null
+            && Math.abs(measurement.insertedContentTop - candidate.insertedContentStart.top) <= 0.5
+            && Math.abs(measurement.scrollTop - candidate.lastMeasuredScrollTop) <= 0.5
+            && measurement.caretTop !== null && candidate.caretTopBeforeInput !== null
+            && Math.abs(measurement.caretTop - candidate.caretTopBeforeInput) > 0.5;
+          const inputLineReflowed = insertedContentReflowed || (
             candidate.inputLineHeightBefore !== null &&
             Math.abs(measurement.inputLineHeight - candidate.inputLineHeightBefore) > 0.5
           ) || (
@@ -209,6 +274,11 @@ export function createEditorInteractionContinuity(input: {
               measurement.caretTop !== null &&
               Math.abs(measurement.caretTop - candidate.caretTopBeforeInput) <= 0.5
             ) {
+              // A later wrap or Enter releases caret retention. Its reveal
+              // must start from the offset that now paints the accepted Y.
+              candidate.scrollTopBeforeInput = measurement.scrollTop;
+              inputSessionScrollTop = measurement.scrollTop;
+              candidate.viewportMoved = false;
               candidate.stableFrames += 1;
             } else {
               candidate.stableFrames = 0;
@@ -230,18 +300,7 @@ export function createEditorInteractionContinuity(input: {
             candidate.stableFrames += 1;
           }
 
-          if (!animationFrame) {
-            // Transactions and completed geometry receipts can both queue
-            // several measures in one frame. Only the RAF owns this budget.
-            candidate.stableFrames = 0;
-            schedule(candidate);
-            return;
-          }
-          if (candidate.remainingFrames <= 0 || candidate.stableFrames >= REQUIRED_STABLE_FRAMES) {
-            if (!candidate.awaitingDerivedPresentation) active = null;
-            return;
-          }
-          schedule(candidate);
+          continueSettlement();
         }
       };
       if (measuredLayout) request.write(request.read());
@@ -256,7 +315,7 @@ export function createEditorInteractionContinuity(input: {
     }
   };
 
-  const beginInputSettlement = (settleInSource = false): void => {
+  const beginInputSettlement = (settleInSource: boolean, insertedContentPosition: number | null, endAppend: boolean): void => {
     const scrollTopAtInput = pendingScrollTopBeforeInput ?? view.scrollDOM.scrollTop;
     // A burst of keyboard input is one viewport interaction. If an earlier
     // character triggered a delayed height-map correction, the next
@@ -281,13 +340,16 @@ export function createEditorInteractionContinuity(input: {
     inputSessionScrollTop = scrollTopBeforeInput;
     inputSessionCaretTop = caretTopBeforeInput;
     inputSessionCaretVisible = caretVisibleBeforeInput;
+    inputSessionAppendAnchor = endAppend ? inputSessionAppendAnchor ?? pendingAppendAnchor : null;
     pendingScrollTopBeforeInput = null;
     pendingCaretTopBeforeInput = null;
     pendingCaretVisibleBeforeInput = null;
     pendingInputLineHeight = null;
     pendingInputLineNumber = null;
+    pendingAppendAnchor = null;
     cancelActive();
     const position = view.state.selection.main.head;
+    const insertedContentTop = insertedContentPosition !== null ? view.coordsAtPos(insertedContentPosition)?.top : null;
     inputSessionPosition = position;
     const candidate: ActiveMainInput = {
       generation: nextGeneration,
@@ -301,6 +363,9 @@ export function createEditorInteractionContinuity(input: {
       lastMeasuredScrollTop: scrollTopAtInput,
       scrollTopBeforeInput,
       viewportMoved: false,
+      insertedContentStart: insertedContentPosition !== null && insertedContentTop != null
+        ? { position: insertedContentPosition, top: insertedContentTop } : null,
+      appendAnchor: inputSessionAppendAnchor,
       awaitingDerivedPresentation: getMode() === 'live',
       frame: null,
       remainingFrames: MAX_SETTLE_FRAMES,
@@ -321,6 +386,11 @@ export function createEditorInteractionContinuity(input: {
   };
 
   const captureScrollTopBeforeInput = (): void => {
+    // Chromium selects the current preedit range between compositionupdate and
+    // beforeinput. A forced CodeMirror measure here can restore its collapsed
+    // model caret and turn the next preedit replacement into an insertion.
+    // Retain the geometry captured before composition began instead.
+    if (view.compositionStarted) return;
     const canCapture = getMode() === 'live' && view.hasFocus;
     const position = view.state.selection.main.head;
     pendingScrollTopBeforeInput = canCapture ? view.scrollDOM.scrollTop : null;
@@ -331,7 +401,15 @@ export function createEditorInteractionContinuity(input: {
       ? Boolean(coords && viewport && coords.top >= viewport.top && coords.bottom <= viewport.bottom)
       : null;
     pendingInputLineHeight = canCapture ? view.lineBlockAt(position).height : null;
-    pendingInputLineNumber = canCapture ? view.state.doc.lineAt(position).number : null;
+    const line = canCapture ? view.state.doc.lineAt(position) : null;
+    pendingInputLineNumber = line?.number ?? null;
+    pendingAppendAnchor = null;
+    if (line && !inputSessionAppendAnchor && input.scrollPastEndEnabled?.() && pendingCaretVisibleBeforeInput
+      && view.state.selection.main.empty && position === view.state.doc.length) {
+      const anchor = line.from === position ? Math.max(0, line.from - 1) : line.from;
+      const top = view.coordsAtPos(anchor, 1)?.top;
+      if (top !== undefined) pendingAppendAnchor = { position: anchor, top };
+    }
   };
   const captureKeyCommandInput = (event: KeyboardEvent): void => {
     if (
@@ -348,6 +426,7 @@ export function createEditorInteractionContinuity(input: {
   // Observe from the document capture phase so CodeMirror's own keydown
   // handler cannot commit the command before the old geometry is sampled.
   view.dom.ownerDocument.addEventListener('keydown', captureKeyCommandInput, true);
+  view.dom.addEventListener('compositionstart', captureScrollTopBeforeInput, true);
   view.dom.addEventListener('beforeinput', captureScrollTopBeforeInput, true);
   view.scrollDOM.addEventListener('wheel', cancelOnInteraction, { capture: true, passive: true });
   view.scrollDOM.addEventListener('touchstart', cancelOnInteraction, { capture: true, passive: true });
@@ -355,8 +434,24 @@ export function createEditorInteractionContinuity(input: {
   view.dom.addEventListener('blur', cancelOnInteraction, true);
 
   return {
+    captureBeforeTransactions(transactions) {
+      if (disposed || getMode() !== 'live' || view.compositionStarted || !transactions.some(transaction =>
+        transaction.docChanged && transaction.isUserEvent('input.paste'))) return;
+      // CodeMirror and custom paste commands can dispatch without a native
+      // beforeinput event. In both cases capture the same pre-edit layout.
+      cancel();
+      captureScrollTopBeforeInput();
+    },
+    hasAppendInputAnchor: () => Boolean(inputSessionAppendAnchor && view.hasFocus
+      && view.state.selection.main.head === view.state.doc.length),
     observe(update) {
       if (disposed) return;
+      if (update.transactions.some(transaction => transaction.docChanged && transaction.isUserEvent('input.task'))) {
+        // A checkbox edits a control at the reading position. It never asks to
+        // reveal the previous text caret, including keyboard checkbox use.
+        cancel();
+        return;
+      }
       const directInput = update.transactions.some((transaction) => (
         transaction.docChanged && transaction.isUserEvent('input')
       ));
@@ -371,10 +466,22 @@ export function createEditorInteractionContinuity(input: {
           (getMode() === 'live' || toolbarInput) &&
           view.hasFocus && view.state.selection.main.empty
         ) {
-          beginInputSettlement(toolbarInput);
+          let insertedContentPosition: number | null = null;
+          let endAppend = input.scrollPastEndEnabled?.() === true && Boolean(pendingAppendAnchor || inputSessionAppendAnchor)
+            && view.state.selection.main.head === view.state.doc.length && update.transactions.length === 1;
+          if (update.transactions.length === 1) update.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+            if (inserted.lines > 1 && toB === view.state.selection.main.head) insertedContentPosition = fromB;
+            endAppend &&= fromA === toA && fromA === update.startState.doc.length;
+          });
+          beginInputSettlement(toolbarInput, insertedContentPosition, endAppend);
         } else {
           cancel();
         }
+        return;
+      }
+
+      if (update.docChanged && inputSessionAppendAnchor) {
+        cancel();
         return;
       }
 
@@ -403,6 +510,7 @@ export function createEditorInteractionContinuity(input: {
       disposed = true;
       cancel();
       view.dom.ownerDocument.removeEventListener('keydown', captureKeyCommandInput, true);
+      view.dom.removeEventListener('compositionstart', captureScrollTopBeforeInput, true);
       view.dom.removeEventListener('beforeinput', captureScrollTopBeforeInput, true);
       view.scrollDOM.removeEventListener('wheel', cancelOnInteraction, true);
       view.scrollDOM.removeEventListener('touchstart', cancelOnInteraction, true);

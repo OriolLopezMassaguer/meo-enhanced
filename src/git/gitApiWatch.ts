@@ -1,4 +1,6 @@
+import * as path from 'node:path';
 import * as vscode from 'vscode';
+import type { GitBaselineRefreshOptions } from '../application/gitBaselineRefreshCoordinator';
 
 type GitRepository = {
   rootUri?: vscode.Uri;
@@ -17,6 +19,31 @@ type GitExtensionExports = {
   getAPI?: (version: number) => GitApi | undefined;
 };
 
+type GitRepositorySession = {
+  getGitRepoRoot(): string | null;
+  refreshGitBaseline(options: GitBaselineRefreshOptions): void;
+};
+
+// On Windows Git prints `C:/repo`, while `Uri.fsPath` gives `c:\repo`.
+function isSameRepoRoot(left: string, right: string, platform: NodeJS.Platform): boolean {
+  if (platform !== 'win32') return left === right;
+  return path.win32.normalize(left).toLowerCase() === path.win32.normalize(right).toLowerCase();
+}
+
+export function refreshRepositorySessions(
+  sessions: Iterable<GitRepositorySession>,
+  repoRootFsPath: string,
+  platform: NodeJS.Platform = process.platform
+): void {
+  for (const session of sessions) {
+    const sessionRepoRoot = session.getGitRepoRoot();
+    if (sessionRepoRoot === null || !isSameRepoRoot(sessionRepoRoot, repoRootFsPath, platform)) {
+      continue;
+    }
+    session.refreshGitBaseline({ forceReload: true });
+  }
+}
+
 function normalizeRepoKey(repo: GitRepository): string | null {
   const root = repo.rootUri?.fsPath;
   return typeof root === 'string' && root ? root : null;
@@ -30,15 +57,16 @@ export async function createGitApiWatcher(
     return null;
   }
 
+  let api: GitApi | undefined;
   try {
     if (!extension.isActive) {
       await extension.activate();
     }
+    api = extension.exports?.getAPI?.(1);
   } catch {
     return null;
   }
 
-  const api = extension.exports?.getAPI?.(1);
   if (!api) {
     return null;
   }

@@ -1,13 +1,16 @@
+import type { createVscodeDocumentStatistics } from '../host/vscodeDocumentStatistics';
+import type { createVscodeSidebarOutline } from '../host/vscodeSidebarOutline';
 import { DEFAULT_EDITOR_LINE_HEIGHT } from '../foundation/editorLineHeight';
 import { runEditorService } from '../host/editorServices';
+import { resolveDocumentHtmlStyles } from '../shared/documentLinks';
 import type { createImageDimensionCatalog } from '../host/imageDimensions';
 import { onDidChangeWikiResources } from '../host/wikiResources';
 import { collectWikiReferences } from '../foundation/wikiReference';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { normalizeDocumentText } from '../foundation/documentText';
+import { createDocumentOffsetMapper, normalizeDocumentText } from '../foundation/documentText';
 import type { AgentReviewHandoffController } from '../agents/reviewHandoff';
-import type { PendingDraftRecovery } from '../application/pendingDraftRecovery';
+import type { DraftRecoveryCandidate, PendingDraftRecovery } from '../application/pendingDraftRecovery';
 import { createDraftRecoveryReceiver } from '../host/draftRecoveryReceiver';
 import { createDocumentEditEchoFilter } from '../host/documentEditEcho';
 import {
@@ -34,8 +37,12 @@ import {
   GIT_DIFF_DETAILS_VISIBLE_SETTING_KEY,
   DIFF_BASELINE_MODE_SETTING_KEY,
   CONTENT_MAX_WIDTH_SETTING_KEY,
+  CONTENT_MAX_WIDTH_VALUE_SETTING_KEY,
+  getContentMaxWidth,
   LARGE_DOCUMENT_OPTIMIZATION_SETTING_KEY,
   TABLE_STICKY_HEADER_SETTING_KEY,
+  LATEX_DELIMITERS_SETTING_KEY,
+  getLatexDelimitersEnabled,
   BOLD_HEADINGS_SETTING_KEY,
   CRITIC_MARKUP_SETTING_KEY,
   RESTORE_READING_POSITION_SETTING_KEY,
@@ -82,6 +89,7 @@ import type { InitMessage, SavedRevisionDto, SourceLineNumberMode } from '../pro
 import type {
   AppliedMessage,
   ApplyChangesMessage,
+  DraftRecoveryMessage,
   DocumentChangedMessage,
   DocumentReloadFromDiskFailedMessage,
   DocumentReloadedFromDiskMessage
@@ -94,6 +102,8 @@ import type { PreviewRenderResponse } from '../protocol/previewRender';
 import type { PreviewDocumentResponse } from '../protocol/previewDocument';
 import type { PreviewDocumentOperation, PreviewDocumentResult } from '../foundation/previewDocument';
 import type { ReadingSnapshot } from '../protocol/exportSnapshot';
+import { createBlockExportTransport } from '../host/blockExportTransport';
+import type { BlockExportPayload, BlockExportResult } from '../protocol/blockExport';
 import { createExportSnapshotTransport } from '../host/exportSnapshotTransport';
 import { respondToDocumentSessionRequest } from '../host/documentSessionRequestHandler';
 import { createVscodeDocumentReloadAdapter } from '../host/vscodeDocumentReloadAdapter';
@@ -137,6 +147,8 @@ type PanelDiagnostics = {
 };
 
 type PanelSessionControllerParams = {
+  documentStatistics?: ReturnType<typeof createVscodeDocumentStatistics>;
+  sidebarOutline?: ReturnType<ReturnType<typeof createVscodeSidebarOutline>['attach']>;
   panel: vscode.WebviewPanel;
   document: vscode.TextDocument;
   documentUri: vscode.Uri;
@@ -168,15 +180,19 @@ type PanelSessionControllerParams = {
     sourceDocumentPath: string;
     uiLanguage: InitMessage['uiLanguage'];
     styleEnvironment?: ExportStyleEnvironment;
+    latexDelimiters?: boolean;
     preset?: import('../foundation/previewPresets').PreviewPresetId;
     presetRevision?: string;
     contentWidth?: import('../foundation/previewPresets').PreviewContentWidth;
+    layout?: 'side' | 'full';
     window?: { documentId: string; anchorLine: number };
   }) => Promise<PreviewRenderResult>;
+  renderDocumentContent?: (text: string) => Promise<{ html: string }>;
   operatePreviewDocument?: (documentId: string, operation: PreviewDocumentOperation) => Promise<PreviewDocumentResult>;
   getFindOptions: () => FindOptions;
   getUiLanguage: () => InitMessage['uiLanguage'];
   getSourceLineNumbers: () => SourceLineNumberMode;
+  getScrollBeyondLastLine?: () => boolean;
   setFindOptions: (options: FindOptions) => Promise<void>;
   getPreviewAppearance: () => PreviewAppearance;
   setPreviewAppearance: (appearance: PreviewAppearance) => Promise<void>;
@@ -214,6 +230,7 @@ export type PanelSession = {
   gitDocumentState: GitDocumentState;
   ensureInitDelivered: () => Promise<void>;
   requestExportSnapshot: () => Promise<ReadingSnapshot>;
+  renderExportBlocks: (payload: BlockExportPayload) => Promise<readonly BlockExportResult[]>;
   refreshGitBaseline: (options?: GitBaselineRefreshOptions) => void;
   getGitRepoRoot: () => string | null;
 };
@@ -267,6 +284,8 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   } = params;
 
   const documentKey = document.uri.toString();
+  const documentStatistics = params.documentStatistics;
+  const sidebarOutline = params.sidebarOutline;
   const saveAsViewState = params.saveAsViewStateHandoff?.take(documentKey, document.getText()) ?? null;
   const persistedMode = context.globalState.get(EDITOR_MODE_STATE_KEY);
   const persistedEditorMode: EditorMode | null = isEditorMode(persistedMode) ? persistedMode : null;
@@ -276,7 +295,10 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   let latestDocumentApplyCompletion: Promise<void> = Promise.resolve();
   let webviewReady = false;
   let initDelivered = false;
-  let initDelivery: Promise<void> | null = null;
+  let initDelivery: { readonly pageId: string; readonly promise: Promise<void> } | null = null;
+  let activePageId: string | null = null;
+  let activePageEpoch = 0;
+  let pageActivation: { readonly pageId: string; readonly promise: Promise<void> } | null = null;
   let disposed = false;
   const workspaceRoot = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath;
   const gitDocumentState = new GitDocumentState(documentUri.fsPath, workspaceRoot);
@@ -286,15 +308,24 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   });
   let nextDiskReloadId = 1;
   let draftRecoveryReceiptVersion = 0;
+  let activeRecoveryOwnerReceiptVersion = 0;
+  let nextRecoveryOwnerReceiptVersion = 1;
+  // Page activation history is independent of Application-owned settlement:
+  // a failed/expired receipt must not make a retired page active again.
+  const retiredPageIds: string[] = [];
   const documentEditEcho = createDocumentEditEchoFilter();
   const pendingDiskReloadPresentations = new Map<number, {
+    readonly pageId: string;
     readonly receiptVersion: number;
+    readonly ownerReceiptVersion: number;
     readonly text: string;
   }>();
   const enqueue = (task: () => Promise<void>): Promise<void> => {
     applyQueue = applyQueue.then(task, task);
     return applyQueue;
   };
+  let contentWidthSaveQueue = Promise.resolve();
+  let contentWidthSaveGeneration = 0;
 
   const reportBackgroundError = (contextLabel: string, error: unknown): void => {
     if (disposed) {
@@ -319,8 +350,39 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       return false;
     }
   };
-  const draftRecoveryReceiver = createDraftRecoveryReceiver(pendingDraftRecovery,
-    () => postToWebview({ type: 'requestDraftRecoverySnapshot' }));
+  type DraftRecoveryReceiver = ReturnType<typeof createDraftRecoveryReceiver>;
+  type PageRecoveryChannel = {
+    readonly pageId: string;
+    readonly receiver: DraftRecoveryReceiver;
+  };
+  let activePageRecovery: PageRecoveryChannel | null = null;
+  const createPageRecoveryChannel = (pageId: string): PageRecoveryChannel => {
+    const receiver = createDraftRecoveryReceiver({
+      remember(candidate, receiptVersion) {
+        activeRecoveryOwnerReceiptVersion = nextRecoveryOwnerReceiptVersion;
+        nextRecoveryOwnerReceiptVersion += 1;
+        return pendingDraftRecovery.remember(candidate, activeRecoveryOwnerReceiptVersion, {
+          ownerId: pageId,
+          receiptVersion
+        });
+      }
+    }, () => activePageId === pageId
+      ? postToWebview({ type: 'requestDraftRecoverySnapshot', pageId })
+      : false);
+    return { pageId, receiver };
+  };
+  const preserveOrphanedTerminalRecovery = (message: Extract<DraftRecoveryMessage, {
+    readonly type: 'draftChanged'; readonly text: string;
+  }>): void => {
+    if (message.terminal !== true) return;
+    const candidate: DraftRecoveryCandidate = message.conflictBaseText === undefined
+      ? { type: 'draft', baseVersion: message.baseVersion, text: message.text }
+      : { type: 'conflict', baseVersion: message.baseVersion, baseText: message.conflictBaseText, text: message.text };
+    runBackground(pendingDraftRecovery.preserveRetired(candidate, {
+      ownerId: message.pageId,
+      receiptVersion: message.receiptVersion
+    }), 'orphanedTerminalDraftRecovery');
+  };
 
   type ExternalFileStatus = Extract<HostEditorEvent, { type: 'externalFileStatusChanged' }>['status'];
   let externalFileStatus: ExternalFileStatus = 'current';
@@ -338,8 +400,9 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     file: savedRevisionFile,
     timer: savedRevisionRefreshTimer,
     readDocumentRevision: () => ({ version: document.version, text: document.getText() }),
+    readDocumentVersion: () => document.version,
     saveDocument,
-    onRefresh: async ({ result, recoveredFromUnavailable }) => {
+    onRefresh: async ({ result, previousUnavailableReason, recoveredFromUnavailable }) => {
       if (!result.ok) {
         if (result.reason === 'error' && document.isDirty
           && externalFileStatus !== 'deleted-while-dirty') {
@@ -347,17 +410,20 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         } else if (!document.isDirty && externalFileStatus === 'unreadable-while-dirty') {
           publishExternalFileStatus('current');
         }
-        notifySavedRevisionChanged();
+        // Resolving an unavailable comparison may itself request this read.
+        // Only a changed failure state can invalidate the comparison again.
+        if (previousUnavailableReason !== result.reason) notifySavedRevisionChanged();
         return;
       }
-      const changed = savedRevisionTracker.getCurrentEditBaseline()
+      const hadDiskRevision = savedRevisionTracker.getCurrentEditBaseline() !== null;
+      const changed = hadDiskRevision
         ? savedRevisionTracker.noteDiskRevision(result.text)
         : savedRevisionTracker.initialize(result.text);
       const diskText = normalizeDocumentText(result.text);
       const documentText = normalizeDocumentText(document.getText());
       if (!document.isDirty || diskText === documentText) {
         publishExternalFileStatus('current');
-      } else if (changed || recoveredFromUnavailable) {
+      } else if ((hadDiskRevision && changed) || recoveredFromUnavailable) {
         publishExternalFileStatus('modified-while-dirty', true);
       }
       if (changed || recoveredFromUnavailable) {
@@ -468,7 +534,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     };
   };
 
-  const sendInit = async (): Promise<boolean> => {
+  const sendInit = async (pageId: string): Promise<boolean> => {
     const savedRevision = await readInitialSavedRevision();
     const diffBaselineState = diffBaselineSelection.getState();
     const editorFontSizePreference = getEditorFontSizePreference();
@@ -486,6 +552,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       : null;
     const message: InitMessage = {
       type: 'init',
+      pageId,
       previewPreset: (() => {
         const stored = context.globalState.get(PREVIEW_PRESET_STATE_KEY);
         return isPreviewPresetId(stored)
@@ -509,6 +576,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       ),
       automaticUiLanguage: resolveUiLanguage('auto', vscode.env.language),
       sourceLineNumbers: getSourceLineNumbers(),
+      scrollBeyondLastLine: params.getScrollBeyondLastLine?.(),
       editingPreferencesRevision: params.editingPreferences?.snapshot().revision ?? 0,
       editingPreferences: params.editingPreferences?.read() ?? { input: { ...defaultInputAssistance }, shortcuts: {} },
       previewAppearance: getPreviewAppearance(),
@@ -531,8 +599,10 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       fixedBaselineActive: diffBaselineState.fixedActive,
       fixedBaselineUpdatedAt: diffBaselineState.fixedUpdatedAt,
       contentMaxWidthEnabled: getContentMaxWidthEnabled(context),
+      contentMaxWidth: getContentMaxWidth(),
       largeDocumentOptimizationEnabled: getLargeDocumentOptimizationEnabled(),
       tableStickyHeaderEnabled: getTableStickyHeaderEnabled(),
+      latexDelimiters: getLatexDelimitersEnabled(documentUri),
       boldHeadingsEnabled: getBoldHeadingsEnabled(),
       criticMarkupEnabled: getCriticMarkupEnabled(),
       criticMarkupAuthor: getCriticMarkupAuthor(),
@@ -546,11 +616,16 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       outlineWidth: getOutlineWidth(context),
       vscodeTheme: getCurrentVscodeCodeTheme(),
     };
+    if (disposed || activePageId !== pageId) return false;
     const posted = await postToWebview(message);
-    if (posted) await postToWebview({ type: 'hostWindowFocusChanged', focused: vscode.window.state.focused } satisfies HostEditorEvent);
-    if (posted && params.imageDimensions) {
+    if (posted && activePageId === pageId) {
+      await postToWebview({ type: 'hostWindowFocusChanged', focused: vscode.window.state.focused } satisfies HostEditorEvent);
+    }
+    if (posted && activePageId === pageId && params.imageDimensions) {
       void params.imageDimensions.ready.then(() => {
-        if (!disposed) return postToWebview({ type: 'imageIntrinsicSizes', documentId: documentKey, entries: params.imageDimensions!.snapshot() });
+        if (!disposed && activePageId === pageId) {
+          return postToWebview({ type: 'imageIntrinsicSizes', documentId: documentKey, entries: params.imageDimensions!.snapshot() });
+        }
       });
     }
     return posted;
@@ -571,6 +646,15 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       version: document.version
     };
     return postToWebview(message);
+  };
+
+  let publishedIsDirty: boolean | undefined;
+  const publishSaveState = (force = false): void => {
+    if (!initDelivered) return;
+    const isDirty = document.isDirty;
+    if (!force && publishedIsDirty === isDirty) return;
+    publishedIsDirty = isDirty;
+    runBackground(postToWebview({ type: 'documentSaveStateChanged', isDirty }), 'documentSaveStateChanged');
   };
 
   const sendApplied = async (version: number): Promise<boolean> => {
@@ -601,7 +685,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     }
     const previousDisk = savedRevisionTracker.getCurrentEditBaseline();
     const readBack = await documentSaveLifecycle.runPreparedSave(
-      () => savedRevisionLifecycle.saveAndReadBack(expected.text)
+      () => savedRevisionLifecycle.saveAndReadBack(expected)
     );
     if (!readBack.ok && readBack.reason === 'save-rejected') {
       return { ok: false, error: { code: 'operation-failed', message: 'VS Code rejected the document save' } };
@@ -612,22 +696,29 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     if (!readBack.ok) {
       return { ok: false, error: { code: 'operation-failed', message: 'Saved text differs from the requested Revision' } };
     }
-    savedRevisionTracker.getCurrentEditBaseline()
-      ? savedRevisionTracker.noteExplicitSave(readBack.text, previousDisk)
-      : savedRevisionTracker.initialize(readBack.text);
+    if (readBack.text !== null) {
+      savedRevisionTracker.getCurrentEditBaseline()
+        ? savedRevisionTracker.noteExplicitSave(readBack.text, previousDisk)
+        : savedRevisionTracker.initialize(readBack.text);
+    }
     retryDiffComparison();
     return { ok: true, value: { revision: expected } };
   };
 
   // A later ready may mean the previous post was lost during Webview startup.
-  const ensureInitDelivered = (retry = false): Promise<void> => {
-    if (disposed || !webviewReady) return Promise.resolve();
-    if (initDelivery) return initDelivery;
+  const ensureInitDelivered = (pageId = activePageId, retry = false): Promise<void> => {
+    if (disposed || !webviewReady || pageId === null || activePageId !== pageId) return Promise.resolve();
+    if (initDelivery) {
+      return initDelivery.pageId === pageId
+        ? initDelivery.promise
+        : initDelivery.promise.then(() => ensureInitDelivered(pageId, retry));
+    }
     if (initDelivered && !retry) return Promise.resolve();
-    initDelivery = (async () => {
+    const delivery: { pageId: string; promise: Promise<void> } = { pageId, promise: Promise.resolve() };
+    const work = (async () => {
       try {
-        const posted = await sendInit();
-        if (!posted || disposed) return;
+        const posted = await sendInit(pageId);
+        if (!posted || disposed || activePageId !== pageId) return;
         if (!initDelivered) {
           initDelivered = true;
           if (externalFileStatus !== 'current') {
@@ -635,11 +726,54 @@ export function createPanelSessionController(params: PanelSessionControllerParam
           }
           await viewNavigation.ready({ preserveInitialView: saveAsViewState !== null });
         }
+        publishSaveState(true);
+        sidebarOutline?.setReady(true);
       } finally {
-        initDelivery = null;
+        if (initDelivery === delivery) initDelivery = null;
       }
     })();
-    return initDelivery;
+    delivery.promise = work;
+    initDelivery = delivery;
+    return work;
+  };
+
+  const activateWebviewPage = (pageId: string): Promise<void> => {
+    const switchingPage = activePageId !== pageId;
+    if (!switchingPage && activePageRecovery !== null) {
+      return pageActivation?.pageId === pageId
+        ? pageActivation.promise
+        : ensureInitDelivered(pageId, true);
+    }
+    if (pageActivation?.pageId === pageId) return pageActivation.promise;
+    if (switchingPage) {
+      if (activePageId !== null) {
+        retiredPageIds.push(activePageId);
+        if (retiredPageIds.length > 16) retiredPageIds.shift();
+      }
+      activePageRecovery = null;
+      activePageId = pageId;
+      activePageEpoch += 1;
+      initDelivered = false;
+    }
+    const epoch = activePageEpoch;
+    const activation: { pageId: string; promise: Promise<void> } = { pageId, promise: Promise.resolve() };
+    const work = enqueue(async () => {
+      // A replacement iframe may arrive while its predecessor's beforeunload
+      // message is still in transport. Settle the prior candidate first; a
+      // late predecessor message goes through its bounded retired copy path.
+      await pendingDraftRecovery.settleForTermination();
+      if (disposed || activePageId !== pageId || activePageEpoch !== epoch) return;
+      if (pendingDraftRecovery.hasPending()) return;
+      draftRecoveryReceiptVersion = 0;
+      activeRecoveryOwnerReceiptVersion = 0;
+      activePageRecovery = createPageRecoveryChannel(pageId);
+      await ensureInitDelivered(pageId, true);
+    });
+    activation.promise = work.finally(() => {
+      if (pageActivation === activation) pageActivation = null;
+    });
+    pageActivation = activation;
+    return activation.promise;
   };
 
   const requestExportSnapshot = async (): Promise<ReadingSnapshot> => {
@@ -672,6 +806,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   };
 
   const exportSnapshotTransport = createExportSnapshotTransport(postToWebview);
+  const blockExportTransport = createBlockExportTransport(postToWebview);
 
   const postFocusEditor = async (): Promise<void> => {
     if (!webviewReady) {
@@ -692,6 +827,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     gitDocumentState,
     ensureInitDelivered,
     requestExportSnapshot,
+    renderExportBlocks: blockExportTransport.request,
     refreshGitBaseline,
     getGitRepoRoot: () => gitDocumentState.getRepoRoot()
   };
@@ -706,8 +842,17 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       return;
     }
     switch (raw.type) {
+      case 'documentStatistics':
+        documentStatistics?.update(raw.statistics);
+        return;
+      case 'sidebarOutline':
+        sidebarOutline?.update(raw);
+        return;
       case 'requestWebviewVisibility':
         await postToWebview({ type: 'webviewVisibilityResult', requestId: raw.requestId, visible: panel.visible });
+        return;
+      case 'extensionFeaturesRequest':
+        // The extension feature owner handles this on the same validated channel.
         return;
       case 'previewPresetRequest':
         await postToWebview(params.performPreviewPresetAction ? await params.performPreviewPresetAction(raw) : {
@@ -717,6 +862,12 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         return;
       case 'managePreviewPresets':
         await params.managePreviewPresets?.();
+        return;
+      case 'openFileTree':
+      case 'resetWindowZoom':
+        if (panel.active) {
+          await vscode.commands.executeCommand(raw.type === 'openFileTree' ? 'workbench.view.explorer' : 'workbench.action.zoomReset');
+        }
         return;
       case 'imageLocation':
         await postToWebview(params.imageStorage ? await params.imageStorage.handle(raw, documentUri.toString()) : {
@@ -749,8 +900,10 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         return;
       }
       case 'ready':
+        if (retiredPageIds.includes(raw.pageId)) return;
+        sidebarOutline?.setReady(false);
         webviewReady = true;
-        await ensureInitDelivered(true);
+        await activateWebviewPage(raw.pageId);
         refreshGitBaseline({ forcePost: true, delayMs: GIT_BASELINE_STARTUP_DELAY_MS });
         return;
       case 'setMode':
@@ -808,16 +961,37 @@ export function createPanelSessionController(params: PanelSessionControllerParam
           await context.globalState.update(OUTLINE_WIDTH_KEY, normalizeOutlineWidth(raw.width));
         }
         return;
-      case 'setContentMaxWidth':
-        await vscode.workspace
-          .getConfiguration(EXTENSION_CONFIG_SECTION)
-          .update(CONTENT_MAX_WIDTH_SETTING_KEY, raw.enabled === true, vscode.ConfigurationTarget.Global);
+      case 'setContentMaxWidth': {
+        const generation = ++contentWidthSaveGeneration;
+        const save = async () => {
+          try {
+            const configuration = vscode.workspace.getConfiguration(EXTENSION_CONFIG_SECTION);
+            if (raw.width !== undefined) await configuration.update(CONTENT_MAX_WIDTH_VALUE_SETTING_KEY, raw.width, vscode.ConfigurationTarget.Global);
+            await configuration.update(CONTENT_MAX_WIDTH_SETTING_KEY, raw.enabled, vscode.ConfigurationTarget.Global);
+          } catch (error) {
+            if (generation !== contentWidthSaveGeneration || disposed) return;
+            await postToWebview({ type: 'contentMaxWidthChanged', enabled: getContentMaxWidthEnabled(context), width: getContentMaxWidth() });
+            void vscode.window.showErrorMessage((getUiLanguage() === 'zh-CN' ? '内容宽度保存失败：' : 'Unable to save content width: ') + (error instanceof Error ? error.message : String(error)));
+          }
+        };
+        contentWidthSaveQueue = contentWidthSaveQueue.then(save, save);
+        await contentWidthSaveQueue;
         return;
+      }
       case 'setLargeDocumentOptimization':
         await vscode.workspace
           .getConfiguration(EXTENSION_CONFIG_SECTION)
           .update(LARGE_DOCUMENT_OPTIMIZATION_SETTING_KEY, raw.enabled === true, vscode.ConfigurationTarget.Global);
         return;
+      case 'setLatexDelimiters': {
+        const configuration = vscode.workspace.getConfiguration(EXTENSION_CONFIG_SECTION, documentUri);
+        const inspected = configuration.inspect(LATEX_DELIMITERS_SETTING_KEY);
+        const target = inspected?.workspaceFolderValue !== undefined ? vscode.ConfigurationTarget.WorkspaceFolder
+          : vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+        try { await configuration.update(LATEX_DELIMITERS_SETTING_KEY, raw.enabled, target); }
+        finally { void panel.webview.postMessage({ type: 'latexDelimitersChanged', enabled: getLatexDelimitersEnabled(documentUri) }); }
+        return;
+      }
       case 'setTableStickyHeader':
         await vscode.workspace
           .getConfiguration(EXTENSION_CONFIG_SECTION)
@@ -937,6 +1111,16 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       case 'openImageExternally':
         await openImageExternally(raw.url, documentUri);
         return;
+      case 'resolveHtmlStyles': {
+        try {
+          const css = await resolveDocumentHtmlStyles(raw.css, documentUri);
+          await postToWebview({ type: 'resolvedHtmlStyles', requestId: raw.requestId, result: { ok: true, value: { css } } });
+        } catch (error) {
+          await postToWebview({ type: 'resolvedHtmlStyles', requestId: raw.requestId, result: { ok: false,
+            error: { code: 'operation-failed', message: error instanceof Error ? error.message : 'Failed to resolve document styles' } } });
+        }
+        return;
+      }
       case 'resolveImageSrc': {
         let response: ResolvedImageSrcResponse;
         try {
@@ -1011,20 +1195,41 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         await postToWebview(response);
         return;
       }
+      case 'blockExportResult':
+        blockExportTransport.accept(raw);
+        return;
       case 'exportSnapshotResult':
         exportSnapshotTransport.accept(raw);
         return;
+      case 'requestDocumentContent': {
+        try {
+          if (!params.renderDocumentContent) throw new Error('Document content renderer unavailable');
+          const value = await params.renderDocumentContent(raw.text);
+          await postToWebview({ type: 'documentContentResult', requestId: raw.requestId, result: { ok: true, value } });
+        } catch (error) {
+          await postToWebview({ type: 'documentContentResult', requestId: raw.requestId,
+            result: { ok: false, error: { code: 'operation-failed', message: error instanceof Error ? error.message : 'Content rendering failed' } } });
+        }
+        return;
+      }
       case 'requestPreviewRender': {
+        if (raw.revision && (raw.revision.documentId !== documentKey || raw.revision.version !== document.version)) {
+          await postToWebview({ type: 'previewRenderResult', requestId: raw.requestId,
+            result: { ok: false, error: { code: 'stale-revision', message: 'Preview document revision is unavailable' } } } satisfies PreviewRenderResponse);
+          return;
+        }
         let response: PreviewRenderResponse;
         try {
           const rendered = await renderPreview({
-            markdownText: raw.text,
+            markdownText: raw.text ?? normalizeDocumentText(document.getText()),
             sourceDocumentPath: documentUri.fsPath,
             uiLanguage: raw.uiLanguage,
             styleEnvironment: raw.environment,
+            latexDelimiters: raw.latexDelimiters,
             preset: raw.preset,
             presetRevision: raw.presetRevision,
             contentWidth: raw.contentWidth,
+            layout: raw.layout,
             ...(raw.window ? { window: { documentId: raw.requestId, anchorLine: raw.window.anchorLine } } : {})
           });
           response = {
@@ -1073,20 +1278,28 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         return;
       case 'draftChanged':
       case 'draftPatched':
-        draftRecoveryReceiptVersion = draftRecoveryReceiver.accept(raw);
+        if (raw.pageId === activePageId && activePageRecovery !== null) {
+          draftRecoveryReceiptVersion = activePageRecovery.receiver.accept(raw);
+        } else if (raw.type === 'draftChanged' && raw.text !== null) {
+          preserveOrphanedTerminalRecovery(raw);
+        }
         return;
       case 'documentReloadPresentationCompleted': {
         const pendingReload = pendingDiskReloadPresentations.get(raw.reloadId);
         if (!pendingReload) return;
         pendingDiskReloadPresentations.delete(raw.reloadId);
-        if (raw.presented) {
+        if (raw.presented && pendingReload.pageId === activePageId) {
           savedRevisionTracker.acceptDiskReload(pendingReload.text);
           retryDiffComparison();
         }
         if (raw.presented
+          && pendingReload.pageId === activePageId
           && raw.receiptVersion === draftRecoveryReceiptVersion
-          && pendingReload.receiptVersion === raw.receiptVersion) {
-          pendingDraftRecovery.discardIfCurrent(pendingReload.receiptVersion);
+          && pendingReload.receiptVersion === raw.receiptVersion
+          && pendingReload.ownerReceiptVersion === activeRecoveryOwnerReceiptVersion) {
+          // Application records this actual presentation acknowledgement in the
+          // same settlement owner used by active and retired recovery receipts.
+          pendingDraftRecovery.discardIfCurrent(pendingReload.ownerReceiptVersion);
         }
         return;
       }
@@ -1105,6 +1318,9 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         documentSaveLifecycle.accept(raw);
         return;
       case 'reloadDocumentFromDisk':
+        if (activePageId === null) return;
+        {
+          const requestedPageId = activePageId;
         await enqueue(async () => {
           try {
             const revision = await documentReload.reloadFromDisk();
@@ -1112,7 +1328,9 @@ export function createPanelSessionController(params: PanelSessionControllerParam
             const reloadId = nextDiskReloadId;
             nextDiskReloadId += 1;
             pendingDiskReloadPresentations.set(reloadId, {
+              pageId: requestedPageId,
               receiptVersion: draftRecoveryReceiptVersion,
+              ownerReceiptVersion: activeRecoveryOwnerReceiptVersion,
               text: revision.text
             });
             const message: DocumentReloadedFromDiskMessage = {
@@ -1133,6 +1351,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
           }
         });
         return;
+        }
       case 'saveDocumentCopy': {
         const response = await documentCopyAdapter.handle(raw);
         await postToWebview(response);
@@ -1167,6 +1386,8 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       return;
     }
 
+    publishSaveState();
+
     if (!event.document.isDirty) {
       publishExternalFileStatus('current');
     }
@@ -1183,9 +1404,11 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   });
 
   const documentSaveSubscription = vscode.workspace.onDidSaveTextDocument((savedDocument) => {
+    if (/\.css$/i.test(savedDocument.uri.path ?? '')) runBackground(postToWebview({ type: 'htmlStylesChanged' }), 'htmlStylesChanged');
     if (savedDocument.uri.toString() !== documentKey) {
       return;
     }
+    publishSaveState();
     publishExternalFileStatus('current');
     runBackground(enqueue(async () => {
       await sendDocChanged();
@@ -1285,6 +1508,8 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       return;
     }
     disposed = true;
+    documentStatistics?.dispose();
+    sidebarOutline?.dispose();
     params.imageDimensions?.dispose();
     localLinkWatcher.dispose();
     wikiResourcesSubscription.dispose();
@@ -1299,13 +1524,14 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     runBackground(enqueue(async () => {
       try {
         // Best-effort recovery for edits that never made it through the debounce/apply round-trip.
-        await pendingDraftRecovery.recover();
+        await pendingDraftRecovery.settleForTermination();
       } catch {
         // Ignore dispose-time recovery failures to avoid surfacing noisy teardown errors.
       }
     }), 'disposeDraftRecovery');
 
     exportSnapshotTransport.close('The editor was closed before export completed.');
+    blockExportTransport.close();
     messageSubscription.dispose();
     documentChangeSubscription.dispose();
     documentSaveSubscription.dispose();
@@ -1344,18 +1570,8 @@ async function applyDocumentChanges(
 
   const edit = new vscode.WorkspaceEdit();
   const sortedChanges = [...message.changes].sort((a, b) => b.from - a.from);
-  const documentText = document.getText();
-  const mappedOffsetCache = new Map<number, number>();
+  const mapOffset = createDocumentOffsetMapper(document.getText());
   const expectedChanges: Array<{ rangeOffset: number; rangeLength: number; text: string }> = [];
-  const mapOffset = (offset: number): number => {
-    const cached = mappedOffsetCache.get(offset);
-    if (typeof cached === 'number') {
-      return cached;
-    }
-    const mapped = mapNormalizedOffsetToDocumentOffset(documentText, offset);
-    mappedOffsetCache.set(offset, mapped);
-    return mapped;
-  };
 
   for (const change of sortedChanges) {
     // Webview offsets are LF-normalized; remap to real document offsets before applying edits.
@@ -1386,33 +1602,6 @@ async function applyDocumentChanges(
   }
 
   await sendApplied(acceptedVersion ?? document.version);
-}
-
-function mapNormalizedOffsetToDocumentOffset(documentText: string, normalizedOffset: number): number {
-  const target = Number.isFinite(normalizedOffset) ? Math.max(0, normalizedOffset) : documentText.length;
-  if (target === 0) {
-    return 0;
-  }
-
-  let normalizedIndex = 0;
-  let documentIndex = 0;
-
-  while (documentIndex < documentText.length && normalizedIndex < target) {
-    if (documentText.charCodeAt(documentIndex) === 13) {
-      if (documentText.charCodeAt(documentIndex + 1) === 10) {
-        documentIndex += 2;
-      } else {
-        documentIndex += 1;
-      }
-      normalizedIndex += 1;
-      continue;
-    }
-
-    documentIndex += 1;
-    normalizedIndex += 1;
-  }
-
-  return documentIndex;
 }
 
 async function handleSaveImageFromClipboard(

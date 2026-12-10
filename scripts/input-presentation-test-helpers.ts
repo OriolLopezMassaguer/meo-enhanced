@@ -6,14 +6,27 @@ import type { Page } from 'puppeteer-core';
 import { launchTestBrowser } from './browser-test-helpers';
 import exportRuntime from '../src/export/runtime';
 import { createPreviewDocument } from '../src/export/previewDocument';
+import type { SavedImagePath } from '../src/protocol/clipboardImageSave';
+import { decodePreviewRenderRequest } from '../src/protocol/previewRender';
+import { shouldPreloadMermaid, webviewPreloadModules } from '../src/extension/webviewResourceHints';
+import { readPreviewFixtureText } from './preview-render-fixture';
 
 // Keep production code splitting and Workers: an IIFE mounts the editor before
 // the background Preview captures its typography and cannot expose this race.
 const dist = process.env.MEO_INPUT_TEST_DIST ? path.resolve(process.env.MEO_INPUT_TEST_DIST) : path.resolve(import.meta.dir, '../webview/dist');
 assert.ok(fs.existsSync(path.join(dist, 'index.js')), 'Build the production Webview first');
+const resourceHints = (url: URL): string => {
+  if (!url.searchParams.has('productionResources')) return '';
+  const mermaid = url.searchParams.get('productionResources') === 'mermaid';
+  const modules = webviewPreloadModules(mermaid).map(file => `<link rel="modulepreload" href="/${file}">`);
+  const mermaidScripts: string[] = mermaid ? JSON.parse(fs.readFileSync(path.join(dist, 'mermaid/preload.json'), 'utf8')) : [];
+  const scripts = mermaidScripts.map(file => `<link rel="preload" as="script" crossorigin="anonymous" href="/mermaid/${file}">`);
+  return [...modules, ...scripts].join('');
+};
 const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
-  const pathname = decodeURIComponent(new URL(request.url).pathname);
-  if (pathname === '/') return new Response(`<!doctype html><link rel="stylesheet" href="/index.css"><link rel="stylesheet" href="/katex/katex-embedded.css">
+  const url = new URL(request.url);
+  const pathname = decodeURIComponent(url.pathname);
+  if (pathname === '/') return new Response(`<!doctype html>${resourceHints(url)}<link rel="stylesheet" href="/index.css"><link rel="stylesheet" href="/katex/katex-embedded.css">
     <style>html,body,#app{height:100%;margin:0}</style><body class="vscode-dark"
     data-meo-katex-src="/katex/katex-embedded.css" data-meo-mermaid-module-src="/mermaid/mermaidRuntime.js"
     data-meo-shiki-worker-src="/shiki-highlight-worker.js" data-meo-markdown-worker-src="/markdown-parse-worker.js"
@@ -146,8 +159,14 @@ async function assertStablePaint(page: Page, clip: PaintClip | readonly PaintCli
 }
 
 async function open(page: Page, text: string, coldPreview = false, initialMode: 'source' | 'live' | 'preview' = 'source',
-  testOptions: { uiLanguage?: 'en' | 'zh-CN'; beforePreviewRender?: () => Promise<void>; outlineVisible?: boolean } = {}) {
+  testOptions: { uiLanguage?: 'en' | 'zh-CN'; beforePreviewRender?: () => Promise<void>; outlineVisible?: boolean; latexDelimiters?: boolean;
+    scrollBeyondLastLine?: boolean;
+    productionResourceLoading?: boolean;
+    beforeMermaidLoad?: () => Promise<void>;
+    resolveImageSrc?: (url: string) => string | Promise<string>;
+    saveClipboardImage?: () => SavedImagePath } = {}) {
   let hostText = text, version = 1, ready = false, firstRender = false;
+  const documentId = 'file:///presentation.md';
   let renderedText = '', renderedDocumentId: string | undefined;
   const documents = new Map<string, ReturnType<typeof createPreviewDocument>>();
   const renders: Array<{ fontSize: number }> = [];
@@ -157,20 +176,37 @@ async function open(page: Page, text: string, coldPreview = false, initialMode: 
   await page.setViewport({ width: 1280, height: 900 });
   page.setDefaultTimeout(10_000);
   await page.setCacheEnabled(false);
-  await page.setRequestInterception(true);
-  page.on('request', request => {
-    if (coldPreview && ready && !firstRender && request.resourceType() === 'script' && /\/index-[^/]+\.js$/.test(request.url())) {
-      held.push(() => request.continue());
-    } else void request.continue();
-  });
+  const holdMermaid = testOptions.beforeMermaidLoad;
+  if (holdMermaid && !coldPreview) {
+    // Hold the entry without sending every dependent chunk through the test
+    // process. Those pauses are not part of the production loading path.
+    const session = await page.createCDPSession();
+    const entry = new URL('/mermaid/mermaidRuntime.js', server.url).href;
+    await session.send('Fetch.enable', { patterns: [{ urlPattern: `${entry}*`, requestStage: 'Request' }] });
+    session.on('Fetch.requestPaused', request => {
+      void holdMermaid().then(() => session.send('Fetch.continueRequest', { requestId: request.requestId }))
+        .catch(error => errors.push(String(error)));
+    });
+  } else if (!testOptions.productionResourceLoading || coldPreview) {
+    await page.setRequestInterception(true);
+    page.on('request', request => {
+      if (holdMermaid && new URL(request.url()).pathname === '/mermaid/mermaidRuntime.js') {
+        void holdMermaid().then(() => request.continue()).catch(error => errors.push(String(error)));
+      } else if (coldPreview && ready && !firstRender && request.resourceType() === 'script' && /\/index-[^/]+\.js$/.test(request.url())) {
+        held.push(() => request.continue());
+      } else void request.continue();
+    });
+  }
   await page.exposeFunction('__presentationHost', async (message: any) => {
     if (message.type === 'ready') {
       ready = true;
-      return { type: 'init', documentId: 'file:///presentation.md', text, version, savedRevision: { version, text },
+      return { type: 'init', pageId: message.pageId, documentId, text, version, savedRevision: { version, text },
         diagnostics: [], mode: initialMode, uiLanguage: testOptions.uiLanguage ?? 'en', sourceLineNumbers: 'on', previewAppearance: 'dark',
         previewFontFamily: '', previewSourceColoring: true, editorAppearance: 'dark', editorFontSizeMode: 'auto', editorFontSize: 14,
         gitChangesGutter: false, gitDiffLineHighlights: false, gitDiffDetailsVisible: false, diffBaselineMode: 'current-edit',
         fixedBaselinePinned: false, fixedBaselineActive: false, contentMaxWidthEnabled: false, largeDocumentOptimizationEnabled: true,
+        latexDelimiters: testOptions.latexDelimiters ?? false,
+        scrollBeyondLastLine: testOptions.scrollBeyondLastLine,
         findOptions: { wholeWord: false, caseSensitive: false }, outlinePosition: 'right', outlineVisible: testOptions.outlineVisible ?? false, outlineWidth: 260,
         restoreReadingPositionOnOpen: false, vscodeTheme: null };
     }
@@ -182,18 +218,29 @@ async function open(page: Page, text: string, coldPreview = false, initialMode: 
       return { type: 'applied', version: ++version };
     }
     if (message.type === 'requestPreviewRender') {
+      const request = decodePreviewRenderRequest(message);
+      assert.ok(request, 'Invalid Preview render request from the production Webview');
+      const source = readPreviewFixtureText(request, { documentId, version, text: hostText });
+      if (!source.ok) return { type: 'previewRenderResult', requestId: request.requestId, result: source };
       renders.push({ fontSize: message.environment.editorFontSizePx }); firstRender = true;
       if (testOptions.beforePreviewRender) await testOptions.beforePreviewRender();
       await Promise.all(held.splice(0).map(release => release()));
-      const options = { markdownText: message.text, sourceDocumentPath: '/fixture/presentation.md', uiLanguage: 'en' as const,
+      const options = { markdownText: source.value, sourceDocumentPath: '/fixture/presentation.md', uiLanguage: 'en' as const, layout: message.layout,
         preset: message.preset, styleEnvironment: message.environment };
       let value;
       if (message.window) {
         const parsed = createPreviewDocument(message.requestId, options); documents.set(message.requestId, parsed);
         value = parsed.open(message.window.anchorLine);
       } else value = exportRuntime.renderPreviewDocument(options);
-      renderedText = message.text; renderedDocumentId = value.document?.id;
+      renderedText = source.value; renderedDocumentId = value.document?.id;
       return { type: 'previewRenderResult', requestId: message.requestId, result: { ok: true, value } };
+    }
+    if (message.type === 'resolveImageSrc' && testOptions.resolveImageSrc) {
+      return { type: 'resolvedImageSrc', requestId: message.requestId,
+        result: { ok: true, value: { resolvedUrl: await testOptions.resolveImageSrc(message.url) } } };
+    }
+    if (message.type === 'saveImageFromClipboard' && testOptions.saveClipboardImage) {
+      return { type: 'savedImagePath', requestId: message.requestId, result: { ok: true, value: testOptions.saveClipboardImage() } };
     }
     if (message.type === 'requestPreviewDocument') {
       // Force an observable inter-frame handoff. The old reading DOM must stay
@@ -211,10 +258,12 @@ async function open(page: Page, text: string, coldPreview = false, initialMode: 
     scope.acquireVsCodeApi = () => ({ getState() { return scope.__presentationState; }, setState(value: unknown) { scope.__presentationState = value; },
       postMessage(message: unknown) { scope.__presentationHost(message).then((data: unknown) => { if (data) window.dispatchEvent(new MessageEvent('message', { data })); }); } });
   });
-  await page.goto(server.url.href, { waitUntil: 'domcontentloaded' });
+  const url = new URL(server.url);
+  if (testOptions.productionResourceLoading) url.searchParams.set('productionResources', shouldPreloadMermaid(text) ? 'mermaid' : 'editor');
+  await page.goto(url.href, { waitUntil: 'domcontentloaded' });
   await page.bringToFront();
   await page.waitForFunction(() => document.visibilityState === 'visible');
-  await page.waitForFunction(mode => !document.querySelector('.meo-preload-toolbar') && !document.querySelector('.mode-group [aria-busy="true"]')
+  await page.waitForFunction(mode => !document.querySelector('.meo-preload-toolbar, .meo-startup-loading') && !document.querySelector('.mode-group [aria-busy="true"]')
     && (mode === 'preview' ? document.querySelector<HTMLElement>('.preview-status')?.hidden
       && !!document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('main.meo-export-doc')
       : document.querySelector('.editor-host > .cm-editor') && !document.querySelector('.editor-host')?.hasAttribute('inert')), {}, initialMode);
@@ -227,4 +276,20 @@ async function open(page: Page, text: string, coldPreview = false, initialMode: 
 }
 
 
-export { browser, server, open, frames, assertStablePaint, captureResult };
+async function assertStableHistoryPaint(page: Page, clip: { left: number; top: number; width: number; height: number }, action: () => Promise<void>, id: string) {
+  // A range-selection replay may produce only one damage frame. A tiny marker
+  // outside the measured content requests continuous compositor observation;
+  // it does not relax the existing frame count or unchanged-pixel threshold.
+  await page.evaluate(() => {
+    const marker = document.createElement('div'); marker.id = 'history-paint-cadence';
+    marker.style.cssText = 'position:fixed;left:18px;top:4px;width:2px;height:2px;z-index:2147483647;pointer-events:none';
+    document.body.append(marker);
+    marker.animate([{ background: 'rgb(211,47,193)' }, { background: 'rgb(19,211,41)' }], { duration: 34, iterations: Infinity });
+  });
+  try { await assertStablePaint(page, clip, action, id); }
+  finally { await page.evaluate(() => {
+    const marker = document.getElementById('history-paint-cadence');
+    marker?.getAnimations().forEach(animation => animation.cancel()); marker?.remove();
+  }); }
+}
+export { browser, server, open, frames, assertStablePaint, assertStableHistoryPaint, captureResult };

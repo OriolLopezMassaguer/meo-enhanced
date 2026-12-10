@@ -1,12 +1,11 @@
 import {
   PREVIEW_RENDER_TIMEOUT_MS,
+  type PreviewRenderOptions,
   type PreviewRenderRequest,
   type PreviewRenderResolution,
   type PreviewRenderResponse,
-  type PreviewStyleEnvironment
+  type PreviewRenderSource
 } from '../../../src/protocol/previewRender';
-import type { PreviewPresetId, PreviewContentWidth } from '../../../src/foundation/previewPresets';
-import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 
 type PendingRequest = {
   resolve: (result: PreviewRenderResolution) => void;
@@ -20,7 +19,7 @@ export type PreviewRenderTransportOptions = {
 };
 
 export type PreviewRenderTransport = {
-  render(request: { readonly text: string; readonly uiLanguage: UiLanguage; readonly environment: PreviewStyleEnvironment; readonly preset?: PreviewPresetId; readonly presetRevision?: string; readonly contentWidth?: PreviewContentWidth; readonly window?: { readonly anchorLine: number } }): Promise<PreviewRenderResolution>;
+  render(request: PreviewRenderOptions & PreviewRenderSource): Promise<PreviewRenderResolution>;
   accept(response: PreviewRenderResponse): boolean;
   cancelAll(message?: string): void;
 };

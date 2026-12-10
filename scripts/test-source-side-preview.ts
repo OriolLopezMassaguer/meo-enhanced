@@ -6,6 +6,49 @@ import exportRuntime from '../src/export/runtime';
 import { createPreviewDocument } from '../src/export/previewDocument';
 import { assessLargeDocument } from '../src/foundation/largeDocument';
 
+async function assertSourceFootnoteSpacing(page: import('puppeteer-core').Page): Promise<void> {
+  try {
+    await page.setViewport({ width: 700, height: 780 });
+    for (const preset of ['default', 'github-readme'] as const) for (const appearance of ['light', 'dark'] as const)
+      for (const windowed of [false, true]) {
+        const prefix = Array.from({ length: windowed ? 5_000 : 2 }, (_, index) => `Paragraph ${index}.\n\n`).join('');
+        const markdownText = 'References[^a] and[^b] and[^c].\n\n' + prefix
+          + '[^a]: First paragraph.\n\n    Second paragraph.\n\n[^b]: Adjacent short note.\n[^c]: Another adjacent note.\n\nAfter notes.\n';
+        assert.equal(assessLargeDocument(markdownText).windowedPreview, windowed);
+        const options = { markdownText, sourceDocumentPath: '/fixture/spacing.md', uiLanguage: 'en' as const, preset };
+        let reference: { gaps: number[]; paragraphGap: number } | undefined;
+        for (const layout of ['full', 'side'] as const) {
+          const parsed = windowed ? createPreviewDocument(`spacing-${layout}`, { ...options, layout }) : undefined;
+          try {
+            const value = parsed ? parsed.open(markdownText.split('\n').findIndex(line => line.startsWith('[^a]:')) + 1)
+              : exportRuntime.renderPreviewDocument({ ...options, layout });
+            const html = 'document' in value ? value.document.chunks.map(chunk => chunk.html).join('') : value.html;
+            await page.setContent(`<!doctype html><html data-meo-preview-preset="${preset}"><style>${value.styles[appearance]}</style><body><main class="meo-export-doc markdown-body">${html}</main></body></html>`);
+            const geometry = await page.evaluate(() => {
+              const notes = Array.from(document.querySelectorAll<HTMLElement>('.footnote-item'));
+              const paragraph = (note: HTMLElement, last = false) => { const items = note.querySelectorAll('p'); return items[last ? items.length - 1 : 0]!.getBoundingClientRect(); };
+              const a = paragraph(notes[0]!), b = paragraph(notes[0]!, true), c = paragraph(notes[1]!), d = paragraph(notes[2]!);
+              return { gaps: [c.top - b.bottom, d.top - c.bottom], paragraphGap: b.top - a.bottom,
+                fontSize: parseFloat(getComputedStyle(notes[1]!).fontSize) };
+            });
+            if (layout === 'full') reference = geometry;
+            else {
+              assert.ok(reference);
+              assert.ok(geometry.gaps.every((gap: number, index: number) => gap >= -1 && gap <= reference.gaps[index] + 1),
+                `${preset}/${appearance}/${windowed}: adjacent definitions must use note-list spacing, not repeated section padding: ${JSON.stringify({ geometry, reference })}`);
+              assert.ok(geometry.paragraphGap > geometry.fontSize / 2, 'a multi-paragraph definition retains its paragraph break');
+              assert.ok(Math.abs(geometry.paragraphGap - reference.paragraphGap) <= 1, 'same-note paragraph spacing remains unchanged');
+              if (process.env.MEO_TEST_SCREENSHOTS) {
+                await mkdir(process.env.MEO_TEST_SCREENSHOTS, { recursive: true });
+                await page.screenshot({ path: path.join(process.env.MEO_TEST_SCREENSHOTS, `footnote-spacing-${preset}-${appearance}-${windowed}.png`) });
+              }
+            }
+          } finally { parsed?.dispose(); }
+        }
+      }
+  } finally { await page.close(); }
+}
+
 async function assertContinuousSourceScroll(page: import('puppeteer-core').Page): Promise<void> {
   const before = await page.$eval('.cm-content', element => {
     const view = (element as any).cmTile.root.view;
@@ -73,6 +116,9 @@ async function assertColdSourceScroll(page: import('puppeteer-core').Page, windo
     const view = (element as any).cmTile.root.view;
     return { text: view.state.doc.toString(), selection: view.state.selection.toJSON() };
   });
+  assert.equal(await page.$eval('.preview-frame', (frame: HTMLIFrameElement) =>
+    frame.contentDocument!.querySelector<HTMLElement>('.meo-preview-source-position-marker')?.hidden), true,
+  'The unmapped document-end gap navigates without highlighting unrelated content');
   const bounds = await page.$eval('.cm-scroller', element => {
     const rect = element.getBoundingClientRect();
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
@@ -193,7 +239,8 @@ async function assertColdSourceScroll(page: import('puppeteer-core').Page, windo
   const delta = await page.evaluate(line => {
     const scroller = document.querySelector<HTMLElement>('.cm-scroller')!;
     const view = (document.querySelector('.cm-content') as any).cmTile.root.view;
-    return view.lineBlockAt(view.state.doc.line(line).from).top - scroller.scrollTop;
+    const heading = view.lineBlockAt(view.state.doc.line(line).from);
+    return (view.documentTop + heading.top - scroller.getBoundingClientRect().top) / view.scaleY;
   }, headingLine);
   await page.mouse.move(bounds.x, bounds.y);
   await page.mouse.wheel({ deltaY: delta });
@@ -206,7 +253,9 @@ async function assertColdSourceScroll(page: import('puppeteer-core').Page, windo
       const view = (document.querySelector('.cm-content') as any).cmTile.root.view;
       const heading = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!
         .querySelector<HTMLElement>(`h2[data-source-line="${line}"]`);
-      return { source: view.scrollDOM.scrollTop, target: view.lineBlockAt(view.state.doc.line(line).from).top,
+      const block = view.lineBlockAt(view.state.doc.line(line).from);
+      const headingTop = view.documentTop + block.top;
+      return { source: view.scrollDOM.scrollTop, targetOffset: headingTop - view.scrollDOM.getBoundingClientRect().top,
         preview: heading?.getBoundingClientRect().top, line };
     }, headingLine));
     throw error;
@@ -246,9 +295,9 @@ async function assertScrollContinuityAndAlignment(page: import('puppeteer-core')
       if (message.type === 'requestPreviewRender') {
         assert.equal(Boolean(message.window), windowed, 'the real Webview must use the assessed Preview path');
         if (!message.window) return { type: 'previewRenderResult', requestId: message.requestId, result: { ok: true,
-          value: exportRuntime.renderPreviewDocument({ markdownText: message.text, sourceDocumentPath: '/fixture/alignment.md', uiLanguage: 'en' }) } };
+          value: exportRuntime.renderPreviewDocument({ layout: message.layout, markdownText: message.text, sourceDocumentPath: '/fixture/alignment.md', uiLanguage: 'en' }) } };
         const parsed = createPreviewDocument(message.requestId, {
-          markdownText: message.text, sourceDocumentPath: '/fixture/alignment.md', uiLanguage: 'en'
+          layout: message.layout, markdownText: message.text, sourceDocumentPath: '/fixture/alignment.md', uiLanguage: 'en'
         });
         documents.set(message.requestId, parsed);
         return { type: 'previewRenderResult', requestId: message.requestId, result: { ok: true, value: parsed.open(message.window.anchorLine) } };
@@ -417,7 +466,8 @@ async function assertCollapsedSourceScroll(page: import('puppeteer-core').Page, 
   for (let attempt = 0; attempt < 4; attempt++) {
     const delta = await page.evaluate(line => {
       const view = (document.querySelector('.cm-content') as any).cmTile.root.view;
-      return view.lineBlockAt(view.state.doc.line(line).from).top - view.scrollDOM.scrollTop;
+      const block = view.lineBlockAt(view.state.doc.line(line).from);
+      return (view.documentTop + block.top - view.scrollDOM.getBoundingClientRect().top) / view.scaleY;
     }, targetLine);
     if (attempt === 0) await page.$eval('.cm-scroller', (element, delta) => { element.scrollTop += delta; }, delta);
     else if (Math.abs(delta) > 2) await page.mouse.wheel({ deltaY: delta });
@@ -482,28 +532,23 @@ async function assertFootnoteLinkedScroll(page: import('puppeteer-core').Page, b
   const label = `${windowed ? 'windowed' : 'ordinary'} ${disclosure ?? 'footnotes'}`;
   const text = collapsed ? collapsedScrollText(windowed, disclosure === 'nested') : '# Footnote sync\n\nEarly reference[^note] and another[^other].\n\n'
     + Array.from({ length: windowed ? 5_000 : 300 }, (_, index) => index === 80
-      ? '## Before definition\n\nRepeated reference[^note].\n\n[^note]: Editable relocated note.\n'
+      ? '## Before definition\n\nRepeated reference[^note].\n\n[^note]: Editable source note.\n'
         + Array.from({ length: 12 }, (_, line) => `    Continued definition ${line}.\n`).join('')
         + '\n## After definition\n\nBody after the definition.\n\n'
-      : index === 120 ? '[^other]: Other relocated note.\n'
+      : index === 120 ? '[^other]: Other source note.\n'
         + Array.from({ length: 30 }, (_, line) => `    Other continuation ${line}.\n`).join('') + '\n'
         : `Paragraph ${index} with enough ordinary source context to exercise linked reading.\n\n`).join('');
   assert.equal(assessLargeDocument(text).windowedPreview, windowed, label);
   const definitionLine = text.split('\n').findIndex(line => line.startsWith('[^note]:')) + 1;
   const documents = new Map<string, ReturnType<typeof createPreviewDocument>>();
-  const footnoteBlocks = new Map<string, Set<number>>();
   const errors: string[] = [];
   let windowRequests = 0;
-  let holdFootnoteBlocks = false;
-  let reportColdRequest: () => void = () => {};
-  let releaseColdRequest: () => void = () => {};
-  const coldRequest = new Promise<void>(resolve => { reportColdRequest = resolve; });
-  const coldResponse = new Promise<void>(resolve => { releaseColdRequest = resolve; });
-  let holdHeadBlocks = false;
-  let reportHeadRequest: () => void = () => {};
-  let releaseHeadRequest: () => void = () => {};
-  const headRequest = new Promise<void>(resolve => { reportHeadRequest = resolve; });
-  const headResponse = new Promise<void>(resolve => { releaseHeadRequest = resolve; });
+  const layouts: string[] = [];
+  let holdFullRender = false;
+  let reportFullRequest: () => void = () => {};
+  let releaseFullResponse: () => void = () => {};
+  const fullRequest = new Promise<void>(resolve => { reportFullRequest = resolve; });
+  const fullResponse = new Promise<void>(resolve => { releaseFullResponse = resolve; });
   const capture = async (state: string) => {
     if (!process.env.MEO_TEST_SCREENSHOTS) return;
     await mkdir(process.env.MEO_TEST_SCREENSHOTS, { recursive: true });
@@ -515,24 +560,18 @@ async function assertFootnoteLinkedScroll(page: import('puppeteer-core').Page, b
     await page.exposeFunction('__footnoteHost', async (message: any) => {
       if (message.type === 'requestPreviewRender') {
         assert.equal(Boolean(message.window), windowed, `${label}: actual rendering path`);
-        const options = { markdownText: message.text, sourceDocumentPath: '/fixture/footnote-sync.md', uiLanguage: 'en' as const };
+        layouts.push(message.layout);
+        if (holdFullRender && message.layout === 'full') { reportFullRequest(); await fullResponse; }
+        const options = { layout: message.layout, markdownText: message.text, sourceDocumentPath: '/fixture/footnote-sync.md', uiLanguage: 'en' as const };
         let value;
         if (message.window) {
           windowRequests++;
           const parsed = createPreviewDocument(message.requestId, options);
           documents.set(message.requestId, parsed); value = parsed.open(message.window.anchorLine);
-          footnoteBlocks.set(message.requestId, new Set(value.document.blocks.filter(block => block.kind === 'footnotes').map(block => block.index)));
         } else value = exportRuntime.renderPreviewDocument(options);
         return { type: 'previewRenderResult', requestId: message.requestId, result: { ok: true, value } };
       }
       if (message.type === 'requestPreviewDocument') {
-        if (holdHeadBlocks && message.operation.kind === 'blocks' && message.operation.indices.includes(0)) {
-          reportHeadRequest(); await headResponse;
-        }
-        if (holdFootnoteBlocks && message.operation.kind === 'blocks'
-          && message.operation.indices.some((index: number) => footnoteBlocks.get(message.documentId)?.has(index))) {
-          reportColdRequest(); await coldResponse;
-        }
         return { type: 'previewDocumentResult', requestId: message.requestId, documentId: message.documentId,
           result: { ok: true, value: await documents.get(message.documentId)!.run(message.operation) } };
       }
@@ -542,15 +581,15 @@ async function assertFootnoteLinkedScroll(page: import('puppeteer-core').Page, b
     await page.addStyleTag({ path: 'webview/src/styles.css' });
     await page.addScriptTag({ content: `window.__footnoteState={sourcePreviewScrollSyncEnabled:false};window.acquireVsCodeApi=()=>({getState(){return window.__footnoteState},setState(state){window.__footnoteState=state},postMessage(message){window.__footnoteHost(message).then(response=>{if(response)window.dispatchEvent(new MessageEvent('message',{data:response}))});}});` });
     await page.addScriptTag({ content: bundle });
-    await page.evaluate(({ text, collapsed }) => window.dispatchEvent(new MessageEvent('message', { data: {
+    await page.evaluate(({ text, collapsed, windowed }) => window.dispatchEvent(new MessageEvent('message', { data: {
       type: 'init', documentId: 'file:///footnote-sync.md', text, version: 1, savedRevision: { version: 1, text },
-      diagnostics: [], mode: 'source', uiLanguage: 'en', sourceLineNumbers: 'on', previewAppearance: 'dark',
-      previewFontFamily: '', previewSourceColoring: collapsed, editorAppearance: 'dark', editorFontSizeMode: 'auto', editorFontSize: 14,
+      diagnostics: [], mode: 'source', uiLanguage: 'en', sourceLineNumbers: 'on', previewAppearance: windowed ? 'light' : 'dark',
+      previewFontFamily: '', previewSourceColoring: collapsed, editorAppearance: windowed ? 'light' : 'dark', editorFontSizeMode: 'auto', editorFontSize: 14,
       gitChangesGutter: false, gitDiffLineHighlights: false, gitDiffDetailsVisible: false, diffBaselineMode: 'current-edit',
       fixedBaselinePinned: false, fixedBaselineActive: false, contentMaxWidthEnabled: false, largeDocumentOptimizationEnabled: true,
       findOptions: { wholeWord: false, caseSensitive: false }, outlinePosition: 'right', outlineVisible: false, outlineWidth: 260,
       restoreReadingPositionOnOpen: false, vscodeTheme: null
-    } })), { text, collapsed });
+    } })), { text, collapsed, windowed });
     await page.waitForFunction(() => !document.querySelector('.meo-preload-toolbar')
       && document.querySelector<HTMLButtonElement>('.source-preview-button')?.disabled === false);
     await page.click('.source-preview-button');
@@ -564,6 +603,40 @@ async function assertFootnoteLinkedScroll(page: import('puppeteer-core').Page, b
       assert.deepEqual(errors, [], label);
       return;
     }
+    const waitSideReady = () => page.waitForFunction(() => {
+      const host = document.querySelector<HTMLElement>('.preview-host')!;
+      const editor = document.querySelector<HTMLElement>('.editor-host')!;
+      return !host.hidden && !host.inert && getComputedStyle(host).visibility !== 'hidden'
+        && !editor.hidden && !editor.inert && !!document.querySelector('.cm-editor.meo-mode-source')
+        && document.querySelector<HTMLElement>('.editor-surface')!.hasAttribute('data-source-preview')
+        && document.querySelector<HTMLElement>('.preview-loading')?.hidden
+        && document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.documentElement.dataset.meoPreviewLayout === 'side';
+    });
+    await waitSideReady();
+    const retainedRequests = layouts.length;
+    await page.evaluate(() => { (window as any).__retainedFootnoteMain = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.querySelector('main'); });
+    await page.click('.source-preview-button');
+    await page.waitForFunction(() => document.querySelector<HTMLElement>('.preview-host')!.hidden);
+    await page.click('.source-preview-button'); await waitSideReady();
+    console.log(`${label}: reopening unchanged side Preview made ${layouts.length - retainedRequests} render requests`);
+    assert.equal(layouts.length, retainedRequests, `${label}: hiding and reopening unchanged side Preview reuses its accepted presentation`);
+    assert.equal(await page.evaluate(() => (window as any).__retainedFootnoteMain === document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.querySelector('main')), true);
+    await page.click('button[data-mode="live"]');
+    await page.waitForFunction(() => !!document.querySelector('.cm-editor.meo-mode-live') && !document.querySelector<HTMLElement>('.editor-host')!.inert);
+    await page.click('button[data-mode="source"]'); await waitSideReady();
+    assert.equal(layouts.length, retainedRequests, `${label}: Live round trips do not change the retained side layout`);
+    const assertInterruptedLayoutReuse = async () => {
+      const sideRequests = layouts.filter(layout => layout === 'side').length;
+      holdFullRender = true;
+      await page.click('button[data-mode="preview"]');
+      await Promise.race([fullRequest, new Promise((_, reject) => setTimeout(() => reject(new Error('missing delayed layout render')), 3000))]);
+      await page.click('button[data-mode="source"]');
+      holdFullRender = false; releaseFullResponse(); await waitSideReady();
+      console.log(`${label}: canceling a full-layout switch made ${layouts.filter(layout => layout === 'side').length - sideRequests} replacement side requests`);
+      assert.equal(layouts.filter(layout => layout === 'side').length, sideRequests,
+        `${label}: canceling another layout retains the already accepted side presentation`);
+    };
+    if (process.argv.includes('--footnote-reuse-only')) { await assertInterruptedLayoutReuse(); return; }
     if (await page.$eval('.source-preview-scroll-sync-button', button => button.getAttribute('aria-pressed')) === 'true') {
       await page.click('.source-preview-scroll-sync-button');
     }
@@ -571,7 +644,8 @@ async function assertFootnoteLinkedScroll(page: import('puppeteer-core').Page, b
     await page.evaluate(async () => { for (let frame = 0; frame < 14; frame++) await new Promise(requestAnimationFrame); });
     const setup = await page.evaluate(line => {
       const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
-      view.scrollDOM.scrollTop = view.lineBlockAt(view.state.doc.line(line - 5).from).top;
+      const block = view.lineBlockAt(view.state.doc.line(line - 5).from);
+      view.scrollDOM.scrollTop += (view.documentTop + block.top - view.scrollDOM.getBoundingClientRect().top) / view.scaleY;
       return { selection: view.state.selection.toJSON() };
     }, definitionLine);
     const bounds = await page.$eval('.editor-host .cm-scroller', element => {
@@ -582,17 +656,20 @@ async function assertFootnoteLinkedScroll(page: import('puppeteer-core').Page, b
     await page.evaluate(async () => { for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame); });
     const correction = await page.evaluate(line => {
       const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
-      return view.lineBlockAt(view.state.doc.line(line - 5).from).top - view.scrollDOM.scrollTop;
+      const block = view.lineBlockAt(view.state.doc.line(line - 5).from);
+      return (view.documentTop + block.top - view.scrollDOM.getBoundingClientRect().top) / view.scaleY;
     }, definitionLine);
     if (Math.abs(correction) > 1) await page.mouse.wheel({ deltaY: correction });
     await page.waitForFunction(line => {
       const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
-      const topLine = view.state.doc.lineAt(view.lineBlockAtHeight(view.scrollDOM.scrollTop).from).number;
+      const height = Math.max(0, view.scrollDOM.getBoundingClientRect().top - view.documentTop);
+      const topLine = view.state.doc.lineAt(view.lineBlockAtHeight(height).from).number;
       return topLine >= line - 8 && topLine < line;
     }, { timeout: 2000 }, definitionLine).catch(async error => {
       const position = await page.evaluate(() => {
         const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
-        return { top: view.scrollDOM.scrollTop, line: view.state.doc.lineAt(view.lineBlockAtHeight(view.scrollDOM.scrollTop).from).number,
+        const height = Math.max(0, view.scrollDOM.getBoundingClientRect().top - view.documentTop);
+        return { top: view.scrollDOM.scrollTop, line: view.state.doc.lineAt(view.lineBlockAtHeight(height).from).number,
           sync: document.querySelector('.source-preview-scroll-sync-button')?.getAttribute('aria-pressed') };
       });
       throw new Error(`${label}: setup before definition ${definitionLine}: ${JSON.stringify(position)}`, { cause: error });
@@ -648,7 +725,8 @@ async function assertFootnoteLinkedScroll(page: import('puppeteer-core').Page, b
       await page.mouse.move(bounds.x, bounds.y);
       const delta = await page.evaluate(line => {
         const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
-        return view.lineBlockAt(view.state.doc.line(line).from).top - view.scrollDOM.scrollTop - view.scrollDOM.clientHeight / 3;
+        const block = view.lineBlockAt(view.state.doc.line(line).from);
+        return (view.documentTop + block.top - view.scrollDOM.getBoundingClientRect().top) / view.scaleY - view.scrollDOM.clientHeight / 3;
       }, line);
       if (Math.abs(delta) > 1) await page.mouse.wheel({ deltaY: delta });
       await page.waitForFunction(line => {
@@ -667,7 +745,7 @@ async function assertFootnoteLinkedScroll(page: import('puppeteer-core').Page, b
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
       return [...doc.querySelectorAll('.footnote-item')].some(element => {
         const rect = element.getBoundingClientRect();
-        return element.textContent?.includes('Editable relocated note') && rect.bottom > 0 && rect.top < doc.defaultView!.innerHeight;
+        return element.textContent?.includes('Editable source note') && rect.bottom > 0 && rect.top < doc.defaultView!.innerHeight;
       });
     }, { timeout: 4000 }).catch(async error => {
       throw new Error(`note visibility ${JSON.stringify(await page.evaluate(() => {
@@ -678,127 +756,24 @@ async function assertFootnoteLinkedScroll(page: import('puppeteer-core').Page, b
           note: doc.querySelector('.footnote-item')?.getBoundingClientRect().toJSON() };
       }))}`, { cause: error });
     });
-    const scrollPreviewFooter = async () => {
-      const bounds = await page.$eval('.preview-frame', element => {
-        const rect = element.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-      });
-      const before = await page.evaluate(() => {
-        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-        const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
-        return { top: doc.scrollingElement!.scrollTop, selection: view.state.selection.toJSON() };
-      });
-      await page.mouse.move(bounds.x, bounds.y);
-      await page.mouse.wheel({ deltaY: 250 });
-      await page.waitForFunction(before => {
-        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-        return doc.scrollingElement!.scrollTop > before + 100;
-      }, { timeout: 3000 }, before.top);
-      await page.waitForFunction(() => {
-        const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
-        return view.state.doc.lineAt(view.lineBlockAtHeight(view.scrollDOM.scrollTop).from).number > view.state.doc.lines - 80;
-      }, { timeout: 3000 });
-      assert.deepEqual(await page.$eval('.editor-host .cm-content', element => (element as any).cmTile.root.view.state.selection.toJSON()),
-        before.selection, `${label}: Preview scrolling follows the tail without moving the Source caret to its definition`);
-    };
-    const assertSourceLineVisible = async (line: number, reason: string) => {
-      await page.waitForFunction(line => {
-        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-        const rect = doc.querySelector(`[data-source-line="${line}"]`)?.getBoundingClientRect();
-        return rect && rect.bottom > 0 && rect.top < doc.defaultView!.innerHeight;
-      }, { timeout: 3000 }, line).catch(error => { throw new Error(`${label}: ${reason}`, { cause: error }); });
-    };
-    if (windowed) {
-      holdFootnoteBlocks = true;
-      await clickSource(definitionLine);
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([coldRequest, new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(new Error(`${label}: cold footnote request was not exercised`)), 3000);
-        })]);
-      } finally { clearTimeout(timeout); }
-      await startMotion();
-      await page.mouse.move(bounds.x, bounds.y);
-      for (let index = 0; index < 12; index++) await page.mouse.wheel({ deltaY: 25 });
-      holdFootnoteBlocks = false; releaseColdRequest();
-      await page.evaluate(async () => { for (let frame = 0; frame < 30; frame++) await new Promise(requestAnimationFrame); });
-      const late = await stopMotion();
-      assert.ok(late.at(-1)!.source - late[0]!.source > 100, `${label}: the newer native Source wheel actually moves`);
-      assert.ok(late.every(frame => frame.preview / frame.maximum < .7),
-        `${label}: a late footnote response must yield to the newer Source scroll`);
-    }
     await clickSource(definitionLine);
     await noteVisible();
-    await scrollPreviewFooter();
+    assert.equal(await page.$eval('.preview-frame', frame => Boolean((frame as HTMLIFrameElement).contentDocument!
+      .querySelector('section.meo-preview-source-footnote'))), true, `${label}: side Preview has source-positioned definitions`);
     await clickSource(definitionLine + 12);
-    await noteVisible();
-    await page.keyboard.press('End');
-    await page.keyboard.press('ArrowLeft');
-    await noteVisible();
-    await page.keyboard.press('End');
-    await page.keyboard.press('ArrowDown');
-    await noteVisible();
-    const keyboardBefore = await page.$eval('.editor-host .cm-content', element => {
+    await page.keyboard.press('End'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown');
+    const afterKeys = await page.$eval('.editor-host .cm-content', element => {
       const view = (element as any).cmTile.root.view;
-      return { top: view.scrollDOM.scrollTop, text: view.state.doc.toString() };
+      return { text: view.state.doc.toString(), line: view.state.doc.lineAt(view.state.selection.main.head).text,
+        top: view.scrollDOM.scrollTop };
     });
-    await page.keyboard.press('ArrowDown');
-    const keyboardTarget = await page.$eval('.editor-host .cm-content', element => {
-      const view = (element as any).cmTile.root.view;
-      return { line: view.state.doc.lineAt(view.state.selection.main.head).number,
-        text: view.state.doc.lineAt(view.state.selection.main.head).text, top: view.scrollDOM.scrollTop };
-    });
-    assert.equal(keyboardTarget.text, '## After definition', `${label}: native keyboard leaves the definition`);
-    assert.ok(Math.abs(keyboardTarget.top - keyboardBefore.top) < 3, `${label}: leaving the definition does not rely on Source scrolling`);
-    await assertSourceLineVisible(keyboardTarget.line, 'keyboard navigation left the definition but Preview remained at the footer');
-    assert.equal(await page.$eval('.editor-host .cm-content', element => (element as any).cmTile.root.view.state.doc.toString()),
-      keyboardBefore.text, `${label}: keyboard navigation never edits the document`);
-    await capture('keyboard-body');
-    await clickSource(definitionLine);
-    await noteVisible();
-    const programmaticTarget = definitionLine + 16;
-    await page.evaluate(line => {
-      const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
-      view.dispatch({ selection: { anchor: view.state.doc.line(line).from } });
-    }, programmaticTarget);
-    await noteVisible();
-    const programmatic = await page.$eval('.editor-host .cm-content', element => {
-      const view = (element as any).cmTile.root.view;
-      return view.state.doc.lineAt(view.state.selection.main.head).number;
-    });
-    assert.equal(programmatic, programmaticTarget, `${label}: the programmatic negative control actually moves selection`);
-    await page.keyboard.down('Control');
-    await page.keyboard.press('a');
-    await page.keyboard.up('Control');
-    await noteVisible();
-    await clickSource(definitionLine);
-    await noteVisible();
-    await page.keyboard.press('Home');
-    await page.keyboard.press('ArrowUp');
-    await noteVisible();
-    await page.keyboard.press('ArrowUp');
-    const reverseTarget = await page.$eval('.editor-host .cm-content', element => {
-      const view = (element as any).cmTile.root.view;
-      return view.state.doc.lineAt(view.state.selection.main.head).number;
-    });
-    assert.equal(reverseTarget, definitionLine - 2, `${label}: native Up leaves through the preceding separator`);
-    await assertSourceLineVisible(reverseTarget, 'upward keyboard exit must reveal preceding body');
-    await clickSource(definitionLine + 12);
-    await page.keyboard.press('End');
-    await page.keyboard.down('Shift');
-    await page.keyboard.press('ArrowDown');
-    await page.keyboard.press('ArrowDown');
-    await page.keyboard.up('Shift');
-    const extended = await page.$eval('.editor-host .cm-content', element => {
-      const view = (element as any).cmTile.root.view, selection = view.state.selection.main;
-      return { empty: selection.empty, anchorLine: view.state.doc.lineAt(selection.anchor).number,
-        headLine: view.state.doc.lineAt(selection.head).number };
-    });
-    assert.equal(extended.empty, false, `${label}: Shift navigation retains a real range`);
-    assert.equal(extended.anchorLine, definitionLine + 12);
-    assert.equal(extended.headLine, keyboardTarget.line);
-    await assertSourceLineVisible(extended.headLine, 'Shift navigation reveals the accepted selection head');
-    await clickSource(definitionLine);
-    await noteVisible();
+    assert.equal(afterKeys.line, '## After definition', `${label}: native keys leave the definition`);
+    assert.equal(afterKeys.text, text);
+    assert.ok(await page.$eval('.preview-frame', frame => {
+      const scroll = (frame as HTMLIFrameElement).contentDocument!.scrollingElement!;
+      return scroll.scrollTop / (scroll.scrollHeight - scroll.clientHeight);
+    }) < .7, `${label}: keyboard movement keeps the in-flow definition region`);
+    await clickSource(definitionLine); await noteVisible();
     await capture('editing');
     const noteSelection = await page.$eval('.editor-host .cm-content', element => {
       const view = (element as any).cmTile.root.view;
@@ -809,26 +784,26 @@ async function assertFootnoteLinkedScroll(page: import('puppeteer-core').Page, b
     await page.keyboard.press('End');
     await page.keyboard.type(' edited');
     await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!
-      .querySelector('.footnotes')?.textContent?.includes('Editable relocated note. edited'));
+      .querySelector('.footnotes')?.textContent?.includes('Editable source note. edited'));
     await noteVisible();
     await page.keyboard.down('Control');
     await page.keyboard.press('z');
     await page.keyboard.up('Control');
     await page.waitForFunction(() => !document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!
-      .querySelector('.footnotes')?.textContent?.includes('Editable relocated note. edited'));
+      .querySelector('.footnotes')?.textContent?.includes('Editable source note. edited'));
     await noteVisible();
     await page.keyboard.down('Control');
     await page.keyboard.press('y');
     await page.keyboard.up('Control');
     await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!
-      .querySelector('.footnotes')?.textContent?.includes('Editable relocated note. edited'));
+      .querySelector('.footnotes')?.textContent?.includes('Editable source note. edited'));
     await noteVisible();
     await page.keyboard.press('ArrowLeft');
     const edited = await page.$eval('.editor-host .cm-content', element => {
       const view = (element as any).cmTile.root.view;
       return { text: view.state.doc.toString(), selection: view.state.selection.toJSON() };
     });
-    assert.equal(edited.text, text.replace('Editable relocated note.', 'Editable relocated note. edited'), `${label}: exact footnote edit`);
+    assert.equal(edited.text, text.replace('Editable source note.', 'Editable source note. edited'), `${label}: exact footnote edit`);
     await page.mouse.move(bounds.x, bounds.y);
     for (let index = 0; index < 12; index++) await page.mouse.wheel({ deltaY: 25 });
     await page.waitForFunction(() => {
@@ -857,36 +832,69 @@ async function assertFootnoteLinkedScroll(page: import('puppeteer-core').Page, b
     });
     await (await previewFrame.$(reference))!.click();
     await noteVisible();
-    await scrollPreviewFooter();
     await (await previewFrame.waitForSelector(`.footnote-backref[data-meo-preview-href="#${referenceId}"]`))!.click();
     await page.waitForFunction(id => {
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
       const target = doc.getElementById(id)?.getBoundingClientRect();
       return target && target.bottom > 0 && target.top < doc.defaultView!.innerHeight;
     }, {}, referenceId);
-    if (windowed) {
-      await clickSource(definitionLine);
-      await noteVisible();
-      holdHeadBlocks = true;
-      await page.keyboard.down('Control');
-      await page.keyboard.press('Home');
-      await page.keyboard.up('Control');
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([headRequest, new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(new Error(`${label}: cold keyboard body request was not exercised`)), 3000);
-        })]);
-      } finally { clearTimeout(timeout); }
-      await page.keyboard.press('ArrowDown');
-      await page.keyboard.press('ArrowDown');
-      holdHeadBlocks = false; releaseHeadRequest();
-      const headLine = await page.$eval('.editor-host .cm-content', element => {
+    const waitMode = async (mode: 'source' | 'live' | 'preview') => {
+      await page.waitForFunction(mode => {
+        const editor = document.querySelector<HTMLElement>('.editor-host')!;
+        const preview = document.querySelector<HTMLElement>('.preview-host')!;
+        return document.querySelector<HTMLElement>('.editor-root')?.dataset.mode === mode
+          && (mode === 'preview' ? editor.hidden && !preview.inert
+            && document.querySelector<HTMLElement>('.preview-loading')?.hidden
+            : !editor.hidden && !editor.inert && !!document.querySelector(`.cm-editor.meo-mode-${mode}`));
+      }, {}, mode);
+    };
+    for (const mode of ['source', 'live'] as const) {
+      if (mode === 'live') { await page.click('button[data-mode="live"]'); await waitMode('live'); }
+      await clickSource(definitionLine + 4);
+      await page.click('button[data-mode="preview"]'); await waitMode('preview'); await noteVisible();
+      assert.equal(await page.$eval('.preview-frame', frame => Boolean((frame as HTMLIFrameElement).contentDocument!
+        .querySelector('.meo-preview-source-footnote'))), false, `${label}: complete Preview uses endnotes after ${mode}`);
+      assert.ok(await page.$eval('.preview-frame', frame => {
+        const scroll = (frame as HTMLIFrameElement).contentDocument!.scrollingElement!;
+        return scroll.scrollTop / (scroll.scrollHeight - scroll.clientHeight);
+      }) > .7, `${label}: reading a definition maps to its endnote from ${mode}`);
+      await capture(`full-from-${mode}`);
+      await page.click(`button[data-mode="${mode}"]`); await waitMode(mode);
+      const readingLine = await page.$eval('.editor-host .cm-content', element => {
         const view = (element as any).cmTile.root.view;
-        return view.state.doc.lineAt(view.state.selection.main.head).number;
+        const box = view.scrollDOM.getBoundingClientRect();
+        const height = Math.max(0, box.top + box.height / 3 - view.documentTop);
+        return view.state.doc.lineAt(view.lineBlockAtHeight(height).from).number;
       });
-      assert.equal(headLine, 3, `${label}: later native keys supersede the cold heading target through a blank line`);
-      await assertSourceLineVisible(headLine, 'only the latest cold keyboard body target may be revealed');
+      assert.ok(readingLine >= definitionLine && readingLine <= definitionLine + 13,
+        `${label}: return to ${mode} keeps the same definition: ${readingLine}`);
+      if (mode === 'live') { await page.click('button[data-mode="source"]'); await waitMode('source'); }
+      await noteVisible();
     }
+    // A retained caret in a definition must not replace a newer body reading point.
+    await clickSource(definitionLine);
+    await page.evaluate(line => {
+      const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+      const block = view.lineBlockAt(view.state.doc.line(line).from);
+      view.scrollDOM.scrollTop += (view.documentTop + block.top - view.scrollDOM.getBoundingClientRect().top) / view.scaleY;
+    }, definitionLine + 70);
+    await page.mouse.move(bounds.x, bounds.y); await page.mouse.wheel({ deltaY: 1 });
+    await page.waitForFunction(line => {
+      const view = (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view;
+      const height = Math.max(0, view.scrollDOM.getBoundingClientRect().top - view.documentTop);
+      return view.state.doc.lineAt(view.lineBlockAtHeight(height).from).number >= line;
+    }, {}, definitionLine + 60);
+    await page.click('button[data-mode="preview"]'); await waitMode('preview');
+    assert.ok(await page.$eval('.preview-frame', frame => {
+      const scroll = (frame as HTMLIFrameElement).contentDocument!.scrollingElement!;
+      return scroll.scrollTop / (scroll.scrollHeight - scroll.clientHeight);
+    }) < .7, `${label}: current body reading wins over a stale footnote caret`);
+    await page.click('button[data-mode="source"]'); await waitMode('source');
+    // Retire a delayed complete-layout response while retaining the accepted side.
+    await assertInterruptedLayoutReuse();
+    await clickSource(definitionLine); await noteVisible();
+    assert.ok(layouts.includes('side') && layouts.includes('full'), `${label}: actual requests carry both layouts`);
+    await capture('side-return');
     await page.click('.source-preview-scroll-sync-button');
     const independentTop = await previewFrame.evaluate(() => document.scrollingElement!.scrollTop);
     await page.mouse.move(bounds.x, bounds.y);
@@ -901,8 +909,7 @@ async function assertFootnoteLinkedScroll(page: import('puppeteer-core').Page, b
   } catch (error) {
     throw new Error(`${label}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   } finally {
-    releaseColdRequest();
-    releaseHeadRequest();
+    releaseFullResponse();
     for (const parsed of documents.values()) parsed.dispose();
     await page.close();
   }
@@ -918,7 +925,9 @@ if (!build.success) throw new Error(build.logs.map(String).join('\n'));
 const browser = await launchTestBrowser();
 let primaryError: unknown;
 try {
-  if (!process.argv.includes('--footnotes-only') && !process.argv.includes('--collapsed-only')) {
+  await assertSourceFootnoteSpacing(await browser.newPage());
+  if (!process.argv.includes('--footnote-spacing-only')) {
+  if (!process.argv.includes('--footnotes-only') && !process.argv.includes('--collapsed-only') && !process.argv.includes('--footnote-reuse-only')) {
   const page = await browser.newPage();
   const waitForFunction = page.waitForFunction.bind(page);
   page.waitForFunction = (async (predicate: any, options: any, ...args: any[]) => {
@@ -932,6 +941,10 @@ try {
   let previewRenderCount = 0;
   let nextPreviewRenderDelayMs = 0;
   await page.exposeFunction('__renderSourceSidePreview', async (message: any) => {
+    if (message.type === 'getPreviewFonts') return {
+      type: 'previewFontsResult', requestId: message.requestId,
+      result: { ok: true, value: ['Arial', 'Georgia', 'Microsoft YaHei', 'Segoe UI'].map(family => ({ family, aliases: [] })) }
+    };
     if (message.type !== 'requestPreviewRender') return null;
     previewRenderCount += 1;
     const delayMs = nextPreviewRenderDelayMs;
@@ -943,7 +956,7 @@ try {
       result: {
         ok: true,
         value: exportRuntime.renderPreviewDocument({
-          markdownText: message.text,
+          layout: message.layout, markdownText: message.text,
           sourceDocumentPath: 'C:/tmp/source-side-preview.md',
           uiLanguage: message.uiLanguage,
           styleEnvironment: message.environment
@@ -1311,7 +1324,7 @@ try {
         started,
         mode: document.querySelector<HTMLElement>('#app')?.dataset.mode ?? '',
         covered: document.querySelector<HTMLElement>('.editor-host')?.hasAttribute('data-preview-cover') ?? false,
-        visible: !host.hidden && getComputedStyle(host).visibility !== 'hidden'
+        visible: !host.hidden && getComputedStyle(frame).visibility !== 'hidden'
           && host.querySelector<HTMLElement>('.preview-loading')?.hidden !== false,
         offset: projection?.offset ?? null,
         scrollTop: frameDocument.scrollingElement?.scrollTop ?? 0,
@@ -1424,15 +1437,31 @@ try {
   await page.click('.line-jump-input');
   await page.keyboard.type(String(compactBlockStartLine));
   await page.keyboard.press('Enter');
-  await new Promise(resolve => setTimeout(resolve, 120));
+  await page.waitForFunction(line => [...document.querySelectorAll('.cm-lineNumbers .cm-gutterElement')]
+    .some(element => Number(element.textContent) === line), {}, compactBlockStartLine);
   const compactBlockTrace = await page.evaluate(async () => {
     const scroller = document.querySelector<HTMLElement>('.cm-scroller')!;
     const frameDocument = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+    const previewScroller = frameDocument.scrollingElement!;
+    const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     const positions: number[] = [];
-    for (let frame = 0; frame < 150; frame += 1) {
+    // The line jump can still restore Source after a programmatic scroll write.
+    // Start the trace at the first step that actually moves Source.
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const sourceTop = scroller.scrollTop;
+      const previewTop = previewScroller.scrollTop;
       scroller.scrollTop += 6;
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-      positions.push(frameDocument.scrollingElement!.scrollTop);
+      await nextFrame();
+      if (scroller.scrollTop > sourceTop + 1) {
+        positions.push(previewTop, previewScroller.scrollTop);
+        break;
+      }
+    }
+    if (positions.length === 0) throw new Error('Source did not accept the first scroll step after the line jump');
+    for (let frame = 1; frame < 150; frame += 1) {
+      scroller.scrollTop += 6;
+      await nextFrame();
+      positions.push(previewScroller.scrollTop);
     }
     return positions;
   });
@@ -1683,9 +1712,11 @@ try {
   await page.keyboard.press('ArrowRight');
   await page.keyboard.up('Shift');
   await page.keyboard.up('Control');
-  await page.keyboard.type('**Intro**');
-  await new Promise(resolve => setTimeout(resolve, 150));
-  assert.equal(previewRenderCount, countBeforeTyping, 'Preview refresh must yield during active typing');
+  for (const character of '**Intro**') {
+    await page.keyboard.type(character);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(previewRenderCount, countBeforeTyping, 'Preview refresh must yield during active typing');
+  }
   await page.waitForFunction(() => {
     const frame = document.querySelector<HTMLIFrameElement>('.preview-frame');
     return frame?.contentDocument?.querySelector('strong')?.textContent === 'Intro';
@@ -2049,7 +2080,8 @@ try {
     const sample = () => {
       const host = document.querySelector<HTMLElement>('.preview-host')!;
       const frameDocument = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument;
-      const hidden = host.hidden || getComputedStyle(host).visibility === 'hidden';
+      const hidden = host.hidden || getComputedStyle(host).visibility === 'hidden'
+        || host.querySelector<HTMLElement>('.preview-loading')?.hidden === false;
       samples.push({ hidden, scrollTop: frameDocument?.scrollingElement?.scrollTop ?? 0 });
       if (!hidden) visibleFrames += 1;
       // Cover the first visible frames even when asynchronous rendering finishes later.
@@ -2490,25 +2522,13 @@ try {
   const lastSplitFrame = sourceToFullPreviewFrames
     .filter(frame => !frame.started && frame.split && frame.editorVisible && frame.editorOffset !== null)
     .at(-1);
-  const coveredSourceFrames = sourceToFullPreviewFrames.filter(frame => (
-    frame.started && frame.covered && frame.editorVisible && frame.editorOffset !== null
-  ));
-  assert.ok(lastSplitFrame && coveredSourceFrames.length > 0, JSON.stringify(sourceToFullPreviewFrames));
-  assert.ok(
-    coveredSourceFrames.every(frame => (
-      Math.abs(frame.editorWidth - lastSplitFrame.editorWidth) <= 1
-      && Math.abs((frame.editorOffset as number) - (lastSplitFrame.editorOffset as number)) <= 1
-    )),
-    `Source-to-Preview must not reflow the visible Source cover before Preview paints: ${JSON.stringify(sourceToFullPreviewFrames)}`
-  );
+  assert.ok(lastSplitFrame, JSON.stringify(sourceToFullPreviewFrames));
+  assert.ok(sourceToFullPreviewFrames.filter(frame => frame.started).every(frame => !frame.editorVisible),
+    `Source-to-Preview must not leave Source over the full-width Preview: ${JSON.stringify(sourceToFullPreviewFrames)}`);
   const visibleSourceToFullPreviewFrames = sourceToFullPreviewFrames
     .filter(frame => frame.mode === 'preview' && frame.visible && frame.offset !== null);
   const finalFullPreviewFrame = visibleSourceToFullPreviewFrames.at(-1);
   assert.ok(finalFullPreviewFrame, JSON.stringify(sourceToFullPreviewFrames));
-  assert.ok(
-    sourceToFullPreviewFrames.some(frame => frame.started && frame.covered),
-    `Source-to-Preview must cover the resized iframe until its compositor is ready: ${JSON.stringify(sourceToFullPreviewFrames)}`
-  );
   const uncoveredTransitionFrames = sourceToFullPreviewFrames
     .filter(frame => frame.started && frame.visible && !frame.covered && frame.offset !== null);
   assert.ok(
@@ -2908,7 +2928,8 @@ try {
   await page.click('.source-preview-more-button');
   await page.click('.source-preview-more-panel .preview-font-family-dropdown');
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('role')), 'combobox');
-  await page.click('.preview-font-family-dropdown-panel [role="option"]:nth-child(2)');
+  // The asynchronous font catalog can rebuild and reposition these rows.
+  await page.locator('.preview-font-family-dropdown-panel [role="option"]:nth-child(2)').click();
   await page.waitForFunction(() => document.activeElement === document.querySelector('.preview-font-family-dropdown-panel input'));
   assert.equal(await page.$eval('.preview-font-family-dropdown-panel', panel => (panel as HTMLElement).hidden), false, 'Choosing a font keeps comparison open');
   await page.keyboard.press('Escape');
@@ -2924,9 +2945,10 @@ try {
     await assertFootnoteLinkedScroll(await browser.newPage(), await build.outputs[0]!.text(), false);
     await assertFootnoteLinkedScroll(await browser.newPage(), await build.outputs[0]!.text(), true);
   }
-  for (const disclosure of ['single', 'nested'] as const) {
+  if (!process.argv.includes('--footnote-reuse-only')) for (const disclosure of ['single', 'nested'] as const) {
     await assertFootnoteLinkedScroll(await browser.newPage(), await build.outputs[0]!.text(), false, disclosure);
     await assertFootnoteLinkedScroll(await browser.newPage(), await build.outputs[0]!.text(), true, disclosure);
+  }
   }
 } catch (error) {
   primaryError = error;

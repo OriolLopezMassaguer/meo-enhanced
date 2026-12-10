@@ -1,4 +1,6 @@
-import { StateField, EditorState, type Annotation, type ChangeDesc } from '@codemirror/state';
+import { documentBlocksFacet } from '../editor/documentBlocks';
+import { createGraphDiagramWidget, type GraphDiagramWidget, type GraphRenderer } from './graphDiagramWidget';
+import { StateField, EditorState, type ChangeDesc } from '@codemirror/state';
 import { mapLiveWidgetPositions } from '../editor/liveWidgetPositions';
 import { Decoration, EditorView, WidgetType, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { IterMode, type SyntaxNodeRef } from '@lezer/common';
@@ -14,7 +16,7 @@ import { go } from '@codemirror/lang-go';
 import { java } from '@codemirror/lang-java';
 import { sql } from '@codemirror/lang-sql';
 import { markdownLanguage } from '@codemirror/lang-markdown';
-import { MermaidDiagramWidget, getFencedCodeContent } from './mermaidDiagram';
+import { getFencedCodeContent } from './mermaidDiagram';
 import { createCopyCodeButton, createSelectAllCodeButton } from './codeBlockControls';
 import { getUiStrings } from '../application/uiLanguage';
 import { UiLanguageSensitiveWidget, uiLanguageFacet } from '../editor/uiLanguage';
@@ -29,7 +31,7 @@ import {
 import { getCodeBlockLastLine, getCodeBlockSourceLines, getLiveBlockIndent, liveBlockIndentKey, parseBlockLinePrefix, type LiveBlockIndentValue } from './blockIndent';
 import { getViewportController } from './viewportController';
 import { getMermaidDiagramPresentationFactory } from '../editor/mermaidDiagramPresentation';
-import { currentSyntaxTree, getFencedCodeBodyRange, getFencedCodeInfo, syntaxTreeChanged } from './markdownSyntax';
+import { currentSyntaxTree, getFencedCodeBodyRange, getFencedCodeInfo, resolvedSyntaxTreeAt, syntaxTreeChanged } from './markdownSyntax';
 import {
   createRenderedBlockPreviewShell,
   RenderedBlockPreviewHeight,
@@ -527,33 +529,23 @@ export function resolveLiveCodeLanguage(info: string | null | undefined): any {
   return languageMap[normalized] ?? null;
 }
 
-export function insertCodeBlock(
-  view: EditorView,
-  selection: { from: number; to: number; empty?: boolean },
-  userEvent?: Annotation<string>
-): void {
-  const { state } = view;
-  let node = currentSyntaxTree(state).resolveInner(selection.from, 1);
+export function planCodeBlockRemoval(state: EditorState, selection: { from: number; to: number; empty: boolean }) {
+  const tree = resolvedSyntaxTreeAt(state, state.doc.lineAt(selection.to).to, 2);
+  let node = tree.resolve(selection.from, 1);
   while (node.parent && node.name !== 'FencedCode') node = node.parent;
-  if (node.name === 'FencedCode' && node.from <= selection.from && node.to >= selection.to) {
-    const first = state.doc.lineAt(node.from), last = state.doc.lineAt(node.to);
-    if (/^[ \t]*(?:> ?)*(`{3,}|~{3,})/.test(first.text) && /^[ \t]*(?:> ?)*(`{3,}|~{3,})[ \t]*$/.test(last.text) && last.number > first.number) {
-      const content = state.sliceDoc(first.to + 1, Math.max(first.to + 1, last.from - 1));
-      view.dispatch({ changes: { from: first.from, to: last.to, insert: content }, selection: { anchor: first.from, head: first.from + content.length }, annotations: userEvent });
-      return;
-    }
-  }
-  const line = state.doc.lineAt(selection.from);
-  const prefix = /^[ \t]*/.exec(line.text)![0];
-  const from = selection.empty ? line.from : selection.from;
-  const to = selection.empty ? line.to : selection.to;
-  const content = selection.empty ? line.text.slice(prefix.length) : state.sliceDoc(from, to);
-  let fenceLength = 3; for (const match of content.matchAll(/`+/g)) fenceLength = Math.max(fenceLength, match[0].length + 1);
-  const fence = '`'.repeat(fenceLength);
-  const before = from > line.from ? '\n' : '';
-  const after = to < state.doc.lineAt(to).to ? '\n' : '';
-  const insert = `${before}${prefix}${fence}\n${content}\n${prefix}${fence}${after}`;
-  view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + before.length + prefix.length + fence.length + 1 }, annotations: userEvent });
+  if (node.name !== 'FencedCode' || node.from > selection.from || node.to < selection.to
+      || selection.empty && (selection.from === node.from || selection.from === node.to)) return null;
+  const open = node.firstChild, close = node.lastChild;
+  if (open?.name !== 'CodeMark' || close?.name !== 'CodeMark' || open.from === close.from) return null;
+  const first = state.doc.lineAt(open.from), last = state.doc.lineAt(close.from);
+  if (first.number === last.number) return null;
+  const payload = getCodeBlockSourceLines(state, node, first.number + 1)[0];
+  const content = payload && payload.from < last.from
+    ? state.sliceDoc(payload.prefixTo, last.from - 1) : '';
+  return { from: node.from, to: last.to, transaction: {
+    changes: { from: node.from, to: last.to, insert: content },
+    selection: { anchor: node.from, head: node.from + content.length }
+  } };
 }
 
 const sourceCodeBlockLine = Decoration.line({ class: 'meo-src-code-block' });
@@ -711,7 +703,7 @@ class CodeLanguageLabelWidget extends WidgetType {
   }
 }
 
-/** An indented header shares a row with editable text. Keep its widget's native
+/** A code header shares a row with editable text. Keep its widget's native
  * caret anchor in that text flow while the actual controls sit above it. */
 class CodeHeaderCaretAnchor extends WidgetType {
   constructor(readonly inner: WidgetType) { super(); }
@@ -823,12 +815,12 @@ class MermaidPreviewWidget extends UiLanguageSensitiveWidget {
     const startLine = state.doc.lineAt(anchor).number, endLine = state.doc.lineAt(Math.max(anchor, to - 1)).number;
     if (anchor === this.anchor && to === this.blockTo && startLine === this.startLine && endLine === this.endLine) return this;
     const next = new MermaidPreviewWidget(this.diagramText, this.fullBlockText, anchor, to, startLine, endLine,
-      this.indentColumns, this.presentationFactory, this.uiLanguage, this.viewportState, this.diagramWidget);
+      this.indentColumns, this.presentationFactory, this.uiLanguage, this.viewportState, this.diagramWidget, this.renderer);
     next[renderedBlockPreviewHeight].seed(this[renderedBlockPreviewHeight]);
     return next;
   }
   readonly [renderedBlockPreviewHeight]: RenderedBlockPreviewHeight;
-  private diagramWidget: MermaidDiagramWidget;
+  private diagramWidget: GraphDiagramWidget;
   private readonly toolbarWidget: WidgetType;
 
   constructor(
@@ -842,19 +834,20 @@ class MermaidPreviewWidget extends UiLanguageSensitiveWidget {
     private readonly presentationFactory: ReturnType<typeof getMermaidDiagramPresentationFactory>,
     private readonly uiLanguage: UiLanguage,
     private readonly viewportState: ReturnType<typeof getMermaidBlockViewport>,
-    mappedPresentation?: Pick<MermaidDiagramWidget, 'themeSignature' | 'measuredContentWidth'>
+    mappedPresentation?: Pick<GraphDiagramWidget, 'themeSignature' | 'measuredContentWidth'>,
+    private readonly renderer?: GraphRenderer
   ) {
     super();
     this[renderedBlockPreviewHeight] = new RenderedBlockPreviewHeight(JSON.stringify([
       'mermaid', diagramText, fullBlockText, liveBlockIndentKey(indentColumns), uiLanguage
     ]));
-    this.diagramWidget = new MermaidDiagramWidget(diagramText, startLine, endLine, {
+    this.diagramWidget = createGraphDiagramWidget(diagramText, startLine, endLine, {
       presentationFactory,
       viewportState,
       indentColumns: 0,
       uiLanguage,
       mappedPresentation
-    });
+    }, this.renderer);
     this.toolbarWidget = createMermaidToolbarWidget(
       anchor,
       startLine,
@@ -889,13 +882,13 @@ class MermaidPreviewWidget extends UiLanguageSensitiveWidget {
   toDOM(view: EditorView): HTMLElement {
     // CodeMirror can mount replacement DOM before destroying the old shell.
     // Each shell must retain its own renderer and visibility subscriptions.
-    const diagramWidget = new MermaidDiagramWidget(this.diagramText, this.startLine, this.endLine, {
+    const diagramWidget = createGraphDiagramWidget(this.diagramText, this.startLine, this.endLine, {
       presentationFactory: this.presentationFactory,
       viewportState: this.viewportState,
       indentColumns: 0,
       uiLanguage: this.uiLanguage,
       mappedPresentation: this.diagramWidget
-    });
+    }, this.renderer);
     const height = this[renderedBlockPreviewHeight].height;
     if (height > 0) {
       diagramWidget.measuredHeight = height;
@@ -906,7 +899,7 @@ class MermaidPreviewWidget extends UiLanguageSensitiveWidget {
     delete content.dataset.meoRenderedBlockEndLine;
     const shell = createRenderedBlockPreviewShell({
       kind: 'mermaid',
-      language: 'mermaid',
+      language: this.renderer?.language ?? 'mermaid',
       startLine: this.startLine,
       endLine: this.endLine,
       indentColumns: this.indentColumns,
@@ -926,6 +919,7 @@ class MermaidPreviewWidget extends UiLanguageSensitiveWidget {
     // The mapped camera proves this is the same block, including equal-source
     // neighbours; actual content/context changes keep the authoritative rebuild.
     if (!previous || !mounted || !this.hasSameUiLanguageEpoch(previous)
+      || this.renderer?.language !== previous.renderer?.language || this.renderer?.port !== previous.renderer?.port
       || this.uiLanguage !== previous.uiLanguage || this.presentationFactory !== previous.presentationFactory
       || this.viewportState !== previous.viewportState || this.diagramText !== previous.diagramText
       || this.fullBlockText !== previous.fullBlockText
@@ -939,6 +933,7 @@ class MermaidPreviewWidget extends UiLanguageSensitiveWidget {
     // not request presentation, re-read theme styles or disturb its observer.
     mounted.startLine = this.startLine;
     mounted.endLine = this.endLine;
+    if (this.renderer) mounted.updateSource(this.diagramText, this.startLine, this.endLine);
     this[renderedBlockPreviewHeight].seed(previous[renderedBlockPreviewHeight]);
     shell.__meoMermaidPreviewWidget = this;
     return true;
@@ -959,7 +954,7 @@ class MermaidPreviewWidget extends UiLanguageSensitiveWidget {
 }
 
 type MermaidPreviewShellElement = HTMLElement & {
-  __meoMermaidPreviewDiagramWidget?: MermaidDiagramWidget;
+  __meoMermaidPreviewDiagramWidget?: GraphDiagramWidget;
   __meoMermaidPreviewWidget?: MermaidPreviewWidget;
 };
 
@@ -1005,7 +1000,7 @@ export function addMermaidDiagram(
     if (mode.layout === 'stacked') {
       builder.push(Decoration.line({ class: 'meo-mermaid-source-join' }).range(endLine.from));
       builder.push(Decoration.widget({
-        widget: new MermaidSourcePreviewWidget(anchor, diagramText, startLine.number, endLine.number, indentColumns, state.facet(uiLanguageFacet), getMermaidBlockViewport(state, anchor)),
+        widget: new MermaidSourcePreviewWidget(anchor, diagramText, startLine.number, endLine.number, indentColumns, state.facet(uiLanguageFacet), getMermaidBlockViewport(state, anchor), getFencedCodeInfo(state, node) ?? 'mermaid'),
         block: true, side: 1
       }).range(endLine.to));
     } else {
@@ -1021,7 +1016,9 @@ export function addMermaidDiagram(
   }
   const widget = new MermaidPreviewWidget(diagramText, fullBlockText, anchor, endLine.to,
     startLine.number, endLine.number, indentColumns, getMermaidDiagramPresentationFactory(state),
-    state.facet(uiLanguageFacet), getMermaidBlockViewport(state, anchor));
+    state.facet(uiLanguageFacet), getMermaidBlockViewport(state, anchor), undefined,
+    state.facet(documentBlocksFacet)?.supports(getFencedCodeInfo(state, node) ?? '')
+      ? { language: getFencedCodeInfo(state, node)!, port: state.facet(documentBlocksFacet)! } : undefined);
   builder.push(
     Decoration.replace({
       widget,
@@ -1040,7 +1037,7 @@ export function addMermaidDiagram(
 
 export function addCopyCodeButton(builder: any[], state: EditorState, node: SyntaxNodeRef): void {
   const widget = createCodeBlockActionsWidget(state, node);
-  if (widget) addTopLineWidget(builder, state.doc.lineAt(node.from).to, widget, -1, node.name === 'CodeBlock');
+  if (widget) addTopLineWidget(builder, state.doc.lineAt(node.from).to, widget, -1, true);
 }
 
 export function createCodeBlockActionsWidget(state: EditorState, node: SyntaxNodeRef): WidgetType | null {

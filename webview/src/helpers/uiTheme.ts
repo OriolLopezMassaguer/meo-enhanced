@@ -26,6 +26,82 @@ const neutral = (value: Rgb): Rgb => {
   return [channel, channel, channel];
 };
 
+// CSS Color 4 conversion matrices (sRGB D65 <-> OKLab via XYZ), as used by
+// Chromium for color-mix(in oklab) and oklch(); derived colors are computed
+// here instead of round-tripping hundreds of strings through style and canvas.
+type Vector = readonly [number, number, number];
+type Matrix = readonly [Vector, Vector, Vector];
+const multiply = (m: Matrix, v: Vector): Vector => [
+  m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+  m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+  m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]
+];
+const linearSrgbToXyz: Matrix = [
+  [506752 / 1228815, 87881 / 245763, 12673 / 70218],
+  [87098 / 409605, 175762 / 245763, 12673 / 175545],
+  [7918 / 409605, 87881 / 737289, 1001167 / 1053270]
+];
+const xyzToLinearSrgb: Matrix = [
+  [12831 / 3959, -329 / 214, -1974 / 3959],
+  [-851781 / 878810, 1648619 / 878810, 36519 / 878810],
+  [705 / 12673, -2585 / 12673, 705 / 667]
+];
+const xyzToLms: Matrix = [
+  [0.8190224379967030, 0.3619062600528904, -0.1288737815209879],
+  [0.0329836539323885, 0.9292868615863434, 0.0361446663506424],
+  [0.0481771893596242, 0.2642395317527308, 0.6335478284694309]
+];
+const lmsToOklab: Matrix = [
+  [0.2104542683093140, 0.7936177747023054, -0.0040720430116193],
+  [1.9779985324311684, -2.4285922420485799, 0.4505937095649109],
+  [0.0259040424655478, 0.7827717124575296, -0.8086757549230774]
+];
+const oklabToLms: Matrix = [
+  [1, 0.3963377773761749, 0.2158037573099136],
+  [1, -0.1055613458156586, -0.0638541728258133],
+  [1, -0.0894841775298119, -1.2914855480194092]
+];
+const lmsToXyz: Matrix = [
+  [1.2268798758459243, -0.5578149944602171, 0.2813910456659647],
+  [-0.0405757452148008, 1.1122868032803170, -0.0717110580655164],
+  [-0.0763729366746601, -0.4214933324022432, 1.5869240198367816]
+];
+const toOklab = (value: Rgb): Vector => {
+  const lms = multiply(xyzToLms, multiply(linearSrgbToXyz, [linear(value[0]), linear(value[1]), linear(value[2])]));
+  return multiply(lmsToOklab, [Math.cbrt(lms[0]), Math.cbrt(lms[1]), Math.cbrt(lms[2])]);
+};
+const gamma = (channel: number): number => {
+  const magnitude = Math.abs(channel);
+  return Math.sign(channel) * (magnitude <= 0.0031308 ? magnitude * 12.92 : 1.055 * magnitude ** (1 / 2.4) - 0.055);
+};
+// Painting an out-of-gamut color clips each sRGB channel, which is what the
+// canvas readback this replaces observed.
+const quantize = (channel: number): number => Math.round(Math.min(1, Math.max(0, gamma(channel))) * 255);
+const fromOklab = (lab: Vector): Rgb => {
+  const lms = multiply(oklabToLms, lab);
+  const srgb = multiply(xyzToLinearSrgb, multiply(lmsToXyz, [lms[0] ** 3, lms[1] ** 3, lms[2] ** 3]));
+  return [quantize(srgb[0]), quantize(srgb[1]), quantize(srgb[2])];
+};
+const mixOklab = (first: Rgb, second: Rgb, amount: number): Rgb => {
+  const from = toOklab(first), to = toOklab(second), keep = 1 - amount;
+  return fromOklab([from[0] * keep + to[0] * amount, from[1] * keep + to[1] * amount, from[2] * keep + to[2] * amount]);
+};
+const mixSrgb = (first: Rgb, second: Rgb, amount: number): Rgb => {
+  const keep = 1 - amount;
+  return [Math.round(first[0] * keep + second[0] * amount), Math.round(first[1] * keep + second[1] * amount), Math.round(first[2] * keep + second[2] * amount)];
+};
+/** oklch(from <value> calc(l + lightness) calc(c * chroma) h) with the lightness clamp of oklch().
+ * Returns null for near-gray origins: Chromium 150 keeps their hue while Chromium 158 treats it as
+ * powerless below 0.02 chroma, so only the running engine can resolve them consistently. */
+const shiftOklch = (value: Rgb, lightness: number, chroma: number): Rgb | null => {
+  const [l, a, b] = toOklab(value);
+  const originChroma = Math.hypot(a, b);
+  if (originChroma < 0.025) return null;
+  const hue = Math.atan2(b, a);
+  return fromOklab([Math.min(1, Math.max(0, l + lightness)), originChroma * chroma * Math.cos(hue), originChroma * chroma * Math.sin(hue)]);
+};
+const opaqueRgbPattern = /^rgb\((\d+), (\d+), (\d+)\)$/;
+
 // The cache is only a projection of resolved inputs, never theme state. Theme
 // events invalidate it by changing the key; mode switches reuse the same roles.
 let paletteCache: { key: string; roles: Record<string, string>; documentRoles: Record<string, string> } | undefined;
@@ -34,23 +110,32 @@ function createColorTools(appearance: 'light' | 'dark') {
   const probe = document.createElement('span');
   probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none';
   document.body.appendChild(probe);
-  // Let the browser resolve native CSS values and perform gamut mapping. A
-  // one-pixel canvas also handles alpha and OKLab without another color library.
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 1;
-  const context = canvas.getContext('2d', { willReadFrequently: true })!;
+  // Let the browser resolve native CSS values (variables, keywords, other color
+  // spaces). Opaque legacy results are exact integers; anything else is painted
+  // into a one-pixel canvas so alpha and gamut mapping stay the browser's.
+  let context: CanvasRenderingContext2D | undefined;
+  const paint = (computed: string): Uint8ClampedArray => {
+    if (!context) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      context = canvas.getContext('2d', { willReadFrequently: true })!;
+    }
+    context.clearRect(0, 0, 1, 1);
+    context.fillStyle = computed;
+    context.fillRect(0, 0, 1, 1);
+    return context.getImageData(0, 0, 1, 1).data;
+  };
   const sample = (value: string, underlay: Rgb = appearance === 'light' ? white : black): Rgb => {
     probe.style.color = value;
-    context.clearRect(0, 0, 1, 1);
-    context.fillStyle = getComputedStyle(probe).color;
-    context.fillRect(0, 0, 1, 1);
-    const pixel = context.getImageData(0, 0, 1, 1).data;
+    const computed = getComputedStyle(probe).color;
+    const opaque = opaqueRgbPattern.exec(computed);
+    if (opaque) return [Number(opaque[1]), Number(opaque[2]), Number(opaque[3])];
+    const pixel = paint(computed);
     const alpha = pixel[3]! / 255;
     const channel = (index: number): number => Math.round(pixel[index]! * alpha + underlay[index]! * (1 - alpha));
     return [channel(0), channel(1), channel(2)];
   };
-  const mixSpace = CSS.supports('color', 'color-mix(in oklab, black, white)') ? 'oklab' : 'srgb';
-  const mix = (first: Rgb, second: Rgb, amount: number): Rgb => sample(`color-mix(in ${mixSpace}, ${rgb(first)} ${(1 - amount) * 100}%, ${rgb(second)} ${amount * 100}%)`);
+  const mix = CSS.supports('color', 'color-mix(in oklab, black, white)') ? mixOklab : mixSrgb;
   const minimumContrast = (value: Rgb, surfaces: readonly Rgb[]): number => Math.min(...surfaces.map(surface => contrast(value, surface)));
   const endpoint = (surfaces: readonly Rgb[]): Rgb => minimumContrast(black, surfaces) >= minimumContrast(white, surfaces) ? black : white;
   const fit = (value: Rgb, surfaces: readonly Rgb[], target: number): Rgb => {
@@ -78,6 +163,7 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
   document.documentElement.dataset.meoUiContrast = highContrast ? 'high' : 'normal';
   document.documentElement.dataset.meoUiColorSource = matchesHost ? 'vscode' : 'default';
   const custom = highContrast ? {} : overrides;
+  const caret = custom.caret ?? color('editorCursor.foreground', color('editor.foreground', defaults.caret));
   const { sample, mix, minimumContrast, endpoint, fit, dispose } = createColorTools(appearance);
   const read = (id: string, legacy: string, underlay?: Rgb): Rgb => sample(color(id, legacy), underlay);
 
@@ -86,6 +172,9 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
     // Document and UI carriers are independent. Color previews update CSS only,
     // leaving native Source tokens and document parsing untouched.
     style.setProperty('--meo-background', rgb(documentSurface));
+    style.setProperty('--meo-caret-color', caret);
+    // Keep the theme's alpha in the editor and give the HEX picker an opaque swatch.
+    style.setProperty('--meo-ui-caret', rgb(sample(caret, documentSurface)));
     const nativeSurface = custom.surface ? sample(custom.surface) : read('editorWidget.background', defaults.surface, documentSurface);
     // Large UI areas share the toolbar's low-chroma family. Native menu fills
     // can have an unrelated, strong tint and are not another default input.
@@ -130,8 +219,16 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       && contrast(codeComment, carrier) >= Math.min(3, contrast(codeComment, codeCarrier));
     let pairedCodeSurface = false;
     if (!highContrast) {
-      for (let step = 0; step < 8 && !codeReadable(blockSurface); step += 1) blockSurface = mix(blockSurface, contentSurface, 0.5);
-      if (!codeReadable(blockSurface)) { blockSurface = codeCarrier; pairedCodeSurface = true; }
+      for (let step = 0; step < 8 && !codeReadable(blockSurface); step += 1) {
+        const closer = mix(blockSurface, contentSurface, 0.5);
+        if (closer.every((channel, index) => channel === blockSurface[index])) break;
+        blockSurface = closer;
+      }
+      if (!codeReadable(blockSurface)) {
+        // Rounding can stop the mix just short of the readable document color.
+        pairedCodeSurface = !codeReadable(contentSurface);
+        blockSurface = pairedCodeSurface ? codeCarrier : contentSurface;
+      }
     }
     document.documentElement.dataset.meoDocumentCodeSurface = pairedCodeSurface ? 'paired' : 'derived';
     // Legacy header/stripe fills were ~1.09/1.05 against the document. Derive
@@ -177,12 +274,16 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       // A stronger label restores hierarchy without reducing detail readability.
       const strongText = highContrast ? text : fit(text, surfaces, 7);
       const muted = highContrast ? text : fit(mix(text, neutral(raised), 0.34), surfaces, 4.55);
+      const inputSurfaces = [surface, raised, field];
+      const placeholderFloor = highContrast ? Math.min(7, minimumContrast(text, inputSurfaces)) : 4.55;
+      const placeholder = fit(mix(text, neutral(field), 0.43), inputSurfaces, placeholderFloor);
       const separator = nativeBorder ?? mix(raised, tint, appearance === 'light' ? 0.13 : 0.12);
       const floatBorder = nativeBorder ?? fit(mix(raised, tint, appearance === 'light' ? 0.20 : 0.19), [surface, raised], 1.3);
       const controlBorder = nativeBorder ?? fit(mix(raised, tint, appearance === 'light' ? 0.35 : 0.30), [surface, raised, field], 3.05);
       const accentHover = fit(mix(accent, endpoint([accent]), appearance === 'light' ? 0.08 : 0.06), [endpoint([accent])], 4.55);
       const onAccent = fit(endpoint([accent, accentHover]), [accent, accentHover], 4.55);
       const accentText = fit(accent, surfaces, 4.55);
+      const feedbackAction = fit(highContrast ? link : sample(appearance === 'light' ? '#0069CC' : '#58A6FF'), [raised, hover, pressed], 4.55);
       const selectedText = fit(custom.text ? text : neutral(nativeSelectionText ?? text), [selected], 4.55);
       const contentEmphasis = fit(textEmphasis, contentSurfaces, 4.55);
       // Preserve semantic hue/chroma when raising contrast. Mixing toward white
@@ -193,27 +294,32 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       const semanticSurfaces = [surface, raised, field, hover];
       const semanticColor = (value: Rgb, overridden?: string, carriers: readonly Rgb[] = semanticSurfaces): Rgb => {
         if (!vividSemantics || overridden) return fit(value, surfaces, 4.55);
-        const vivid = sample(`oklch(from ${rgb(value)} l calc(c * 1.4) h)`);
+        const vivid = shiftOklch(value, 0, 1.4) ?? sample(`oklch(from ${rgb(value)} l calc(c * 1.4) h)`);
         if (minimumContrast(vivid, carriers) >= 4.55) return vivid;
         const end = endpoint(carriers);
         if (minimumContrast(end, carriers) < 4.55) return end;
-        const shift = (amount: number) => sample(`oklch(from ${rgb(value)} calc(l + ${end === white ? amount : -amount}) calc(c * 1.4) h)`);
+        const shift = (amount: number) => shiftOklch(value, end === white ? amount : -amount, 1.4)
+          ?? sample(`oklch(from ${rgb(value)} calc(l + ${end === white ? amount : -amount}) calc(c * 1.4) h)`);
         let lower = 0, upper = 1;
         for (let step = 0; step < 12; step += 1) {
           const middle = (lower + upper) / 2;
           if (minimumContrast(shift(middle), carriers) >= 4.55) upper = middle;
           else lower = middle;
         }
-        return shift(upper);
+        // A saturated hue can still miss the target at the lightness limit.
+        return fit(shift(upper), carriers, 4.55);
       };
       const roles: Record<string, string> = Object.fromEntries(Object.entries({
         surface, 'document-background': documentSurface, 'surface-raised': raised, 'surface-field': field, 'surface-hover': hover,
         'surface-pressed': pressed, 'surface-selected': selected, 'segmented-track': track,
-        text, 'text-strong': strongText, 'text-muted': muted, 'text-disabled': mix(text, neutral(raised), 0.55),
+        text, 'text-strong': strongText, 'text-muted': muted, 'text-placeholder': placeholder,
+        'text-muted-on-raised': highContrast ? text : fit(mix(muted, raised, 0.26), [raised], 4.55),
+        'text-disabled': mix(text, neutral(raised), 0.55),
         'text-selected': selectedText, separator, 'border-float': floatBorder, 'border-control': controlBorder,
         focus: nativeFocus ?? fit(accent, [surface, raised, field], 3.05),
         'selection-border': nativeActiveBorder ?? selected,
         accent, 'accent-hover': accentHover, 'on-accent': onAccent, 'accent-text': accentText,
+        'feedback-action': feedbackAction,
         'text-emphasis': fit(contentEmphasis, highContrast ? [raised, hover] : [raised, hover, selected], 4.55),
         'text-emphasis-content': contentEmphasis,
         link: fit(link, linkSurfaces, 4.55),
@@ -231,6 +337,7 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       roles['scrollbar-active'] = `color-mix(in srgb, ${rgb(text)} 62%, transparent)`;
       const documentSurfaces = [contentSurface, inlineSurface, blockSurface, tableSurface];
       const documentLine = nativeBorder ?? fit(mix(contentSurface, documentTint, 0.06), [contentSurface, blockSurface, tableSurface], 1.4);
+      const blockBorder = nativeBorder ?? fit(documentLine, [blockSurface, contentSurface], documentDark ? 1.75 : 1.65);
       const blockHover = highContrast ? blockSurface : mix(blockSurface, documentTint, documentDark ? 0.07 : 0.04);
       const blockPressed = highContrast ? blockSurface : mix(blockSurface, documentTint, documentDark ? 0.11 : 0.07);
       const actionSurfaces = [blockSurface, blockHover, blockPressed];
@@ -243,7 +350,8 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       const documentRoles = Object.fromEntries(Object.entries({
         inline: inlineSurface, block: blockSurface, table: tableSurface, separator: documentLine,
         'inline-border': nativeBorder ?? mix(documentLine, inlineSurface, 0.65),
-        'block-border': nativeBorder ?? fit(documentLine, [blockSurface, contentSurface], documentDark ? 1.75 : 1.65),
+        'block-border': blockBorder,
+        'kbd-border': documentDark ? blockBorder : documentLine,
         'border-control': nativeBorder ?? fit(documentLine, documentSurfaces, 3.05),
         focus: nativeFocus ?? fit(accent, [...documentSurfaces, blockHover, blockPressed], 3.05),
         'block-hover': blockHover, 'block-pressed': blockPressed,
@@ -265,7 +373,7 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       'semantic-imageBackground': 'block', 'semantic-imageBorder': 'separator',
       'semantic-frontmatterPillBackground': 'inline', 'semantic-tableHeaderBackground': 'table',
       'semantic-tableBorder': 'separator', 'semantic-horizontalRule': 'separator',
-      'semantic-blockquoteBorder': 'separator', 'semantic-listGuide': 'separator', 'semantic-kbdBorder': 'separator',
+      'semantic-blockquoteBorder': 'separator', 'semantic-listGuide': 'separator', 'semantic-kbdBorder': 'kbd-border',
       'semantic-codeCopyForeground': 'action-text', 'semantic-codeCopyHoverForeground': 'action-hover-text',
       'semantic-codeLanguageLabelForeground': 'action-text',
       'semantic-codeCopyHoverBackground': 'block-hover'
@@ -285,10 +393,11 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
   })) style.setProperty('--meo-' + property, `var(--meo-ui-${role})`);
   // Source chrome and document navigation retain their native content palette.
   style.setProperty('--meo-outline-foreground', color('editor.foreground', fallback['--vscode-editor-foreground']));
+  style.setProperty('--meo-high-contrast-selection', color('editor.selectionBackground', 'Highlight'));
+  style.setProperty('--meo-high-contrast-selection-foreground', color('editor.selectionForeground', 'HighlightText'));
   for (const [name, id, legacy] of [
     ['selection', 'editor.selectionBackground', fallback['--vscode-editor-selectionBackground']],
     ['inactive-selection', 'editor.inactiveSelectionBackground', fallback['--vscode-editor-selectionBackground']],
-    ['caret', 'editorCursor.foreground', fallback['--vscode-editor-foreground']],
     ['line', 'editor.lineHighlightBackground', matchesHost ? 'transparent' : 'var(--meo-document-active-line)'],
     ['line-border', 'editor.lineHighlightBorder', 'transparent'],
     ['line-number', 'editorLineNumber.foreground', fallback['--vscode-editorLineNumber-foreground']],
@@ -296,20 +405,31 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
   ] as const) style.setProperty('--meo-source-' + name, color(id, legacy));
 }
 
-export interface OutlinePaletteInput {
+export interface DocumentSurfacePaletteInput {
   background: string;
   foreground: string;
 }
+export type OutlinePaletteInput = DocumentSurfacePaletteInput;
 
 const outlinePaletteKeys = new WeakMap<HTMLElement, string>();
 
 /** Derive navigation colors against its adjacent document, preserving shared emphasis and contrast rules. */
 export function applyOutlinePalette(sidebar: HTMLElement, input: OutlinePaletteInput): void {
+  applyDocumentSurfacePalette(sidebar, input, '--meo-outline-');
+  sidebar.dataset.outlineContrast = document.documentElement.dataset.meoUiContrast === 'high' ? 'high' : 'normal';
+}
+
+/** Shared readable document roles for optional views; toolbar roles remain independent. */
+export function applyDocumentViewPalette(surface: HTMLElement, input: DocumentSurfacePaletteInput): void {
+  applyDocumentSurfacePalette(surface, input, '--meo-view-');
+}
+
+function applyDocumentSurfacePalette(sidebar: HTMLElement, input: DocumentSurfacePaletteInput, prefix: string): void {
   const rootStyles = getComputedStyle(document.documentElement);
   const highContrast = document.documentElement.dataset.meoUiContrast === 'high';
   const inputs = Object.fromEntries(['text-emphasis-content', 'focus', 'danger', 'border-control'].map(role =>
     [role, rootStyles.getPropertyValue('--meo-ui-' + role).trim()]));
-  const key = JSON.stringify([input, highContrast, inputs]);
+  const key = JSON.stringify([prefix, input, highContrast, inputs]);
   if (outlinePaletteKeys.get(sidebar) === key) return;
   const { sample, mix, fit, dispose } = createColorTools('dark');
   try {
@@ -320,8 +440,10 @@ export function applyOutlinePalette(sidebar: HTMLElement, input: OutlinePaletteI
     const visible = highContrast ? background : mix(background, ink, 0.05);
     const surfaces = [background, hover, visible];
     const text = fit(ink, surfaces, 4.55);
+    const group = mix(background, ink, 0.14);
     const roles = {
       background, foreground: text,
+      'group-background': group, 'group-foreground': fit(ink, [group], 4.55),
       'muted-foreground': fit(mix(text, background, 0.30), surfaces, 4.55),
       'hover-background': hover, 'visible-background': visible,
       emphasis: fit(sample(inputs['text-emphasis-content'] || rgb(text), background), surfaces, 4.55),
@@ -330,13 +452,12 @@ export function applyOutlinePalette(sidebar: HTMLElement, input: OutlinePaletteI
       focus: fit(sample(inputs.focus || rgb(text), background), surfaces, 3.05),
       danger: fit(sample(inputs.danger || rgb(text), background), surfaces, 4.55)
     };
-    for (const [role, value] of Object.entries(roles)) sidebar.style.setProperty('--meo-outline-' + role, rgb(value));
+    for (const [role, value] of Object.entries(roles)) sidebar.style.setProperty(prefix + role, rgb(value));
     for (const [role, amount] of [['scrollbar-thumb', 38], ['scrollbar-thumb-hover', 50], ['scrollbar-thumb-active', 62]] as const) {
-      sidebar.style.setProperty('--meo-outline-' + role, `color-mix(in srgb, ${rgb(text)} ${amount}%, transparent)`);
+      sidebar.style.setProperty(prefix + role, `color-mix(in srgb, ${rgb(text)} ${amount}%, transparent)`);
     }
-    sidebar.style.setProperty('--meo-outline-shadow', `0 8px 28px rgb(0 0 0 / ${dark ? 45 : 16}%)`);
+    sidebar.style.setProperty(prefix + 'shadow', `0 8px 28px rgb(0 0 0 / ${dark ? 45 : 16}%)`);
     sidebar.style.colorScheme = dark ? 'dark' : 'light';
-    sidebar.dataset.outlineContrast = highContrast ? 'high' : 'normal';
     outlinePaletteKeys.set(sidebar, key);
   } finally {
     dispose();

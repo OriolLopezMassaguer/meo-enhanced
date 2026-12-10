@@ -40,6 +40,91 @@ try {
     (window as any).__previewDeclineViewportTransactionOwner = true;
   });
   await page.addScriptTag({ content: await build.outputs[0].text() });
+  stage = 'iframe approach range, resize and observer lifecycle';
+  await page.evaluate(() => {
+    const scope = window as any, frame = scope.__approachFrame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;inset:0;width:320px;height:600px;border:0;z-index:30';
+    document.body.append(frame);
+    const doc = frame.contentDocument!;
+    doc.open(); doc.write('<!doctype html><style>body{margin:0}.resource{position:absolute;height:40px;width:100px}</style>'
+      + '<div id="near" class="resource" style="top:1100px">near</div><div id="far" class="resource" style="top:4000px">far</div>'); doc.close();
+    scope.__approachEntries = [];
+    scope.__approachObserver = scope.__observeReadingViewport(doc, (entries: IntersectionObserverEntry[]) => {
+      for (const entry of entries) scope.__approachEntries.push({ id: entry.target.id, near: entry.isIntersecting });
+    });
+    for (const element of doc.querySelectorAll('.resource')) scope.__approachObserver.observe(element);
+    const implicit = new doc.defaultView!.IntersectionObserver(entries => {
+      scope.__implicitApproach = entries[0]!.isIntersecting; implicit.disconnect();
+    }, { rootMargin: '800px 0px' });
+    implicit.observe(doc.querySelector('#near')!);
+  });
+  await page.waitForFunction(() => {
+    const scope = window as any;
+    return scope.__approachEntries.some((entry: any) => entry.id === 'near' && entry.near)
+      && scope.__approachEntries.some((entry: any) => entry.id === 'far' && !entry.near)
+      && scope.__implicitApproach === false;
+  });
+  await page.evaluate(() => {
+    const scope = window as any, doc = scope.__approachFrame.contentDocument;
+    doc.querySelector('#near').style.top = '1850px';
+  });
+  await page.waitForFunction(() => (window as any).__approachEntries.filter((entry: any) => entry.id === 'near').at(-1)?.near === false);
+  await page.evaluate(() => { (window as any).__approachFrame.style.height = '1000px'; });
+  await page.waitForFunction(() => (window as any).__approachEntries.filter((entry: any) => entry.id === 'near').at(-1)?.near === true);
+  const suspendedCount = await page.evaluate(async () => {
+    const scope = window as any;
+    scope.__approachObserver.disconnect();
+    scope.__approachFrame.style.height = '600px';
+    for (let index = 0; index < 4; index++) await new Promise(requestAnimationFrame);
+    return scope.__approachEntries.length;
+  });
+  await page.evaluate(async () => { for (let index = 0; index < 4; index++) await new Promise(requestAnimationFrame); });
+  assert.equal(await page.evaluate(() => (window as any).__approachEntries.length), suspendedCount,
+    'disconnected owners must not receive resize or queued observations');
+  await page.evaluate(() => {
+    const scope = window as any;
+    scope.__approachEntries = [];
+    scope.__approachObserver.observe(scope.__approachFrame.contentDocument.querySelector('#near'));
+  });
+  await page.waitForFunction(() => (window as any).__approachEntries.at(-1)?.near === false);
+  await page.evaluate(() => { (window as any).__approachFrame.contentDocument.scrollingElement.scrollTop = 500; });
+  await page.waitForFunction(() => (window as any).__approachEntries.at(-1)?.near === true);
+  await page.evaluate(() => {
+    const scope = window as any;
+    scope.__approachObserver.unobserve(scope.__approachFrame.contentDocument.querySelector('#near'));
+    scope.__approachFrame.remove();
+  });
+  stage = 'measured reading window retains nearby mounted resources';
+  const retainedMedia = await page.evaluate(async () => {
+    const frame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;width:800px;height:400px;border:0';
+    document.body.append(frame);
+    const doc = frame.contentDocument!;
+    doc.open(); doc.write('<!doctype html><style>body{margin:0;font:16px/24px sans-serif}</style><main></main>'); doc.close();
+    const root = doc.querySelector('main')!;
+    const blocks = Array.from({ length: 120 }, (_, index) => ({
+      index, sourceLine: index + 1, sourceEndLine: index + 1, kind: 'paragraph_open', sourceCharacters: 1
+    }));
+    const chunks = blocks.map(({ index }) => ({ index, hasMermaid: false,
+      html: index === 20 ? '<video style="display:block;height:40px"></video>'
+        : `<div style="height:${index === 0 ? 100 : 40}px">Block ${index}</div>` }));
+    const viewport = (window as any).__createPreviewViewport(root, { id: 'media', anchorLine: 1, blocks, headings: [], chunks: chunks.slice(0, 21) }, {
+      request: async (_id: string, operation: { indices: number[] }) => ({ kind: 'blocks', chunks: operation.indices.map(index => chunks[index]) }),
+      mutate: (run: () => void) => run(), changed: () => {}, error: (error: unknown) => { throw error; },
+      reveal: (element: HTMLElement, block: ScrollLogicalPosition) => element.scrollIntoView({ block }), writeClipboard: async () => {}
+    });
+    try {
+      const original = root.querySelector('video')!;
+      const pastMountBand = original.getBoundingClientRect().top > frame.clientHeight * 2;
+      await viewport.whenReady();
+      const retained = root.querySelector('video') === original;
+      await viewport.ensure({ block: 80 });
+      await viewport.whenReady();
+      return { pastMountBand, retained, released: !original.isConnected };
+    } finally { viewport.dispose(); frame.remove(); }
+  });
+  assert.deepEqual(retainedMedia, { pastMountBand: true, retained: true, released: true },
+    'Measured heights can shrink the mount band without discarding nearby media. Distant media must still be released.');
   stage = 'collapsed source geometry';
   const disclosure = exportRuntime.renderPreviewDocument({ sourceDocumentPath: '/fixture/disclosure.md', uiLanguage: 'en',
     markdownText: '<details open>\n<summary>Outer</summary>\n<details>\n<summary>Inner</summary>\n\n'
@@ -448,6 +533,45 @@ try {
   assert.ok(productionWindow.nodes < 2000, `production window retained ${productionWindow.nodes} nodes`);
   assert.deepEqual(productionWindow.errors, []);
   assert.equal(productionWindow.anchor.line, 5003);
+  stage = 'expired document recovery retries after a failed replacement render';
+  const expiredRecovery = await page.evaluate(async () => {
+    const scope = window as any, controller = scope.__previewController;
+    const normalHostMessage = scope.__previewHostMessage;
+    let documentRequests = 0, recoveryRenders = 0;
+    let secondExpirySettled!: () => void;
+    const secondExpiry = new Promise<void>(resolve => { secondExpirySettled = resolve; });
+    const respond = (response: any, afterAccept?: () => void) => queueMicrotask(() => {
+      if (response.type === 'previewDocumentResult') controller.acceptDocumentResponse(response);
+      else controller.acceptRenderResponse(response);
+      afterAccept?.();
+    });
+    scope.__previewHostMessage = (message: any) => {
+      if (message.type === 'requestPreviewDocument') {
+        documentRequests += 1;
+        respond({ type: 'previewDocumentResult', requestId: message.requestId, documentId: message.documentId,
+          result: { ok: false, error: { code: 'operation-failed', message: 'Preview document expired' } } });
+        if (documentRequests === 2) setTimeout(secondExpirySettled, 0);
+        return;
+      }
+      if (message.type === 'requestPreviewRender') {
+        recoveryRenders += 1;
+        respond({ type: 'previewRenderResult', requestId: message.requestId,
+          result: { ok: false, error: { code: 'operation-failed', message: 'Controlled expired-document recovery failure' } } },
+        recoveryRenders === 1 ? () => setTimeout(() => {
+          controller.getSearchAdapter().setSearchQuery('needle-2499', { wholeWord: true });
+        }, 0) : undefined);
+      }
+    };
+    controller.getSearchAdapter().setSearchQuery('needle-2498', { wholeWord: true });
+    await secondExpiry;
+    scope.__previewHostMessage = normalHostMessage;
+    return { documentRequests, recoveryRenders };
+  });
+  assert.deepEqual(
+    expiredRecovery,
+    { documentRequests: 2, recoveryRenders: 2 },
+    'each later expired document operation must be allowed one replacement render after the prior replacement failed'
+  );
   stage = 'production accessibility complete-document route';
   await page.evaluate(() => document.body.classList.add('vscode-using-screen-reader'));
   await page.waitForFunction(() => (window as any).__previewController.host.querySelector('iframe').contentDocument.querySelectorAll('p').length === 5003);

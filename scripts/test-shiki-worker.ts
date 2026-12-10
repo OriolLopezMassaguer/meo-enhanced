@@ -1,24 +1,44 @@
 import assert from 'node:assert/strict';
-import { isDeepStrictEqual } from 'node:util';
 import darkPlus from '@shikijs/themes/dark-plus';
+import path from 'node:path';
 import { launchTestBrowser, closeTestBrowser } from './browser-test-helpers';
+import { sharedShikiWasmPlugin } from './shiki-wasm-plugin.mjs';
 
-const build = await Bun.build({ entrypoints: ['scripts/test-shiki-worker-entry.ts'], target: 'browser', format: 'iife' });
+const build = await Bun.build({
+  entrypoints: ['scripts/test-shiki-worker-entry.ts'], target: 'browser', format: 'esm',
+  splitting: true, outdir: 'tmp/shiki-worker-fixture', plugins: [sharedShikiWasmPlugin('browser')]
+});
 assert.ok(build.success, build.logs.map(String).join('\n'));
-const bundle = await build.outputs[0]!.text();
+const chunks = new Map(build.outputs.map(output => [path.basename(output.path), output]));
+const inlineBuild = await Bun.build({
+  entrypoints: ['scripts/test-shiki-worker-entry.ts'], target: 'browser', format: 'esm',
+  splitting: true, outdir: 'tmp/shiki-inline-fixture'
+});
+const inlineChunks = new Map(inlineBuild.outputs.map(output => ['/inline/' + path.basename(output.path), output]));
+const inlineWorkerBuild = await Bun.build({ entrypoints: ['webview/src/helpers/shikiHighlightWorker.ts'], target: 'browser', format: 'iife', minify: true });
+assert.ok(inlineBuild.success && inlineWorkerBuild.success, 'The pre-deduplication reference engines must build');
 const workerFile = Bun.file('webview/dist/shiki-highlight-worker.js');
 assert.ok(await workerFile.exists(), 'build:webview must produce the packaged classic worker');
+let wasmRequests = 0;
 const server = Bun.serve({ port: 0, fetch(request) {
-  const path = new URL(request.url).pathname;
-  if (path === '/bundle.js') return new Response(bundle, { headers: { 'content-type': 'text/javascript' } });
-  if (path === '/worker.js') return new Response(workerFile, { headers: { 'content-type': 'text/javascript' } });
-  return new Response(`<body ${new URL(request.url).searchParams.has('foreground') ? '' : 'data-meo-shiki-worker-src="/worker.js"'}><script src="/bundle.js"></script></body>`, { headers: {
+  const pathname = new URL(request.url).pathname;
+  const chunk = chunks.get(pathname.slice(1));
+  if (chunk) return new Response(chunk, { headers: { 'content-type': 'text/javascript' } });
+  if (pathname === '/worker.js') return new Response(workerFile, { headers: { 'content-type': 'text/javascript' } });
+  const inlineChunk = inlineChunks.get(pathname);
+  if (inlineChunk) return new Response(inlineChunk, { headers: { 'content-type': 'text/javascript' } });
+  if (pathname === '/inline-worker.js') return new Response(inlineWorkerBuild.outputs[0], { headers: { 'content-type': 'text/javascript' } });
+  if (pathname === '/onig.wasm') { wasmRequests++; return new Response(Bun.file('webview/dist/onig.wasm')); }
+  const query = new URL(request.url).searchParams;
+  const script = `<script type="module" src="/${query.has('inline') ? 'inline/' : ''}test-shiki-worker-entry.js"></script>`;
+  return new Response(`<body ${query.has('foreground') ? '' : `data-meo-shiki-worker-src="/${query.has('inline') ? 'inline-worker.js' : 'worker.js'}"`}>${script}</body>`, { headers: {
     'content-type': 'text/html',
     'content-security-policy': "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src blob:"
   } });
 } });
 const browser = await launchTestBrowser();
 try {
+  if (!process.argv.includes('--progress-only')) {
   const page = await browser.newPage();
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(String(error)));
@@ -32,7 +52,15 @@ try {
   });
   await page.goto(server.url.href);
   const reference = await browser.newPage();
-  await reference.goto(server.url.href + '?foreground');
+  await reference.goto(server.url.href + '?inline');
+  const foreground = await browser.newPage();
+  await foreground.goto(server.url.href + '?foreground');
+  const inlineForeground = await browser.newPage();
+  await inlineForeground.goto(server.url.href + '?inline&foreground');
+  for (const surfacePage of [page, reference, foreground, inlineForeground]) {
+    await surfacePage.waitForFunction(() => !!(window as any).shikiWorkerHarness);
+  }
+  assert.equal(wasmRequests, 0, 'Opening the editor must not eagerly fetch or initialize the syntax engine');
   const fixtures = [
     ['typescript', '/* 跨行 😀\n' + '\n'.repeat(300) + '*/\nconst x = { message: "{}" };\n'],
     ['html', '<script>const value = "{}";</script>\n<style>.a {color:red}</style>'],
@@ -42,21 +70,29 @@ try {
   ] as const;
   let checked = 0;
   for (const surface of ['editor', 'preview', 'source'] as const) {
-    await page.evaluate(({ theme, surface }) => (window as any).shikiWorkerHarness.start(theme, surface), { theme: darkPlus, surface });
-    await reference.evaluate(({ theme, surface }) => (window as any).shikiWorkerHarness.start(theme, surface), { theme: darkPlus, surface });
-      for (const [lang] of fixtures) {
-        await reference.evaluate(({ lang, surface }) => (window as any).shikiWorkerHarness.request(lang, 'prime', surface), { lang, surface });
-        await page.evaluate(({ lang, surface }) => (window as any).shikiWorkerHarness.request(lang, 'prime', surface), { lang, surface });
+    for (const surfacePage of [page, reference, foreground, inlineForeground]) {
+      await surfacePage.evaluate(({ theme, surface }) => (window as any).shikiWorkerHarness.start(theme, surface), { theme: darkPlus, surface });
+    }
+    for (const [lang] of fixtures) {
+      for (const surfacePage of [page, reference, foreground, inlineForeground]) {
+        await surfacePage.evaluate(({ lang, surface }) => (window as any).shikiWorkerHarness.request(lang, 'prime', surface), { lang, surface });
       }
-      for (const [lang, input] of fixtures) for (const code of [input, input.replaceAll('\n', '\r\n'), '', '\n']) {
-        const expected = await reference.evaluate(({ lang, code, surface }) => (window as any).shikiWorkerHarness.request(lang, code, surface), { lang, code, surface });
-        const actual = await page.evaluate(({ lang, code, surface }) => (window as any).shikiWorkerHarness.request(lang, code, surface), { lang, code, surface });
-        assert.ok(isDeepStrictEqual(actual, expected), `${surface}/${lang} must preserve exact token colors, offsets and scope metadata`);
-        checked++;
-      }
+    }
+    for (const [lang, input] of fixtures) for (const code of [input, input.replaceAll('\n', '\r\n'), '', '\n']) {
+      const expected = await reference.evaluate(({ lang, code, surface }) => (window as any).shikiWorkerHarness.request(lang, code, surface), { lang, code, surface });
+      const actual = await page.evaluate(({ lang, code, surface }) => (window as any).shikiWorkerHarness.request(lang, code, surface), { lang, code, surface });
+      assert.deepEqual(actual, expected, `${surface}/${lang} worker tokens must match the inlined engine exactly`);
+      const foregroundExpected = await inlineForeground.evaluate(({ lang, code, surface }) => (window as any).shikiWorkerHarness.request(lang, code, surface), { lang, code, surface });
+      const foregroundActual = await foreground.evaluate(({ lang, code, surface }) => (window as any).shikiWorkerHarness.request(lang, code, surface), { lang, code, surface });
+      assert.deepEqual(foregroundActual, foregroundExpected, `${surface}/${lang} foreground tokens and scope metadata must match the inlined engine exactly`);
+      checked += 2;
+    }
   }
-  await reference.evaluate(() => (window as any).shikiWorkerHarness.stop());
-  await reference.close();
+  assert.equal(wasmRequests, 3, 'Each Webview shares one binary across worker surfaces; the foreground reference loads its own engine');
+  for (const surfacePage of [reference, foreground, inlineForeground]) {
+    await surfacePage.evaluate(() => (window as any).shikiWorkerHarness.stop());
+    await surfacePage.close();
+  }
   await page.evaluate(() => (window as any).shikiWorkerHarness.stop());
   assert.deepEqual(await page.evaluate(() => (window as any).workerStats), { created: 3, terminated: 3 }, 'releasing the last surface consumer must terminate its actual CPU work');
   // A cold grammar plus a large token calculation must let the foreground run.
@@ -87,4 +123,57 @@ try {
   assert.equal(replacement.stats.created, replacement.stats.terminated, 'theme changes and consumer release must retire every worker');
   assert.deepEqual(errors, []);
   console.log(`Shiki classic worker passed ${checked} token parity cases, consumer disposal, and foreground responsiveness ${JSON.stringify(responsiveness)}`);
+  }
+  const progressive = await browser.newPage();
+  await progressive.evaluateOnNewDocument(() => {
+    const Native = Worker;
+    (window as any).heldSyntaxResults = [];
+    (window as any).holdSyntaxResults = true;
+    (window as any).Worker = class extends Native {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.addEventListener('message', event => {
+          if ((window as any).holdSyntaxResults && event.data.tokens && !event.data.partial) {
+            event.stopImmediatePropagation();
+            (window as any).heldSyntaxResults.push({worker:this,data:event.data});
+          }
+        });
+      }
+    };
+    (window as any).releaseSyntaxResults = () => {
+      (window as any).holdSyntaxResults = false;
+      for(const {worker,data} of (window as any).heldSyntaxResults.splice(0))worker.dispatchEvent(new MessageEvent('message',{data}));
+    };
+  });
+  await progressive.goto(server.url.href);
+  await progressive.waitForFunction(() => !!(window as any).shikiWorkerHarness);
+  await progressive.evaluate(theme => {
+    const harness=(window as any).shikiWorkerHarness;
+    harness.start(theme,'editor');
+    const code=(window as any).progressCode=('const visible = {text:"colored", value:1};\n').repeat(1200);
+    (window as any).publishedPrefixLengths=[];
+    (window as any).releaseProgressObserver=harness.subscribeShikiRefresh(() => {
+      if(!harness.getShikiTokens('typescript',code,'editor')){
+        const prefix=harness.getShikiTokens('typescript',code,'editor',1);
+        if(prefix)(window as any).publishedPrefixLengths.push(prefix.length);
+      }
+    },'editor');
+    void harness.request('typescript',code,'editor').then((tokens:unknown)=>(window as any).completedProgressTokens=tokens);
+  }, darkPlus);
+  await progressive.waitForFunction(() => (window as any).heldSyntaxResults.length > 0);
+  const partial=await progressive.evaluate(() => {
+    const harness=(window as any).shikiWorkerHarness,code=(window as any).progressCode;
+    const prefix=harness.getShikiTokens('typescript',code,'editor',1);
+    return {lines:prefix?.length,full:harness.getShikiTokens('typescript',code,'editor'),beyond:harness.getShikiTokens('typescript',code,'editor',129),prefixLengths:(window as any).publishedPrefixLengths};
+  });
+  assert.equal(partial.lines,128,'Live may use the first accepted prefix while a slow full result is still pending');
+  assert.equal(partial.full,null,'A prefix must never masquerade as a complete token cache entry');
+  assert.equal(partial.beyond,null,'Unfinished lines must retain their pending presentation');
+  assert.deepEqual([...new Set(partial.prefixLengths)],[128],'Live publishes one prefix rather than rebuilding the whole fence for every worker chunk');
+  await progressive.evaluate(() => (window as any).releaseSyntaxResults());
+  await progressive.waitForFunction(() => !!(window as any).completedProgressTokens);
+  assert.equal(await progressive.evaluate(() => (window as any).completedProgressTokens.map((line:any[])=>line.map(syntaxToken=>syntaxToken.content).join('')).join('\n')===(window as any).progressCode),true);
+  await progressive.evaluate(() => {(window as any).releaseProgressObserver();(window as any).shikiWorkerHarness.stop();});
+  await progressive.close();
+  console.log('Shiki progressive Live prefix passed held completion, bounded publication and exact final tokens');
 } finally { await closeTestBrowser(browser); server.stop(true); }

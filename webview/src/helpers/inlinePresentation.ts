@@ -41,12 +41,84 @@ export function appendInlineMappedText(
   return span;
 }
 
-function readInlineSourceRange(element: Element | null): InlineSourceRange | null {
+export function readInlineSourceRange(element: Element | null): InlineSourceRange | null {
   if (!(element instanceof HTMLElement)) return null;
   const from = Number.parseInt(element.getAttribute(sourceFromAttribute) ?? '', 10);
   const to = Number.parseInt(element.getAttribute(sourceToAttribute) ?? '', 10);
   if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return null;
   return { from, to };
+}
+
+interface InlineSourceRun extends InlineSourceRange {
+  readonly node: Text | HTMLElement;
+}
+
+export function inlineSourceRuns(root: HTMLElement): InlineSourceRun[] {
+  const result: InlineSourceRun[] = [];
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node instanceof HTMLElement && node.dataset.meoSourceAtom === 'true') {
+      const source = readInlineSourceRange(node);
+      if (source) result.push({ node, ...source });
+    }
+    if (!(node instanceof Text) || !node.length) continue;
+    const mapped = mappedElementForNode(root, node);
+    if (!mapped || mapped.closest('[data-meo-source-atom="true"]')) continue;
+    const source = readInlineSourceRange(mapped);
+    if (!source) continue;
+    if (mapped.firstChild === node && mapped.lastChild === node) {
+      result.push({ node, ...source });
+      continue;
+    }
+    const prefix = root.ownerDocument.createRange();
+    prefix.selectNodeContents(mapped);
+    prefix.setEnd(node, 0);
+    const start = prefix.toString().length;
+    const length = mapped.textContent?.length ?? 0;
+    if (!length) continue;
+    const offset = (visible: number) => source.from + Math.round(visible * (source.to - source.from) / length);
+    result.push({ node, from: offset(start), to: offset(start + node.length) });
+  }
+  return result;
+}
+
+/** Project a source selection onto rendered text, including partially selected inline labels. */
+export function inlineSourceSelectionRanges(root: HTMLElement, from: number, to: number): Range[] {
+  const ranges: Range[] = [];
+  const selectedAtoms = new Set<HTMLElement>();
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const mapped = mappedElementForNode(root, node);
+    const source = readInlineSourceRange(mapped);
+    if (!mapped || !source || from >= source.to || to <= source.from) continue;
+    if (mapped.dataset.meoSourceAtom === 'true') {
+      if (selectedAtoms.has(mapped)) continue;
+      selectedAtoms.add(mapped);
+      const range = root.ownerDocument.createRange();
+      range.selectNode(mapped);
+      ranges.push(range);
+      continue;
+    }
+
+    const size = node.textContent?.length ?? 0;
+    let length = size;
+    let before = 0;
+    if (mapped.firstChild !== node || mapped.lastChild !== node) {
+      length = mapped.textContent?.length ?? 0;
+      const prefix = root.ownerDocument.createRange();
+      prefix.selectNodeContents(mapped);
+      prefix.setEnd(node, 0);
+      before = prefix.toString().length;
+    }
+    const fromOffset = Math.max(0, Math.floor((from - source.from) * length / (source.to - source.from)) - before);
+    const toOffset = Math.min(size, Math.ceil((to - source.from) * length / (source.to - source.from)) - before);
+    if (fromOffset >= toOffset) continue;
+    const range = root.ownerDocument.createRange();
+    range.setStart(node, fromOffset);
+    range.setEnd(node, toOffset);
+    ranges.push(range);
+  }
+  return ranges;
 }
 
 function mappedElementForNode(root: HTMLElement, node: Node | null): HTMLElement | null {

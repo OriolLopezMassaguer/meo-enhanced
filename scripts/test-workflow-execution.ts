@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import fs, { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TestWorkflowCommand, TestWorkflowPlan } from './test-workflow-policy';
+import { commandIdentity, expandTestCommand } from './test-workflow-commands';
+export { commandIdentity, expandTestCommand } from './test-workflow-commands';
 
 export type WorkflowTask = {
   id: string;
@@ -54,10 +56,6 @@ export function digest(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export function commandIdentity(command: TestWorkflowCommand): string {
-  return JSON.stringify([command.args, Object.entries(command.env ?? {}).sort(([a], [b]) => a.localeCompare(b))]);
-}
-
 function verifyEvidence(prior: TaskResult): void {
   if (!prior.stdout || !prior.stderr || !prior.stdoutHash || !prior.stderrHash
     || digest(readFileSync(prior.stdout)) !== prior.stdoutHash
@@ -66,29 +64,7 @@ function verifyEvidence(prior: TaskResult): void {
   }
 }
 
-// Only test aliases are expanded. Build/typecheck aliases retain their shell
-// prerequisites; unknown test-shell syntax must never silently drop coverage.
-export function expandTestCommand(
-  command: TestWorkflowCommand,
-  scripts: Record<string, string>,
-  ancestors: string[] = []
-): TestWorkflowCommand[] {
-  const [verb, name] = command.args;
-  if (verb !== 'run' || !name?.startsWith('test:')) return [command];
-  if (command.args.length !== 2) throw new Error(`Test alias arguments cannot be expanded: ${name}`);
-  if (ancestors.includes(name)) throw new Error(`Cyclic test alias: ${[...ancestors, name].join(' -> ')}`);
-  const body = scripts[name];
-  if (!body) throw new Error(`Missing test alias: ${name}`);
-  return body.split('&&').flatMap(part => {
-    const text = part.trim();
-    if (!/^bun (?:run [\w:-]+|scripts\/[\w./-]+\.(?:ts|mjs|cjs)(?: [\w=./:-]+)*)$/.test(text)) {
-      throw new Error(`Unsupported test command in ${name}: ${text}`);
-    }
-    return expandTestCommand({ ...command, args: text.slice(4).split(' ') }, scripts, [...ancestors, name]);
-  });
-}
-
-export function prepareWorkflow(plan: TestWorkflowPlan, scripts: Record<string, string>, resources?: Record<string, 'process' | 'exclusive'>): WorkflowStage[] {
+export function prepareWorkflow(plan: TestWorkflowPlan, scripts: Record<string, string>, resources?: Record<string, 'process' | 'exclusive'>, captureBrowser?: string): WorkflowStage[] {
   for (const stage of plan.stages) {
     if (!stage.commands.length || !Number.isInteger(stage.maxConcurrency ?? 1) || (stage.maxConcurrency ?? 1) < 1) {
       throw new Error(`Invalid stage scheduling: ${stage.title}`);
@@ -102,7 +78,8 @@ export function prepareWorkflow(plan: TestWorkflowPlan, scripts: Record<string, 
     groups: stage.commands.map((command, groupIndex) =>
       expandTestCommand(command, scripts).map((leaf, leafIndex) => ({
         id: `${stageIndex + 1}-${groupIndex + 1}-${leafIndex + 1}`,
-        command: leaf,
+        command: captureBrowser && leaf.args[0] === 'scripts/test-block-editing-handoffs.ts'
+          ? { ...leaf, env: { ...leaf.env, MEO_TEST_BROWSER: captureBrowser } } : leaf,
         reusable: leaf.args[0]?.startsWith('scripts/test-') === true,
         ...(resources ? { resource: resources[leaf.args[0]!] ?? resources[leaf.args.join(' ')] ?? 'exclusive' } : {})
       })))
@@ -136,9 +113,13 @@ export function readResumeReport(path: string, fingerprint: string, planHash: st
 }
 
 export function saveReport(directory: string, report: WorkflowReport): void {
+  saveWorkflowState(directory, 'report.json', report);
+}
+
+export function saveWorkflowState(directory: string, name: string, value: unknown): void {
   mkdirSync(directory, { recursive: true });
-  const path = join(directory, 'report.json');
-  writeFileSync(`${path}.tmp`, JSON.stringify(report, null, 2) + '\n');
+  const path = join(directory, name);
+  writeFileSync(`${path}.tmp`, JSON.stringify(value, null, 2) + '\n');
   for (let attempt = 0; ; attempt++) {
     try {
       fs.renameSync(`${path}.tmp`, path);

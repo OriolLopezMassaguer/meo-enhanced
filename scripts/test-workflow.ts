@@ -35,7 +35,7 @@ export async function runCommand(directory: string, task: WorkflowTask, result: 
   let error: number | undefined;
   try {
     error = openSync(result.stderr, 'wx');
-    const child = Bun.spawn([process.execPath, ...task.command.args], {
+    const child = Bun.spawn([task.command.runtime === 'node' ? 'node' : process.execPath, ...task.command.args], {
       cwd: process.cwd(), env: { ...process.env, ...task.command.env },
       stdin: 'inherit', stdout: 'pipe', stderr: 'pipe'
     });
@@ -81,13 +81,15 @@ async function main(): Promise<void> {
   const { checkTestInventory } = await import('./check-test-inventory');
   const resources = await checkTestInventory(root);
   const scripts = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts as Record<string, string>;
-  const stages = prepareWorkflow(plan, scripts, { ...resources, 'run typecheck': 'process', 'run architecture:check': 'process' });
+  const captureBrowser = process.env.MEO_TEST_CAPTURE_BROWSER?.trim();
+  const stages = prepareWorkflow(plan, scripts, { ...resources, 'run typecheck': 'process', 'run architecture:check': 'process' },
+    captureBrowser ? resolve(captureBrowser) : undefined);
   const planHash = digest(JSON.stringify(stages));
   console.log(`${plan.title} (${plan.expectedDuration})`);
   if (plan.tier === 'quick') console.log('Core checks only: complete affected-feature and relevant document-scale checks before delivery.');
   for (const stage of stages) {
     console.log(`  ${stage.title} (up to ${stage.maxConcurrency} groups)`);
-    for (const task of stage.groups.flat()) console.log(`    ${task.id}. [${task.resource}] bun ${task.command.args.join(' ')}${task.command.env ? ' ' + JSON.stringify(task.command.env) : ''}`);
+    for (const task of stage.groups.flat()) console.log(`    ${task.id}. [${task.resource}] ${task.command.runtime ?? 'bun'} ${task.command.args.join(' ')}${task.command.env ? ' ' + JSON.stringify(task.command.env) : ''}`);
   }
   if (plan.tier === 'release') {
     const commands = stages.flatMap(stage => stage.groups.flat()).filter(task => task.reusable);
@@ -102,7 +104,8 @@ async function main(): Promise<void> {
   }
   const fingerprintTimings: NonNullable<WorkflowReport['fingerprintTimings']> = [];
   let phase: 'before' | 'after' = 'before';
-  const inputs = () => plan.tier === 'release' ? workflowFingerprint(root, browserPath, (section, seconds, metrics) => {
+  const inputs = () => plan.tier === 'release' ? workflowFingerprint(root,
+    [browserPath, ...(captureBrowser ? [resolve(captureBrowser)] : [])], (section, seconds, metrics) => {
     fingerprintTimings.push({ phase, section, seconds, ...metrics });
     console.log(`Fingerprint ${phase}: ${section} ${seconds.toFixed(1)}s${metrics ? ` (${metrics.files} physical files, ${metrics.cacheHits} shared nodes)` : ''}`);
   }, request.documentPath ? [request.documentPath] : []) : '';

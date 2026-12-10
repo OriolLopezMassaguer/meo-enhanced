@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
+import { createPreviewDocument } from '../src/export/previewDocument';
 import exportRuntime from '../src/export/runtime';
 
 const largeDocument = process.argv.includes('--large');
@@ -15,6 +16,15 @@ const build = await Bun.build({
 });
 if (!build.success) throw new Error(build.logs.map(String).join('\n'));
 const bundle = await build.outputs[0]!.text();
+const waitForPreviewHeading = (page: import('puppeteer-core').Page, heading: string) =>
+  page.waitForFunction(headingText => {
+    // The Preview iframe is script-sandboxed. Poll from the outer Webview.
+    const frame = document.querySelector<HTMLIFrameElement>('.preview-frame');
+    return Array.from(frame?.contentDocument?.querySelectorAll('h2') ?? []).some(element => {
+      const rect = element.getBoundingClientRect();
+      return element.textContent === headingText && rect.bottom > 0 && rect.top < (frame?.clientHeight ?? 0);
+    });
+  }, { timeout: 10_000 }, heading);
 const browser = await launchTestBrowser();
 let primaryError: unknown;
 try {
@@ -27,14 +37,22 @@ try {
         await page.setViewport({ width: 1200, height: 800 });
         await page.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}</style><div id="app"></div>');
         await page.addStyleTag({ path: 'webview/src/styles.css' });
-        await page.exposeFunction('__renderNavigationPreview', (message: any) => {
+        const documents = new Map<string, ReturnType<typeof createPreviewDocument>>();
+        await page.exposeFunction('__renderNavigationPreview', async (message: any) => {
+          if (message.type === 'requestPreviewDocument') return {
+            type: 'previewDocumentResult', requestId: message.requestId, documentId: message.documentId,
+            result: { ok: true, value: await documents.get(message.documentId)!.run(message.operation) }
+          };
           if (message.type !== 'requestPreviewRender') return null;
+          const options = {
+            markdownText: message.text, sourceDocumentPath: 'C:/tmp/preview-navigation.md',
+            uiLanguage: message.uiLanguage, styleEnvironment: message.environment, layout: message.layout
+          };
+          const document = message.window ? createPreviewDocument(message.requestId, options) : undefined;
+          if (document) documents.set(message.requestId, document);
           return {
             type: 'previewRenderResult', requestId: message.requestId,
-            result: { ok: true, value: exportRuntime.renderPreviewDocument({
-              markdownText: message.text, sourceDocumentPath: 'C:/tmp/preview-navigation.md',
-              uiLanguage: message.uiLanguage, styleEnvironment: message.environment
-            }) }
+            result: { ok: true, value: document ? document.open(message.window.anchorLine) : exportRuntime.renderPreviewDocument(options) }
           };
         });
         await page.addScriptTag({ content: `window.acquireVsCodeApi=()=>({getState(){},setState(){},postMessage(message){window.__renderNavigationPreview(message).then(response=>{if(response)window.dispatchEvent(new MessageEvent('message',{data:response}));});}});` });
@@ -59,8 +77,7 @@ try {
         await page.waitForFunction(mode => Boolean(document.querySelector(`.cm-editor.meo-mode-${mode}`))
           && !document.querySelector('.editor-wrapper')?.classList.contains('meo-preload-editor-shell'), {}, mode);
         if (largeDocument && mode === 'source') {
-          await page.waitForFunction(() => document.querySelectorAll('.outline-item').length === 240
-            && document.querySelector('.outline-content')?.getAttribute('aria-busy') === 'false',
+          await page.waitForFunction(() => Boolean(document.querySelector('.outline-content[aria-busy="false"] [aria-setsize="240"]')),
           { timeout: selectedCase ? 5_000 : 30_000 });
         }
         if (navigation === 'top' || navigation === 'unchanged') {
@@ -76,6 +93,7 @@ try {
         await new Promise(resolve => setTimeout(resolve, 250));
         const frame = await (await page.$('.preview-frame'))!.contentFrame();
         assert.ok(frame);
+        assert.equal(await frame.evaluate(() => document.documentElement.dataset.meoPreviewWindowed === 'true'), largeDocument);
         if (navigation === 'outline') {
           await page.waitForSelector('.outline-item[data-tooltip="Section 12"]');
           await page.click('.outline-item[data-tooltip="Section 12"]');
@@ -84,13 +102,24 @@ try {
           await frame.focus('a[data-meo-preview-href="#section-12"]');
           await page.keyboard.press('Enter');
         }
-        if (navigation === 'top') await page.click('.preview-host .document-scroll-top');
-        await new Promise(resolve => setTimeout(resolve, 250));
+        if (navigation === 'top') {
+          // A cold window can still be finishing the entry projection after
+          // the first frame. Require a real scroll before exercising Back to Top.
+          const backToTop = '.preview-host .document-scroll-top';
+          await page.waitForSelector(backToTop, { visible: true });
+          assert.ok(await frame.evaluate(() => scrollY > 0));
+          await page.click(backToTop);
+        }
         const expectedHeading = navigation === 'top' ? 'Section 1' : 'Section 12';
+        if (largeDocument && navigation !== 'unchanged') {
+          // The windowed reveal must load the target before sampling its geometry.
+          await waitForPreviewHeading(page, expectedHeading);
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
         const previewWitness = await frame.evaluate(headingText => {
-          const heading = Array.from(document.querySelectorAll('h2')).find(element => element.textContent === headingText)!;
-          const rect = heading.getBoundingClientRect();
-          return { visible: rect.bottom > 0 && rect.top < innerHeight, scroll: scrollY };
+          const heading = Array.from(document.querySelectorAll('h2')).find(element => element.textContent === headingText);
+          const rect = heading?.getBoundingClientRect();
+          return { visible: Boolean(rect && rect.bottom > 0 && rect.top < innerHeight), scroll: scrollY };
         }, expectedHeading);
         if (navigation !== 'unchanged') assert.ok(previewWitness.visible, `${label}: Preview did not reach ${expectedHeading}`);
         if (navigation === 'top') assert.equal(previewWitness.scroll, 0);

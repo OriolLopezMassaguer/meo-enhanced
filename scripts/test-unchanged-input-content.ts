@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import type { Page } from 'puppeteer-core';
 import { closeTestBrowser } from './browser-test-helpers';
 import { browser, server, open, frames, assertStablePaint, observedPaints, captureResult } from './input-presentation-test-helpers';
+import { assessLargeDocument } from '../src/foundation/largeDocument';
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const padding = 'Padding paragraph with **formatting** and enough source context to exercise the complete one MiB document while editing.\n\n'.repeat(10_000);
@@ -128,10 +129,115 @@ async function assertObserverSemantics() {
   } finally { host.dispose(); await page.close(); }
 }
 
+async function assertTableFootnotesDuringInput(large: boolean) {
+  const text = '| Header text[^header] | Other |\n| --- | --- |\n'
+    + '| Cell text[^a][^b] and `[^a]` | Stable |\n| Earlier line<br>Later line[^c] | Stable |\n\n'
+    + '[^header]: Header note.\n\n[^a]: First note.\n\n[^b]: Second note.\n\n[^c]: Later note.\n\n' + (large ? padding : '');
+  assert.equal(assessLargeDocument(text).boundedEditorWork, large);
+  const page = await browser.newPage();
+  await page.evaluateOnNewDocument(() => {
+    const send = Worker.prototype.postMessage;
+    const probe = { requests: 0, hold: false, pending: [] as Array<() => void> };
+    (window as any).__tableFootnoteWorker = probe;
+    Worker.prototype.postMessage = function(message: any, ...rest: any[]) {
+      if (typeof message?.id === 'number' && typeof message.blocks === 'boolean') {
+        probe.requests++;
+        if (probe.hold && message.changes) {
+          probe.pending.push(() => send.call(this, message, ...rest));
+          return;
+        }
+      }
+      send.call(this, message, ...rest);
+    };
+  });
+  const host = await open(page, text, false, 'live');
+  try {
+    let expectedText = text;
+    for (const { cell, sourceLine, original, insert, numbers } of [
+      { cell: 'thead th:first-child', sourceLine: 1, original: 'Header text', insert: 'xyz', numbers: ['1'] },
+      { cell: 'tbody tr:first-child td:first-child', sourceLine: 3, original: 'Cell text', insert: 'ABCD', numbers: ['2', '3'] },
+      { cell: 'tbody tr:nth-child(2) td:first-child', sourceLine: 4, original: 'Earlier line', insert: 'X', numbers: ['4'] }
+    ]) {
+      const selector = `.meo-md-html-table:not(.meo-md-html-table-sticky-table) ${cell} .meo-md-html-table-cell-preview`;
+      await page.waitForFunction((selector, count) => document.querySelector(selector)
+        ?.querySelectorAll('.meo-md-footnote-ref').length === count, {}, selector, numbers.length);
+      const point = await page.$eval(selector, preview => {
+        const firstText = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT).nextNode()!;
+        const range = document.createRange();
+        range.setStart(firstText, 3);
+        range.setEnd(firstText, 4);
+        const rect = range.getBoundingClientRect();
+        return { x: Math.floor(rect.left + rect.width / 3), y: Math.round((rect.top + rect.bottom) / 2) };
+      });
+      await page.mouse.click(point.x, point.y);
+      await page.evaluate((selector, sourceLine, original) => {
+        const input = document.activeElement;
+        if (!(input instanceof HTMLTextAreaElement) || !input.value.startsWith(original)) throw new Error('Expected native cell focus');
+        const view = (document.querySelector('.editor-host > .cm-editor .cm-content') as any).cmTile.root.view;
+        const read = () => {
+          const preview = document.querySelector(selector)!;
+          return {
+            numbers: Array.from(preview.querySelectorAll('.meo-md-footnote-ref'), ref => ref.textContent),
+            literal: preview.querySelector('code')?.textContent ?? null,
+            accepted: view.state.doc.line(sourceLine).text,
+            displayed: preview.textContent
+          };
+        };
+        const presentations = [read()];
+        let pendingEvents = 0;
+        const check = () => presentations.push(read());
+        const onInput = () => {
+          if (!view.state.doc.line(sourceLine).text.includes(input.value.replace('<br>\n', '<br>'))) pendingEvents++;
+          check();
+        };
+        const observer = new MutationObserver(check);
+        observer.observe(document.querySelector(selector)!.closest('table')!, { childList: true, subtree: true, characterData: true });
+        input.addEventListener('input', onInput);
+        input.setSelectionRange(4, 4);
+        (window as any).__tableFootnoteInput = () => {
+          observer.disconnect();
+          input.removeEventListener('input', onInput);
+          return { presentations, pendingEvents };
+        };
+      }, selector, sourceLine, original);
+      const updated = original.slice(0, 4) + insert + original.slice(4);
+      const holdWorker = large && sourceLine === 1;
+      if (holdWorker) await page.evaluate(() => { (window as any).__tableFootnoteWorker.hold = true; });
+      if (sourceLine === 1) await page.keyboard.type(insert, { delay: 30 });
+      else await page.keyboard.sendCharacter(insert);
+      await page.waitForFunction((sourceLine, updated) => (document.querySelector('.editor-host > .cm-editor .cm-content') as any)
+        .cmTile.root.view.state.doc.line(sourceLine).text.includes(updated), {}, sourceLine, updated);
+      await frames(page);
+      if (holdWorker) await page.waitForFunction(() => (window as any).__tableFootnoteWorker.pending.length === 1);
+      await page.keyboard.press('Backspace');
+      const afterDelete = updated.slice(0, 4 + insert.length - 1) + original.slice(4);
+      await page.waitForFunction((sourceLine, afterDelete) => (document.querySelector('.editor-host > .cm-editor .cm-content') as any)
+        .cmTile.root.view.state.doc.line(sourceLine).text.includes(afterDelete), {}, sourceLine, afterDelete);
+      await frames(page);
+      if (holdWorker) await page.evaluate(() => {
+        const probe = (window as any).__tableFootnoteWorker;
+        probe.hold = false;
+        for (const send of probe.pending.splice(0)) send();
+      });
+      const result = await page.evaluate(() => (window as any).__tableFootnoteInput());
+      assert.ok(result.pendingEvents >= 2, `${cell}: must sample uncommitted insertion and deletion`);
+      for (const presentation of result.presentations) {
+        assert.deepEqual(presentation.numbers, numbers, `${cell}: expected stable footnotes (${JSON.stringify(presentation)})`);
+        assert.equal(presentation.literal, original === 'Cell text' ? '[^a]' : null, `${cell}: code remains literal`);
+      }
+      expectedText = expectedText.replace(original, afterDelete);
+      assert.equal(host.readHost(), expectedText, `${cell}: exact input and deletion reached the host`);
+    }
+    assert.equal(await page.evaluate(() => (window as any).__tableFootnoteWorker.requests > 0), large,
+      'Exercise the actual optimized Markdown Worker only in the large fixture');
+    assert.deepEqual(host.errors, []);
+  } finally { host.dispose(); await page.close(); }
+}
+
 let primary: unknown, stage = 'startup';
 try {
-  await assertObserverSemantics();
   const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7);
+  if (only !== 'table-footnotes') await assertObserverSemantics();
   const sceneOnly = process.argv.find(arg => arg.startsWith('--scene='))?.slice(8);
   for (const large of process.argv.includes('--small-only') ? [false] : process.argv.includes('--large-only') ? [true] : [false, true]) {
     if (!only || only === 'live') for (const scene of Object.keys(cases) as Scene[]) {
@@ -235,6 +341,11 @@ try {
         throw error;
       } finally { host.dispose(); await page.close(); }
     }
+  }
+  if (!only || only === 'dependencies' || only === 'table-footnotes') for (const large of [false, true]) {
+    stage = `Native table footnotes during input, large ${large}`;
+    await assertTableFootnotesDuringInput(large);
+    console.log(stage, 'passed');
   }
   if (!only || only === 'dependencies') for (const large of [false, true]) {
     stage = `Native table reference dependencies, large ${large}`;

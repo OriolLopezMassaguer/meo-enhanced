@@ -1,5 +1,5 @@
 import { equalDocumentText, isEmptyDocumentEdit, readDocumentText,
-  type DocumentText, type DocumentTextEdit } from '../foundation/documentSnapshot';
+  type DocumentText, type DocumentTextChange, type DocumentTextEdit } from '../foundation/documentSnapshot';
 
 export type Revision = {
   readonly number: number;
@@ -10,6 +10,8 @@ export type Draft = {
   readonly baseRevision: number;
   readonly text: DocumentText;
   readonly edit?: DocumentTextEdit;
+  /** A terminal external conflict keeps the original local base for recovery. */
+  readonly conflictBaseText?: DocumentText;
 };
 
 export type Change = {
@@ -94,11 +96,32 @@ export function transitionDocumentSession(
 ): DocumentSessionTransition {
   if (event.type === 'draftChanged') {
     const previousText = state.draft?.text ?? state.revision.text;
-    const localEdit = event.edit && equalDocumentText(event.edit.before, previousText)
-      && event.edit.after === event.text ? event.edit : undefined;
-    const edit = localEdit && (state.draft === null ? localEdit
-      : state.draft.edit?.compose(localEdit));
-    if (state.pendingChange === null && (edit ? isEmptyDocumentEdit(edit) : equalDocumentText(event.text, state.revision.text))) {
+    const suppliedEdit = event.edit && equalDocumentText(event.edit.after, event.text) ? event.edit : undefined;
+    const localEdit = suppliedEdit && equalDocumentText(suppliedEdit.before, previousText)
+      ? suppliedEdit : undefined;
+    const editRebase = localEdit || suppliedEdit === undefined
+      ? null : rebaseDocumentEdit(suppliedEdit, previousText);
+    const rebasedText = editRebase === null || editRebase.kind === 'conflict'
+      ? null
+      : editRebase.kind === 'merged' ? editRebase.text
+        : reconcileDraft(suppliedEdit!.before, suppliedEdit!.after, previousText);
+    if (suppliedEdit && !localEdit && !equalDocumentText(suppliedEdit.before, previousText)
+      && rebasedText === null && !equalDocumentText(event.text, previousText)) {
+      const draft: Draft = {
+        baseRevision: state.revision.number,
+        text: event.text,
+        conflictBaseText: suppliedEdit.before
+      };
+      return {
+        state: { ...state, draft, lastRejectedExternalRevision: state.revision },
+        effects: [{ type: 'persistDraft', draft }, { type: 'reportExternalConflict' }]
+      };
+    }
+    const draftText = rebasedText ?? event.text;
+    const nextEdit = localEdit ?? (editRebase?.kind === 'merged' ? editRebase.edit : undefined);
+    const edit = nextEdit && (state.draft === null ? nextEdit
+      : state.draft.edit?.compose(nextEdit));
+    if (state.pendingChange === null && (edit ? isEmptyDocumentEdit(edit) : equalDocumentText(draftText, state.revision.text))) {
       if (state.draft === null) {
         return state.lastRejectedExternalRevision === null
           ? { state, effects: [] }
@@ -112,10 +135,18 @@ export function transitionDocumentSession(
         effects: [{ type: 'persistDraft', draft: null }]
       };
     }
-    const draft = { baseRevision: state.revision.number, text: event.text, ...(edit ? { edit } : {}) };
+    const draft: Draft = {
+      baseRevision: state.revision.number,
+      text: draftText,
+      ...(edit ? { edit } : {}),
+      ...(state.draft?.conflictBaseText !== undefined ? { conflictBaseText: state.draft.conflictBaseText } : {})
+    };
     return {
       state: { ...state, draft, lastRejectedExternalRevision: null },
-      effects: [{ type: 'persistDraft', draft }]
+      effects: [
+        { type: 'persistDraft', draft },
+        ...(rebasedText === null ? [] : [{ type: 'presentText' as const, text: draft.text, source: 'rebased-draft' as const }])
+      ]
     };
   }
 
@@ -171,7 +202,31 @@ export function transitionDocumentSession(
           : [{ type: 'persistDraft', draft: null }]
       };
     }
-    const rebasedText = reconcileDraft(state.revision.text, state.draft?.text ?? null, revision.text);
+    // Ordinary native acknowledgements above already own their Draft check.
+    // Only an unmatched Host revision needs this additional equality/rebase path.
+    if (state.draft !== null && equalDocumentText(revision.text, state.draft.text)) {
+      const isAwaitingChange = state.savePhase === 'awaiting-change';
+      return {
+        state: {
+          ...state,
+          revision,
+          draft: null,
+          pendingChange: null,
+          lastRejectedExternalRevision: null,
+          savePhase: isAwaitingChange ? 'saving' : state.savePhase,
+          savingRevision: isAwaitingChange ? revision : state.savingRevision
+        },
+        effects: [
+          { type: 'persistDraft', draft: null },
+          ...(isAwaitingChange ? [{ type: 'saveRevision' as const, revision }] : [])
+        ]
+      };
+    }
+    const editRebase = state.draft?.edit === undefined
+      ? null : rebaseDocumentEdit(state.draft.edit, revision.text);
+    const rebasedText = editRebase === null || editRebase.kind === 'unavailable'
+      ? reconcileDraft(state.revision.text, state.draft?.text ?? null, revision.text)
+      : editRebase.kind === 'merged' ? editRebase.text : null;
     if (rebasedText === null
       && state.draft !== null
       && !equalDocumentText(state.draft.text, revision.text)) {
@@ -179,9 +234,10 @@ export function transitionDocumentSession(
         && equalDocumentText(state.lastRejectedExternalRevision.text, revision.text)) {
         return { state, effects: [] };
       }
+      const draft: Draft = { ...state.draft, conflictBaseText: state.revision.text };
       return {
-        state: { ...state, lastRejectedExternalRevision: revision },
-        effects: [{ type: 'reportExternalConflict' }]
+        state: { ...state, draft, lastRejectedExternalRevision: revision },
+        effects: [{ type: 'persistDraft', draft }, { type: 'reportExternalConflict' }]
       };
     }
     if (rebasedText === null) {
@@ -206,7 +262,11 @@ export function transitionDocumentSession(
         effects
       };
     }
-    const draft = { baseRevision: revision.number, text: rebasedText };
+    const draft = {
+      baseRevision: revision.number,
+      text: rebasedText,
+      ...(editRebase?.kind === 'merged' ? { edit: editRebase.edit } : {})
+    };
     const pendingChange = { ...draft };
     return {
       state: {
@@ -226,6 +286,7 @@ export function transitionDocumentSession(
 
   if (event.type === 'saveRequested') {
     if (state.savePhase !== 'idle') return { state, effects: [] };
+    if (state.draft?.conflictBaseText !== undefined) return { state, effects: [{ type: 'reportExternalConflict' }] };
     if (state.pendingChange !== null) {
       return { state: { ...state, savePhase: 'awaiting-change' }, effects: [] };
     }
@@ -296,7 +357,7 @@ export function transitionDocumentSession(
     };
   }
 
-  if (state.draft === null || state.pendingChange !== null) {
+  if (state.draft === null || state.pendingChange !== null || state.draft.conflictBaseText !== undefined) {
     return { state, effects: [] };
   }
   const pendingChange = { ...state.draft };
@@ -311,6 +372,69 @@ type TextChange = {
   readonly to: number;
   readonly insert: string;
 };
+
+type EditRebase =
+  | { readonly kind: 'merged'; readonly text: DocumentText; readonly edit: DocumentTextEdit }
+  | { readonly kind: 'conflict' }
+  | { readonly kind: 'unavailable' };
+
+/**
+ * Replays the concrete transaction ranges only when a Host revision has
+ * crossed the local edit. Normal local input keeps its existing hot path.
+ */
+function rebaseDocumentEdit(edit: DocumentTextEdit, incomingText: DocumentText): EditRebase {
+  if (!isReplayableDocumentEdit(edit)) return { kind: 'unavailable' };
+  if (equalDocumentText(edit.after, incomingText)) {
+    return { kind: 'merged', text: incomingText, edit: edit.rebuild(incomingText, []) };
+  }
+
+  const incomingChange = findTextChange(readDocumentText(edit.before), readDocumentText(incomingText));
+  if (incomingChange === null) {
+    const rebasedEdit = edit.rebuild(incomingText, edit.changes);
+    return { kind: 'merged', text: rebasedEdit.after, edit: rebasedEdit };
+  }
+
+  const delta = incomingChange.insert.length - (incomingChange.to - incomingChange.from);
+  const rebasedChanges: TextChange[] = [];
+  for (const change of edit.changes) {
+    if (changesOverlap(change, incomingChange)) return { kind: 'conflict' };
+    const shifted = incomingChange.to <= change.from;
+    rebasedChanges.push({
+      from: change.from + (shifted ? delta : 0),
+      to: change.to + (shifted ? delta : 0),
+      insert: change.insert
+    });
+  }
+  const rebasedEdit = edit.rebuild(incomingText, rebasedChanges);
+  return { kind: 'merged', text: rebasedEdit.after, edit: rebasedEdit };
+}
+
+/** Real edit ranges must describe their recorded before/after transaction. */
+function isReplayableDocumentEdit(edit: DocumentTextEdit): boolean {
+  return edit.changes.every(change => (
+    change.from >= 0 && change.to >= change.from && change.to <= edit.before.length
+  )) && equalDocumentText(applyTextChanges(edit.before, edit.changes), edit.after);
+}
+
+/**
+ * Changes are in their common before-coordinate space. Apply right-to-left;
+ * retaining the original right-to-left order keeps adjacent ranges stable when
+ * a Host deletion collapses their boundaries to one position.
+ */
+function applyTextChanges(text: DocumentText, changes: readonly DocumentTextChange[]): DocumentText {
+  let result = text;
+  const ordered = changes.map((change, index) => ({ change, index })).sort((left, right) => (
+    right.change.from - left.change.from
+      || right.change.to - left.change.to
+      || right.index - left.index
+ ));
+  for (const { change } of ordered) {
+    result = typeof result === 'string'
+      ? result.slice(0, change.from) + change.insert + result.slice(change.to)
+      : result.replace(change.from, change.to, change.insert);
+  }
+  return result;
+}
 
 function reconcileDraft(baseText: DocumentText, draftText: DocumentText | null, incomingText: DocumentText): DocumentText | null {
   if (draftText === null || equalDocumentText(draftText, baseText) || equalDocumentText(draftText, incomingText)) return null;
@@ -344,5 +468,7 @@ function findTextChange(previousText: string, nextText: string): TextChange | nu
 
 function changesOverlap(left: TextChange, right: TextChange): boolean {
   if (left.from === left.to && right.from === right.to) return left.from === right.from;
+  if (left.from === left.to) return right.from < left.from && left.from < right.to;
+  if (right.from === right.to) return left.from < right.from && right.from < left.to;
   return left.from < right.to && right.from < left.to;
 }

@@ -1,5 +1,7 @@
 # Known issue: slash menu stays open after a native table cell scrolls (`test-slash-commands-production.ts`)
 
+TODO: open the upstream issue (text ready in `docs/issue-draft-slash-menu-native-cell-scroll.md`), then replace this line with the issue link.
+
 Status: reproduced, unfixed. Present in unmodified upstream `huangko555/meo-enhanced` `main`, so it is not caused by the CriticMarkup fork.
 
 ## Summary

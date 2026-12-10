@@ -19,6 +19,7 @@ export type TargetedTestArea =
 
 export type TestWorkflowCommand = {
   args: string[];
+  runtime?: 'bun' | 'node';
   env?: Record<string, string>;
 };
 
@@ -84,6 +85,15 @@ function targetedCommands(
   switch (area) {
     case 'history':
       return [
+        script('scripts/test-clipboard-history-production.ts'),
+        script('scripts/test-search-replace-history-production.ts'),
+        script('scripts/test-pending-table-mode-history-production.ts'),
+        script('scripts/test-navigation-reveal-production.ts'),
+        script('scripts/test-command-history-production.ts'),
+        { args: ['scripts/test-live-command-presentation.ts', '--local-units', '--action=checkbox'] },
+        { args: ['scripts/test-live-command-presentation.ts', '--table-history-only'] },
+        script('scripts/test-word-deletion-history-production.ts'),
+        script('scripts/test-chinese-word-navigation.ts'),
         script('scripts/test-preview-shortcuts-production.ts'),
         script('scripts/test-math-completion-production.ts'),
         script('scripts/test-input-assistance-production.ts'),
@@ -102,6 +112,7 @@ function targetedCommands(
       ];
     case 'table':
       return [
+        script('scripts/test-pending-table-mode-history-production.ts'),
         script('scripts/test-table-provenance-history.ts'),
         script('scripts/test-live-command-presentation.ts'),
         script('scripts/test-editing-features-production.ts'),
@@ -123,10 +134,17 @@ function targetedCommands(
       ];
     case 'rendered':
       return [
+        { args: ['scripts/test-settings-window-production.ts', '--suggestions-only'] },
+        script('scripts/test-input-suggestion-position-production.ts'),
         packageScript('test:rendered-source'),
+        script('scripts/test-live-viewport-content-production.ts'),
+        script('scripts/test-live-reading-paint-production.ts'),
+        script('scripts/test-live-code-reading-production.ts'),
+        script('scripts/test-live-editing-preview-production.ts'),
         script('scripts/test-math-tag-layout.ts'),
         script('scripts/test-composite-block-layout.ts'),
         script('scripts/test-composite-render-parity.ts'),
+        script('scripts/test-content-policy-parity.ts'),
         script('scripts/test-indented-code-blocks-production.ts'),
         script('scripts/test-mode-selection-continuity.ts'),
         script('scripts/test-html-content.ts'),
@@ -135,8 +153,11 @@ function targetedCommands(
         script('scripts/test-rendered-block-mode-shell.ts'),
         script('scripts/test-history-rendered-block-interaction.ts'),
         script('scripts/test-mermaid-diagram-presentation-runtime.ts'),
+        script('scripts/test-mermaid-module-runtime.ts'),
         script('scripts/test-mermaid-editing.ts'),
         script('scripts/test-preview-rendered-actions.ts'),
+        script('scripts/test-preview-context-menu-production.ts'),
+        script('scripts/test-preview-image-actions.ts'),
         script('scripts/test-live-rendered-image-copy.ts'),
         script('scripts/test-rendered-block-action-state.ts'),
         script('scripts/test-live-embedded-input-viewport.ts'),
@@ -144,6 +165,7 @@ function targetedCommands(
       ];
     case 'appearance':
       return [
+        { args: ['scripts/test-settings-window-production.ts', '--keycaps-only'] },
         packageScript('test:theme-inheritance'),
         script('scripts/test-ui-colors-production.ts'),
         script('scripts/test-outline-colors-production.ts'),
@@ -166,6 +188,7 @@ function targetedCommands(
         script('scripts/test-preview-comment-toggle-browser.ts'),
         script('scripts/test-inline-code-layout-production.ts'),
         script('scripts/test-settings-window-production.ts'),
+        script('scripts/test-about-settings-copy.ts'),
         script('scripts/test-editor-font-wheel.ts'),
         script('scripts/test-preview-preset-management-browser.ts'),
         script('scripts/test-toolbar-menus-browser.ts'),
@@ -183,6 +206,8 @@ function targetedCommands(
       ];
     case 'search':
       return [
+        script('scripts/test-search-replace-history-production.ts'),
+        script('scripts/test-navigation-reveal-production.ts'),
         script('scripts/test-input-focus-return-production.ts'),
         script('scripts/test-search-replace-production.ts'),
         script('scripts/test-search-overview-ruler.ts'),
@@ -193,6 +218,9 @@ function targetedCommands(
       ];
     case 'viewport':
       return [
+        { args: ['scripts/test-settings-window-production.ts', '--suggestions-only'] },
+        script('scripts/test-input-suggestion-position-production.ts'),
+        script('scripts/test-navigation-reveal-production.ts'),
         packageScript('test:toolbar-viewport'),
         script('scripts/test-source-syntax-stability.ts'),
         script('scripts/test-preview-navigation-continuity.ts'),
@@ -200,6 +228,9 @@ function targetedCommands(
         { args: ['scripts/test-preview-preset-position.ts', '--large'] },
         script('scripts/test-native-scroll-progress-production.ts'),
         script('scripts/test-rendered-block-scroll-layout.ts'),
+        script('scripts/test-live-viewport-content-production.ts'),
+        script('scripts/test-live-reading-paint-production.ts'),
+        script('scripts/test-live-code-reading-production.ts'),
         script('scripts/test-long-document-scroll.ts'),
         packageScript('test:reading-position'),
         script('scripts/test-font-size-viewport.ts'),
@@ -316,6 +347,7 @@ export function createTestWorkflowPlan(request: TestWorkflowRequest): TestWorkfl
           script('scripts/test-panel-session-ready-init.ts'),
           script('scripts/test-panel-session-window-focus.ts'),
           script('scripts/test-editor-history-runtime.ts'),
+          script('scripts/test-history-interaction-contract.ts'),
           script('scripts/test-editing-preferences.ts'),
           script('scripts/test-live-input-derived-work.ts'),
           script('scripts/test-viewport-controller.ts'),
@@ -364,6 +396,7 @@ export function createTestWorkflowPlan(request: TestWorkflowRequest): TestWorkfl
           script('scripts/test-link-candidates-production.ts'),
           script('scripts/test-mixed-html-paste-production.ts'),
           script('scripts/test-slash-commands-production.ts'),
+          script('scripts/test-input-suggestion-position-production.ts'),
           script('scripts/test-settings-window-production.ts'),
           script('scripts/test-editor-font-wheel.ts'),
           script('scripts/test-ui-colors.ts'),

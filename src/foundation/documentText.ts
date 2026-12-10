@@ -8,6 +8,30 @@ export const normalizeDocumentText = (text: string): string => (
   text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text
 );
 
+/** Map logical LF offsets onto a single immutable Host text snapshot. */
+export function createDocumentOffsetMapper(text: string): (normalizedOffset: number) => number {
+  const crlfOffsets: number[] = [];
+  let nextCrlf = text.indexOf('\r\n');
+  return normalizedOffset => {
+    const target = Number.isFinite(normalizedOffset) ? Math.max(0, Math.ceil(normalizedOffset)) : text.length;
+    // An edit near the start need not index later line endings. The same
+    // index also serves the out-of-order offsets of a large batch.
+    while (nextCrlf >= 0 && nextCrlf - crlfOffsets.length < target) {
+      crlfOffsets.push(nextCrlf - crlfOffsets.length);
+      nextCrlf = text.indexOf('\r\n', nextCrlf + 2);
+    }
+    let first = 0, last = crlfOffsets.length;
+    while (first < last) {
+      const middle = first + Math.floor((last - first) / 2);
+      if (crlfOffsets[middle]! < target) first = middle + 1;
+      else last = middle;
+    }
+    // The offset on a newline maps to its CR. Only earlier CRLF pairs
+    // increase the physical offset. A standalone CR occupies one unit.
+    return Math.min(text.length, target + first);
+  };
+}
+
 /** One bounded UTF-16 replacement, preserving complete surrogate pairs. */
 export function createDocumentTextReplacement(previousText: string, nextText: string): {
   readonly from: number; readonly to: number; readonly insert: string;

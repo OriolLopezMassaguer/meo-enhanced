@@ -1,4 +1,5 @@
 import { normalizePreviewFontFamily } from './editorStyleEnvironment';
+import { isEditorContentWidth } from '../foundation/editorContentWidth';
 import { normalizeEditorLineHeight } from '../foundation/editorLineHeight';
 import { decodePreviewPresetPreference, decodePreviewPresetPreferencePatch, isPreviewPresetId, type PreviewPresetId, type PreviewPresetPreference, type PreviewPresetPreferencePatch } from '../foundation/previewPresets';
 import { isUiLanguagePreference, type UiLanguagePreference } from '../foundation/uiLanguage';
@@ -15,6 +16,8 @@ export type OutlinePosition = 'left' | 'right';
 
 export type EditorCommand =
   | { readonly type: 'managePreviewPresets' }
+  | { readonly type: 'openFileTree' }
+  | { readonly type: 'resetWindowZoom' }
   | { readonly type: 'setMode'; readonly mode: EditorMode }
   | { readonly type: 'setGitChangesGutter'; readonly visible?: boolean; readonly enabled?: boolean }
   | { readonly type: 'setGitDiffDetailsVisible'; readonly visible: boolean }
@@ -25,9 +28,10 @@ export type EditorCommand =
   | { readonly type: 'setOutlineVisible'; readonly visible: boolean }
   | { readonly type: 'setOutlinePosition'; readonly position: OutlinePosition }
   | { readonly type: 'setOutlineWidth'; readonly width: number }
-  | { readonly type: 'setContentMaxWidth'; readonly enabled: boolean }
+  | { readonly type: 'setContentMaxWidth'; readonly enabled: boolean; readonly width?: number }
   | { readonly type: 'setLargeDocumentOptimization'; readonly enabled: boolean }
   | { readonly type: 'setTableStickyHeader'; readonly enabled: boolean }
+  | { readonly type: 'setLatexDelimiters'; readonly enabled: boolean }
   | { readonly type: 'setBoldHeadings'; readonly enabled: boolean }
   | { readonly type: 'setCriticMarkup'; readonly enabled: boolean }
   | { readonly type: 'setRestoreReadingPositionOnOpen'; readonly enabled: boolean }
@@ -79,7 +83,10 @@ function isPositiveInteger(value: unknown): value is number {
 export function decodeEditorCommand(value: unknown): EditorCommand | null {
   if (!isRecord(value) || typeof value.type !== 'string') return null;
   switch (value.type) {
-    case 'managePreviewPresets': return { type: 'managePreviewPresets' };
+    case 'managePreviewPresets':
+    case 'openFileTree':
+    case 'resetWindowZoom':
+      return { type: value.type };
     case 'setMode':
       return value.mode === 'live' || value.mode === 'source' || value.mode === 'preview' ? value as EditorCommand : null;
     case 'setGitChangesGutter':
@@ -89,9 +96,9 @@ export function decodeEditorCommand(value: unknown): EditorCommand | null {
     case 'setGitDiffDetailsVisible':
       return isBoolean(value.visible) ? value as EditorCommand : null;
     case 'setFixedBaseline':
-    case 'setContentMaxWidth':
     case 'setLargeDocumentOptimization':
     case 'setTableStickyHeader':
+    case 'setLatexDelimiters':
     case 'setBoldHeadings':
     case 'setCriticMarkup':
     case 'setRestoreReadingPositionOnOpen':
@@ -99,6 +106,8 @@ export function decodeEditorCommand(value: unknown): EditorCommand | null {
     case 'setDiffBaselineMode':
       return value.mode === 'current-edit' || value.mode === 'recent-save' || value.mode === 'git-head'
         ? value as EditorCommand : null;
+    case 'setContentMaxWidth':
+      return isBoolean(value.enabled) && (value.width === undefined || isEditorContentWidth(value.width)) ? value as EditorCommand : null;
     case 'updateFixedBaseline':
     case 'releaseFixedBaseline':
       return { type: value.type } as EditorCommand;

@@ -6,11 +6,60 @@ import { getReadingPresetStyles } from './presets/reading/styles.js';
 import { normalizePreviewFontFamily } from '../protocol/editorStyleEnvironment';
 import { readingMathReflowCss } from '../shared/mathStyles';
 
+const themedViewportScrollbar = `
+html:where(:not([data-meo-export-target='html'])) { scrollbar-color: color-mix(in srgb, var(--meo-fg) 38%, transparent) var(--meo-bg); }
+html:where(:not([data-meo-export-target='html']))::-webkit-scrollbar-track,
+html:where(:not([data-meo-export-target='html'])) body::-webkit-scrollbar-track { background: var(--meo-bg); }
+`;
+
 export function buildPresetPreviewStyles(
   preset: PreviewPresetId,
   environment: ExportStyleEnvironment,
   appearance: 'light' | 'dark',
   _contentWidth: PreviewContentWidth = 'responsive',
+  definition: PreviewPresetDefinition = getPreviewPreset(preset)
+): string {
+  const styles = buildPresetStyles(preset, environment, appearance, definition);
+  if (preset !== 'default') return styles;
+
+  // The html selector lets captured :root roles and inline palette updates take precedence.
+  return `${styles}
+html {
+  --meo-table-row-bg: var(--meo-table-header-bg);
+  --meo-table-stripe-bg: color-mix(in srgb, var(--meo-table-row-bg), var(--meo-bg) 25%);
+  --meo-inline-code-border: color-mix(in srgb, var(--meo-inline-code-bg), var(--meo-fg) 15%);
+}
+:root {
+  --meo-frontmatter-key: color-mix(in srgb, var(--meo-muted), var(--meo-fg) 22%);
+  --meo-frontmatter-value: currentColor;
+  --meo-frontmatter-pill-bg: var(--meo-inline-code-bg);
+}
+.meo-export-doc .meo-export-frontmatter { color: inherit; }
+.meo-export-doc .meo-export-frontmatter-value-group .meo-export-frontmatter-list-prefix {
+  color: var(--meo-frontmatter-value);
+}
+.meo-export-doc:not([data-meo-preview-high-contrast] *) .meo-export-frontmatter {
+  --meo-properties-fill: color-mix(in srgb, var(--meo-bg), var(--meo-frontmatter-bg, color-mix(in srgb, var(--meo-bg), var(--meo-border) 8%)) 47%);
+  background-color: var(--meo-properties-fill);
+}
+.meo-export-doc .meo-export-frontmatter,
+.meo-export-doc .meo-export-frontmatter-line,
+.meo-export-doc .meo-export-frontmatter-key-cell {
+  border-color: var(--meo-table-border);
+}
+.meo-export-doc:not([data-meo-preview-high-contrast] *) .meo-export-frontmatter-key-cell {
+  background-color: color-mix(in srgb, var(--meo-frontmatter-key-bg, color-mix(in srgb, var(--meo-border) 13%, transparent)) 15%, transparent);
+}
+.meo-export-doc:not([data-meo-preview-high-contrast] *) .meo-export-frontmatter-pill {
+  background-color: color-mix(in srgb, var(--meo-properties-fill), var(--meo-frontmatter-pill-bg) 52%);
+}
+`;
+}
+
+function buildPresetStyles(
+  preset: PreviewPresetId,
+  environment: ExportStyleEnvironment,
+  appearance: 'light' | 'dark',
   definition: PreviewPresetDefinition = getPreviewPreset(preset)
 ): string {
   // A shared pixel basis keeps all presets readable at the user's editor size.
@@ -41,11 +90,11 @@ export function buildPresetPreviewStyles(
   if (definition.custom) {
     const custom = definition.custom;
     const effective = resolvePresetAppearance(definition, appearance, appearance);
-    return `${buildPresetPreviewStyles(custom.base, baseEnvironment, effective, _contentWidth)}
+    return `${buildPresetStyles(custom.base, baseEnvironment, effective)}
+.meo-export-mermaid:not(.is-math), .meo-export-graph { background: transparent; border: 0; }
 body, .meo-export-page, .meo-export-doc { background: var(--meo-bg); }
 .meo-export-doc { color: var(--meo-fg); }
-html { scrollbar-color: color-mix(in srgb, var(--meo-fg) 38%, transparent) var(--meo-bg); }
-html::-webkit-scrollbar-track, body::-webkit-scrollbar-track { background: var(--meo-bg); }
+${themedViewportScrollbar}
 ${custom.css.common ?? ''}
 ${custom.css[effective] ?? ''}
 ${fontOverride}
@@ -55,9 +104,24 @@ html[data-meo-export-target='pdf'] .meo-export-doc { box-sizing: border-box; wid
 `;
   }
   if (definition.renderer === 'meo') {
-    if (preset === 'default') return `${buildPreviewStyles(environment, appearance)}\n${fontSizeStyles}\n.meo-export-doc { --meo-line-height: ${normalizeEditorLineHeight(environment.liveLineHeight)}; }`;
+    if (preset === 'default') return `${buildPreviewStyles(environment, appearance)}
+${fontSizeStyles}
+.meo-export-doc {
+  --meo-line-height: ${normalizeEditorLineHeight(environment.liveLineHeight)};
+  --meo-heading-1-size: 1.95em;
+  --meo-heading-2-size: 1.55em;
+  --meo-heading-3-size: 1.25em;
+  --meo-heading-1-weight: 700;
+  --meo-heading-2-weight: 650;
+  --meo-heading-3-weight: 650;
+  line-height: var(--meo-line-height);
+}
+:where(.meo-export-doc) :is(h1, h2, h3, h4, h5, h6) { margin-block: 1.3em 0.45em; }
+:where(.meo-export-doc) :is(h1, h2) { padding-block-end: 0; }
+:where(.meo-export-doc) table { font-size: inherit; line-height: inherit; }
+`;
     const effective = resolvePresetAppearance(definition, appearance, appearance);
-    return `${buildPreviewStyles(baseEnvironment, effective)}\n${getReadingPresetStyles(preset, effective)}\n${fontOverride}\n${codeFontOverride}\n${fontSizeStyles}`;
+    return `${buildPreviewStyles(baseEnvironment, effective)}\n${getReadingPresetStyles(preset, effective)}\n${themedViewportScrollbar}\n${fontOverride}\n${codeFontOverride}\n${fontSizeStyles}`;
   }
   const background = appearance === 'light' ? '#ffffff' : '#0d1117';
   const foreground = appearance === 'light' ? '#1f2328' : '#f0f6fc';
@@ -72,6 +136,8 @@ html[data-meo-preview-preset='github-readme'] body::-webkit-scrollbar-track { ba
 body { margin: 0; background: ${background}; color: ${foreground}; }
 .meo-export-page { min-height: 100vh; }
 .markdown-body { --borderColor-muted: ${appearance === 'light' ? '#d1d9e0b3' : '#3d444db3'}; box-sizing: border-box; padding: 32px; width: 100%; max-width: 1076px; margin: 0 auto; font-family: 'Mona Sans VF', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji'; }
+/* Intrinsic width/height attributes reserve space before Preview decodes images. */
+.markdown-body img { height: auto; }
 @media (max-width: 767px) { .markdown-body { padding: 16px; } }
 .markdown-body .meo-table-scroll { overflow-x: auto; }
 .markdown-body .meo-table-scroll :is(th, td) { overflow-wrap: normal; word-break: normal; }
@@ -86,8 +152,10 @@ body { margin: 0; background: ${background}; color: ${foreground}; }
 .markdown-body .meo-export-code-block-wrap pre > code { display: block; white-space: normal; }
 .markdown-body .meo-export-code-line { display: block; }
 .markdown-body .meo-export-code-line-source { white-space: pre; }
-.markdown-body .meo-export-task-item { list-style: none; }
+.markdown-body ul > .meo-export-task-item { list-style: none; }
 .markdown-body .meo-export-task-checkbox { margin: 0 .2em .25em -1.4em; vertical-align: middle; }
+.markdown-body ol > .meo-export-task-item > .meo-export-task-checkbox,
+.markdown-body ol > .meo-export-task-item > p > .meo-export-task-checkbox { margin-inline-start: 0; }
 .markdown-body .meo-export-alert { padding: 8px 16px; border-left: 4px solid var(--meo-alert-color); color: inherit; }
 .markdown-body .meo-export-alert-note { --meo-alert-color: ${appearance === 'light' ? '#0969da' : '#4493f8'}; }
 .markdown-body .meo-export-alert-tip { --meo-alert-color: ${appearance === 'light' ? '#1a7f37' : '#3fb950'}; }

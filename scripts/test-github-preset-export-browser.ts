@@ -92,8 +92,8 @@ try {
     assert.equal(actual.expandedMarkdown, 'Expanded content');
     assert.equal(actual.followingContentVisible, true, 'Closing details must not hide the rest of the document');
     assert.equal(actual.formulaAlignment, 'center');
-    assert.equal(await page.$eval('.footnote-ref a', el => el.getAttribute('href')), `${appearance}.html#fn-1`);
-    assert.equal(await page.$eval('.footnote-backref', el => el.getAttribute('href')), `${appearance}.html#fnref-1`);
+    assert.equal(await page.$eval('.footnote-ref a', el => el.getAttribute('href')), '#fn-1');
+    assert.equal(await page.$eval('.footnote-backref', el => el.getAttribute('href')), '#fnref-1');
     assert.ok(await page.$('#fnref-1'), 'Footnote backlinks must point to an existing reference anchor');
     assert.ok(actual.diagram === 1 && actual.formula >= 3 && !actual.comments && !actual.documentOverflow, JSON.stringify(actual));
     await page.screenshot({ path: `tmp/github-export/${appearance}.png`, fullPage: true });

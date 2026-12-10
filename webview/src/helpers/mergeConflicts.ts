@@ -56,21 +56,36 @@ function markerLabel(text: string, marker: string): string {
 
 const conflictCache = new WeakMap<EditorState['doc'], readonly MergeConflict[]>();
 
-function changedLinesContainMarker(doc: EditorState['doc'], from: number, to: number): boolean {
-  for (const line of documentLines(doc, doc.lineAt(from).number, doc.lineAt(to).number)) {
-    if (/^(?:<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)/.test(line.text)) return true;
-  }
-  return false;
+function changedMarkerCheck(doc: EditorState['doc']): (from: number, to: number) => boolean {
+  const markerPrefix = /^(?:<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)/;
+  let checkedThrough = -1;
+  return (from, to) => {
+    // CodeMirror reports changed ranges in document order, so several edits
+    // to the same line need only one prefix check against each snapshot.
+    if (to <= checkedThrough) return false;
+    const first = doc.lineAt(Math.max(from, checkedThrough + 1));
+    checkedThrough = first.to;
+    if (markerPrefix.test(first.text)) return true;
+    if (to <= first.to) return false;
+
+    const last = doc.lineAt(to);
+    checkedThrough = last.to;
+    for (const text of doc.iterLines(first.number + 1, last.number + 1)) {
+      if (markerPrefix.test(text)) return true;
+    }
+    return false;
+  };
 }
 
 function reuseEmptyConflictAnalysis(tr: Transaction): void {
   if (!tr.docChanged || conflictCache.has(tr.newDoc)) return;
   const previous = conflictCache.get(tr.startState.doc);
   if (!previous || previous.length) return;
+  const touchesOldMarker = changedMarkerCheck(tr.startState.doc);
+  const touchesNewMarker = changedMarkerCheck(tr.newDoc);
   let markerTouched = false;
   tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
-    if (!markerTouched) markerTouched = changedLinesContainMarker(tr.startState.doc, fromA, toA)
-      || changedLinesContainMarker(tr.newDoc, fromB, toB);
+    if (!markerTouched) markerTouched = touchesOldMarker(fromA, toA) || touchesNewMarker(fromB, toB);
   });
   // Check complete old AND new lines: deleting a marker or joining two partial
   // markers can complete an existing unfinished conflict elsewhere in the doc.

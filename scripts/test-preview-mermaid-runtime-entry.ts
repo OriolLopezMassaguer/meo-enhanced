@@ -14,18 +14,163 @@ import { createMermaidDiagramPresentationApplication } from '../webview/src/appl
 import { createMermaidDiagramPresentationRuntime } from '../webview/src/adapters/mermaidDiagramPresentationRuntime';
 import { createMermaidDiagramPresentationEffectAdapter } from '../webview/src/editor/mermaidDiagramPresentationAdapter';
 import { createMermaidDiagramPresentationFactory } from '../webview/src/editor/mermaidDiagramPresentation';
-import { createPreviewMermaidRenderer } from '../webview/src/helpers/previewMermaid';
+import { createPreviewMermaidRenderer, readPreviewMermaidWarmupSources } from '../webview/src/helpers/previewMermaid';
+import { createPreviewViewport } from '../webview/src/helpers/previewViewport';
+import { getViewportController } from '../webview/src/helpers/viewportController';
 
 (window as typeof window & { __loadMermaidRuntime: typeof loadMermaidRuntime }).__loadMermaidRuntime = loadMermaidRuntime;
+(window as any).__isMermaidEditorScrolling = (editor: ReturnType<typeof createEditor>) =>
+  getViewportController(editor.view)?.isUserScrolling() ?? false;
 
 const mermaidResources = createMermaidDiagramRenderPool({
   initialize: initializeMermaidEditorRuntime,
   render: renderMermaidRuntime
 });
+(window as any).__probePreviewIdleCache = async () => {
+  const runtime = await loadMermaidRuntime(), original = runtime.render;
+  const frame = document.createElement('iframe'); frame.style.height = '400px'; document.body.append(frame);
+  const doc = frame.contentDocument!; doc.documentElement.dataset.meoPreviewResourceBudget = 'bounded';
+  const source = `flowchart LR; A[IdleCache-${Date.now()}]-->B`;
+  doc.body.innerHTML = `<div style="height:2000px"></div><div class="meo-export-mermaid" style="height:120px" data-source-b64="${btoa(source)}"></div>`
+    + `<div class="meo-export-mermaid" style="height:120px" data-source-b64="${btoa(source + '\nB-->C')}"></div>`;
+  let renders = 0, interacting = false;
+  runtime.render = (async (id: string) => { renders++; return { svg: `<svg id="${id}" viewBox="0 0 100 30"><rect width="100" height="30"/></svg>` }; }) as typeof runtime.render;
+  const renderer = createPreviewMermaidRenderer(mermaidResources, (error: unknown) => { throw error; }, () => interacting, {
+    isPointerActive: () => false,
+    afterGesture() { throw new Error('Cooperative/cached preparation must not await wheel quiet'); },
+    readWarmupSources: async () => [{ documentIndex: 0, source }]
+  });
+  let approach: Promise<void> | undefined;
+  try {
+    await renderer.render(doc, 'dark');
+    const idle = { renders, painted: doc.querySelectorAll('.is-rendered svg').length };
+    if (renders !== 1) return { idle };
+    doc.scrollingElement!.scrollTop = 1300;
+    interacting = true;
+    let accepted!: () => void;
+    const firstCommit = new Promise<void>(resolve => { accepted = resolve; });
+    approach = renderer.render(doc, 'dark', undefined, () => true, (mutate: () => void) => { mutate(); accepted(); });
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([firstCommit, new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new Error('A cold neighbour blocked the cached approach')), 1000);
+      })]);
+    } finally { clearTimeout(deadline); }
+    return { idle, approach: { renders, painted: doc.querySelectorAll('.is-rendered svg').length } };
+  } finally {
+    interacting = false; renderer.dispose(); await approach?.catch(() => {});
+    runtime.render = original; frame.remove();
+  }
+};
+(window as any).__probePreviewWindowCache = async () => {
+  const frame = document.createElement('iframe'); frame.style.height = '400px'; document.body.append(frame);
+  const doc = frame.contentDocument!;
+  doc.body.innerHTML = '<main style="font:16px/24px Arial"></main>';
+  const root = doc.querySelector<HTMLElement>('main')!;
+  const source = 'flowchart LR; A[WindowCache]-->B', graphIndex = 45;
+  const blocks = Array.from({ length: 150 }, (_, index) => ({ index, sourceLine: index + 1, sourceEndLine: index + 1,
+    kind: index === graphIndex ? 'fence' : 'paragraph_open', sourceCharacters: 40 }));
+  const requests: number[][] = [];
+  const viewport = createPreviewViewport(root, { id: 'idle-cache-window', anchorLine: 1, blocks, headings: [], chunks: [] }, {
+    async request(_id, operation) {
+      if (operation.kind !== 'blocks') throw new Error('Only bounded block reads are expected');
+      requests.push([...operation.indices]);
+      return { kind: 'blocks', chunks: operation.indices.map(index => ({ index, hasMermaid: index === graphIndex,
+        html: index === graphIndex ? `<div class="meo-export-mermaid" data-source-b64="${btoa(source)}"></div>`
+          : `<p style="height:32px;margin:0">Paragraph ${index}</p>` })) };
+    },
+    mutate: run => run(), changed() {}, error(error) { throw error; }, reveal() {}, async writeClipboard() {}
+  });
+  try {
+    for (let index = 0; index < 8; index++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    const before = root.querySelectorAll('[data-meo-preview-block]').length;
+    const chunks = await viewport.prepareReadingCache(() => true);
+    const sources = readPreviewMermaidWarmupSources(doc, chunks);
+    const after = root.querySelectorAll('[data-meo-preview-block]').length;
+    return { before, after, source: sources[0]?.source, identity: sources[0]?.documentIndex,
+      cacheRequests: requests.filter(indices => indices.includes(graphIndex)), graphMounted: !!root.querySelector('.meo-export-mermaid') };
+  } finally { viewport.dispose(); frame.remove(); }
+};
+(window as any).__probePreviewCachedBatch = async () => {
+  const runtime = await loadMermaidRuntime(), originalRender = runtime.render, originalInitialize = runtime.initialize;
+  const frame = document.createElement('iframe'); frame.style.height = '400px'; document.body.append(frame);
+  const doc = frame.contentDocument!; doc.documentElement.dataset.meoPreviewResourceBudget = 'bounded';
+  const sources = Array.from({ length: 6 }, (_, index) => `flowchart LR; A[Cached-${Date.now()}-${index}]-->B`);
+  const reset = () => { doc.body.innerHTML = sources.map(source =>
+    `<div class="meo-export-mermaid" style="height:40px" data-source-b64="${btoa(source)}"></div>`).join(''); };
+  const painted = () => doc.querySelectorAll('.meo-export-mermaid.is-rendered svg').length;
+  let initializes = 0, renders = 0, groups = 0, interacting = false, settled = false;
+  runtime.initialize = ((...args: Parameters<typeof runtime.initialize>) => { initializes++; return originalInitialize.apply(runtime, args); }) as typeof runtime.initialize;
+  runtime.render = (async (id: string) => { renders++; return {
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" id="${id}" viewBox="0 0 100 30"><rect width="100" height="30"/></svg>`
+  }; }) as typeof runtime.render;
+  const resources = { ...mermaidResources, acquireGroup() { groups++; return mermaidResources.acquireGroup(); } };
+  const renderer = createPreviewMermaidRenderer(resources, error => { throw error; }, () => interacting);
+  const releases: Array<() => void> = [], batches: number[] = [];
+  let operation: Promise<void> | null = null;
+  const frames = async (count = 3) => { for (let index = 0; index < count; index++) await new Promise(requestAnimationFrame); };
+  try {
+    reset(); await renderer.render(doc, 'dark');
+    reset(); initializes = renders = groups = 0; interacting = true;
+    operation = renderer.render(doc, 'dark', undefined, () => true, mutate => new Promise<void>(resolve => {
+      releases.push(() => { const before = painted(); mutate(); batches.push(painted() - before); resolve(); });
+    })).then(() => { settled = true; });
+    await frames();
+    const held = { waitingCommits: releases.length, painted: painted(), groups };
+    interacting = false;
+    const deadline = performance.now() + 5_000;
+    while (!releases.length && !settled) {
+      if (performance.now() > deadline) throw Error('Cached Preview results did not reach their owner');
+      await frames();
+    }
+    const prepared = { initializes, renders, groups, waitingCommits: releases.length, painted: painted(), settled };
+    interacting = true;
+    releases.shift()?.();
+    await frames();
+    const resumedGesture = { painted: painted(), waitingCommits: releases.length };
+    interacting = false;
+    while (!settled) {
+      for (const release of releases.splice(0)) release();
+      if (performance.now() > deadline) throw Error('Cached Preview results did not settle');
+      await frames();
+    }
+    const accepted = { batches: [...batches], painted: painted() };
+    let colorProbes = 0;
+    const observer = new MutationObserver(records => {
+      for (const record of records) for (const added of record.addedNodes) {
+        if ((added as HTMLElement).style?.position === 'fixed'
+          && (added as HTMLElement).style.visibility === 'hidden') colorProbes++;
+      }
+    });
+    observer.observe(doc.body, { childList: true, subtree: true });
+    let unchangedColorProbes: number;
+    try {
+      for (let repeat = 0; repeat < 4; repeat++) await renderer.render(doc, 'dark');
+      unchangedColorProbes = colorProbes;
+    } finally { observer.disconnect(); }
+    reset(); doc.documentElement.style.setProperty('--meo-mermaid-node-background', '#123456');
+    const beforeMiss = groups, beforeRender = renders;
+    await renderer.render(doc, 'dark');
+    const changedTheme = { painted: painted(), groups: groups - beforeMiss, renders: renders - beforeRender };
+    doc.documentElement.style.removeProperty('--meo-mermaid-node-background');
+    reset(); settled = false;
+    operation = renderer.render(doc, 'dark', undefined, () => true, mutate => new Promise<void>(resolve => {
+      releases.push(() => { mutate(); resolve(); });
+    })).then(() => { settled = true; });
+    await frames(); renderer.dispose();
+    for (const release of releases.splice(0)) release();
+    await operation;
+    return { held, prepared, resumedGesture, accepted, unchangedColorProbes, changedTheme, retiredPainted: painted() };
+  } finally {
+    interacting = false; renderer.dispose(); for (const release of releases) release();
+    await operation?.catch(() => {});
+    runtime.render = originalRender; runtime.initialize = originalInitialize; frame.remove();
+  }
+};
 (window as any).__probePreviewGestureBatch = async () => {
   const runtime = await loadMermaidRuntime(), original = runtime.render;
   const frame = document.createElement('iframe'); frame.style.height = '400px'; document.body.append(frame);
-  const doc = frame.contentDocument!; doc.documentElement.dataset.meoPreviewLargeDocument = 'true';
+  const doc = frame.contentDocument!; doc.documentElement.dataset.meoPreviewResourceBudget = 'bounded';
   doc.body.innerHTML = [0, 1].map(index => `<div class="meo-export-mermaid" style="height:100px" data-source-b64="${btoa(`flowchart LR; A[Gesture-${Date.now()}-${index}]-->B`)}"></div>`).join('');
   let interacting = false, started = 0, completed = 0, notices = 0;
   const releases: Array<() => void> = [];
@@ -59,6 +204,26 @@ const mermaidResources = createMermaidDiagramRenderPool({
     interacting = false; for (const release of releases) release(); renderer.dispose();
     await operation.catch(() => {}); runtime.render = original; frame.remove();
   }
+};
+(window as any).__probePreviewCommitBatches = async () => {
+  const runtime = await loadMermaidRuntime(), original = runtime.render;
+  const frame = document.createElement('iframe'); frame.style.height = '400px'; document.body.append(frame);
+  const doc = frame.contentDocument!; doc.documentElement.dataset.meoPreviewResourceBudget = 'bounded';
+  doc.body.innerHTML = Array.from({ length: 6 }, (_, index) => `<div class="meo-export-mermaid" style="height:40px" data-source-b64="${btoa(`flowchart LR; A[Batch-${Date.now()}-${index}]-->B`)}"></div>`).join('');
+  runtime.render = (async (id: string) => ({ svg: `<svg xmlns="http://www.w3.org/2000/svg" id="${id}" viewBox="0 0 100 30"><rect width="100" height="30"/></svg>` })) as typeof runtime.render;
+  const batches: number[] = [];
+  const renderer = createPreviewMermaidRenderer(mermaidResources, error => { throw error; });
+  const painted = () => doc.querySelectorAll('.meo-export-mermaid.is-rendered svg').length;
+  try {
+    await renderer.render(doc, 'dark', undefined, () => true, async mutate => {
+      // A prepared batch can wait for the reading owner's next admitted frame.
+      // render() must retain it and settle only after the accepted DOM commit.
+      const before = painted();
+      await new Promise(requestAnimationFrame);
+      mutate(); batches.push(painted() - before);
+    });
+    return { batches, painted: painted() };
+  } finally { renderer.dispose(); runtime.render = original; frame.remove(); }
 };
 const mermaidPresentationFactory = createMermaidDiagramPresentationFactory({
   resources: mermaidResources,

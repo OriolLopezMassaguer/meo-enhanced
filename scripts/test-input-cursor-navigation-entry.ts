@@ -1,6 +1,6 @@
 import { createEditor } from './test-editor-factory';
-import { Compartment, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { Decoration, EditorView } from '@codemirror/view';
 import { markdown } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
 import { getDetailsBlocks, toggleDetailsBlock } from '../webview/src/helpers/detailsBlocks';
@@ -14,12 +14,14 @@ import {
   isLiveInputDerivedWorkRefresh,
   liveInputDerivedWorkExtensions,
   requestLiveInputDerivedWork,
-  requestLiveInputDerivedWorkOnFrame
+  requestLiveInputDerivedWorkOnFrame,
+  usesLargeDocumentDerivedWorkBudget
 } from '../webview/src/editor/liveInputDerivedWork';
 import { refreshLiveDecorationsAfterSearchEffect } from '../webview/src/liveMode';
 
 (window as typeof window & {
   __createInputCursorEditor?: typeof createEditor;
+  __getInputCursorSyntaxAncestors?: (editor: ReturnType<typeof createEditor>, position: number) => readonly string[];
   __dispatchProductionInput?: (editor: ReturnType<typeof createEditor>, from: number, insert: string, to?: number) => void;
   __toggleFirstDetails?: (editor: ReturnType<typeof createEditor>) => boolean;
   __createDetailsOperationProbe?: (parent: HTMLElement, text: string) => {
@@ -31,6 +33,35 @@ import { refreshLiveDecorationsAfterSearchEffect } from '../webview/src/liveMode
     destroy(): void;
   };
 }).__createInputCursorEditor = createEditor;
+
+(window as any).__usesInputCursorLargeBudget = (editor: ReturnType<typeof createEditor>) =>
+  usesLargeDocumentDerivedWorkBudget(editor.view.state);
+
+(window as any).__countSearchDecorations = (operation: () => void) => {
+  const add = RangeSetBuilder.prototype.add;
+  let count = 0;
+  RangeSetBuilder.prototype.add = function(from, to, value) {
+    if (value instanceof Decoration && value.spec.class?.startsWith('meo-search-match')) count++;
+    return add.call(this, from, to, value);
+  };
+  try { operation(); }
+  finally { RangeSetBuilder.prototype.add = add; }
+  return count;
+};
+
+(window as typeof window & {
+  __getInputCursorSyntaxAncestors?: (editor: ReturnType<typeof createEditor>, position: number) => readonly string[];
+}).__getInputCursorSyntaxAncestors = (editor, position) => {
+  const names: string[] = [];
+  let node = syntaxTree(editor.view.state).resolveInner(position, 1);
+  for (;;) {
+    names.push(node.name);
+    const parent = node.parent;
+    if (!parent) break;
+    node = parent;
+  }
+  return names;
+};
 
 (window as any).__observeLiveSearchRefresh = (editor: ReturnType<typeof createEditor>) => {
   const compartment = new Compartment();

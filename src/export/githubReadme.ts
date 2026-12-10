@@ -150,10 +150,17 @@ export function installGithubInlineRules(md: MarkdownIt): void {
   });
 }
 
-/** GitHub's emoji filter runs on text, excluding code and image attributes. */
-export function replaceGithubEmoji(html: string, rewriteImage: GithubImageRewrite): string {
+export function replaceGithubEmojiAliases(text: string, renderCustom?: (name: string, url: string) => string): string {
   const unicode: Record<string, string> = emoji.unicode;
   const custom: Record<string, string> = emoji.custom;
+  return text.replace(/:([\w+-]+):/g, (source, name: string) => {
+    if (Object.hasOwn(unicode, name)) return unicode[name];
+    return renderCustom && Object.hasOwn(custom, name) ? renderCustom(name, custom[name]) : source;
+  });
+}
+
+/** GitHub's emoji filter runs on text, excluding code and image attributes. */
+export function replaceGithubEmoji(html: string, rewriteImage: GithubImageRewrite): string {
   let result = '', cursor = 0, excludedDepth = 0;
   const excludedStack: boolean[] = [];
   const parser = new Parser({
@@ -165,10 +172,8 @@ export function replaceGithubEmoji(html: string, rewriteImage: GithubImageRewrit
     onclosetag: () => { if (excludedStack.pop()) excludedDepth--; },
     ontext: (text) => {
       if (excludedDepth > 0) return;
-      const converted = text.replace(/:([\w+-]+):/g, (source, name: string) => {
-        if (Object.hasOwn(unicode, name)) return unicode[name];
-        if (!Object.hasOwn(custom, name)) return source;
-        const image = rewriteImage(custom[name]);
+      const converted = replaceGithubEmojiAliases(text, (name, url) => {
+        const image = rewriteImage(url);
         return `<img class="emoji" title=":${name}:" alt=":${name}:" src="${image.src}"${image.deferredSrc ? ` data-meo-deferred-image-src="${image.deferredSrc}"` : ''} height="20" width="20" align="absmiddle">`;
       });
       result += html.slice(cursor, parser.startIndex) + converted;

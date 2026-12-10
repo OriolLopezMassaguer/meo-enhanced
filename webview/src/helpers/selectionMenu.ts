@@ -1,4 +1,4 @@
-import { createElement, Bold, Italic, Strikethrough, Highlighter, Terminal, Link, Brackets, Keyboard, Underline, MessageSquarePlus } from 'lucide';
+import { createElement, Bold, Italic, Strikethrough, Highlighter, Terminal, Link, Brackets, Keyboard, Underline, MessageSquarePlus, Plus, Minus, Replace, PenLine } from 'lucide';
 import { getUiStrings, type UiLanguage } from '../application/uiLanguage';
 import type { EditorCommandId } from '../../../src/foundation/editingPreferences';
 
@@ -15,8 +15,11 @@ export type SelectionMenuState = {
   align?: 'center' | 'start';
 };
 
+/** CriticMarkup actions: no editor command (so no shortcut in the tooltip) and hidden while CriticMarkup is off. */
+export type CriticSelectionAction = 'criticAdd' | 'criticDel' | 'criticSub' | 'criticHighlight' | 'criticComment';
+
 const createSelectionActionButton = (
-  action: EditorCommandId | 'lineover' | 'criticComment',
+  action: EditorCommandId | 'lineover' | CriticSelectionAction,
   label: string,
   Icon: any,
   iconAttributes: Record<string, string | number> = {}
@@ -25,8 +28,8 @@ const createSelectionActionButton = (
   button.type = 'button';
   button.className = 'selection-inline-button';
   button.dataset.action = action;
-  // criticComment has no editor command, so its tooltip carries no shortcut.
-  if (action !== 'criticComment') button.dataset.tooltipCommand = action === 'lineover' ? 'strike' : action;
+  if (action.startsWith('critic')) button.dataset.critic = '';
+  else button.dataset.tooltipCommand = action === 'lineover' ? 'strike' : action;
   button.dataset.tooltip = label;
   button.setAttribute('aria-label', label);
   button.appendChild(createElement(Icon, { width: 16, height: 16, ...iconAttributes }));
@@ -48,6 +51,10 @@ export const createSelectionMenu = (): SelectionMenuElements => {
   const selectionWikiLinkBtn = createSelectionActionButton('wikiLink', 'Wiki Link', Brackets);
   const selectionKbdBtn = createSelectionActionButton('kbd', 'Kbd', Keyboard);
   const selectionUnderlineBtn = createSelectionActionButton('underline', 'Underline', Underline);
+  const selectionCriticAddBtn = createSelectionActionButton('criticAdd', 'CriticMarkup addition', Plus);
+  const selectionCriticDelBtn = createSelectionActionButton('criticDel', 'CriticMarkup deletion', Minus);
+  const selectionCriticSubBtn = createSelectionActionButton('criticSub', 'CriticMarkup substitution', Replace);
+  const selectionCriticHighlightBtn = createSelectionActionButton('criticHighlight', 'CriticMarkup highlight', PenLine);
   const selectionCriticCommentBtn = createSelectionActionButton('criticComment', 'CriticMarkup comment', MessageSquarePlus);
   menu.append(
     selectionBoldBtn,
@@ -59,6 +66,10 @@ export const createSelectionMenu = (): SelectionMenuElements => {
     selectionWikiLinkBtn,
     selectionKbdBtn,
     selectionUnderlineBtn,
+    selectionCriticAddBtn,
+    selectionCriticDelBtn,
+    selectionCriticSubBtn,
+    selectionCriticHighlightBtn,
     selectionCriticCommentBtn
   );
 
@@ -75,6 +86,10 @@ export const createSelectionMenu = (): SelectionMenuElements => {
       wikiLink: strings.wikiLink,
       kbd: strings.kbd,
       underline: strings.underline,
+      criticAdd: strings.criticInsertAdd,
+      criticDel: strings.criticInsertDel,
+      criticSub: strings.criticInsertSub,
+      criticHighlight: strings.criticInsertHl,
       criticComment: strings.criticComment
     };
     for (const button of menu.querySelectorAll<HTMLButtonElement>('[data-action]')) {

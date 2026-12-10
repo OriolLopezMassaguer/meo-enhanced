@@ -1,7 +1,7 @@
 import { ChangeSet, Text } from '@codemirror/state';
 import { readDocumentTextProjection, rememberDocumentTextProjection } from '../application/documentTextProjection';
 import { normalizeDocumentText } from '../../../src/foundation/documentText';
-import type { DocumentText, DocumentTextEdit, DocumentTextSnapshot } from '../../../src/foundation/documentSnapshot';
+import type { DocumentText, DocumentTextChange, DocumentTextEdit, DocumentTextSnapshot } from '../../../src/foundation/documentSnapshot';
 
 const snapshots = new WeakMap<Text, CodeMirrorDocumentSnapshot>();
 
@@ -37,6 +37,11 @@ export function codeMirrorDocumentText(text: DocumentText): Text | string {
   return text instanceof CodeMirrorDocumentSnapshot ? text.value : typeof text === 'string' ? text : text.toString();
 }
 
+/** Editor and Session snapshots already carry the source line count. */
+export function documentSnapshotLineCount(text: DocumentText): number | null {
+  return text instanceof CodeMirrorDocumentSnapshot ? text.value.lines : null;
+}
+
 class CodeMirrorDocumentEdit implements DocumentTextEdit {
   private cachedChanges: DocumentTextEdit['changes'] | undefined;
   readonly before: DocumentTextSnapshot;
@@ -65,6 +70,12 @@ class CodeMirrorDocumentEdit implements DocumentTextEdit {
         insert: after.sliceString(range.fromB, range.toB) }));
     }
     return this.cachedChanges;
+  }
+  rebuild(before: DocumentText, changes: readonly DocumentTextChange[]): DocumentTextEdit {
+    const base = before instanceof CodeMirrorDocumentSnapshot ? before.value
+      : Text.of(before.toString().split('\n'));
+    const changeSet = ChangeSet.of(changes, base.length);
+    return new CodeMirrorDocumentEdit(changeSet, base, changeSet.apply(base));
   }
   compose(next: DocumentTextEdit): DocumentTextEdit {
     if (!(next instanceof CodeMirrorDocumentEdit) || !this.after.equals(next.before)) {

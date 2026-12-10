@@ -218,7 +218,10 @@ async function main() {
       inlineEditingInput.value = '11before `literal` #tag [external](https://example.com) [internal](#target) **bold**';
       inlineEditingInput.setSelectionRange(2, 2);
       inlineEditingInput.dispatchEvent(new Event('input', { bubbles: true }));
-      const inlineEditingPreviewVisibility = getComputedStyle(inlineEditingPreview).visibility;
+      const inlineEditingSourceAndFormatting = inlineEditingPreview
+        .querySelector('.meo-md-table-active-source-line')?.textContent?.startsWith('11before literal') === true
+        && getComputedStyle(inlineEditingPreview).visibility === 'visible'
+        && inlineEditingPreview.querySelectorAll('code, .meo-md-tag, .meo-md-link, .meo-md-strong').length === 5;
       inlineEditingEditor.destroy();
 
       const nestedInlineEditor = await create([
@@ -311,13 +314,15 @@ async function main() {
         rawMarkdown: tableImageInput?.value ?? '',
         previewVisibility: tableImagePreview ? getComputedStyle(tableImagePreview).visibility : null
       };
+      const tableImageReadingPreview = tableImageInput?.parentElement
+        ?.querySelector('.meo-md-html-table-cell-reading-preview .meo-md-image');
       if (tableImageInput) {
         tableImageInput.value += 'x';
         tableImageInput.dispatchEvent(new Event('input', { bubbles: true }));
       }
-      const tableImageRetainedDuringInput = Boolean(tableImage &&
+      const tableImageRetainedDuringInput = Boolean(tableImageReadingPreview &&
         tableImageInput?.parentElement?.querySelector('.meo-md-html-table-cell-preview') === tableImagePreview &&
-        tableImagePreview?.querySelector('.meo-md-image') === tableImage);
+        tableImageInput?.parentElement?.querySelector('.meo-md-html-table-cell-reading-preview .meo-md-image') === tableImageReadingPreview);
       tableImageEditor.destroy();
 
       const bodyLinkEditor = await create('intro\n\n[external](https://example.com) [internal](#target)');
@@ -375,7 +380,8 @@ async function main() {
       const lineNumberRightDelta = regularLineNumber && tableLineNumber
         ? textRight(tableLineNumber) - textRight(regularLineNumber)
         : null;
-      const firstCellText = document.querySelector<HTMLElement>('.meo-md-html-table-cell-preview');
+      const firstCell = document.querySelector<HTMLElement>('.meo-md-html-table-cell-preview');
+      const firstCellText = firstCell ? document.createTreeWalker(firstCell, NodeFilter.SHOW_TEXT).nextNode() : null;
       const lineNumberTextRange = tableLineNumber ? document.createRange() : null;
       const firstCellTextRange = firstCellText ? document.createRange() : null;
       if (tableLineNumber && lineNumberTextRange) lineNumberTextRange.selectNodeContents(tableLineNumber);
@@ -454,7 +460,7 @@ async function main() {
       const markdownInput = markdownCell.querySelector<HTMLTextAreaElement>('textarea')!;
       const wideText = Array.from(markdownPreview.querySelectorAll<HTMLElement>('[data-meo-source-from]'))
         .find((element) => element.textContent === 'wide')!;
-      const wideNode = wideText.firstChild!;
+      const wideNode = document.createTreeWalker(wideText, NodeFilter.SHOW_TEXT).nextNode()!;
       const wideRange = document.createRange();
       wideRange.setStart(wideNode, 1);
       wideRange.setEnd(wideNode, 2);
@@ -655,7 +661,6 @@ async function main() {
       const unorderedMarkerColor = getComputedStyle(listPreview.querySelector(':scope > ul > li')!, '::marker').color;
       const orderedListItem = listPreview.querySelector<HTMLElement>(':scope > ul > li > ol > li');
       const orderedMarkerColor = orderedListItem ? getComputedStyle(orderedListItem, '::marker').color : '';
-      document.querySelector<HTMLTextAreaElement>('tbody textarea')!.focus();
       const renderedListState = {
         topLevelItems: listPreview.querySelectorAll(':scope > ul > li').length,
         nestedOrderedItems: listPreview.querySelectorAll(':scope > ul > li > ol > li').length,
@@ -665,8 +670,12 @@ async function main() {
         inlineCodeText: listPreview.querySelector('code')?.textContent ?? '',
         text: listPreview.textContent ?? '',
         unorderedMarkerColor,
-        orderedMarkerColor,
-        editingPreviewVisibility: getComputedStyle(listPreview).visibility
+        orderedMarkerColor
+      };
+      document.querySelector<HTMLTextAreaElement>('tbody textarea')!.focus();
+      const editingListState = {
+        renderedListVisibility: getComputedStyle(listPreview.querySelector('ul')!).visibility,
+        activeSource: listPreview.querySelector('.meo-md-table-active-source-line .meo-md-table-source-body')?.textContent
       };
       listEditor.destroy();
 
@@ -702,6 +711,7 @@ async function main() {
       };
       whitespaceEditor.destroy();
 
+      const cellBreakModifier = /^win/i.test(navigator.platform) ? { shiftKey: true } : { ctrlKey: true };
       const shortcutEditor = await create('| Items |\n| --- |\n| - first |');
       const shortcutInput = document.querySelector<HTMLTextAreaElement>('tbody textarea')!;
       shortcutInput.focus();
@@ -730,7 +740,7 @@ async function main() {
       }));
       shortcutInput.dispatchEvent(new KeyboardEvent('keydown', {
         key: 'Enter',
-        ctrlKey: true,
+        ...cellBreakModifier,
         bubbles: true,
         cancelable: true
       }));
@@ -1095,14 +1105,14 @@ async function main() {
       orderedShortcutInput.setSelectionRange(orderedShortcutInput.value.length, orderedShortcutInput.value.length);
       orderedShortcutInput.dispatchEvent(new KeyboardEvent('keydown', {
         key: 'Enter',
-        ctrlKey: true,
+        ...cellBreakModifier,
         bubbles: true,
         cancelable: true
       }));
       const continuedOrderedValue = orderedShortcutInput.value;
       orderedShortcutInput.dispatchEvent(new KeyboardEvent('keydown', {
         key: 'Enter',
-        ctrlKey: true,
+        ...cellBreakModifier,
         bubbles: true,
         cancelable: true
       }));
@@ -1281,7 +1291,7 @@ async function main() {
         inlineLinkButtons,
         inlineOpenedHrefs,
         linkButtonsPreservedEditingCell,
-        inlineEditingPreviewVisibility,
+        inlineEditingSourceAndFormatting,
         nestedInlineState,
         underscoreBoundaryState,
         tableImageClickState,
@@ -1303,6 +1313,7 @@ async function main() {
         alignmentBeforeShift,
         alignmentAfterShift,
         renderedListState,
+        editingListState,
         nestedListIndentState,
         whitespaceState,
         continuedUnorderedValue,
@@ -1404,9 +1415,9 @@ async function main() {
       JSON.stringify(result.inlineLinkButtons) !== JSON.stringify(['Open link', 'Jump within document']) ||
       JSON.stringify(result.inlineOpenedHrefs) !== JSON.stringify(['https://example.com', '#target']) ||
       !result.linkButtonsPreservedEditingCell ||
-      result.inlineEditingPreviewVisibility !== 'hidden'
+      !result.inlineEditingSourceAndFormatting
     ) {
-      failures.push(`inline preview link controls were incomplete: ${JSON.stringify({ count: result.inlineDecorationCount, buttons: result.inlineLinkButtons, openedHrefs: result.inlineOpenedHrefs, preservedEditingCell: result.linkButtonsPreservedEditingCell, visibility: result.inlineEditingPreviewVisibility })}`);
+      failures.push(`inline preview link controls were incomplete: ${JSON.stringify({ count: result.inlineDecorationCount, buttons: result.inlineLinkButtons, openedHrefs: result.inlineOpenedHrefs, preservedEditingCell: result.linkButtonsPreservedEditingCell, editingSourceAndFormatting: result.inlineEditingSourceAndFormatting })}`);
     }
     if (
       JSON.stringify(result.nestedInlineState.texts) !== JSON.stringify([
@@ -1441,7 +1452,8 @@ async function main() {
       !result.tableImageClickState.inputFocused ||
       !result.tableImageClickState.editing ||
       result.tableImageClickState.rawMarkdown !== '![pixel](https://example.com/pixel.png)' ||
-      result.tableImageClickState.previewVisibility !== 'hidden' ||
+      result.tableImageClickState.previewText !== result.tableImageClickState.rawMarkdown ||
+      result.tableImageClickState.previewVisibility !== 'visible' ||
       !result.tableImageRetainedDuringInput
     ) {
       failures.push(`table image click did not reveal its Markdown source: ${JSON.stringify(result.tableImageClickState)}`);
@@ -1536,7 +1548,8 @@ async function main() {
       result.renderedListState.inlineCodeText !== 'literal<br>code' ||
       result.renderedListState.unorderedMarkerColor !== 'rgb(121, 184, 255)' ||
       result.renderedListState.orderedMarkerColor !== 'rgb(121, 184, 255)' ||
-      result.renderedListState.editingPreviewVisibility !== 'hidden'
+      result.editingListState.renderedListVisibility !== 'visible' ||
+      result.editingListState.activeSource !== 'tail `literal<br>code`'
     ) {
       failures.push(`table cell list rendering was incorrect: ${JSON.stringify(result.renderedListState)}`);
     }
@@ -2381,7 +2394,7 @@ async function main() {
       const editor = (window as any).__linkInteractionEditor;
       const firstBodyLine = document.querySelector<HTMLElement>('.cm-content > .cm-line');
       return {
-        urlStillHidden: Boolean(firstBodyLine?.querySelector('.meo-md-link-url-hidden')),
+        hiddenURLs: [...firstBodyLine?.querySelectorAll('.meo-md-link-url-hidden') ?? []].map(element => element.textContent ?? ''),
         selectionHead: editor.view.state.selection.main.head
       };
     });
@@ -2523,7 +2536,8 @@ async function main() {
       tableReentryState.row !== '1' ||
       tableReentryState.col !== '1' ||
       !tableReentryState.interactionActive ||
-      bodyTitleResult.urlStillHidden ||
+      bodyTitleResult.hiddenURLs.some(url => url.includes('https://body.example')) ||
+      !bodyTitleResult.hiddenURLs.some(url => url.includes('#')) ||
       bodyTitleResult.selectionHead > 40 ||
       !interactionResult.tableInteractionActive ||
       interactionResult.pointerSelectionActive ||
