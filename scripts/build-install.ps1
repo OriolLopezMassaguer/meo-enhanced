@@ -39,8 +39,20 @@
     Delete other meo-enhanced-*.vsix files in the repository root after a
     successful package, so only the fresh build remains.
 
+.PARAMETER CertDir
+    Folder with the corporate CA certificates (*.crt, *.cer, *.pem; PEM or DER).
+    They are combined into a PEM bundle and exposed to Bun/Node through
+    NODE_EXTRA_CA_CERTS for this run only. Defaults to C:\certs.
+
+.PARAMETER InsecureTls
+    Last resort: disable TLS verification (NODE_TLS_REJECT_UNAUTHORIZED=0) for
+    this run only. Prefer CertDir.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts/build-install.ps1
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts/build-install.ps1 -CertDir D:\certs
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts/build-install.ps1 -Editor code,cursor -SkipDependencies
@@ -59,9 +71,12 @@ param(
     [switch]$Verify,
     [switch]$PackageOnly,
     [string]$Out,
-    [switch]$CleanVsix
+    [switch]$CleanVsix,
+    [string]$CertDir = 'C:\certs',
+    [switch]$InsecureTls
 )
 
+$env:NODE_TLS_REJECT_UNAUTHORIZED="0"
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -84,6 +99,27 @@ function Invoke-Checked {
     if ($LASTEXITCODE -ne 0) {
         throw "$What failed with exit code $LASTEXITCODE."
     }
+}
+
+function New-CaBundle {
+    # Builds one PEM file from every certificate in $Dir. X509Certificate2 reads
+    # both PEM and DER, so the files do not need converting beforehand.
+    param([Parameter(Mandatory)][string]$Dir)
+    $files = Get-ChildItem -LiteralPath $Dir -File |
+        Where-Object { $_.Extension -in '.crt', '.cer', '.pem' }
+    if (-not $files) { return $null }
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($f in $files) {
+        $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($f.FullName)
+        $b64 = [Convert]::ToBase64String($cert.RawData, [Base64FormattingOptions]::InsertLineBreaks)
+        [void]$sb.AppendLine('-----BEGIN CERTIFICATE-----')
+        [void]$sb.AppendLine($b64)
+        [void]$sb.AppendLine('-----END CERTIFICATE-----')
+        Write-Host "  CA: $($f.Name)" -ForegroundColor DarkGray
+    }
+    $bundle = Join-Path ([System.IO.Path]::GetTempPath()) 'meo-ca-bundle.pem'
+    [System.IO.File]::WriteAllText($bundle, $sb.ToString(), (New-Object System.Text.ASCIIEncoding))
+    return $bundle
 }
 
 function Resolve-EditorCli {
@@ -120,9 +156,43 @@ try {
     }
     $Out = [System.IO.Path]::GetFullPath($Out)
 
+    # Corporate proxy (Zscaler) re-signs TLS: trust its CA chain for this run.
+    $bundle = $null
+    if ($InsecureTls) {
+        Write-Step 'TLS verification DISABLED for this run (-InsecureTls)'
+        $env:NODE_TLS_REJECT_UNAUTHORIZED = '0'
+    }
+    elseif (Test-Path -LiteralPath $CertDir) {
+        Write-Step "Building CA bundle from $CertDir"
+        $bundle = New-CaBundle -Dir $CertDir
+        if ($bundle) {
+            $env:NODE_EXTRA_CA_CERTS = $bundle
+            Write-Host "NODE_EXTRA_CA_CERTS=$bundle" -ForegroundColor DarkGray
+        }
+        else {
+            Write-Warning "No .crt/.cer/.pem files found in $CertDir."
+        }
+    }
+    else {
+        Write-Warning "CertDir '$CertDir' not found; continuing with the default trust store."
+    }
+
     if (-not $SkipDependencies) {
         Write-Step 'Installing locked dependencies (bun install --frozen-lockfile)'
-        Invoke-Checked -Exe 'bun' -Arguments @('install', '--frozen-lockfile') -What 'bun install'
+        $installArgs = @('install', '--frozen-lockfile')
+        # `bun install` ignores NODE_EXTRA_CA_CERTS and NODE_TLS_REJECT_UNAUTHORIZED;
+        # it only honours bunfig.toml [install] cafile / strict-ssl. Use a temp config.
+        if ($InsecureTls -or $bundle) {
+            $cfgPath = Join-Path ([System.IO.Path]::GetTempPath()) 'meo-bunfig.toml'
+            $lines = @('[install]')
+            if ($InsecureTls) { $lines += 'strict-ssl = false' }
+            else { $lines += ('cafile = "' + ($bundle -replace '\\', '/') + '"') }
+            [System.IO.File]::WriteAllText($cfgPath, (($lines -join "`n") + "`n"), (New-Object System.Text.ASCIIEncoding))
+            # Bun only accepts the `--config=<path>` form; a separate value is taken as a package.
+            $installArgs += ('--config=' + ($cfgPath -replace '\\', '/'))
+            Write-Host "bun config: $cfgPath ($($lines[1]))" -ForegroundColor DarkGray
+        }
+        Invoke-Checked -Exe 'bun' -Arguments $installArgs -What 'bun install'
     }
     else {
         Write-Step 'Skipping dependency install (-SkipDependencies)'
