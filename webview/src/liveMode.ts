@@ -57,7 +57,7 @@ import { latexDelimitersFacet } from './editor/mathSyntaxPreference';
 import { mathDelimiterLength } from './helpers/math';
 import { collectKbdTagRangesFromText, hasKbdTagMarker } from './helpers/kbd';
 import { currentSyntaxTree, getFencedCodeInfo, headingContentRange, headingLevelFromName, resolvedSyntaxTree, syntaxTreeChanged, withMarkdownSyntaxSnapshot } from './helpers/markdownSyntax';
-import { hasSameLiveMarkdownSyntax, hasSameLiveMarkdownOutsideBlock, isLineLocalParagraph } from './helpers/livePresentationSyntax';
+import { hasSameLiveMarkdownSyntax, hasSameLiveMarkdownOutsideBlock, isLineLocalFence, isLineLocalPresentation } from './helpers/livePresentationSyntax';
 import { indexSourceRanges } from './helpers/sourceRangeIndex';
 import { detailsBlockLiveExtensions, getDetailsBlocks, toggleDetailsBlock } from './helpers/detailsBlocks';
 import {
@@ -1250,11 +1250,12 @@ function addCodeContainerLines(
   builder: DecorationCollector,
   state: EditorState,
   node: SyntaxNode,
-  indent: LiveBlockIndentValue
+  indent: LiveBlockIndentValue,
+  rows?: LiveDecorationScope
 ): void {
   const cssIndent = liveBlockIndentCssValue(indent) ?? '0px';
   const quoted = typeof indent !== 'number' && Boolean(indent.quoteColumns?.length);
-  for (const line of getCodeBlockSourceLines(state, node)) {
+  for (const line of getCodeBlockSourceLines(state, node, rows)) {
     const visibleColumns = line.prefixColumns - line.quoteDepth;
     builder.push(Decoration.line({ attributes: {
       class: 'meo-md-code-container-line' + (quoted ? ' meo-md-quoted-code-block' : ''),
@@ -2353,12 +2354,17 @@ function buildDecorationRanges(state: EditorState, previous?: DecorationSet, cha
         const sourceDecorationStart = ranges.length;
         const indentColumns = getLiveBlockIndent(state, node.from, node.node);
         const lastCodeLine = getCodeBlockLastLine(state, node.node);
-        addLineClass(ranges, state, node.from, lastCodeLine.to, lineStyleDecos.codeBlock);
-        addBlockIndentLines(ranges, state, node.from, lastCodeLine.to, indentColumns);
-        addCodeContainerLines(ranges, state, node.node, indentColumns);
-        ranges.push(lineStyleDecos.codeBlockStart.range(state.doc.lineAt(node.from).from));
-        ranges.push(lineStyleDecos.codeBlockEnd.range(lastCodeLine.from));
-        if (node.name === 'FencedCode') {
+        const rows = scope && isLineLocalFence(state, node.node) ? scope : undefined;
+        const from = Math.max(node.from, rows?.from ?? node.from);
+        // addLineClass takes an exclusive end. Include a blank final visible row.
+        const to = rows ? Math.min(lastCodeLine.to, rows.to + 1) : lastCodeLine.to;
+        addLineClass(ranges, state, from, to, lineStyleDecos.codeBlock);
+        addBlockIndentLines(ranges, state, from, to, indentColumns);
+        addCodeContainerLines(ranges, state, node.node, indentColumns, rows);
+        const openingVisible = !rows || node.from >= rows.from;
+        if (openingVisible) ranges.push(lineStyleDecos.codeBlockStart.range(state.doc.lineAt(node.from).from));
+        if (!rows || lastCodeLine.from <= rows.to) ranges.push(lineStyleDecos.codeBlockEnd.range(lastCodeLine.from));
+        if (openingVisible && node.name === 'FencedCode') {
           const codeInfo = getFencedCodeInfo(state, node);
           const mermaidEditing = isGraphBlockLanguage(state, codeInfo) && getMermaidBlockMode(
             state, state.doc.lineAt(node.from).from, state.doc.lineAt(Math.max(node.to - 1, node.from)).to
@@ -2381,13 +2387,13 @@ function buildDecorationRanges(state: EditorState, previous?: DecorationSet, cha
             return;
           }
         }
-        addCodeLanguageLabel(ranges, state, node, activeLines);
+        if (openingVisible) addCodeLanguageLabel(ranges, state, node, activeLines);
         if (node.name === 'CodeBlock') {
           ranges.push(lineStyleDecos.indentedCodeBlockStart.range(state.doc.lineAt(node.from).from));
           ranges.push(lineStyleDecos.indentedCodeBlockEnd.range(lastCodeLine.from));
         }
-        addCodeBlockLineNumbers(ranges, state, node);
-        addCopyCodeButton(ranges, state, node);
+        addCodeBlockLineNumbers(ranges, state, node, rows);
+        if (openingVisible) addCopyCodeButton(ranges, state, node);
       }
 
       if (node.name === 'Emphasis') {
@@ -2983,8 +2989,8 @@ function collectCodeBlockLines(state: EditorState, tree: Tree, scope?: LiveDecor
         return;
       }
 
-      const startLineNo = state.doc.lineAt(node.from).number;
-      const endLineNo = state.doc.lineAt(Math.max(node.to - 1, node.from)).number;
+      const startLineNo = Math.max(scope?.fromLine ?? 1, state.doc.lineAt(node.from).number);
+      const endLineNo = Math.min(scope?.toLine ?? state.doc.lines, state.doc.lineAt(Math.max(node.to - 1, node.from)).number);
       for (let lineNo = startLineNo; lineNo <= endLineNo; lineNo += 1) {
         lines.add(lineNo);
       }
@@ -4010,7 +4016,10 @@ function projectInputCodeBlockLines(
       if (from === to && value.spec.attributes?.class?.split(/\s+/).includes('meo-md-code-container-line')) containerLine = value;
     });
     const additions: Range<Decoration>[] = [];
-    for (let lineNumber = nextFirstContentLine; lineNumber <= nextLastContentLine; lineNumber += 1) {
+    const band = node && isLineLocalFence(transaction.startState, node) ? getLivePresentationBand(transaction.state) : undefined;
+    const firstRow = band ? Math.max(nextFirstContentLine, nextDocument.lineAt(band.from).number) : nextFirstContentLine;
+    const lastRow = band ? Math.min(nextLastContentLine, nextDocument.lineAt(band.to).number) : nextLastContentLine;
+    for (let lineNumber = firstRow; lineNumber <= lastRow; lineNumber += 1) {
       const line = nextDocument.line(lineNumber);
       additions.push(codeBlockLineNumberDecoration(
         lineNumber - nextFirstContentLine + 1,
@@ -4030,8 +4039,8 @@ function projectInputCodeBlockLines(
     }
     const projectedClasses = new Set(['meo-md-code-line-numbered', lineStyleDecos.codeBlock.spec.class]);
     if (fenced) {
-      additions.push(lineStyleDecos.codeBlock.range(nextStartLine.from));
-      if (hasClosingFence) additions.push(lineStyleDecos.codeBlock.range(nextEndLine.from));
+      if (!band || nextStartLine.from >= band.from) additions.push(lineStyleDecos.codeBlock.range(nextStartLine.from));
+      if (hasClosingFence && (!band || nextEndLine.from <= band.to)) additions.push(lineStyleDecos.codeBlock.range(nextEndLine.from));
     }
     if (node?.name === 'CodeBlock') {
       for (const decoration of [lineStyleDecos.codeBlock, lineStyleDecos.codeBlockStart,
@@ -4187,9 +4196,9 @@ function rebuildLiveSelectionWithSyntax(decorations: DecorationSet, transaction:
     for (const range of entering) tree.iterate({ ...range, enter(node) {
       if (node.name === 'Document') return;
       if (node.to <= range.from || node.from >= range.to) return false;
-      if (isLineLocalParagraph(state.doc, node.node)) {
-        // The raw band may move entirely within one long paragraph. Rebuild
-        // every entering physical line, including its color and file links.
+      if (isLineLocalPresentation(state, node.node)) {
+        // The band can move entirely within one paragraph or source fence.
+        // Rebuild every entering row, including code numbers, colors and links.
         scopes.push({ from: state.doc.lineAt(Math.max(node.from, range.from)).from,
           to: state.doc.lineAt(Math.min(node.to, range.to)).to });
         return false;
@@ -4215,7 +4224,7 @@ function rebuildLiveSelectionWithSyntax(decorations: DecorationSet, transaction:
       let node = tree.cursor(IterMode.IgnoreMounts).moveTo(position, position === range.from ? 1 : -1).node;
       while (node.parent && node.parent.name !== 'Document') node = node.parent;
       if (node.name !== 'Document' && node.from <= range.to && node.to >= range.from
-        && !(getLivePresentationBand(state) && isLineLocalParagraph(state.doc, node))) {
+        && !(getLivePresentationBand(state) && isLineLocalPresentation(state, node))) {
         expanded.from = Math.min(expanded.from, state.doc.lineAt(node.from).from);
         expanded.to = Math.max(expanded.to, state.doc.lineAt(node.to).to);
         // Native HTML editing also owns the preview widget on the following

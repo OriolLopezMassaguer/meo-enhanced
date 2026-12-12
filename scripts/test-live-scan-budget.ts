@@ -90,6 +90,41 @@ import { detailsBlockStateExtensions } from '../webview/src/helpers/detailsBlock
 }
 
 {
+  const row = 'const value = 1;\n';
+  const text = '~~~js\n' + row.repeat(12_000) + '~~~';
+  const anchor = 6 + 7_000 * row.length + 2;
+  const base = EditorState.create({ doc: text, selection: { anchor }, extensions: editorMarkdownLanguage });
+  const tree = ensureSyntaxTree(base, text.length, 10_000)!;
+  const state = base.update({}).state.update({ effects: StateEffect.appendConfig.of(liveModeExtensions({ largeDocument: true })) }).state;
+  const band = getLivePresentationBand(state)!;
+  const window = livePresentationWindow(state, tree)!;
+  assert.deepEqual([window.scope.from, window.scope.to], [band.from, band.to],
+    'A top-level source fence must not pull twelve thousand code rows into the reading window');
+  function checkRows(source: EditorState) {
+    const current = getLivePresentationBand(source)!;
+    const first = source.doc.lineAt(current.from).number, last = source.doc.lineAt(current.to).number;
+    const rows: number[] = [];
+    const marks = getLivePresentationDecorations(source);
+    assert.ok(marks.size <= 5 * (last - first + 1), 'visible lines bound all code presentation, including provisional input');
+    for (const cursor = marks.iter(); cursor.value; cursor.next()) {
+      const attrs = cursor.value.spec.attributes;
+      if (attrs?.['data-meo-code-line-number']) {
+        assert.equal(Number(attrs['data-meo-code-line-number']), source.doc.lineAt(cursor.from).number - 1);
+        assert.equal(attrs.style, '--meo-code-line-number-width:5ch');
+        rows.push(cursor.from);
+      }
+    }
+    assert.deepEqual(rows, Array.from({ length: last - first + 1 }, (_, i) => source.doc.line(first + i).from));
+  }
+  checkRows(state);
+  const moved = state.update({ selection: { anchor: anchor + 2 * row.length } }).state;
+  checkRows(moved);
+  const at = moved.selection.main.head;
+  const split = moved.update({ changes: { from: at, insert: '\n' }, selection: { anchor: at + 1 }, userEvent: 'input.type' }).state;
+  checkRows(split);
+}
+
+{
   const prose = 'A long unbroken paragraph with #ab12cd and ordinary words.\n';
   const text = prose.repeat(12_000);
   const anchor = prose.length * 7_000 + 2;

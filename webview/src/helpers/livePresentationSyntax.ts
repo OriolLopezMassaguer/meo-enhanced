@@ -1,5 +1,8 @@
 import { IterMode, type SyntaxNode, type Tree } from '@lezer/common';
-import type { ChangeDesc, Text } from '@codemirror/state';
+import type { ChangeDesc, EditorState, Text } from '@codemirror/state';
+import { isMathFenceLanguage } from '../../../src/shared/mathFence';
+import { isGraphBlockLanguage } from '../editor/documentBlocks';
+import { getFencedCodeInfo, isUnindentedTopLevelFence } from './markdownSyntax';
 import { markdownStructureIdentity } from '../editor/markdownStructure';
 
 // A leaf paragraph may still contain raw TeX, HTML, footnotes or table
@@ -14,7 +17,17 @@ function isLineLocalText(text: Text): boolean {
   return local;
 }
 
-export function isLineLocalParagraph(doc: Text, node: SyntaxNode): boolean {
+/** A source-only fence decorates physical rows independently. Preview widgets,
+ * lists, quotes and indent-sensitive containers still own their whole block. */
+export function isLineLocalFence(state: EditorState, node: SyntaxNode): boolean {
+  if (!isUnindentedTopLevelFence(state, node)) return false;
+  const info = getFencedCodeInfo(state, node);
+  return !isMathFenceLanguage(info) && !isGraphBlockLanguage(state, info);
+}
+
+export function isLineLocalPresentation(state: EditorState, node: SyntaxNode): boolean {
+  const doc = state.doc;
+  if (node.name === 'FencedCode') return isLineLocalFence(state, node);
   return node.name === 'Paragraph' && node.parent?.name === 'Document' && !node.firstChild
     && doc.lineAt(node.from).number !== doc.lineAt(node.to).number
     && isLineLocalText(doc.slice(node.from, node.to));

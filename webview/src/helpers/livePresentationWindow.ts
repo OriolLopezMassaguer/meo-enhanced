@@ -1,9 +1,9 @@
 import type { EditorState, Range, Text } from '@codemirror/state';
 import { Decoration, type DecorationSet, type WidgetType } from '@codemirror/view';
-import type { Tree } from '@lezer/common';
+import { IterMode, type Tree } from '@lezer/common';
 import { getLivePresentationBand, createLiveViewportPlaceholder, isLiveViewportPlaceholder, restrictLiveWidgetPresentation } from './liveViewportPresentation';
 import { getLiveRenderedBlocks, type LiveRenderedBlock } from './liveRenderedBlocks';
-import { isLineLocalParagraph } from './livePresentationSyntax';
+import { isLineLocalPresentation } from './livePresentationSyntax';
 import { getDetailsBlocks } from './detailsBlocks';
 import { getMermaidBlockMode } from './mermaidEditing';
 import { isDisplayMathEditing } from './displayMathEditing';
@@ -99,11 +99,11 @@ export function livePresentationWindow(state: EditorState, tree: Tree): Presenta
   const { roots, index } = indexed;
   let from = band.from, to = band.to;
   const includeRoot = (position: number, side: -1 | 1) => {
-    let node = tree.resolveInner(position, side);
+    let node = tree.cursor(IterMode.IgnoreMounts).moveTo(position, side).node;
     while (node.parent && node.parent.name !== 'Document') node = node.parent;
     // A pending background parse is one anonymous, full-length placeholder.
     // Only actual Document children prove a semantic root to expand around.
-    if (node.parent?.name === 'Document' && !isLineLocalParagraph(state.doc, node)) {
+    if (node.parent?.name === 'Document' && !isLineLocalPresentation(state, node)) {
       from = Math.min(from, node.from); to = Math.max(to, node.to);
     }
   };
@@ -177,12 +177,12 @@ export function livePresentationWindow(state: EditorState, tree: Tree): Presenta
             }
           }, true);
           if (!richBlock) for (const [position, side] of [[bounds.from, 1], [bounds.to, bounds.to === bounds.from ? 1 : -1]] as const) {
-            let node = tree.resolveInner(position, side);
+            let node = tree.cursor(IterMode.IgnoreMounts).moveTo(position, side).node;
             if (node.name === 'QuoteMark' || node.name === 'ListMark') continue;
             // HTML's balanced semantic bounds are indexed above. Its raw
             // Markdown node can also own unrelated trailing quoted source.
             while (node.parent && !/^(?:Paragraph|Task|Table|FencedCode|CodeBlock|ATXHeading[1-6]|SetextHeading[12]|HorizontalRule)$/.test(node.name)) node = node.parent;
-            if (node.name !== 'Document' && !isLineLocalParagraph(state.doc, node)) { bounds.from = Math.min(bounds.from, node.from); bounds.to = Math.max(bounds.to, node.to); }
+            if (node.name !== 'Document' && !isLineLocalPresentation(state, node)) { bounds.from = Math.min(bounds.from, node.from); bounds.to = Math.max(bounds.to, node.to); }
           }
           index.extend(bounds); detailsIndex!.extend(bounds);
           decorations.between(bounds.from, bounds.to, (from, to, value) => {

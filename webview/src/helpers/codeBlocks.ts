@@ -598,7 +598,8 @@ export function isFenceMarker(state: EditorState, from: number, to: number): boo
   return /^`{3,}$/.test(text) || /^~{3,}$/.test(text);
 }
 
-export function addCodeBlockLineNumbers(builder: any[], state: EditorState, node: any): void {
+export function addCodeBlockLineNumbers(builder: any[], state: EditorState, node: SyntaxNodeRef,
+  rows?: { fromLine: number; toLine: number }): void {
   const body = node.name === 'FencedCode' ? getFencedCodeBodyRange(state, node.node) : { from: node.from, to: node.to };
   if (!body) return;
   const firstContentLine = state.doc.lineAt(body.from).number;
@@ -606,7 +607,9 @@ export function addCodeBlockLineNumbers(builder: any[], state: EditorState, node
   const lineCount = Math.max(0, lastContentLine - firstContentLine + 1);
   const numberWidth = Math.max(2, String(lineCount).length);
 
-  for (let lineNo = firstContentLine; lineNo <= lastContentLine; lineNo += 1) {
+  const start = Math.max(firstContentLine, rows?.fromLine ?? firstContentLine);
+  const end = Math.min(lastContentLine, rows?.toLine ?? lastContentLine);
+  for (let lineNo = start; lineNo <= end; lineNo += 1) {
     const line = state.doc.line(lineNo);
     const codeLineNumber = lineNo - firstContentLine + 1;
     builder.push(codeBlockLineNumberDecoration(codeLineNumber, numberWidth).range(line.from));
