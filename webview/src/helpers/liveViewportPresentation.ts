@@ -9,12 +9,20 @@ import { commitObservedEditorSize } from '../editor/layoutMeasurement';
 type Band = { from: number; to: number };
 const overscanLines = 80;
 const setPresentationBand = StateEffect.define<Band>();
+function initialBand(state: EditorState, viewport?: Band): Band {
+  const { doc, selection } = state;
+  const head = selection.main.head;
+  // Scrolling need not move the caret. Seed the same bounded window around
+  // the reading surface, even if the caret is many screens away.
+  const line = viewport && viewport.to <= doc.length && (head < viewport.from || head > viewport.to)
+    ? Math.floor((doc.lineAt(viewport.from).number + doc.lineAt(viewport.to).number) / 2)
+    : doc.lineAt(head).number;
+  return { from: doc.line(Math.max(1, line - overscanLines)).from,
+    to: doc.line(Math.min(doc.lines, line + overscanLines)).to };
+}
+
 const presentationBand = StateField.define<Band>({
-  create(state) {
-    const line = state.doc.lineAt(state.selection.main.head).number;
-    return { from: state.doc.line(Math.max(1, line - overscanLines)).from,
-      to: state.doc.line(Math.min(state.doc.lines, line + overscanLines)).to };
-  },
+  create: state => initialBand(state),
   update(band, transaction) {
     const replacement = transaction.effects.find(effect => effect.is(setPresentationBand));
     if (replacement) return replacement.value;
@@ -84,8 +92,9 @@ export function restrictLiveWidgetPresentation(ranges: Range<Decoration>[], stat
   }
 }
 
-export function liveViewportPresentationExtensions() {
-  return [presentationBand, ViewPlugin.define(view => {
+export function liveViewportPresentationExtensions(initialViewport?: Band) {
+  const field = initialViewport ? presentationBand.init(state => initialBand(state, initialViewport)) : presentationBand;
+  return [field, ViewPlugin.define(view => {
     let disposed = false, queued = false;
     const readingConsumer = {};
     let compositionFrame: number | null = null;

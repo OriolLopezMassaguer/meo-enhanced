@@ -2,6 +2,7 @@ import { setShikiTheme } from '../webview/src/helpers/shikiHighlighter';
 import { forceParsing } from '@codemirror/language';
 import { EditorView } from '@codemirror/view';
 import { createEditor } from './test-editor-factory';
+import { getLivePresentationBand, isLiveViewportPresentationEffect } from '../webview/src/helpers/liveViewportPresentation';
 import { currentSyntaxTree } from '../webview/src/helpers/markdownSyntax';
 
 // Keep CodeMirror's projection representation inside the test-owned measuring seam.
@@ -20,4 +21,5 @@ function captureLiveProjectionWork(editor: ReturnType<typeof createEditor>): () 
   return () => current() !== before;
 }
 
-(globalThis as any).ModeParserReuse = { createEditor, currentSyntaxTree, forceParsing, captureLiveProjectionWork, setShikiTheme };
+(globalThis as any).ModeParserReuse = { createEditor, currentSyntaxTree, forceParsing, captureLiveProjectionWork, setShikiTheme,
+  getLivePresentationBand, isLiveViewportPresentationEffect };

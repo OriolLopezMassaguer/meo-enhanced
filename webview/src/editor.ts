@@ -1,7 +1,7 @@
 import { editorSearch, type SearchOptions, type SearchMatchRange } from './editor/searchPresentation';
 import { readDocumentTextProjection } from './application/documentTextProjection';
 import type { SourceSelection } from '../../src/protocol/sourceSelection';
-import { createEditorScrollOwnership, editorManagedScroll, editorScrollIntoView } from './editor/scrollEffects';
+import { createEditorScrollOwnership, editorManagedScroll, editorScrollIntoView, editorScrollSnapshot } from './editor/scrollEffects';
 import { latexDelimitersFacet } from './editor/mathSyntaxPreference';
 import { markdownSyntaxPublication } from './editor/markdownSyntaxPublication';
 import { editorViewportBounds } from './editor/editorViewportBounds';
@@ -4440,6 +4440,9 @@ export function createEditor({
         void editorHistoryRuntime?.dispatch({ type: 'presentationChanged' });
 
         const topPosition = isTransactionCurrent() ? null : computeTopVisiblePosition();
+        // A font/line-height change would otherwise mount the old pixel
+        // viewport in the new mode before remounting the reading position.
+        const snapshot = view.inView && view.scrollDOM.scrollTop > 0 ? editorScrollSnapshot(view) : null;
         if (deferViewportRestore) viewportController.markDeferredModeMutation();
         else viewportController.markInteraction();
 
@@ -4461,8 +4464,11 @@ export function createEditor({
             effects: [
               setMermaidSearchRevealEffect.of(null),
               setLatexMathSearchRevealEffect.of(null),
+              ...(snapshot ? [snapshot] : []),
               modeCompartment.reconfigure(
-                nextMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({ largeDocument: boundedEditorWork, language: modeLanguage() })] : sourceMode(boundedEditorWork, lightweightSourceSyntax, modeLanguage())
+                nextMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({
+                  largeDocument: boundedEditorWork, language: modeLanguage(), initialViewport: view.inView ? view.viewport : undefined
+                })] : sourceMode(boundedEditorWork, lightweightSourceSyntax, modeLanguage())
               ),
               gitGutterCompartment.reconfigure(
                 nextMode === 'live' ? gitDiffGutterLiveRenderExtensions() : gitDiffGutterRenderExtensions()

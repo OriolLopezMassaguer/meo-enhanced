@@ -5342,7 +5342,11 @@ const editorMarkdownLanguages = editorBaseMarkdownParsers.map(editorBaseMarkdown
 export const getEditorMarkdownLanguage = (latexDelimiters = false) => editorMarkdownLanguages[Number(latexDelimiters)]!;
 export const editorMarkdownLanguage = getEditorMarkdownLanguage();
 
-export function liveModeExtensions(options: { readonly largeDocument?: boolean; readonly language?: Extension } = {}): Extension[] {
+export function liveModeExtensions(options: {
+  readonly largeDocument?: boolean;
+  readonly language?: Extension;
+  readonly initialViewport?: SourceRange;
+} = {}): Extension[] {
   return [
     ...liveInputDerivedWorkExtensions(options),
     // The side canvas already follows native source updates in its own measure
@@ -5363,7 +5367,7 @@ export function liveModeExtensions(options: { readonly largeDocument?: boolean; 
       || !!preparedMarkdownStructure(state) || markdownStructureAvailable(state)),
     // Seed changed-line conflict proofs before any Live presentation reader.
     ...mergeConflictSourceExtensions(),
-    ...(options.largeDocument ? liveViewportPresentationExtensions() : []),
+    ...(options.largeDocument ? liveViewportPresentationExtensions(options.initialViewport) : []),
     options.language ?? editorMarkdownLanguage,
     options.largeDocument ? viewportSyntaxHighlighting(liveHighlightStyle, {
       // Accepted Live presentation already hides markers and styles link text.
