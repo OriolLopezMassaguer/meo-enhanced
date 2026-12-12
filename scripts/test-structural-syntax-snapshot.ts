@@ -19,7 +19,7 @@ mock.module('@codemirror/language', () => ({ ...language,
   ensureSyntaxTree: (...args: Parameters<typeof ensure>) => { ensureCalls++; return ensure(...args); }
 }));
 const { editorMarkdownLanguage } = await import('../webview/src/liveMode');
-const { longCodeBlockSessionUiExtension } = await import('../webview/src/helpers/longCodeBlocks');
+const { longCodeBlockSessionUiExtension, codeEditingBlockAt, codeLineNumberSourceAt } = await import('../webview/src/helpers/longCodeBlocks');
 const { getLiveRenderedBlocks } = await import('../webview/src/helpers/liveRenderedBlocks');
 const { parseFootnotes, projectUnchangedFootnotes } = await import('../webview/src/helpers/footnotes');
 const { prepareMarkdownDocumentContext, adoptMarkdownDocumentContext } = await import('../webview/src/markdownDocumentContext');
@@ -58,6 +58,37 @@ try {
   assert.equal(readCodeFenceSource(state, republished), fences);
   assert.equal(traversals, 0, 'publishing code tokens must reuse structural discovery, math and literal indexes');
 } finally { Tree.prototype.iterate = iterate; }
+
+{
+  const { liveInputDerivedWorkExtensions } = await import('../webview/src/editor/liveInputDerivedWork');
+  const document = 'Intro\n\n' + '~~~js\nconst a = 1;\n~~~\n\n'.repeat(2_500) + 'Tail';
+  let before = EditorState.create({ doc: document, extensions: [
+    editorMarkdownLanguage, liveInputDerivedWorkExtensions({ largeDocument: true })
+  ] });
+  ensure(before, before.doc.length, 10_000);
+  before = before.update({}).state.update({ effects: StateEffect.appendConfig.of(longCodeBlockSessionUiExtension()) }).state;
+  const pos = document.lastIndexOf('const');
+  const last = codeLineNumberSourceAt(before, pos)!;
+  assert.equal(last.contentFrom, pos);
+  const map = ChangeSet.prototype.mapPos;
+  let calls = 0;
+  ChangeSet.prototype.mapPos = function (this: ChangeSet, ...args: Parameters<typeof map>) {
+    calls++;
+    return map.apply(this, args);
+  } as typeof map;
+  let after: EditorState;
+  try {
+    const from = document.length;
+    after = before.update({ changes: { from, insert: '!' }, selection: { anchor: from + 1 }, userEvent: 'input.type' }).state;
+  } finally { ChangeSet.prototype.mapPos = map; }
+  assert.ok(calls < 128, 'tail typing must not remap earlier fences: ' + calls);
+  console.log(`Tail input after 2,500 code fences used ${calls} position mappings`);
+  assert.deepEqual(codeLineNumberSourceAt(after, pos), last);
+  const shifted = after.update({ changes: { from: 0, insert: '字' }, userEvent: 'input.type' }).state;
+  assert.equal(codeLineNumberSourceAt(shifted, pos + 1)?.contentFrom, pos + 1);
+  assert.equal(codeEditingBlockAt(shifted, pos + 1)?.from, last.from + 1);
+  assert.deepEqual(codeLineNumberSourceAt(before, pos), last, 'later edits cannot mutate previous session records');
+}
 
 const outerParser = (markdownLanguage.parser as MarkdownParser).configure([...inlineMarkdownExtensions, { remove: ['Emoji'] }]);
 {
