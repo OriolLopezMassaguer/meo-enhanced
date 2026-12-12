@@ -7,6 +7,7 @@ import { collectInlineFootnoteMarkerRanges } from './inlineFootnotes';
 import { highlightMarkdownExtension } from './highlightSyntax';
 import { collectInlineMathExcludedRanges, createMathLiteralSyntaxExtension, htmlCodeLiteralSyntaxExtension } from './markdownLiteralSyntax';
 import { createPunctuationInlineStyleExtension } from './punctuationSyntax';
+import { plainInlineText } from '../../../src/foundation/plainInlineText';
 import { wikiImageMarkdownExtension } from '../../../src/foundation/wikiReference';
 import { createMarkdownContentGrammar, inlineScriptMarkdownExtension } from './markdownContentGrammar';
 
@@ -52,17 +53,6 @@ const tableBlockBoundaryExtension: MarkdownConfig = { parseBlock: [{
       return isThematicBreakLine(line.text.slice(line.pos));
     }
     return tableBlock.endLeaf!(context, line, leaf);
-  }
-}] };
-
-// Plain text has no inline nodes. Reject the entire shortcut on any delimiter,
-// hard break, or possible GFM autolink, leaving resolution to the full grammar.
-const inlineSyntax = /[\\`&<*_\[\]!~^=$:@]|www\.|  \n/;
-const plainInlineText: MarkdownConfig = { parseInline: [{
-  name: 'PlainInlineText', before: 'Escape',
-  parse(context, _next, position) {
-    if (position !== context.offset || context.text.length < 16 || inlineSyntax.test(context.text)) return -1;
-    return context.end;
   }
 }] };
 

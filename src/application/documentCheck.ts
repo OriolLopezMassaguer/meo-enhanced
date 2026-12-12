@@ -14,7 +14,7 @@ export type DocumentScanner = (text: string, writing: boolean, signal?: AbortSig
 export function scanDocument(text: string, writing: boolean, checkActive?: () => void): DocumentScan {
   checkActive?.();
   if (text.length > maxCheckCharacters) return { issues: [], writingStart: 0, local: [], limited: true };
-  const { references, anchors, footnotes, footnoteUses, literals } = documentReferences(text);
+  const { references, anchors, footnotes, footnoteUses, literals } = documentReferences(text, { includeLiterals: writing });
   checkActive?.();
   const issues: DocumentIssue[] = [];
   let limited = false;
@@ -53,14 +53,20 @@ export function scanDocument(text: string, writing: boolean, checkActive?: () =>
   checkActive?.();
   if (writing) {
     // Suggestions are opt-in. Mask source literals and paths before looking at prose.
-    const chars = text.split('');
-    const mask = (start: number, end: number) => chars.fill(' ', start, end);
-    for (const range of literals) mask(range.from, range.to);
     // Stop at a new opener so repeated unclosed delimiters cannot rescan the whole document.
     for (const match of text.matchAll(/\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\\\[(?:(?!\\\[)[\s\S])*?\\\]|\\\((?:(?!\\\()[^\n])*?\\\)|https?:\/\/\S+|(?<![\w.-])[\w.-]+(?:[\\/][^\s\\/]+)+/g)) {
-      mask(match.index!, match.index! + match[0].length);
+      literals.push({ from: match.index!, to: match.index! + match[0].length });
     }
-    const prose = chars.join('');
+    // Preserve UTF-16 offsets without allocating an array entry per character.
+    let cursor = 0;
+    const parts: string[] = [];
+    for (const { from, to } of literals.sort((a, b) => a.from - b.from)) {
+      if (to <= cursor) continue;
+      if (cursor < from) parts.push(text.slice(cursor, from));
+      parts.push(' '.repeat(to - Math.max(cursor, from)));
+      cursor = to;
+    }
+    const prose = cursor ? parts.join('') + text.slice(cursor) : text;
     for (const match of prose.matchAll(/(\b(?:TODO|FIXME|TBD|XXX)\b|待补充|待完善|待确认|占位文字)|(\p{Script=Han}[A-Za-z0-9]|[A-Za-z0-9]\p{Script=Han})|(?<=\p{Script=Han})[,;:!?](?=\p{Script=Han})|(?<=[a-zA-Z])[，；：！？](?=[a-zA-Z])/gu)) {
       const value = match[0];
       const kind = match[1] ? 'todo' : match[2] ? 'spacing' : 'punctuation';

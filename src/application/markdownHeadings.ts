@@ -2,10 +2,14 @@ import MarkdownIt from 'markdown-it';
 import { blankMarkdownFrontmatter } from '../foundation/markdownFrontmatter';
 import { markdownHeadingCandidates } from './markdownHeadingCandidates';
 
+let parser: MarkdownIt | undefined;
+
 /** Use the Preview heading text and document-order anchor allocation for links and checks. */
 export function currentMarkdownHeadings(text: string) {
-  if (text.length > 2_000_000) return [];
-  const tokens = new MarkdownIt({ html: true }).parse(blankMarkdownFrontmatter(text), {});
+  // ATX headings require '#', Setext underlines require '-' or '='.
+  if (text.length > 2_000_000 || !text.includes('#') && !text.includes('-') && !text.includes('=')) return [];
+  parser ??= new MarkdownIt({ html: true });
+  const tokens = parser.parse(blankMarkdownFrontmatter(text), {});
   const headings = tokens.flatMap((token, index) => {
     if (token.type !== 'heading_open') return [];
     const inline = tokens[index + 1];

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { MarkdownParser } from '@lezer/markdown';
+import MarkdownIt from 'markdown-it';
 import { checkDocument, scanDocument } from '../src/application/documentCheck';
 import { mock } from 'bun:test';
 import { URI, Utils } from 'vscode-uri';
@@ -57,6 +59,37 @@ const prose = '1𠀀 𠀀A 待确认 \\[ TODO 公式A \\] \\( FIXME \\) 甲,乙'
 assert.deepEqual((await checkDocument(prose, true, async () => true)).map(({ kind, from, to }) =>
   [kind, prose.slice(from, to)]), [['spacing', '1𠀀'], ['spacing', '𠀀A'], ['todo', '待确认'], ['punctuation', ',']]);
 assert.deepEqual((await checkDocument('![a](x.png)', false, async () => undefined)).map(item => item.kind), ['partial']);
+{
+  const parseHeadings = MarkdownIt.prototype.parse;
+  const parseMarkdown = MarkdownParser.prototype.parse;
+  let parses = 0;
+  MarkdownIt.prototype.parse = function (...args: Parameters<typeof parseHeadings>) { parses++; return parseHeadings.apply(this, args); };
+  MarkdownParser.prototype.parse = function (...args: Parameters<typeof parseMarkdown>) { parses++; return parseMarkdown.apply(this, args); };
+  try {
+    for (const length of [32, 8_000]) {
+      const text = '普通段落。 Plain text with no embedded markup.\n\n'.repeat(length);
+      for (const writing of [false, true]) {
+        assert.deepEqual(scanDocument(text, writing), { issues: [], writingStart: 0, local: [], limited: false });
+      }
+    }
+    assert.equal(parses, 0, 'unmarked prose requires no reference or heading parser');
+  } finally {
+    MarkdownIt.prototype.parse = parseHeadings;
+    MarkdownParser.prototype.parse = parseMarkdown;
+  }
+  const masked = ['---', 'title: TODO', '---', '', '    TODO', '', '\tTODO', '', '~~~', 'TODO', '~~~', '',
+    '正文 `TODO` $FIXME$ [title](assets/TODO.md) https://example.org/TODO', '待确认 𠀀A'].join('\r\n');
+  assert.deepEqual(scanDocument(masked, true).issues.map(issue => [issue.kind, masked.slice(issue.from, issue.to)]),
+    [['todo', '待确认'], ['spacing', '𠀀A']], 'masking keeps original CRLF and UTF-16 coordinates');
+  for (const underline of ['-', '=']) {
+    const source = 'Title\n' + underline + '\n\n[see](#title)\n\n#### Skipped';
+    assert.deepEqual(scanDocument(source, false).issues.map(issue => issue.kind), ['headingLevel']);
+  }
+  assert.equal(scanDocument('> # Header\n\n> ### Skipped', false).issues[0]?.kind, 'headingLevel');
+  const plainCode = '    TODO\n\n\tTODO\n\n`FIXME`\n\n~~~\nTODO\n~~~';
+  assert.deepEqual(scanDocument(plainCode, true).issues, []);
+  assert.deepEqual(scanDocument('   \rTODO', true).issues, [], 'a bare CR can complete code indentation');
+}
 const tooMany = await checkDocument('[a](#missing) '.repeat(250), false, async () => true);
 assert.equal(tooMany.length, 200);
 assert.equal(tooMany.at(-1)?.kind, 'partial');

@@ -2,6 +2,7 @@ import { GFM, parser } from '@lezer/markdown';
 import { scanHtmlTags } from '../foundation/htmlSyntax';
 import { normalizeLinkDestination } from '../foundation/linkDestination';
 import { markdownFrontmatterLineCount } from '../foundation/markdownFrontmatter';
+import { plainInlineText } from '../foundation/plainInlineText';
 import { collectWikiReferences, wikiImageMarkdownExtension } from '../foundation/wikiReference';
 
 export interface DocumentReference {
@@ -12,25 +13,36 @@ export interface DocumentReference {
   image: boolean;
 }
 
-const markdown = parser.configure([GFM, wikiImageMarkdownExtension]);
+const markdown = parser.configure([GFM, plainInlineText, wikiImageMarkdownExtension]);
 const labelKey = (value: string) => value.toLowerCase().replace(/\s+/g, ' ').trim();
 
 /** Keep offsets in the original Markdown. This runs only for an explicit check or export. */
-export function documentReferences(text: string) {
-  const lines = text.split('\n');
-  const frontmatter = markdownFrontmatterLineCount(lines);
-  const bodyStart = frontmatter ? Math.min(text.length, lines.slice(0, frontmatter).join('\n').length + 1) : 0;
-  const body = text.slice(bodyStart);
-  // Lezer consumes LF. Keep CRLF offsets intact, including blank lines that end HTML blocks.
-  const tree = markdown.parse(body.replace(/\r(?=\n)/g, ' '));
+export function documentReferences(text: string, { includeLiterals = true } = {}) {
   const references: DocumentReference[] = [];
-  const literals: { from: number; to: number }[] = [{ from: 0, to: bodyStart }];
-  const used = new Map<string, boolean>();
-  const definitions = new Map<string, DocumentReference>();
+  const literals: { from: number; to: number }[] = [];
   const anchors = new Set<string>();
   const footnotes = new Set<string>();
   const footnoteUses: { from: number; to: number; label: string }[] = [];
-  const ignore = (from: number, to: number) => literals.push({ from: from + bodyStart, to: to + bodyStart });
+  const result = { references, literals, anchors, footnotes, footnoteUses };
+  // All link, footnote, wiki and HTML sources require an opener. Writing
+  // checks also need frontmatter, escapes and all forms of literal code.
+  if (!text.includes('[') && !text.includes('<') && (!includeLiterals || !/[`~\\\t]|[ \r]{4}|---/.test(text))) {
+    if (includeLiterals) literals.push({ from: 0, to: 0 });
+    return result;
+  }
+
+  const lines = text.split('\n');
+  const frontmatter = markdownFrontmatterLineCount(lines);
+  const bodyStart = frontmatter ? Math.min(text.length, lines.slice(0, frontmatter).join('\n').length + 1) : 0;
+  if (includeLiterals) literals.push({ from: 0, to: bodyStart });
+  const body = text.slice(bodyStart);
+  // Lezer consumes LF. Keep CRLF offsets intact, including blank lines that end HTML blocks.
+  const tree = markdown.parse(body.replace(/\r(?=\n)/g, ' '));
+  const used = new Map<string, boolean>();
+  const definitions = new Map<string, DocumentReference>();
+  const ignore = (from: number, to: number) => {
+    if (includeLiterals) literals.push({ from: from + bodyStart, to: to + bodyStart });
+  };
   let htmlLiteralDepth = 0, literalStart = 0;
   for (const wiki of collectWikiReferences(body, tree)) {
     const start = body.indexOf(wiki.target, wiki.from + (wiki.embed ? 3 : 2));
@@ -113,7 +125,7 @@ export function documentReferences(text: string) {
     if (used.has(key)) references.push({ ...ref, image: !!used.get(key) });
   }
   references.sort((a, b) => a.from - b.from);
-  return { references, literals, anchors, footnotes, footnoteUses };
+  return result;
 }
 
 export function isLocalReference(target: string): boolean {
