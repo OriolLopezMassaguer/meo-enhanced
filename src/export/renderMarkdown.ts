@@ -527,16 +527,27 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
       }
     }
   } satisfies sanitizeHtml.IOptions;
-  const sanitize = (rawHtml: string): RenderMarkdownResult => {
-    const customTags = github ? [] : [...new Set(getHtmlTagNames(rawHtml).filter(isCustomHtmlTag))];
+  const sanitize = (rawHtml: string, scope: 'block' | 'document' = 'block'): RenderMarkdownResult => {
+    const tags = github ? [] : [...new Set(getHtmlTagNames(rawHtml))];
+    const customTags = tags.filter(isCustomHtmlTag);
+    let allowedAttributes = sanitizeOptions.allowedAttributes;
+    if (!github && scope === 'block') {
+      // sanitize-html compiles attribute globs on every call. A paragraph needs
+      // only its own rules and the wildcard rules. Never mutate the shared policy.
+      allowedAttributes = { '*': sanitizeOptions.allowedAttributes['*']! };
+      for (const name of tags) {
+        const tag = canonicalHtmlTagName(name);
+        if (Object.hasOwn(sanitizeOptions.allowedAttributes, tag)) allowedAttributes[tag] = sanitizeOptions.allowedAttributes[tag]!;
+      }
+    }
     const options = customTags.length ? {
       ...sanitizeOptions,
       allowedTags: [...sanitizeOptions.allowedTags, ...customTags],
       allowedAttributes: {
         ...Object.fromEntries(customTags.map(tag => [tag, getSupportedHtmlAttributes(tag)])),
-        ...sanitizeOptions.allowedAttributes
+        ...allowedAttributes
       }
-    } : sanitizeOptions;
+    } : { ...sanitizeOptions, allowedAttributes };
     const source = github ? replaceGithubEmoji(linkifyGithubFilteredHtml(addGithubDetailsSummary(stripGithubSelectMarkup(rawHtml))), deferImageSrc) : rawHtml;
     return { html: sanitizeHtml(source, options), hasMermaid, hasMath };
   };
@@ -587,7 +598,7 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
     renderAll: () => {
       deferredInline?.prepareAll();
       const rendered = sanitize(prefix + md.renderer.render(bodyTokens, md.options, environment)
-        + (options.sourceFootnotes ? '' : preparedMarkdown.footnotesHtml));
+        + (options.sourceFootnotes ? '' : preparedMarkdown.footnotesHtml), 'document');
       if (tableOfContents) {
         rendered.hasTableOfContents = true;
         if (options.target === 'pdf') rendered.pdfOutline = tableOfContents.entries;

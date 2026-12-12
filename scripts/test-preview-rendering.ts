@@ -489,6 +489,29 @@ for (const preset of ['default', 'github-readme'] as const) {
     'HTML containers spanning Markdown roots must stay balanced in one presentation block');
 }
 {
+  const markdownText = [
+    'First paragraph with [an external link](https://example.org/path "Title").',
+    '<section data-note="x > y" id="demo"><time datetime="2026-03-11">Date</time></section>',
+    '<svg viewBox="0 0 4 4"><defs><linearGradient id="tint" gradientUnits="userSpaceOnUse">'
+      + '<stop offset="50%" stop-color="red"/></linearGradient></defs><rect width="4" height="4" fill="url(#tint)"/></svg>',
+    '<demo-card aria-label="Card" data-type="cover" onclick="bad()">Custom</demo-card>',
+    '<picture><source srcset="a.png 1x, b.png 2x"><img alt="pic" width="40" src="a.png"></picture>',
+    'Text <kbd>Ctrl</kbd> and <a href="javascript:bad()" onfocus="bad()">label</a>.'
+  ].join('\n\n');
+  const options = { markdownText, markdownFilePath: '/fixture/attributes.md', target: 'html' as const, deferImages: true };
+  const expected = renderMarkdownToHtml(options).html;
+  const prepared = prepareMarkdownPresentation({ ...options, windowedPresentation: true });
+  const chunks = prepared.blocks.map(block => prepared.renderBlock(block.index).html);
+  assert.equal(chunks.join(''), expected, 'Per-block policies must preserve the complete sanitized presentation');
+  assert.match(expected, /gradientUnits="userSpaceOnUse"/);
+  assert.match(expected, /<demo-card [^>]*data-type="cover"/);
+  assert.match(expected, /datetime="2026-03-11"/);
+  assert.doesNotMatch(expected, /\son(?:click|focus)=|href="javascript:/i);
+  for (const { index } of [...prepared.blocks].reverse()) {
+    assert.equal(prepared.renderBlock(index).html, chunks[index], 'A fragment cannot change the policy of a later block');
+  }
+}
+{
   let highlighted = 0;
   const markdownText = '# First viewport\n\n' + '```js\nconst value = 42;\n```\n\n'.repeat(1000);
   const prepared = prepareMarkdownPresentation({ markdownText, markdownFilePath: 'C:/tmp/demand.md', target: 'html',
