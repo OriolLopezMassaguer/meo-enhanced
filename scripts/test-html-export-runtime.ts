@@ -22,6 +22,7 @@ try {
     sourceDocumentPath: path.join(fixtureRoot, 'diagram.md'),
     outputFilePath: outputHtmlPath,
     target: 'html',
+    shikiLanguageAssetsRoot: path.resolve('webview/dist'),
     mermaidRuntimeSrc: 'file:///missing-mermaid-runtime.js',
     baseHref: 'file:///',
     title: 'Mermaid export'
@@ -66,9 +67,29 @@ try {
     assert.deepEqual(fs.readdirSync(fixtureRoot), before, 'failure cleans up only its own temporary file');
     const versions = ['甲'.repeat(300_000), '乙'.repeat(300_000)];
     await Promise.all(versions.map(contents => writeExportFile(target, contents)));
-    assert.ok(versions.includes(fs.readFileSync(target, 'utf8')), 'concurrent exports must leave a complete file');
+    assert.equal(fs.readFileSync(target, 'utf8'), versions[1], 'the most recent request wins for the same path');
     assert.deepEqual(fs.readdirSync(fixtureRoot), before);
   }
+
+  const paused = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const target = path.join(fixtureRoot, 'queue.html');
+  async function* slowFailure() {
+    yield Buffer.from('partial');
+    paused.resolve();
+    await resume.promise;
+    throw new Error('blocked writer failed');
+  }
+  const first = assert.rejects(writeExportFile(target, slowFailure()), /blocked writer failed/);
+  await paused.promise;
+  const following = writeExportFile(target, 'completed');
+  const deadline = setTimeout(() => resume.reject(new Error('unrelated destination was blocked')), 5_000);
+  try {
+    await writeExportFile(path.join(fixtureRoot, 'other.html'), 'independent');
+    assert.equal(fs.existsSync(target), false, 'same-path writers must wait while independent destinations proceed');
+  } finally { clearTimeout(deadline); resume.resolve(); }
+  await Promise.all([first, following]);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'completed', 'a failed write must not poison the queue');
 
   const injectedStyles = '.safe{color:green}</StYlE><script data-meo-style-injection>globalThis.__meoInjected=true</script><style>';
   const injectionProbe = buildExportHtmlDocument({
