@@ -26,7 +26,8 @@ export function createPreviewDocumentSearch(manifest: PreviewDocumentManifest, d
   let anchor: SearchMatchAnchor | null = null;
   let counts: SearchResult['blocks'] = [];
   let steps = 0, navigationGeneration = 0;
-  let ruler: HTMLCanvasElement | null = null;
+  let ruler: HTMLElement | null = null;
+  let marker: HTMLElement | null = null;
   const events = new AbortController();
   const canRun = () => !disposed && ready && dependencies.isVisible();
   const cancelTimer = () => { if (timer !== null) clearTimeout(timer); timer = null; };
@@ -35,27 +36,34 @@ export function createPreviewDocumentSearch(manifest: PreviewDocumentManifest, d
     dependencies.visible.adapter.setSearchAnchor(active && document?.querySelector(`[data-meo-preview-block="${active.block}"]`)
       ? { line: active.line, occurrence: active.occurrence } : null);
   };
-  const drawRuler = () => {
+  const drawRuler = (reusePositions = false) => {
     const document = dependencies.getDocument(), window = document?.defaultView;
-    if (!document || !window || !canRun() || !query || !total) { ruler?.remove(); ruler = null; return; }
-    if (ruler?.ownerDocument !== document) {
-      ruler?.remove(); ruler = document.createElement('canvas');
-      ruler.className = 'meo-preview-search-overview-ruler'; ruler.setAttribute('aria-hidden', 'true');
-      document.body.append(ruler);
+    if (!document || !window || !canRun() || !query || !total) {
+      ruler?.remove(); ruler = marker = null;
+      return;
     }
     const height = window.innerHeight, ratio = window.devicePixelRatio || 1;
-    ruler.style.height = `${height}px`; ruler.width = Math.ceil(6 * ratio); ruler.height = Math.ceil(height * ratio);
-    const context = ruler.getContext('2d');
-    if (!context) return;
-    context.scale(ratio, ratio);
     const extent = Math.max(1, dependencies.viewport.totalHeight());
-    context.fillStyle = '#ffff00';
-    for (const [block] of counts) context.fillRect(0, Math.min(height - 2,
-      dependencies.viewport.position(block) / extent * height), 6, 2);
-    if (active) {
-      context.fillStyle = '#ff9632';
-      context.fillRect(0, Math.min(height - 3, dependencies.viewport.position(active.block) / extent * height), 6, 3);
+    if (!reusePositions || ruler?.ownerDocument !== document || !marker) {
+      ruler?.remove();
+      ruler = document.createElement('div');
+      ruler.className = 'meo-preview-search-overview-ruler'; ruler.setAttribute('aria-hidden', 'true');
+      const canvas = document.createElement('canvas');
+      canvas.style.display = 'block'; canvas.style.width = '100%'; canvas.style.height = `${height}px`;
+      canvas.width = Math.ceil(6 * ratio); canvas.height = Math.ceil(height * ratio);
+      const context = canvas.getContext('2d');
+      if (!context) { ruler = marker = null; return; }
+      context.scale(ratio, ratio);
+      context.fillStyle = '#ffff00';
+      for (const [block] of counts) context.fillRect(0, Math.min(height - 2,
+        dependencies.viewport.position(block) / extent * height), 6, 2);
+      marker = document.createElement('span');
+      marker.className = 'meo-preview-search-overview-ruler-marker is-active';
+      ruler.append(canvas, marker);
+      document.body.append(ruler);
     }
+    marker.hidden = !active;
+    if (active) marker.style.top = `${Math.min(height - 3, dependencies.viewport.position(active.block) / extent * height)}px`;
   };
   const run = async (selectIndex?: number, navigate = false): Promise<void> => {
     cancelTimer();
@@ -64,12 +72,15 @@ export function createPreviewDocumentSearch(manifest: PreviewDocumentManifest, d
     dirty = Boolean(query);
     if (!query) { total = 0; active = null; dirty = false; counts = []; drawRuler(); return; }
     try {
+      const reuseCounts = counts.length > 0;
       const result = await dependencies.request(manifest.id, { kind: 'search', query, ...options,
+        ...(reuseCounts ? { includeBlockCounts: false } : {}),
         ...(selectIndex === undefined ? {} : { selectIndex }), ...(anchor === null ? {} : { anchor }) });
       if (disposed || revision !== generation || result.kind !== 'search') return;
-      total = result.total; active = result.active; counts = result.blocks; dirty = false;
+      total = result.total; active = result.active; dirty = false;
+      if (!reuseCounts) counts = result.blocks;
       if (active) anchor = { line: active.line, occurrence: active.occurrence };
-      publishVisibleAnchor(); drawRuler(); dependencies.onResultsChanged();
+      publishVisibleAnchor(); drawRuler(reuseCounts); dependencies.onResultsChanged();
       if (steps && total) {
         const next = ((active?.index ?? (steps > 0 ? -1 : 0)) + steps % total + total) % total;
         steps = 0;
@@ -125,7 +136,7 @@ export function createPreviewDocumentSearch(manifest: PreviewDocumentManifest, d
       focus: dependencies.focus
     },
     surfaceReady() { ready = true; dependencies.visible.surfaceReady(); schedule(); },
-    surfaceHidden() { ready = false; cancelTimer(); dependencies.visible.surfaceHidden(); ruler?.remove(); ruler = null; },
+    surfaceHidden() { ready = false; cancelTimer(); dependencies.visible.surfaceHidden(); ruler?.remove(); ruler = marker = null; },
     windowChanged() {
       dependencies.visible.invalidate();
       if (canRun()) dependencies.visible.surfaceReady();
@@ -134,7 +145,7 @@ export function createPreviewDocumentSearch(manifest: PreviewDocumentManifest, d
     refreshLayout: drawRuler,
     dispose() {
       disposed = true; generation += 1; navigationGeneration += 1; events.abort(); cancelTimer();
-      ruler?.remove(); ruler = null; dependencies.visible.setOverviewEnabled(true);
+      ruler?.remove(); ruler = marker = null; dependencies.visible.setOverviewEnabled(true);
     }
   };
 }

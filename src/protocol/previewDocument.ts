@@ -44,9 +44,11 @@ export function decodePreviewDocumentRequest(value: unknown): PreviewDocumentReq
   } else if (op.kind === 'locate' && ((integer(op.sourceLine) && op.sourceLine >= 1) || typeof op.anchor === 'string')) {
     operation = { kind: 'locate', ...(typeof op.anchor === 'string' ? { anchor: op.anchor } : { sourceLine: op.sourceLine as number }) };
   } else if (op.kind === 'search' && typeof op.query === 'string' && typeof op.caseSensitive === 'boolean'
+    && (op.includeBlockCounts === undefined || typeof op.includeBlockCounts === 'boolean')
     && typeof op.wholeWord === 'boolean' && (op.selectIndex === undefined || integer(op.selectIndex))
     && (op.anchor === undefined || record(op.anchor) && integer(op.anchor.line) && integer(op.anchor.occurrence))) {
     operation = { kind: 'search', query: op.query, caseSensitive: op.caseSensitive, wholeWord: op.wholeWord,
+      ...(typeof op.includeBlockCounts === 'boolean' ? { includeBlockCounts: op.includeBlockCounts } : {}),
       ...(op.selectIndex === undefined ? {} : { selectIndex: op.selectIndex as number }) };
     if (record(op.anchor)) operation = { ...operation, anchor: { line: op.anchor.line as number, occurrence: op.anchor.occurrence as number } };
   } else if (op.kind === 'copy' && position(op.from) && position(op.to)) operation = { kind: 'copy', from: op.from, to: op.to };

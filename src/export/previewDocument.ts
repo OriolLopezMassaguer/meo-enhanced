@@ -11,6 +11,48 @@ import { joinPreviewContainerBands } from './markdownContainerBands';
 
 type TextPart = { text: string; lower: string; line: number; offset: number; fixedLine?: boolean };
 
+type SearchOperation = Extract<PreviewDocumentOperation, { kind: 'search' }>;
+type SearchIndex = Pick<SearchOperation, 'query' | 'caseSensitive' | 'wholeWord'> & {
+  hits: PreviewDocumentMatch[];
+  counts: [number, number][];
+  ordered: boolean;
+};
+
+// Bound retention independently of the HTML cache. Larger searches still count
+// and select every hit, but keep no incomplete navigation index.
+const maxIndexedHits = 32_768;
+
+function preferAnchor(anchor: NonNullable<SearchOperation['anchor']>, best: PreviewDocumentMatch | null,
+  line: number, occurrence: number): boolean {
+  return !best || line === anchor.line && occurrence === anchor.occurrence
+    || Math.abs(line - anchor.line) < Math.abs(best.line - anchor.line);
+}
+
+function selectIndexedHit({ hits, ordered }: SearchIndex, { selectIndex, anchor }: SearchOperation): PreviewDocumentMatch | null {
+  if (selectIndex !== undefined) return hits[selectIndex] ?? null;
+  if (!anchor) return null;
+  if (ordered) {
+    let low = 0, high = hits.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (hits[middle].line < anchor.line) low = middle + 1;
+      else high = middle;
+    }
+    const next = hits[low], previous = hits[low - 1];
+    if (next?.line === anchor.line) {
+      const exact = hits[low + anchor.occurrence];
+      return exact?.line === anchor.line ? exact : next;
+    }
+    if (!previous || next && next.line - anchor.line < anchor.line - previous.line) return next ?? null;
+    return hits[previous.index - previous.occurrence];
+  }
+  // Relocated footnotes may put source lines out of order. Preserve the first
+  // equally close hit in rendered order, including repeated non-adjacent lines.
+  let best: PreviewDocumentMatch | null = null;
+  for (const hit of hits) if (preferAnchor(anchor, best, hit.line, hit.occurrence)) best = hit;
+  return best;
+}
+
 /** Same text-node and source-line semantics as the complete-DOM Preview search. */
 function previewTextParts(html: string): TextPart[] {
   type Mapping = { line: number; lines: number; pre: boolean; row?: boolean };
@@ -78,6 +120,7 @@ export function createPreviewDocument(id: string, options: PreviewDocumentOption
   const prepared = preparePreviewDocument(options, true);
   const cache = new Map<number, { chunk: PreviewDocumentChunk; parts: TextPart[]; bytes: number }>();
   let cacheBytes = 0, disposed = false, searchGeneration = 0;
+  let completedSearch: SearchIndex | undefined;
   const read = (index: number) => {
     if (disposed) throw new Error('Preview document was released');
     if (!Number.isInteger(index) || index < 0 || index >= prepared.blocks.length) throw new RangeError('Unknown Preview block');
@@ -155,17 +198,32 @@ export function createPreviewDocument(id: string, options: PreviewDocumentOption
         }
         return { kind: 'copy', html: joinPreviewContainerBands(joinPreviewCodeBands(joinPreviewTableBands(html.join('')))), text: text.join('') };
       }
-      let total = 0;
+      const { query: rawQuery, caseSensitive, wholeWord } = operation;
+      const includeCounts = operation.includeBlockCounts !== false;
+      if (completedSearch && rawQuery === completedSearch.query && caseSensitive === completedSearch.caseSensitive
+        && wholeWord === completedSearch.wholeWord) {
+        return { kind: 'search', total: completedSearch.hits.length, active: selectIndexedHit(completedSearch, operation),
+          blocks: includeCounts ? completedSearch.counts : [] };
+      }
+      completedSearch = undefined;
+      let total = 0, ordered = true;
+      let hits: PreviewDocumentMatch[] | undefined = [];
       let active: PreviewDocumentMatch | null = null;
       const counts: [number, number][] = [];
       const occurrences = new Map<number, number>();
-      const query = operation.caseSensitive ? operation.query : operation.query.toLocaleLowerCase();
+      const query = caseSensitive ? rawQuery : rawQuery.toLocaleLowerCase();
       if (!query) return { kind: 'search', total, active, blocks: counts };
+      // Coalesce same-turn searches and yield on the shared deadline, without
+      // a promise or an LRU promotion for every block in a sequential scan.
+      await checkpoint();
       for (const block of prepared.blocks) {
-        await checkpoint();
+        if (performance.now() >= deadline) await checkpoint();
+        if (disposed) throw new Error('Preview document was released');
+        if (search !== searchGeneration) throw new Error('Preview operation superseded');
         let count = 0;
-        for (const part of read(block.index).parts) {
+        for (const part of (cache.get(block.index) ?? read(block.index)).parts) {
           const text = operation.caseSensitive ? part.text : part.lower;
+          const multiline = !part.fixedLine && part.text.includes('\n');
           let offset = 0, cursor = 0, line = part.line;
           while ((offset = text.indexOf(query, offset)) >= 0) {
             const start = offset;
@@ -173,26 +231,28 @@ export function createPreviewDocument(id: string, options: PreviewDocumentOption
             offset = Math.max(end, start + 1);
             if (operation.wholeWord && (/[\p{L}\p{N}_]/u.test(part.text[start - 1] ?? '')
               || /[\p{L}\p{N}_]/u.test(part.text[end] ?? ''))) continue;
-            if (!part.fixedLine) line += (part.text.slice(cursor, start).match(/\n/g) ?? []).length;
+            if (multiline) line += (part.text.slice(cursor, start).match(/\n/g) ?? []).length;
             const occurrence = occurrences.get(line) ?? 0;
             occurrences.set(line, occurrence + 1);
-            if (total === operation.selectIndex || operation.selectIndex === undefined && operation.anchor
-              && (active === null || Math.abs(line - operation.anchor.line) < Math.abs(active.line - operation.anchor.line)
-                || line === operation.anchor.line && occurrence === operation.anchor.occurrence)) {
-              if (!(active && operation.anchor && active.line === operation.anchor.line
-                && active.occurrence === operation.anchor.occurrence && operation.selectIndex === undefined)) {
-                active = { block: block.index, offset: part.offset + start, end: part.offset + end, line, occurrence, index: total };
-              }
+            const selected = total === operation.selectIndex || operation.selectIndex === undefined && operation.anchor
+              && preferAnchor(operation.anchor, active, line, occurrence);
+            if (total === maxIndexedHits) hits = undefined;
+            if (hits || selected) {
+              const hit = { block: block.index, offset: part.offset + start, end: part.offset + end, line, occurrence, index: total };
+              if (hits && total && line < hits[total - 1].line) ordered = false;
+              hits?.push(hit);
+              if (selected) active = hit;
             }
-            if (!part.fixedLine) line += (part.text.slice(start, end).match(/\n/g) ?? []).length;
+            if (multiline) line += (part.text.slice(start, end).match(/\n/g) ?? []).length;
             cursor = end;
             total += 1; count += 1;
           }
         }
         if (count) counts.push([block.index, count]);
       }
-      return { kind: 'search', total, active, blocks: counts };
+      if (hits) completedSearch = { query: rawQuery, caseSensitive, wholeWord, hits, counts, ordered };
+      return { kind: 'search', total, active, blocks: includeCounts ? counts : [] };
     },
-    dispose() { disposed = true; cache.clear(); footnoteTargets.clear(); cacheBytes = 0; }
+    dispose() { disposed = true; completedSearch = undefined; cache.clear(); footnoteTargets.clear(); cacheBytes = 0; }
   };
 }

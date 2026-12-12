@@ -357,6 +357,7 @@ try {
   windowDocument.dispose();
   stage = 'production window transport, search and source navigation';
   const controllerDocuments = new Map<string, ReturnType<typeof createPreviewDocument>>();
+  const requestedCounts: boolean[] = [];
   await page.exposeFunction('__previewControllerHost', async (message: any) => {
     if (message.type === 'requestPreviewRender') {
       const options = { markdownText: message.text, sourceDocumentPath: '/fixture/controller.md', uiLanguage: 'en' as const,
@@ -371,6 +372,9 @@ try {
     }
     if (message.type === 'requestPreviewDocument') {
       const parsed = controllerDocuments.get(message.documentId);
+      if (message.operation.kind === 'search' && message.operation.query === 'needle-2500') {
+        requestedCounts.push(message.operation.includeBlockCounts !== false);
+      }
       return { type: 'previewDocumentResult', requestId: message.requestId, documentId: message.documentId,
         result: parsed ? { ok: true, value: await parsed.run(message.operation) }
           : { ok: false, error: { message: 'Preview document expired', code: 'failed' } } };
@@ -527,12 +531,18 @@ try {
   });
   const productionWindow = await page.evaluate(() => {
     const scope = window as any, controller = scope.__previewController;
-    return { nodes: controller.host.querySelector('iframe').contentDocument.querySelectorAll('*').length,
+    const doc = controller.host.querySelector('iframe').contentDocument;
+    const ruler = doc.querySelector('.meo-preview-search-overview-ruler');
+    const active = ruler?.querySelector('.meo-preview-search-overview-ruler-marker.is-active')?.getBoundingClientRect();
+    return { nodes: doc.querySelectorAll('*').length, ruler: !!ruler?.querySelector('canvas')
+      && active?.height === 3 && active.top >= 0 && active.bottom <= doc.defaultView.innerHeight,
       anchor: controller.getSearchAdapter().getSearchAnchor(), errors: scope.__previewBridgeErrors };
   });
   assert.ok(productionWindow.nodes < 2000, `production window retained ${productionWindow.nodes} nodes`);
   assert.deepEqual(productionWindow.errors, []);
   assert.equal(productionWindow.anchor.line, 5003);
+  assert.ok(productionWindow.ruler, 'the current hit remains visible on the document-wide ruler after mounting its band');
+  assert.deepEqual(requestedCounts, [true, false], 'a search step retains the exact counts already delivered for the query');
   stage = 'expired document recovery retries after a failed replacement render';
   const expiredRecovery = await page.evaluate(async () => {
     const scope = window as any, controller = scope.__previewController;

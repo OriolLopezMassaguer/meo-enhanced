@@ -3,6 +3,7 @@ import { prepareMarkdownPresentation, renderMarkdownToHtml } from '../src/export
 import assert from 'node:assert/strict';
 import { createPreviewDocument } from '../src/export/previewDocument';
 import { previewBlockAtLine } from '../src/foundation/previewDocument';
+import { decodePreviewDocumentRequest } from '../src/protocol/previewDocument';
 import { createPreviewBlockLayout } from '../webview/src/application/previewBlockLayout';
 import { buildExportStyles, buildPreviewStyles } from '../src/export/exportStyles';
 import exportRuntime from '../src/export/runtime';
@@ -417,6 +418,31 @@ for (const preset of ['default', 'github-readme'] as const) {
   if (search.kind !== 'search') throw new Error('Search result was lost');
   assert.equal(search.total, 4);
   assert.equal(search.active?.index, 3);
+  const base = { kind: 'search', query: 'needle', caseSensitive: false, wholeWord: true } as const;
+  const next = await document.run({ ...base, selectIndex: 1 });
+  if (next.kind !== 'search') throw new Error('Missing repeated search');
+  assert.equal(next.blocks, search.blocks, 'navigating a completed query reuses its immutable block counts');
+  assert.equal(next.active?.occurrence, 1);
+  const active = await document.run({ ...base, anchor: { line: 3, occurrence: 1 }, includeBlockCounts: false });
+  assert.deepEqual(active, { kind: 'search', total: 4, blocks: [], active: next.active });
+  const nearby = await document.run({ ...base, anchor: { line: 4, occurrence: 5 } });
+  assert.ok(nearby.kind === 'search' && nearby.active?.index === 0, 'nearest line uses the first hit for a missing anchor');
+  const outside = await document.run({ ...base, selectIndex: 4, anchor: { line: 3, occurrence: 1 } });
+  assert.ok(outside.kind === 'search' && outside.active === null, 'index selection takes precedence over an anchor');
+  const request = { type: 'requestPreviewDocument', requestId: 'example', documentId: 'fixture' };
+  const operation = { ...base, selectIndex: 0, includeBlockCounts: false };
+  assert.deepEqual(decodePreviewDocumentRequest({ ...request, operation })?.operation, operation);
+  assert.equal(decodePreviewDocumentRequest({ ...request, operation: { ...operation, includeBlockCounts: 0 } }), null);
+  const sensitive = await document.run({ ...base, query: 'NEEDLE', caseSensitive: true });
+  assert.ok(sensitive.kind === 'search' && sensitive.total === 0);
+  for (const wholeWord of [true, false, true]) {
+    const partial = await document.run({ ...base, query: 'need', wholeWord });
+    assert.ok(partial.kind === 'search' && partial.total === (wholeWord ? 0 : 4));
+  }
+  const pending = document.run({ ...base, query: 'closed' });
+  const latest = document.run(base);
+  await assert.rejects(pending, /superseded/);
+  assert.deepEqual(await latest, { ...search, active: null }, 'a superseded scan cannot publish a partial index');
   const hidden = await document.run({ kind: 'search', query: 'hidden-target.md', caseSensitive: false, wholeWord: false });
   assert.equal(hidden.kind === 'search' && hidden.total, 0, 'Preview search must use rendered text, not Markdown destinations');
   const located = await document.run({ kind: 'locate', anchor: 'fn-1' });
@@ -428,6 +454,17 @@ for (const preset of ['default', 'github-readme'] as const) {
   assert.ok(copied.html.includes('<strong>needle</strong>'));
   document.dispose();
   await assert.rejects(document.run({ kind: 'blocks', indices: [0] }), /released/);
+}
+
+{
+  const document = createPreviewDocument('dense', { markdownText: 'x'.repeat(80_000),
+    sourceDocumentPath: '/fixture/dense.md', uiLanguage: 'en' });
+  for (const selectIndex of [0, 79_999]) {
+    const hit = await document.run({ kind: 'search', query: 'x', caseSensitive: true, wholeWord: false, selectIndex });
+    assert.ok(hit.kind === 'search' && hit.total === 80_000 && hit.active?.index === selectIndex,
+      'navigation beyond the retained index budget still returns exact results');
+  }
+  document.dispose();
 }
 
 for (const preset of ['default', 'github-readme'] as const) {
