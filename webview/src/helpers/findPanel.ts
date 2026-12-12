@@ -1,4 +1,6 @@
-import { createElement, CaseSensitive, ChevronUp, ChevronDown, ListFilter, Replace, ReplaceAll, WholeWord, X } from 'lucide';
+import { createElement, CaseSensitive, Regex, ArrowUp, ArrowDown, ListFilter, Replace, ReplaceAll, WholeWord, X } from 'lucide';
+import { startRegexSearch } from '../adapters/regexWorker';
+import { prepareRegexReplacements, type PreparedRegex, type SearchSnapshot, type RegexResult } from '../application/regexSearch';
 import type { SearchMatchAnchor } from '../application/searchMatchAnchor';
 import type { ReplaceReview } from '../application/replaceReview';
 import { getUiStrings, type UiLanguage, type UiStrings } from '../application/uiLanguage';
@@ -9,6 +11,7 @@ export interface FindPanelElements {
   findInput: HTMLInputElement;
   findClearBtn: HTMLButtonElement;
   wholeWordBtn: HTMLButtonElement;
+  regexBtn: HTMLButtonElement;
   caseSensitiveBtn: HTMLButtonElement;
   replaceInput: HTMLInputElement;
   replaceClearBtn: HTMLButtonElement;
@@ -49,6 +52,7 @@ export const createFindPanel = (toggleBtn: HTMLButtonElement, uiLanguage: UiLang
 
   const findStatus = document.createElement('span');
   findStatus.className = 'find-status';
+  findStatus.setAttribute('role', 'status');
 
   const findClearBtn = document.createElement('button');
   findClearBtn.type = 'button';
@@ -72,17 +76,25 @@ export const createFindPanel = (toggleBtn: HTMLButtonElement, uiLanguage: UiLang
   caseSensitiveBtn.setAttribute('aria-label', uiStrings.caseSensitive);
   caseSensitiveBtn.setAttribute('aria-pressed', 'false');
 
+  const regexBtn = document.createElement('button');
+  regexBtn.type = 'button';
+  regexBtn.className = 'format-button toggle-button find-option-button find-regex';
+  regexBtn.dataset.tooltip = uiStrings.regex.label;
+  regexBtn.setAttribute('aria-label', uiStrings.regex.label);
+  regexBtn.setAttribute('aria-pressed', 'false');
+  regexBtn.appendChild(createElement(Regex, { width: 16, height: 16 }));
+
   const findPrevBtn = document.createElement('button');
   findPrevBtn.type = 'button';
-  findPrevBtn.className = 'format-button';
+  findPrevBtn.className = 'format-button find-prev';
   findPrevBtn.dataset.tooltip = uiStrings.previousMatch;
-  findPrevBtn.appendChild(createElement(ChevronUp, { width: 16, height: 16 }));
+  findPrevBtn.appendChild(createElement(ArrowUp, { width: 16, height: 16 }));
 
   const findNextBtn = document.createElement('button');
   findNextBtn.type = 'button';
-  findNextBtn.className = 'format-button';
+  findNextBtn.className = 'format-button find-next';
   findNextBtn.dataset.tooltip = uiStrings.nextMatch;
-  findNextBtn.appendChild(createElement(ChevronDown, { width: 16, height: 16 }));
+  findNextBtn.appendChild(createElement(ArrowDown, { width: 16, height: 16 }));
 
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
@@ -91,7 +103,7 @@ export const createFindPanel = (toggleBtn: HTMLButtonElement, uiLanguage: UiLang
   closeBtn.appendChild(createElement(X, { width: 16, height: 16 }));
 
   findInputWrap.append(findInput, findStatus, findClearBtn);
-  findRow.append(findInputWrap, wholeWordBtn, caseSensitiveBtn, findPrevBtn, findNextBtn);
+  findRow.append(findInputWrap, wholeWordBtn, caseSensitiveBtn, regexBtn, findPrevBtn, findNextBtn);
 
   const replaceRow = document.createElement('div');
   replaceRow.className = 'find-row find-replace-row';
@@ -145,23 +157,31 @@ export const createFindPanel = (toggleBtn: HTMLButtonElement, uiLanguage: UiLang
     wholeWordBtn.setAttribute('aria-label', strings.wholeWord);
     caseSensitiveBtn.dataset.tooltip = strings.caseSensitive;
     caseSensitiveBtn.setAttribute('aria-label', strings.caseSensitive);
+    regexBtn.setAttribute('aria-label', strings.regex.label);
+    regexBtn.dataset.tooltip = strings.regex.label;
     findPrevBtn.dataset.tooltip = strings.previousMatch;
+    findPrevBtn.setAttribute('aria-label', strings.previousMatch);
     findNextBtn.dataset.tooltip = strings.nextMatch;
+    findNextBtn.setAttribute('aria-label', strings.nextMatch);
     closeBtn.setAttribute('aria-label', strings.closeFind);
     replaceInput.placeholder = strings.replace;
     replaceInput.setAttribute('aria-label', strings.replace);
     replaceClearBtn.setAttribute('aria-label', strings.clearReplace);
     replaceBtn.dataset.tooltip = strings.replaceCurrentMatch;
     replaceAllBtn.dataset.tooltip = strings.replaceAllMatches;
+    replaceBtn.setAttribute('aria-label', strings.replaceCurrentMatch);
+    replaceAllBtn.setAttribute('aria-label', strings.replaceAllMatches);
     replaceReviewBtn.dataset.tooltip = strings.reviewReplacements;
     replaceReviewBtn.setAttribute('aria-label', strings.reviewReplacements);
   };
 
+  applyUiStrings(uiStrings);
   return {
     panel,
     findInput,
     findClearBtn,
     wholeWordBtn,
+    regexBtn,
     caseSensitiveBtn,
     replaceInput,
     replaceClearBtn,
@@ -192,6 +212,9 @@ export const createFindPanelController = (
   let surfaceRefreshTimer: number | null = null;
   let activeSearchAnchor: SearchMatchAnchor | null = null;
   let searchSignature = '';
+  let regexActive = false;
+  let regexTask: { key: unknown; signature: string; cancel(): void; result?: RegexResult; onReady?: () => void } | undefined;
+  const cancelRegex = () => { regexTask?.cancel(); regexTask = undefined; };
   const replacementReview = createReplaceReviewDialog(() => uiStrings, replaced => {
     setFindStatus(replaced === null ? uiStrings.replacementReviewStale : uiStrings.replacedMatches(replaced), replaced === null);
   });
@@ -236,6 +259,7 @@ export const createFindPanelController = (
 
   const setFindStatus = (text: string, isError = false): void => {
     elements.findStatus.textContent = text;
+    elements.panel.classList.toggle('has-find-message', text.length > 10 || (regexActive && isError));
     elements.findStatus.classList.toggle('is-error', isError);
   };
 
@@ -246,6 +270,59 @@ export const createFindPanelController = (
     elements.panel.style.right = `${rightOffset}px`;
   };
 
+  const optionsForOperation = (editor: ReturnType<typeof getEditor>, replacing = false):
+    { caseSensitive: boolean; wholeWord: boolean; regex?: PreparedRegex } | null => {
+    const query = elements.findInput.value;
+    const options = getSearchOptions();
+    const available = !!editor?.getSearchSnapshot;
+    elements.regexBtn.disabled = !available && !regexActive;
+    elements.regexBtn.dataset.tooltip = available ? uiStrings.regex.label : uiStrings.regex.preview;
+    if (regexActive) elements.replaceInput.dataset.tooltip = uiStrings.regex.replacement;
+    else delete elements.replaceInput.dataset.tooltip;
+    if (!query || !regexActive) {
+      cancelRegex();
+      return options;
+    }
+    const snapshot: SearchSnapshot | undefined = editor?.getSearchSnapshot?.();
+    if (!snapshot) {
+      cancelRegex();
+      clearSurfaceSearch();
+      setFindStatus(uiStrings.regex.preview, true);
+      return null;
+    }
+    const signature = JSON.stringify([query, options.caseSensitive]);
+    if (!regexTask || regexTask.key !== snapshot.key || regexTask.signature !== signature) {
+      cancelRegex();
+      clearSurfaceSearch();
+      const task: NonNullable<typeof regexTask> = {
+        key: snapshot.key, signature,
+        cancel: startRegexSearch(snapshot, query, options.caseSensitive, result => {
+          if (regexTask !== task || !visible) return;
+          task.result = result;
+          const current = getEditor();
+          if (current !== editor || current?.getSearchSnapshot?.().key !== task.key) {
+            updateFindStatusSummary();
+            return;
+          }
+          updateFindStatusSummary();
+          if ('matches' in result) {
+            editor.setSearchAnchor?.(activeSearchAnchor);
+            task.onReady?.();
+          }
+          task.onReady = undefined;
+        })
+      };
+      regexTask = task;
+    }
+    const result = regexTask.result;
+    if (!result) { setFindStatus(uiStrings.regex.pending); return null; }
+    if ('error' in result) { setFindStatus(uiStrings.regex[result.error], true); return null; }
+    const index = { key: snapshot.key, matches: result.matches };
+    const regex = replacing ? prepareRegexReplacements(index, elements.replaceInput.value) : index;
+    if (!regex) { setFindStatus(uiStrings.regex.limit, true); return null; }
+    return { caseSensitive: options.caseSensitive, wholeWord: false, regex };
+  };
+
   const updateFindStatusSummary = (): void => {
     const editor = getEditor();
     if (!editor || !visible) {
@@ -253,12 +330,13 @@ export const createFindPanelController = (
     }
 
     const query = elements.findInput.value;
-    const searchOptions = getSearchOptions();
-    const signature = JSON.stringify([query, searchOptions]);
+    const signature = JSON.stringify([query, getSearchOptions(), regexActive]);
     if (signature !== searchSignature) {
       searchSignature = signature;
       activeSearchAnchor = null;
     }
+    const searchOptions = optionsForOperation(editor);
+    if (!searchOptions) return;
     editor.setSearchQuery(query, searchOptions);
     if (!query) {
       clearSurfaceSearch();
@@ -302,6 +380,7 @@ export const createFindPanelController = (
     replacementReview.close();
     cancelSurfaceRefresh();
     activeSearchAnchor = null;
+    cancelRegex();
     visible = false;
     elements.panel.classList.remove('is-visible');
     elements.toggleBtn.classList.remove('is-active');
@@ -347,6 +426,16 @@ export const createFindPanelController = (
     return true;
   };
 
+  const deferJump = (editor: ReturnType<typeof getEditor>, jump: () => void) => {
+    if (!regexTask || regexTask.result) return;
+    const focus = document.activeElement;
+    const selection = editor.getSearchSnapshot().selection;
+    regexTask.onReady = () => {
+      // A later click or caret move takes precedence over a pending search.
+      if (document.activeElement === focus && editor.getSearchSnapshot().selection === selection) jump();
+    };
+  };
+
   const runFind = (backward = false, options: Record<string, unknown> = {}): boolean => {
     const editor = getEditor();
     if (!editor) {
@@ -359,7 +448,12 @@ export const createFindPanelController = (
       return false;
     }
 
-    const searchOptions = { ...options, ...getSearchOptions() };
+    const resolved = optionsForOperation(editor);
+    if (!resolved) {
+      deferJump(editor, () => runFind(backward, options));
+      return false;
+    }
+    const searchOptions = { ...options, ...resolved };
     const result = backward ? editor.findPrevious(query, searchOptions) : editor.findNext(query, searchOptions);
     activeSearchAnchor = editor.getSearchAnchor?.() ?? null;
     return applyFindResult(result);
@@ -377,12 +471,19 @@ export const createFindPanelController = (
       return false;
     }
 
-    const result = editor.replaceCurrent(query, elements.replaceInput.value, getSearchOptions());
+    const options = optionsForOperation(editor, true);
+    if (!options) return false;
+    const result = editor.replaceCurrent(query, elements.replaceInput.value, options);
     activeSearchAnchor = editor.getSearchAnchor?.() ?? null;
     if (!result.replaced) {
       return applyFindResult(result);
     }
 
+    if (options.regex) {
+      updateFindStatusSummary();
+      deferJump(editor, () => runFind(false, { focusEditor: false }));
+      return true;
+    }
     if (result.found) {
       setFindStatus(uiStrings.replacedCurrent(result.current ?? 0, result.total ?? 0));
       return true;
@@ -404,7 +505,9 @@ export const createFindPanelController = (
       return false;
     }
 
-    const result = editor.replaceAll(query, elements.replaceInput.value, getSearchOptions());
+    const options = optionsForOperation(editor, true);
+    if (!options) return false;
+    const result = editor.replaceAll(query, elements.replaceInput.value, options);
     if (!result.replaced) {
       setFindStatus(uiStrings.noMatches, true);
       return false;
@@ -419,7 +522,9 @@ export const createFindPanelController = (
     if (!query) { setFindStatus(uiStrings.enterText, true); return; }
     const editor = getEditor();
     if (editor?.isSearchReady?.() === false) return;
-    const review: ReplaceReview | undefined = editor?.reviewReplacements?.(query, elements.replaceInput.value, getSearchOptions());
+    const options = optionsForOperation(editor, true);
+    if (!options) return;
+    const review: ReplaceReview | undefined = editor?.reviewReplacements?.(query, elements.replaceInput.value, options);
     if (!review?.count) { setFindStatus(uiStrings.noMatches, true); return; }
     replacementReview.open(review);
   });
@@ -442,6 +547,14 @@ export const createFindPanelController = (
       updateFindPanelAnchor();
     }
   };
+
+  elements.regexBtn.addEventListener('click', () => {
+    regexActive = !regexActive;
+    elements.regexBtn.classList.toggle('is-active', regexActive);
+    elements.regexBtn.setAttribute('aria-pressed', String(regexActive));
+    elements.wholeWordBtn.disabled = regexActive;
+    updateFindStatusSummary();
+  });
 
   const toggleWholeWord = (): void => {
     setWholeWordEnabled(!isWholeWordEnabled());

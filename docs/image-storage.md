@@ -51,7 +51,21 @@ mode 可为 default、perDocument、advanced。前两种使用 folder，高级�
 
 通常写入 VS Code 用户设置；已有显式文件夹/工作区覆盖时自动保持其作用域。无效规则不替换上次有效设置。选择目录后，直到下一次粘贴才会写入图片。
 
+## 拖入图片
+
+把本地图片拖到实时或源码正文会复制到上述保存位置，沿用粘贴图片的命名规则。在拖拽来源提供本地文件地址时，按住 Shift 拖入只插入原图的 `file:` 引用。若系统没有提供地址，编辑器会提示松开 Shift 重新拖入。两种方式都保留原文件。绝对路径可能包含本机目录信息，分享前请检查。
+
+## 带附件导出
+
+在预览的导出菜单选择 ZIP。编辑器使用当前内容，包括尚未写入磁盘的修改。导出副本中的本地图片、音视频、PDF、常用办公文档等附件指向 `assets/`，重复引用只收录一次，同名文件自动编号。原文档和附件均不改动。
+
+范围限于文档目录、所属工作区或已识别的图片搜索根目录。跳过隐藏路径、越界链接、不支持的文件和缺失目标。不会递归打包其他 Markdown 文档，也不会下载远程文件。最多收录 512 个文件，附件原始数据合计不超过 256 MiB。未收录的引用保留原地址，导出完成时会提示数量。分享前请检查附件及保留的链接。
+
 ## English
+
+Drop images into Live or Source to copy them using the paste folder and naming rules. Shift-drop inserts a file URI only when the source supplies one. Original files stay in place. Review absolute paths before sharing.
+
+**Export ZIP with attachments** uses the current Markdown, including unsaved edits. It collects supported media and documents inside the document folder, workspace or recognized image search roots. Hidden files, paths outside these roots, linked Markdown notes and remote files are excluded. ZIP includes up to 512 attachments and 256 MiB of original attachment data. Skipped links retain their original destinations.
 
 Existing Markdown and HTML images resolve beside the document first. Missing bare relative paths fall back to the nearest `.obsidian` vault root, or the document's owning workspace. A detected vault takes precedence over an outer workspace. Explicit `./`, `../` and absolute paths retain their meaning. Preview, external image opening and HTML/PDF/Word export share this behavior without rewriting links or using the paste-folder setting.
 

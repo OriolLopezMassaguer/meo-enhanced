@@ -83,6 +83,7 @@ export type UiStrings = Readonly<{
   exportHtmlWithContents: string;
   exportPdfWithContents: string;
   exportDocxWithContents: string;
+  exportZip: string;
   findAndReplace: string;
   more: string;
   moreTools: string;
@@ -110,6 +111,7 @@ export type UiStrings = Readonly<{
   clearFind: string;
   clearReplace: string;
   wholeWord: string;
+  regex: { label: string; pending: string; preview: string; invalid: string; limit: string; timeout: string; unavailable: string; replacement: string };
   caseSensitive: string;
   previousMatch: string;
   nextMatch: string;
@@ -333,8 +335,8 @@ export type UiStrings = Readonly<{
   wikiLink: string;
   image: string;
   table: string;
-  line: string;
   goToLine: string;
+  lineNumber: string;
   alignSourceToPreview: string;
   alignPreviewToSource: string;
   save: string;
@@ -470,7 +472,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     previewFailed: 'Preview generation failed', previewTools: 'Preview tools', exportDocument: 'Export as…',
     exportHtml: 'Export as HTML', exportPdf: 'Export as PDF', exportDocx: 'Export as Word', exportAsHtml: 'Export as HTML',
     exportAsPdf: 'Export as PDF', exportAsDocx: 'Export as Word document', exportHtmlWithContents: 'Export as HTML with Contents',
-    exportPdfWithContents: 'Export as PDF with Contents', exportDocxWithContents: 'Export as Word with Contents', findAndReplace: 'Find and replace', more: 'Settings',
+    exportPdfWithContents: 'Export as PDF with Contents', exportDocxWithContents: 'Export as Word with Contents', exportZip: 'Export ZIP with attachments', findAndReplace: 'Find and replace', more: 'Settings',
     moreTools: 'Settings', toolbarOverflow: 'More tools', supportHeading: 'Feedback & support', feedbackPrompt: 'Having trouble or ideas?', reportIssue: 'Feedback', sponsorProject: 'Support the project', sponsorAction: 'Sponsor',
     editorAppearance: 'UI theme', editorFontSize: 'Font size',
     custom: 'Custom', decreaseFontSize: 'Decrease font size', increaseFontSize: 'Increase font size',
@@ -480,6 +482,10 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     largeDocumentStartupHint: 'Only changes how large documents open. When off, use your last mode; automatic performance optimizations remain active.',
     stickyTableHeader: 'Keep table headers visible',
     findAndReplacePanel: 'Find and replace', find: 'Find', replace: 'Replace',
+    regex: { label: 'Regular expression', pending: 'Searching…', preview: 'Regular expressions are available in Live and Source.',
+      invalid: 'Invalid regular expression', limit: 'Pattern, document or result exceeds the safety limit.',
+      timeout: 'Search timed out. Simplify the expression.', unavailable: 'The search worker could not start.',
+      replacement: 'Use $1, $<name>, $& or $$ in replacements.' },
     clearFind: 'Clear Find', clearReplace: 'Clear Replace', wholeWord: 'Whole word',
     caseSensitive: 'Case sensitive', previousMatch: 'Previous match', nextMatch: 'Next match',
     closeFind: 'Close Find', replaceCurrentMatch: 'Replace current match',
@@ -598,8 +604,8 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     bulletList: 'Bullet list', numberedList: 'Numbered list', task: 'Task list',
     showOutlineLeft: 'Show outline on left', showOutlineRight: 'Show outline on right',
     codeBlock: 'Code block', quote: 'Blockquote', horizontalRule: 'Horizontal rule',
-    link: 'Link', wikiLink: 'Wiki link', image: 'Image', table: 'Insert table', line: 'Lines',
-    goToLine: 'Go to line', alignSourceToPreview: 'Align to preview', alignPreviewToSource: 'Align to source', save: 'Save', saveDocument: 'Save document', saveUnsavedChanges: 'Save · Unsaved changes',
+    link: 'Link', wikiLink: 'Wiki link', image: 'Image', table: 'Insert table',
+    lineNumber: 'Line', goToLine: 'Go to line', alignSourceToPreview: 'Align to preview', alignPreviewToSource: 'Align to source', save: 'Save', saveDocument: 'Save document', saveUnsavedChanges: 'Save · Unsaved changes',
     saveAs: 'Save as…', saveAsFailed: 'Save As failed', undo: 'Undo', redo: 'Redo',
     retrySaveAs: 'Retry save as…',
     saveAsResultUnknown: 'Save As result not confirmed',
@@ -731,7 +737,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     previewFailed: '预览生成失败', previewTools: '预览工具', exportDocument: '导出为…', exportHtml: '导出为 HTML',
     exportPdf: '导出为 PDF', exportDocx: '导出为 Word', exportAsHtml: '导出为 HTML', exportAsPdf: '导出为 PDF',
     exportAsDocx: '导出为 Word 文档', exportHtmlWithContents: '导出为 HTML（含目录）', exportPdfWithContents: '导出为 PDF（含目录）',
-    exportDocxWithContents: '导出为 Word（含目录）',
+    exportDocxWithContents: '导出为 Word（含目录）', exportZip: '导出为 ZIP（含引用附件）',
     findAndReplace: '查找和替换', more: '设置', moreTools: '设置', toolbarOverflow: '更多工具',
     supportHeading: '反馈与支持', feedbackPrompt: '遇到问题或有建议？', reportIssue: '去反馈', sponsorProject: '支持项目', sponsorAction: '去赞助',
     editorAppearance: '界面主题', editorFontSize: '字号大小', custom: '自定义',
@@ -743,6 +749,10 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     stickyTableHeader: '表格浮动表头',
     findAndReplacePanel: '查找和替换', find: '查找',
     replace: '替换', clearFind: '清除查找内容', clearReplace: '清除替换内容',
+    regex: { label: '正则表达式', pending: '查找中…', preview: '正则查找仅在实时和源码模式可用。',
+      invalid: '正则表达式无效', limit: '表达式、文档或结果超出安全上限。',
+      timeout: '查找超时，请简化表达式。', unavailable: '无法启动查找线程。',
+      replacement: '替换时可使用 $1、$<名称>、$& 或 $$。' },
     wholeWord: '全字匹配', caseSensitive: '区分大小写', previousMatch: '上一个匹配项',
     nextMatch: '下一个匹配项', closeFind: '关闭查找', replaceCurrentMatch: '替换当前匹配项',
     replaceAllMatches: '替换全部匹配项', noMatches: '无匹配项', enterText: '请输入文本',
@@ -875,7 +885,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     numberedList: '有序列表', task: '任务列表', showOutlineLeft: '在左侧显示目录',
     showOutlineRight: '在右侧显示目录', codeBlock: '代码块', quote: '引用',
     horizontalRule: '分隔线', link: '链接', wikiLink: 'Wiki 链接', image: '图片', table: '插入表格',
-    line: '行号', goToLine: '跳转到行', alignSourceToPreview: '按预览对齐', alignPreviewToSource: '按源码对齐', save: '保存', saveDocument: '保存文档', saveUnsavedChanges: '保存 · 有未保存的更改',
+    lineNumber: '行号', goToLine: '跳转到行', alignSourceToPreview: '按预览对齐', alignPreviewToSource: '按源码对齐', save: '保存', saveDocument: '保存文档', saveUnsavedChanges: '保存 · 有未保存的更改',
     saveAs: '另存为…', saveAsFailed: '另存为失败', undo: '撤销', redo: '重做',
     retrySaveAs: '重试另存为…',
     saveAsResultUnknown: '尚未确认另存为结果',

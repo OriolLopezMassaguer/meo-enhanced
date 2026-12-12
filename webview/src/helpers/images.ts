@@ -220,15 +220,21 @@ export const handleSavedImagePath = (message: SavedImagePathResponse): void => {
 export interface ImagePasteContext {
   lineNumber: number;
   lineOffset: number;
+  onReferenceUnavailable?: () => void;
   onError?: (message: string, retry: () => Promise<boolean>) => void;
 }
 
 export const handleImagePaste = async (
-  event: ClipboardEvent,
-  editor: { view: EditorView; insertClipboardImage(position: number, markdown: string): void },
+  event: ClipboardEvent | DragEvent,
+  editor: {
+    view: EditorView;
+    insertClipboardImage(position: number, markdown: string, keepSelection?: boolean): void;
+    trackImageDrop?(position: number): { current(): number | null; dispose(): void };
+  },
   context: ImagePasteContext
 ): Promise<boolean> => {
-  const clipboardData = event.clipboardData;
+  const drop = 'dataTransfer' in event;
+  const clipboardData = drop ? event.dataTransfer : event.clipboardData;
   if (!clipboardData) {
     return false;
   }
@@ -246,7 +252,13 @@ export const handleImagePaste = async (
   }
   if (imageCandidates.length === 0) return false;
 
-  const tableInput = document.activeElement instanceof HTMLTextAreaElement &&
+  if (editor.view.state.readOnly || editor.view.compositionStarted) return false;
+  if (drop) {
+    // A mixed file selection belongs to the host. Never move/delete the source files.
+    if (clipboardData.files.length > imageCandidates.length) return false;
+    clipboardData.dropEffect = event.shiftKey ? 'link' : 'copy';
+  }
+  const tableInput = !drop && document.activeElement instanceof HTMLTextAreaElement &&
     document.activeElement.closest('.meo-md-html-table')
     ? document.activeElement
     : null;
@@ -259,67 +271,86 @@ export const handleImagePaste = async (
   const tableTextAtPaste = tableInput?.value ?? null;
   const documentAtPaste = editor.view.state.doc;
 
-  for (const { blob, mimeType } of imageCandidates) {
-    event.preventDefault();
-    event.stopPropagation();
-    let imageData = '';
-    let savedImage: { readonly fileName: string; readonly path: string } | null = null;
-    let completed = false;
-    const pasteImage = async (): Promise<boolean> => {
-      if (completed) return true;
+  event.preventDefault(); event.stopPropagation();
+  if (drop && event.shiftKey) {
+    const paths = clipboardData.getData('text/uri-list').split(/\r?\n/).map(value => value.trim()).filter(value => value && !value.startsWith('#'));
+    const links = paths.flatMap(value => {
       try {
-        if (!imageData) {
-          imageData = await new Promise<string>((resolve, reject) => {
+        const url = new URL(value);
+        if (url.protocol !== 'file:' || url.hostname || !isWikiImageTarget(url.pathname)) return [];
+        const name = decodeURIComponent(url.pathname.split('/').at(-1) ?? '').replace(/[\[\]\\*_<>&\r\n]/g, '');
+        const href = url.href.replace(/\(/g, '%28').replace(/\)/g, '%29');
+        return ['![' + name + '](' + href + ')'];
+      } catch { return []; }
+    });
+    if (links.length !== imageCandidates.length) { context.onReferenceUnavailable?.(); return true; }
+    const line = documentAtPaste.line(context.lineNumber);
+    editor.insertClipboardImage(Math.min(line.to, line.from + context.lineOffset), links.join('\n'));
+    return true;
+  }
+  const images = drop ? imageCandidates : imageCandidates.slice(0, 1);
+  const saved = new Map<Blob, { fileName: string; path: string }>();
+  let completed = false;
+  const pasteImage = async (): Promise<boolean> => {
+    if (completed) return true;
+    const initial = editor.view.state;
+    const line = documentAtPaste.line(context.lineNumber);
+    const position = initial.doc === documentAtPaste ? Math.min(line.to, line.from + context.lineOffset) : initial.selection.main.head;
+    const anchor = drop ? editor.trackImageDrop?.(position) : undefined;
+    try {
+      const markdown: string[] = [];
+      for (const { blob, mimeType } of images) {
+        let savedImage = saved.get(blob);
+        if (!savedImage) {
+          const imageData = await new Promise<string>((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => resolve(String(reader.result ?? ''));
             reader.onerror = () => reject(reader.error ?? new Error('Failed to read pasted image'));
             reader.readAsDataURL(blob);
           });
           if (!imageData) throw new Error('Failed to read pasted image');
-        }
-        if (!savedImage) {
           const extension = imageExtensionFromMimeType(parseDataUrlMimeType(imageData)) ||
             imageExtensionFromMimeType(mimeType) || 'png';
           const result = await clipboardImageSaveTransport.save({ imageData, extension });
           if (result.ok === false) throw new Error(result.error.message);
           savedImage = result.value;
+          saved.set(blob, savedImage);
         }
         const markdownPath = encodeMarkdownPath(savedImage.path);
         const altText = savedImage.fileName.replace(/[\\`*_[\]<>&]/g, '\\$&');
-        const imageMarkdown = `![${altText}](${markdownPath})`;
-        if (tableInput && tableSelection && tableInput.isConnected) {
-          const start = tableInput.value === tableTextAtPaste
-            ? tableSelection.start : tableInput.selectionStart;
-          const end = tableInput.value === tableTextAtPaste
-            ? tableSelection.end : tableInput.selectionEnd;
-          tableInput.setRangeText(imageMarkdown, start, end, 'end');
-          completed = true;
-          tableInput.dispatchEvent(new Event('input', { bubbles: true }));
-          tableInput.focus({ preventScroll: true });
-          return true;
-        }
-        const currentState = editor.view.state;
-        let insertAt = currentState.selection.main.head;
-        if (currentState.doc === documentAtPaste) {
-          const targetLineNumber = Math.min(context.lineNumber, currentState.doc.lines);
-          const targetLine = currentState.doc.line(targetLineNumber);
-          insertAt = Math.min(targetLine.to, targetLine.from + context.lineOffset);
-        }
-        editor.insertClipboardImage(insertAt, imageMarkdown);
-        completed = true;
-        return true;
-      } catch (error) {
-        if (completed) return true;
-        console.error('[MEO image paste]', error);
-        context.onError?.(error instanceof Error ? error.message : 'Failed to paste image', pasteImage);
-        return false;
+        markdown.push('![' + altText + '](' + markdownPath + ')');
       }
-    };
-    await pasteImage();
-    return true;
-  }
-
-  return false;
+      const imageMarkdown = markdown.join('\n');
+      if (!editor.view.dom.isConnected || editor.view.state.readOnly) return false;
+      if (tableInput && tableSelection && tableInput.isConnected) {
+        const start = tableInput.value === tableTextAtPaste
+          ? tableSelection.start : tableInput.selectionStart;
+        const end = tableInput.value === tableTextAtPaste
+          ? tableSelection.end : tableInput.selectionEnd;
+        tableInput.setRangeText(imageMarkdown, start, end, 'end');
+        completed = true;
+        tableInput.dispatchEvent(new Event('input', { bubbles: true }));
+        tableInput.focus({ preventScroll: true });
+        return true;
+      }
+      const currentState = editor.view.state;
+      const insertAt = anchor ? anchor.current() : currentState.doc === initial.doc ? position : currentState.selection.main.head;
+      if (insertAt === null) return false;
+      const keepSelection = drop && (initial.doc !== currentState.doc || !initial.selection.eq(currentState.selection) || editor.view.compositionStarted);
+      editor.insertClipboardImage(insertAt, imageMarkdown, keepSelection);
+      completed = true;
+      return true;
+    } catch (error) {
+      if (completed) return true;
+      console.error('[MEO image paste]', error);
+      context.onError?.(error instanceof Error ? error.message : 'Failed to paste image', pasteImage);
+      return false;
+    } finally {
+      anchor?.dispose();
+    }
+  };
+  await pasteImage();
+  return true;
 };
 
 export function setImageSrcResolver(resolver: ImageSrcResolver): void {

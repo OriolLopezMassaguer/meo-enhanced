@@ -320,6 +320,7 @@ interface TableCellRange {
 }
 
 interface TableSearchState {
+  regexRanges?: readonly TableSearchMatchRange[];
   text: string;
   wholeWord: boolean;
   caseSensitive: boolean;
@@ -928,7 +929,23 @@ function isWholeWordTableSearchRange(text: string, start: number, end: number): 
   return !isTableSearchWordCharacter(previous) && !isTableSearchWordCharacter(next);
 }
 
-function findTableSearchMatchRanges(text: string, searchState: TableSearchState | null): TableSearchMatchRange[] {
+function findTableSearchMatchRanges(text: string, searchState: TableSearchState | null, offset = 0): TableSearchMatchRange[] {
+  const ranges = searchState?.regexRanges;
+  if (ranges) {
+    // Use the document's accepted matches, including context outside the cell.
+    let low = 0, high = ranges.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (ranges[mid]!.end <= offset) low = mid + 1;
+      else high = mid;
+    }
+    const hits: TableSearchMatchRange[] = [];
+    for (let i = low; i < ranges.length && ranges[i]!.start < offset + text.length; i++) {
+      const start = Math.max(0, ranges[i]!.start - offset), end = Math.min(text.length, ranges[i]!.end - offset);
+      if (end > start) hits.push({ start, end });
+    }
+    return hits;
+  }
   const query = searchState?.text ?? '';
   if (!query) {
     return [];
@@ -1454,15 +1471,15 @@ function adjustTableCellListIndent(input: HTMLTextAreaElement, direction: 'inden
   return true;
 }
 
-function shouldExpandTableCellForSearch(text: string, searchState: TableSearchState | null): boolean {
-  return findTableSearchMatchRanges(text, searchState).length > 0;
+function shouldExpandTableCellForSearch(text: string, searchState: TableSearchState | null, range: TableCellRange | null): boolean {
+  return findTableSearchMatchRanges(text, searchState, range?.from).length > 0;
 }
 
 function hasSameTableSearchQuery(left: TableSearchState | null, right: TableSearchState | null): boolean {
   if (left === right) return true;
   if (!left || !right) return false;
   return (
-    left.text === right.text &&
+    left.regexRanges === right.regexRanges && left.text === right.text &&
     left.wholeWord === right.wholeWord &&
     left.caseSensitive === right.caseSensitive
   );
@@ -1489,7 +1506,7 @@ function appendSearchHighlightedText(
   searchState: TableSearchState | null,
   sourceRange: TableCellRange | null
 ) {
-  const matches = findTableSearchMatchRanges(text, searchState);
+  const matches = findTableSearchMatchRanges(text, searchState, (sourceRange?.from ?? 0) + offset);
   if (matches.length === 0) {
     appendInlineMappedText(parent, text, { from: offset, to: offset + text.length });
     return;
@@ -2047,7 +2064,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
         if (!definition) return;
         const viewport = getViewportController(options.view);
         const reveal = viewport?.beginNavigationReveal();
-        options.view.dispatch({ selection: { anchor: definition.lineFrom } });
+        options.view.dispatch({ selection: { anchor: definition.lineFrom }, annotations: Transaction.userEvent.of('select.footnote') });
         if (viewport && reveal) viewport.revealPosition(definition.lineFrom, { y: 'center' }, reveal);
         else options.view.dispatch({ effects: editorScrollIntoView(definition.lineFrom, { y: 'center' }) });
         options.view.focus();
@@ -2582,7 +2599,7 @@ function renderTableCellInlinePreview(
 ) {
   if (!(previewEl instanceof HTMLElement)) return;
   const text = value ?? '';
-  const isSearchExpanded = shouldExpandTableCellForSearch(text, searchState);
+  const isSearchExpanded = shouldExpandTableCellForSearch(text, searchState, sourceRange);
   previewEl.classList.toggle('is-search-expanded', isSearchExpanded);
   previewEl.parentElement?.classList.toggle('has-search-match', isSearchExpanded);
   if (isSearchExpanded) {
@@ -4356,7 +4373,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
           const cell = this.domRefs?.cellGrid[effect.cell.row]?.[effect.cell.col];
           const input = this.cellInput(effect.cell.row, effect.cell.col);
           const projected = !!input && this.canProjectCellLine(input)
-            && !shouldExpandTableCellForSearch(tableCellEditorValueToSource(input.value), this.searchState);
+            && !shouldExpandTableCellForSearch(tableCellEditorValueToSource(input.value), this.searchState, this.searchState?.regexRanges ? this.cellSourceRange(effect.cell.row, effect.cell.col) : null);
           this.selectionDomAnchor = context.domCaret ? { ...context.domCaret, cell, projected } : null;
           if (effect.anchorCaret === effect.headCaret) return;
           const preview = input?.parentElement?.querySelector<HTMLElement>('.meo-md-html-table-cell-preview');
@@ -6389,7 +6406,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
       }
       const hadSearchMatch = input.parentElement?.classList.contains('has-search-match') ?? false;
       const sourceValue = tableCellEditorValueToSource(input.value);
-      if (this.searchState && (hadSearchMatch || shouldExpandTableCellForSearch(sourceValue, this.searchState))) {
+      if (this.searchState && (hadSearchMatch || shouldExpandTableCellForSearch(sourceValue, this.searchState, this.searchState.regexRanges ? this.cellSourceRange(rowIndex, colIndex) : null))) {
         refreshPreview();
       }
       this.updateCellLinePresentation(input);
@@ -7234,7 +7251,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     const coords = this.parseCellCoords(input.dataset.tableRow, input.dataset.tableCol);
     const diagnostics = coords ? this.cellDiagnostics(coords.row, coords.col) : [];
     const sourceRange = coords ? this.cellSourceRange(coords.row, coords.col) : null;
-    if (!projectLine || shouldExpandTableCellForSearch(source, this.searchState)) {
+    if (!projectLine || shouldExpandTableCellForSearch(source, this.searchState, sourceRange)) {
       if (current) {
         this.clearCellLinePresentation(input);
         this.renderCellPreview(preview, source, diagnostics, sourceRange);

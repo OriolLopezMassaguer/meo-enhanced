@@ -2,7 +2,7 @@ import type { DocumentViewDescriptor } from '../../../src/protocol/documentViews
 import type { EditorStyleEnvironment } from '../../../src/protocol/editorStyleEnvironment';
 import type { HostToWebviewMessage, WebviewToHostMessage } from '../../../src/protocol/messages';
 import type { PreviewAppearance } from '../../../src/protocol/previewRender';
-import type { ExportSnapshotResolution } from '../../../src/protocol/exportSnapshot';
+import type { ExportFileFormat, ExportSnapshotResolution } from '../../../src/protocol/exportSnapshot';
 import { createExportSnapshotResponder } from './exportSnapshotTransport';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import type { CodeThemeDto } from '../../../src/protocol/hostConfigurationEvents';
@@ -14,6 +14,7 @@ export type ExportWebviewAdapterDependencies = {
   readonly getCurrentText: () => string;
   readonly getLatexDelimiters?: () => boolean;
   readonly whenDocumentIdle: () => Promise<void>;
+  readonly reviewExport?: (text: string, format: ExportFileFormat, waiting: () => void) => Promise<boolean>;
   readonly getPreviewAppearance: () => PreviewAppearance;
   readonly getUiLanguage: () => UiLanguage;
   readonly getStyleEnvironment: () => EditorStyleEnvironment;
@@ -26,7 +27,7 @@ export type ExportWebviewAdapterDependencies = {
 
 export type ExportWebviewAdapter = {
   requestExport(
-    format: 'html' | 'pdf' | 'docx',
+    format: ExportFileFormat,
     options: { readonly includeTableOfContents: boolean }
   ): void;
   accept(message: HostToWebviewMessage): boolean;
@@ -63,7 +64,7 @@ export function createExportWebviewAdapter(
     }
   };
 
-  const handleSnapshotRequest = (requestId: string): void => {
+  const handleSnapshotRequest = (requestId: string, format?: ExportFileFormat): void => {
     if (seenRequestIds.has(requestId)) return;
     seenRequestIds.add(requestId);
     if (disposed) {
@@ -73,7 +74,7 @@ export function createExportWebviewAdapter(
 
     pendingSnapshots.add(requestId);
     void getIdleBarrier().then(
-      () => {
+      async () => {
         if (!pendingSnapshots.has(requestId) || disposed) return;
         try {
           const environment = structuredClone(dependencies.getStyleEnvironment());
@@ -81,23 +82,33 @@ export function createExportWebviewAdapter(
           const revision = dependencies.getPresetRevision?.();
           const presetFontFamily = dependencies.getPresetFontFamily?.();
           const presetCodeFontFamily = dependencies.getPresetCodeFontFamily?.();
-          settle(requestId, {
-            ok: true,
-            value: Object.freeze({
-              snapshotId: requestId,
-              ...(dependencies.getBlockRenderers ? { blockRenderers: structuredClone(dependencies.getBlockRenderers()) } : {}),
-              text: dependencies.getCurrentText(),
-              latexDelimiters: dependencies.getLatexDelimiters?.() === true,
-              appearance: dependencies.getPreviewAppearance(),
-              uiLanguage: dependencies.getUiLanguage(),
-              environment: Object.freeze(environment),
-              codeTheme: Object.freeze(codeTheme),
-              ...(dependencies.getPreset ? { preset: dependencies.getPreset() } : {}),
-              ...(revision ? { presetRevision: revision } : {}),
-              ...(presetFontFamily !== undefined ? { presetFontFamily } : {}),
-              ...(presetCodeFontFamily !== undefined ? { presetCodeFontFamily } : {})
-            })
+          const snapshot = Object.freeze({
+            snapshotId: requestId,
+            ...(dependencies.getBlockRenderers ? { blockRenderers: structuredClone(dependencies.getBlockRenderers()) } : {}),
+            text: dependencies.getCurrentText(),
+            latexDelimiters: dependencies.getLatexDelimiters?.() === true,
+            appearance: dependencies.getPreviewAppearance(),
+            uiLanguage: dependencies.getUiLanguage(),
+            environment: Object.freeze(environment),
+            codeTheme: Object.freeze(codeTheme),
+            ...(dependencies.getPreset ? { preset: dependencies.getPreset() } : {}),
+            ...(revision ? { presetRevision: revision } : {}),
+            ...(presetFontFamily !== undefined ? { presetFontFamily } : {}),
+            ...(presetCodeFontFamily !== undefined ? { presetCodeFontFamily } : {})
           });
+          if (format) {
+            if (!dependencies.reviewExport) throw new Error('Export review is unavailable.');
+            const proceed = await dependencies.reviewExport(snapshot.text, format, () => {
+              if (pendingSnapshots.has(requestId)) dependencies.postMessage({ type: 'exportSnapshotReview', requestId, state: 'pending' });
+            });
+            if (!pendingSnapshots.has(requestId) || disposed) return;
+            if (!proceed) {
+              pendingSnapshots.delete(requestId);
+              dependencies.postMessage({ type: 'exportSnapshotReview', requestId, state: 'cancelled' });
+              return;
+            }
+          }
+          settle(requestId, { ok: true, value: snapshot });
         } catch (error) {
           settle(requestId, {
             ok: false,
@@ -131,7 +142,7 @@ export function createExportWebviewAdapter(
     },
     accept(message) {
       if (message.type !== 'requestExportSnapshot') return false;
-      handleSnapshotRequest(message.requestId);
+      handleSnapshotRequest(message.requestId, message.format);
       return true;
     },
     dispose() {

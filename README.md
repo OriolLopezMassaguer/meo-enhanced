@@ -29,15 +29,22 @@ All three modes use the same content and preserve your reading position when swi
 
 ![A vertical comparison of Live table editing, raw Markdown in Source, and the fully rendered Preview](docs/readme/en/display-modes.png)
 
-## Export to HTML, PDF, and Word
+Press **Alt+/** to search for commands and custom actions. In General settings, choose the full toolbar or a compact one with a single-column **Insert** menu. Click **# Line**, enter a line number, and press Enter to jump. Choose **Check document** in Quick actions to locate missing images, broken anchors and undefined footnotes. Select a result to edit the source text while keeping the list open. Live and Source also support regular expressions and replacement review in Find.
 
-When your Markdown is ready, open Preview and choose **Export as…**. All three formats offer a **with table of contents** option.
+## Export to HTML, PDF, Word, and ZIP
+
+Open Preview and choose **Export as…**. HTML, PDF, and Word each have separate entries with and without a table of contents. Choose **Export ZIP with attachments** to share the Markdown with its local files.
+
+Each export checks the current draft before asking where to save it. If there are findings, select **Export anyway** to use the checked text or **Review issues** to open Live mode at the first finding. Esc cancels the export. Writing suggestions are included only when enabled in Document check.
 
 | Format | When to use it | Export style |
 | --- | --- | --- |
 | **HTML** | Reading and sharing in a browser | Uses the current preview preset and colors |
 | **PDF** | Sharing and printing with a fixed layout | Uses the preset with a paginated layout |
 | **Word (.docx)** | Handing the document over for further editing | Uses a fixed document format |
+| **ZIP** | Sharing editable Markdown and its attachments | Keeps the current text and rewrites attachment paths inside the archive |
+
+ZIP places supported local attachments in `assets/`, deduplicates files and resolves name collisions. Remote URLs stay unchanged. A warning reports any skipped local references. See [attachment limits](docs/image-storage.md#english).
 
 Exported HTML includes the Mermaid runtime when it contains a diagram. Share the HTML file by itself to view those diagrams offline in a modern browser with JavaScript enabled; external links and media still depend on their original resources.
 HTML also embeds the styles and fonts used by LaTeX formulas. PDF export keeps the file and warns when images fail to load; Word preserves formulas and SVG graphics as images.

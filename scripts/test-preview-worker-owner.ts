@@ -39,6 +39,15 @@ try {
           ...options, markdownText: '| A | B |\\n| --- | --- |\\n| 1 | 2 |\\n\\n$$\\nx^2\\n$$\\n\\n' + '\\x60\\x60\\x60js\\nconst n = 42;\\n\\x60\\x60\\x60'
         })]);
         assert.match(first.html, /<strong>prose<\\/strong>/); assert.match(second.html, /<table/);
+        const stopScan = new AbortController();
+        const stale = reader.scanDocument('markdown content\\n\\n'.repeat(80000), true, stopScan.signal);
+        stopScan.abort();
+        await assert.rejects(stale, /cancel|abort/i);
+        const draft = '# Heading\\n\\n> #### Name\\n\\n![one](a.png) ![two](a.png) TODO';
+        const scan = await reader.scanDocument(draft, true);
+        assert.deepEqual(scan.issues.map(issue => draft.slice(issue.from, issue.to)), ['####', 'TODO']);
+        assert.deepEqual(scan.local.map(group => group.length), [2], 'a scan groups file probes on the preview worker');
+        assert.equal(creates, 1, 'cancelling inspection leaves the shared preview worker alive');
         assert.match(second.html, /katex/); assert.match(second.html, /hljs-keyword/);
         const bracketSource = String.fromCharCode(92) + '( a+b ' + String.fromCharCode(92) + ')';
         assert.doesNotMatch((await reader.render('panel-a', { ...options, markdownText: bracketSource })).html, /class="katex"/);

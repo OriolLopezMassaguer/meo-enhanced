@@ -54,7 +54,7 @@ try {
     inputs[0]!.value = 'needle';
     inputs[0]!.dispatchEvent(new Event('input', { bubbles: true }));
     inputs[1]!.value = 'replacement';
-    for (const option of document.querySelectorAll<HTMLButtonElement>('.find-option-button')) option.click();
+    for (const option of document.querySelectorAll<HTMLButtonElement>('.find-option-button:not(.find-regex)')) option.click();
   });
   // Navigate to a middle hit before switching. No mode switch may perform another find.
   await page.focus('.find-input');

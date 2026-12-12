@@ -173,7 +173,7 @@ assert.deepEqual(progressMessages, [
 ]);
 
 selectedAction = '打开';
-for (const [format, extension] of [['pdf', 'pdf'], ['docx', 'docx'], ['html', 'html']] as const) {
+for (const [format, extension] of [['pdf', 'pdf'], ['docx', 'docx'], ['html', 'html'], ['zip', 'zip']] as const) {
   const nonAsciiTarget = fileUri(`D:/海螺岛一期_PPTMaster模板/templates/design_specdeckhailuodao_phase1.${extension}`);
   saveDialogResult = nonAsciiTarget;
   const externalOpenCount = openedUris.length;
@@ -403,4 +403,31 @@ assert.equal(partialOutcome, 'completed');
 assert.equal(informationMessages.length, successNotices);
 assert.deepEqual(warningMessages.at(-1), { message: 'PDF 已导出，但有 1 张图片未能加载。', actions: ['打开', '打开所在文件夹'] });
 
-console.log('VS Code export feedback checks passed');
+const beforeReview = saveDialogInvocationCount;
+const progressBeforeReview = progressInvocationCount;
+let finishReview!: (proceed: boolean) => void;
+const decision = new Promise<boolean>(resolve => { finishReview = resolve; });
+const review = runVscodeExportWithFeedback({
+  sourceDocumentUri, format: 'zip', uiLanguage: 'zh-CN', prepare: () => decision
+}, async () => { assert.fail('A cancelled review must not write a file'); });
+assert.equal(await runVscodeExportWithFeedback({
+  sourceDocumentUri, format: 'html', uiLanguage: 'zh-CN', prepare: async () => assert.fail('Two reviews must not overlap')
+}, async () => assert.fail('Busy export')), 'busy');
+finishReview(false);
+assert.equal(await review, 'cancelled');
+assert.equal(saveDialogInvocationCount, beforeReview);
+assert.equal(progressInvocationCount, progressBeforeReview);
+for (const [index, format] of (['html', 'pdf', 'docx', 'zip'] as const).entries()) {
+  let prepared = false;
+  const outcome = await runVscodeExportWithFeedback({
+    sourceDocumentUri, format, uiLanguage: 'zh-CN',
+    prepare: async () => {
+      assert.equal(saveDialogInvocationCount, beforeReview + index);
+      prepared = true;
+      return true;
+    }
+  }, async () => { assert.ok(prepared); });
+  assert.equal(outcome, 'completed');
+  assert.equal(saveDialogInvocationCount, beforeReview + index + 1);
+}
+console.log('VS Code export feedback and preflight ordering checks passed');

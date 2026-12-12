@@ -1,4 +1,10 @@
+export const viewCommandIds = ['quickActions', 'navigateBack', 'navigateForward', 'lastEdit', 'checkDocument'] as const;
+export type ViewCommandId = typeof viewCommandIds[number];
+export function isViewCommand(command: string): command is ViewCommandId {
+  return (viewCommandIds as readonly string[]).includes(command);
+}
 export const editorCommandIds = [
+  ...viewCommandIds,
   'save', 'saveAs', 'undo', 'redo', 'find', 'replace', 'all', 'copy', 'cut', 'paste', 'plain',
   'bold', 'italic', 'inlineCode', 'strike', 'highlight', 'underline', 'kbd', 'link', 'wikiLink', 'image', 'inlineMath', 'blockMath', 'formatHtml',
   'heading1', 'heading2', 'heading3', 'heading4', 'heading5', 'heading6', 'headingUp', 'headingDown',
@@ -53,7 +59,9 @@ export type CustomShortcut = {
   readonly strokes: readonly string[];
   readonly actions: readonly CustomShortcutAction[];
 };
+export type ToolbarLayout = 'full' | 'compact';
 export type EditingPreferences = {
+  readonly toolbarLayout?: ToolbarLayout;
   readonly input: InputAssistance;
   readonly shortcuts: ShortcutOverrides;
   readonly customShortcuts?: readonly CustomShortcut[];
@@ -62,6 +70,7 @@ export type ShortcutReplacement =
   | { readonly type: 'command'; readonly command: EditorCommandId; readonly keys: readonly string[] }
   | { readonly type: 'custom'; readonly id: string; readonly scope: CustomShortcutScope; readonly keys: readonly string[] };
 export type EditingPreferencesChange =
+  | { readonly type: 'toolbarLayout'; readonly value: ToolbarLayout }
   | { readonly type: 'input'; readonly key: keyof InputAssistance; readonly value: boolean | PairMode }
   | { readonly type: 'bind'; readonly command: EditorCommandId; readonly keys: readonly string[]; readonly confirmedReplacements: readonly ShortcutReplacement[] }
   | { readonly type: 'saveCustomShortcut'; readonly shortcut: CustomShortcut; readonly confirmedReplacements: readonly ShortcutReplacement[] }
@@ -129,6 +138,7 @@ export function isCustomShortcut(value: unknown): value is CustomShortcut {
 
 export function isEditingPreferences(value: unknown): value is EditingPreferences {
   return !!value && typeof value === 'object' && 'input' in value && 'shortcuts' in value
+    && (!('toolbarLayout' in value) || value.toolbarLayout === 'full' || value.toolbarLayout === 'compact')
     && isInputAssistance(value.input) && isShortcutOverrides(value.shortcuts)
     && (!('customShortcuts' in value) || value.customShortcuts === undefined
       || Array.isArray(value.customShortcuts) && value.customShortcuts.every(isCustomShortcut));
@@ -137,6 +147,7 @@ export function isEditingPreferences(value: unknown): value is EditingPreference
 export function isEditingPreferencesChange(value: unknown): value is EditingPreferencesChange {
   if (!value || typeof value !== 'object' || !('type' in value)) return false;
   const record = value as Record<string, unknown>;
+  if (record.type === 'toolbarLayout') return record.value === 'full' || record.value === 'compact';
   if (record.type === 'resetShortcuts') return true;
   if (record.type === 'deleteCustomShortcut') return isCustomShortcutId(record.id);
   if (record.type === 'saveCustomShortcut' || record.type === 'bind') {

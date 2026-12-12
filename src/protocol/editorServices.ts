@@ -1,19 +1,26 @@
+import { isDocumentIssue, maxCheckCharacters, maxDocumentIssues, type DocumentIssue } from '../foundation/documentIssues';
 import { decodeRequestResult, type RequestResult } from './requestResult';
 export type LinkCandidate = { readonly label: string; readonly insert: string; readonly detail: string; readonly anchor?: string; readonly kind?: 'file' | 'directory' };
 export type EditorEnvironment = { readonly appName: string; readonly appVersion: string; readonly system: string; readonly architecture: string; readonly remoteName: string };
 export type EditorServiceRequest = { readonly type: 'editorService'; readonly requestId: string } & (
+  | { readonly action: 'checkDocument'; readonly text: string; readonly writing: boolean }
   | { readonly action: 'readClipboard' }
   | { readonly action: 'writeClipboard'; readonly text: string }
   | { readonly action: 'environment' }
   | { readonly action: 'links'; readonly kind: 'documents' | 'paths' | 'headings'; readonly query: string; readonly target: string; readonly wiki?: boolean }
 );
-export type EditorServiceValue = { readonly text: string } | { readonly candidates: readonly LinkCandidate[] } | { readonly environment: EditorEnvironment };
+export type EditorServiceMessage = EditorServiceRequest |
+  { readonly type: 'editorService'; readonly action: 'cancelDocumentCheck'; readonly requestId: string };
+export type EditorServiceValue = { readonly issues: readonly DocumentIssue[] } | { readonly text: string } | { readonly candidates: readonly LinkCandidate[] } | { readonly environment: EditorEnvironment };
 export type EditorServiceResponse = { readonly type: 'editorServiceResult'; readonly requestId: string; readonly result: RequestResult<EditorServiceValue> };
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-export function decodeEditorServiceRequest(value: unknown): EditorServiceRequest | null {
+export function decodeEditorServiceRequest(value: unknown): EditorServiceMessage | null {
   if (!record(value) || value.type !== 'editorService' || typeof value.requestId !== 'string' || !value.requestId || value.requestId.length > 100) return null;
+  if (value.action === 'cancelDocumentCheck') return { type: value.type, requestId: value.requestId, action: value.action };
   if (value.action === 'readClipboard') return { type: value.type, requestId: value.requestId, action: value.action };
   if (value.action === 'environment') return { type: value.type, requestId: value.requestId, action: value.action };
+  if (value.action === 'checkDocument' && typeof value.text === 'string' && value.text.length <= maxCheckCharacters
+    && typeof value.writing === 'boolean') return { type: value.type, requestId: value.requestId, action: value.action, text: value.text, writing: value.writing };
   if (value.action === 'writeClipboard' && typeof value.text === 'string' && value.text.length <= 5_000_000) return { type: value.type, requestId: value.requestId, action: value.action, text: value.text };
   if (value.action === 'links' && ['documents', 'paths', 'headings'].includes(String(value.kind)) && typeof value.query === 'string' && value.query.length <= 500 && typeof value.target === 'string' && value.target.length <= 1000 && (value.wiki === undefined || typeof value.wiki === 'boolean')) return { type: value.type, requestId: value.requestId, action: value.action, kind: value.kind as 'documents' | 'paths' | 'headings', query: value.query, target: value.target, ...(value.wiki === undefined ? {} : { wiki: value.wiki }) };
   return null;
@@ -22,6 +29,8 @@ export function decodeEditorServiceResponse(value: unknown): EditorServiceRespon
   if (!record(value) || value.type !== 'editorServiceResult' || typeof value.requestId !== 'string' || !value.requestId) return null;
   const result = decodeRequestResult<EditorServiceValue>(value.result, candidate => {
     if (!record(candidate)) return null;
+    if ('issues' in candidate) return Array.isArray(candidate.issues) && candidate.issues.length <= maxDocumentIssues
+      && candidate.issues.every(isDocumentIssue) ? { issues: candidate.issues } : null;
     if ('environment' in candidate) {
       const info = candidate.environment;
       if (!record(info) || !['appName', 'appVersion', 'system', 'architecture', 'remoteName'].every(key => typeof info[key] === 'string' && String(info[key]).length <= 200)

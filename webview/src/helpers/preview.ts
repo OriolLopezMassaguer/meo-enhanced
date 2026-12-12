@@ -100,6 +100,7 @@ type PreviewControllerOptions = {
   onShortcut?: (event: KeyboardEvent) => boolean;
   bindFontSizeWheel?: (document: Document, signal: AbortSignal) => void;
   onSearchResultsChanged?: () => void;
+  onLineJump?: (from: number, to: number) => void;
   onNavigateToTop?: () => boolean;
   onAlignViewport?: (owner: 'source' | 'preview') => void;
   onViewportInteraction?: (owner: 'source' | 'preview') => void;
@@ -468,6 +469,7 @@ export function createPreviewController({
   onShortcut,
   bindFontSizeWheel,
   onSearchResultsChanged,
+  onLineJump,
   onNavigateToTop,
   onAlignViewport,
   onViewportInteraction,
@@ -1034,7 +1036,7 @@ export function createPreviewController({
     isVisible: () => !host.hidden,
     onResultsChanged: () => onSearchResultsChanged?.(),
     onNavigate: notifyViewportInteraction,
-    revealElement: (element, block) => revealPreviewElement(element, block),
+    revealElement: (element, block) => { recordJump(element, getTopVisiblePosition()?.topLine); revealPreviewElement(element, block); },
     focus: () => {
       frame.focus({ preventScroll: true });
       frame.contentWindow?.focus();
@@ -3658,7 +3660,12 @@ export function createPreviewController({
     reveal();
   };
 
+  const recordJump = (element: HTMLElement, origin: number | undefined) => {
+    const line = Number(element.closest<HTMLElement>('[data-source-line]')?.dataset.sourceLine);
+    if (origin && Number.isInteger(line) && line > 0) onLineJump?.(origin, line);
+  };
   const revealNavigationDestination = (element: HTMLElement): void => {
+    recordJump(element, getTopVisiblePosition()?.topLine);
     navigationDestination = element;
     revealPreviewElement(element, 'start');
   };
@@ -3668,8 +3675,9 @@ export function createPreviewController({
     if (!current) return;
     const isCurrent = () => !disposed && !host.hidden && previewViewport === current
       && viewportInteractionGeneration === intent;
+    const origin = getTopVisiblePosition()?.topLine;
     void current.ensure({ ...target, align: 'start', isCurrent }).then(element => {
-      if (element && isCurrent()) navigationDestination = element;
+      if (element && isCurrent()) { recordJump(element, origin); navigationDestination = element; }
     }).catch(handleWindowError);
   };
 

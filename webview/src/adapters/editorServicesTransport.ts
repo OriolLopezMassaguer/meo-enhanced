@@ -1,23 +1,43 @@
 import { createRequestPrefix } from './requestIdentity';
-import type { EditorServiceRequest, EditorServiceResponse, EditorServiceValue } from '../../../src/protocol/editorServices';
-export function createEditorServicesTransport(post: (request: EditorServiceRequest) => void) {
-  const pending = new Map<string, { resolve: (value: EditorServiceValue | null) => void; timer: ReturnType<typeof setTimeout> }>();
+import { documentCheckTimeoutMs } from '../../../src/foundation/documentIssues';
+import type { EditorServiceMessage, EditorServiceRequest, EditorServiceResponse, EditorServiceValue } from '../../../src/protocol/editorServices';
+
+type Operation = { [Action in EditorServiceRequest['action']]:
+  Omit<Extract<EditorServiceRequest, { action: Action }>, 'type' | 'requestId'> }[EditorServiceRequest['action']];
+
+export function createEditorServicesTransport(post: (request: EditorServiceMessage) => void) {
+  const pending = new Map<string, { finish(value: EditorServiceValue | null): void; cancel(): void }>();
   const prefix = createRequestPrefix(); let sequence = 0; let disposed = false;
   return {
-    request(operation: Omit<Extract<EditorServiceRequest, { action: 'links' }>, 'type' | 'requestId'> | { action: 'readClipboard' | 'environment' } | { action: 'writeClipboard'; text: string }): Promise<EditorServiceValue | null> {
-      if (disposed) return Promise.resolve(null);
+    request(operation: Operation, signal?: AbortSignal): Promise<EditorServiceValue | null> {
+      if (disposed || signal?.aborted) return Promise.resolve(null);
       const requestId = `${prefix}-${++sequence}`;
       return new Promise(resolve => {
-        const timer = setTimeout(() => { pending.delete(requestId); resolve(null); }, 5000);
-        pending.set(requestId, { resolve, timer });
+        const checking = operation.action === 'checkDocument';
+        const finish = (value: EditorServiceValue | null) => {
+          pending.delete(requestId);
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', cancel);
+          resolve(value);
+        };
+        const cancel = () => {
+          finish(null);
+          if (checking) {
+            try { post({ type: 'editorService', requestId, action: 'cancelDocumentCheck' }); }
+            catch { /* The Webview may already have been retired. */ }
+          }
+        };
+        const timer = setTimeout(cancel, checking ? documentCheckTimeoutMs : 5000);
+        pending.set(requestId, { finish, cancel });
+        signal?.addEventListener('abort', cancel, { once: true });
         try { post({ type: 'editorService', requestId, ...operation }); }
-        catch { clearTimeout(timer); pending.delete(requestId); resolve(null); }
+        catch { finish(null); }
       });
     },
     accept(message: EditorServiceResponse) {
       const entry = pending.get(message.requestId); if (!entry) return false;
-      pending.delete(message.requestId); clearTimeout(entry.timer); entry.resolve(message.result.ok ? message.result.value : null); return true;
+      entry.finish(message.result.ok ? message.result.value : null); return true;
     },
-    dispose() { disposed = true; for (const entry of pending.values()) { clearTimeout(entry.timer); entry.resolve(null); } pending.clear(); }
+    dispose() { disposed = true; for (const entry of pending.values()) entry.cancel(); }
   };
 }

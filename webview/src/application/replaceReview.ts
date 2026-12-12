@@ -2,6 +2,7 @@ export type ReplaceReviewMatch = Readonly<{
   line: number;
   before: string;
   matched: string;
+  replacement?: string;
   after: string;
 }>;
 

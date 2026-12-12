@@ -16,7 +16,7 @@ import { blockStickyHeaderExtension } from './helpers/blockStickyHeader';
 import { livePointerSelectionActiveField, setLivePointerSelectionActiveEffect, sourcePresentationSelection } from './editor/livePointerSelection';
 import { blockReadingFocusAt, enterBlockSource, isBlockInteractionEffect } from './editor/blockInteraction';
 import { bindWidgetClick, disposeWidgetClick } from './editor/widgetPointer';
-import { countColumn, RangeSetBuilder, StateEffect, StateField, EditorState, EditorSelection, type Transaction, type ChangeDesc, type ChangeSet, type ChangeSpec, type Range, type RangeSet, type Extension, type SelectionRange } from '@codemirror/state';
+import { countColumn, RangeSetBuilder, StateEffect, StateField, EditorState, EditorSelection, Transaction, type ChangeDesc, type ChangeSet, type ChangeSpec, type Range, type RangeSet, type Extension, type SelectionRange } from '@codemirror/state';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { html } from '@codemirror/lang-html';
 import { Language, LanguageSupport, syntaxHighlighting } from '@codemirror/language';
@@ -1388,7 +1388,7 @@ class FootnoteReferenceWidget extends UiLanguageSensitiveWidget {
       event.stopPropagation();
       const viewport = getViewportController(view);
       const isRevealCurrent = viewport?.beginNavigationReveal();
-      view.dispatch({ selection: { anchor: this.definitionFrom } });
+      view.dispatch({ selection: { anchor: this.definitionFrom }, annotations: Transaction.userEvent.of('select.footnote') });
       if (viewport && isRevealCurrent) viewport.revealPosition(this.definitionFrom, { y: 'center' }, isRevealCurrent);
       else view.dispatch({ effects: editorScrollIntoView(this.definitionFrom, { y: 'center' }) });
       view.focus();
@@ -1446,7 +1446,7 @@ class FootnoteBacklinkWidget extends UiLanguageSensitiveWidget {
       event.stopPropagation();
       const viewport = getViewportController(view);
       const isRevealCurrent = viewport?.beginNavigationReveal();
-      view.dispatch({ selection: { anchor: this.referenceFrom } });
+      view.dispatch({ selection: { anchor: this.referenceFrom }, annotations: Transaction.userEvent.of('select.footnote') });
       if (viewport && isRevealCurrent) viewport.revealPosition(this.referenceFrom, { y: 'center' }, isRevealCurrent);
       else view.dispatch({ effects: editorScrollIntoView(this.referenceFrom, { y: 'center' }) });
       view.focus();

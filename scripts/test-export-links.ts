@@ -1,3 +1,8 @@
+import * as fs from 'node:fs/promises';
+import { appendFileSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import * as os from 'node:os';
+import JSZip from 'jszip';
+import { documentReferences } from '../src/application/documentReferences';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -88,3 +93,68 @@ for (const definition of [...previewPresets, custom]) {
 }
 assert.equal(errors.length, 0, `Export link contract failed:\n${errors.slice(0, 12).join('\n')}\n(${errors.length} failures)`);
 console.log('Export links: all built-in/custom presets, local destinations, safe schemes and document anchors passed.');
+
+const archiveRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'meo-archive-'));
+try {
+  const docFolder = path.join(archiveRoot, 'notes');
+  await fs.mkdir(path.join(docFolder, 'extra'), { recursive: true });
+  const documentPath = path.join(docFolder, '笔记.md');
+  const outputPath = path.join(docFolder, 'notes.zip');
+  await fs.writeFile(documentPath, 'original on disk');
+  await fs.writeFile(path.join(docFolder, '图 片.png'), 'first');
+  await fs.writeFile(path.join(docFolder, 'extra', '图 片.png'), 'second');
+  await fs.writeFile(path.join(docFolder, 'guide.pdf'), 'pdf');
+  await fs.writeFile(path.join(docFolder, 'orphan.png'), 'unused');
+  await fs.writeFile(path.join(archiveRoot, 'outside.txt'), 'private');
+  const text = [
+    '---', 'banner: ![ignore](orphan.png)', '---', '',
+    '![one](<图 片.png> "caption") ![two](extra/图%20片.png#icon) ![[图 片.png|300]]', '',
+    '[manual][guide]', '', '[guide]: guide.pdf?view=full#page=3', '', '[unused]: orphan.png', '',
+    '<img title="src=orphan.png" src="图 片.png">', '', '[external](https://example.org/demo.pdf) [outside](../outside.txt) ![bad](bad.png)',
+    '', '!!!', '', '~~~md', '![ignored](orphan.png)', '~~~', '', 'inline ' + String.fromCharCode(96) + '[ignored](unused.pdf)' + String.fromCharCode(96)
+  ].join('\r\n');
+  const options = { documentPath, outputPath, text, imageRoots: [], wikiResources: {} };
+  const result = await exportRuntime.writeMarkdownArchive(options);
+  assert.deepEqual(result, { included: 3, skipped: 2 });
+  const zip = await JSZip.loadAsync(await fs.readFile(outputPath), { checkCRC32: true });
+  assert.deepEqual(Object.keys(zip.files).sort(), ['assets/', 'assets/guide.pdf', 'assets/图 片-2.png', 'assets/图 片.png', '笔记.md'].sort());
+  assert.equal(await zip.file('assets/图 片.png')!.async('string'), 'first');
+  assert.equal(await zip.file('assets/图 片-2.png')!.async('string'), 'second');
+  assert.equal(await zip.file('笔记.md')!.async('string'), text
+    .replace('<图 片.png>', '<assets/图%20片.png>').replace('extra/图%20片.png', 'assets/图%20片-2.png')
+    .replace('![[图 片.png|', '![[assets/图 片.png|').replace('guide.pdf?', 'assets/guide.pdf?')
+    .replace('src="图 片.png"', 'src="assets/图%20片.png"'));
+  assert.equal(await fs.readFile(documentPath, 'utf8'), 'original on disk');
+  await assert.rejects(exportRuntime.writeMarkdownArchive({ ...options, outputPath: documentPath }));
+  const before = await fs.readFile(outputPath);
+  await assert.rejects(exportRuntime.writeMarkdownArchive({ ...options, text: '[self](notes.zip)' }));
+  assert.deepEqual(await fs.readFile(outputPath), before, 'a failed export leaves the original archive intact');
+  // Change the attachment at a deterministic read boundary, without racing a timer or the filesystem.
+  const attachment = path.join(docFolder, 'stream.txt');
+  const handle = await fs.open(attachment, 'w');
+  const prototype: fs.FileHandle = Object.getPrototypeOf(handle);
+  await handle.close();
+  const createReadStream = prototype.createReadStream;
+  const size = 256 * 1024;
+  try {
+    for (const change of [
+      () => truncateSync(attachment, 16 * 1024),
+      () => appendFileSync(attachment, 'more'),
+      () => { writeFileSync(attachment, 'b'.repeat(size)); utimesSync(attachment, 1, 1); }
+    ]) {
+      await fs.writeFile(attachment, 'a'.repeat(size));
+      prototype.createReadStream = function (...args) {
+        const stream = createReadStream.apply(this, args);
+        stream.once('data', change);
+        return stream;
+      };
+      await assert.rejects(exportRuntime.writeMarkdownArchive({ ...options, text: '[attachment](stream.txt)' }), /attachment changed/);
+      assert.deepEqual(await fs.readFile(outputPath), before, 'changing a streaming attachment must not publish the new ZIP');
+      assert.ok(!(await fs.readdir(docFolder)).some(name => name.startsWith('.meo-export-')));
+    }
+  } finally { prototype.createReadStream = createReadStream; }
+  assert.equal(documentReferences('a [^missing] and [^ok]\n\n[^ok]: yes').footnotes.has('ok'), true);
+  console.log('Markdown archive round trip, safe paths, deduplication, literal syntax and original preservation passed');
+} finally {
+  await fs.rm(archiveRoot, { recursive: true, force: true });
+}

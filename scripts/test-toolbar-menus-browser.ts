@@ -50,7 +50,7 @@ try {
   await page.waitForFunction(() => !document.querySelector('.meo-preload-toolbar'));
 
   const options = [
-    ['html', false], ['html', true], ['pdf', false], ['pdf', true], ['docx', false], ['docx', true]
+    ['zip', false], ['html', false], ['html', true], ['pdf', false], ['pdf', true], ['docx', false], ['docx', true]
   ] as const;
   assert.deepEqual(await page.$$eval('.preview-format-group > div', elements => elements.map(element => element.className)), [
     'preview-select-control preview-preset-control',
@@ -119,18 +119,18 @@ try {
   assert.equal(await page.$eval('.preview-options-panel', panel => (panel as HTMLElement).hidden), true);
   assert.equal(await page.$eval('.preview-export-trigger', element => element.textContent?.trim()), '导出为…');
   assert.equal(await page.$eval('.preview-export-trigger svg path', path => path.getAttribute('d')?.startsWith('M14 17a1 1 0 1 0 0 2z') && path.getAttribute('fill') === 'currentColor'), true);
-  assert.equal(await page.$$eval('.preview-export-menu-action', elements => elements.length), 6);
+  assert.equal(await page.$$eval('.preview-export-menu-action', elements => elements.length), options.length);
   const formatIconColors = await page.$$eval('.preview-export-menu-action', elements => elements.map(element => {
     const icon = element.querySelector('img');
     const svg = icon ? decodeURIComponent(icon.src.split(',')[1] ?? '') : '';
     const pageFill = svg.match(/<path fill="(#[0-9a-f]{6})" d="M6 2h8l6 6/)?.[1];
     return [element.getAttribute('data-format'), icon?.getAttribute('src')?.startsWith('data:image/svg+xml,'),
-      pageFill, (svg.match(/<path /g) ?? []).length, svg.match(/transform="(translate\(0 -\d\))"/)?.[1],
+      pageFill, (svg.match(/<path /g) ?? []).length, svg.match(/transform="(translate\(0 -\d\))"/)?.[1] ?? null,
       svg.includes('fill="#fff"') || svg.includes('stroke="#fff"')];
   }));
   assert.deepEqual(formatIconColors, options.map(([format]) => [format, true,
-    { html: '#e65100', pdf: '#ef5350', docx: '#01579b' }[format], 2,
-    { html: 'translate(0 -1)', pdf: 'translate(0 -1)', docx: 'translate(0 -3)' }[format], true
+    { html: '#e65100', pdf: '#ef5350', docx: '#01579b', zip: '#ad7400' }[format], 2,
+    { html: 'translate(0 -1)', pdf: 'translate(0 -1)', docx: 'translate(0 -3)', zip: null }[format], true
   ]));
   await page.click('.preview-options-trigger');
   await page.click('.preview-font-family-dropdown');

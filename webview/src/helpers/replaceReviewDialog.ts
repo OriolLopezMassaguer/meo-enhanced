@@ -118,7 +118,8 @@ export function createReplaceReviewDialog(getStrings: () => UiStrings, onApply: 
       matchText.className = 'replace-review-match';
       const highlighted = document.createElement('mark');
       highlighted.className = 'meo-search-match';
-      highlighted.textContent = match.matched;
+      highlighted.textContent = match.replacement === undefined ? match.matched
+        : (match.matched || '∅') + ' → ' + (match.replacement.length > 120 ? match.replacement.slice(0, 120) + '…' : match.replacement || '∅');
       matchText.append(highlighted);
       const after = document.createElement('span');
       after.textContent = match.after;

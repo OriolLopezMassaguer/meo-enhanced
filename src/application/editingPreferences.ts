@@ -1,5 +1,5 @@
 import {
-  defaultInputAssistance, editorCommandIds, insertCurrentTimeExampleId, insertCurrentTimeExampleName, isCustomShortcut, type CustomShortcut, type CustomShortcutAction,
+  defaultInputAssistance, editorCommandIds, viewCommandIds, insertCurrentTimeExampleId, insertCurrentTimeExampleName, isCustomShortcut, type CustomShortcut, type CustomShortcutAction,
   type CustomShortcutScope, type EditingPreferences, type EditingPreferencesChange, type EditorCommandId, type ShortcutOverrides, type ShortcutPlatform, type ShortcutReplacement
 } from '../foundation/editingPreferences';
 import { parseShortcutSnippet, shortcutSnippetSupportsTable } from './shortcutSnippet';
@@ -25,7 +25,7 @@ export type ShortcutStroke = {
 };
 
 const fixedCommands = new Set<EditorCommandId>(['copy', 'cut', 'paste', 'selection', 'home', 'enter', 'tab', 'escape', 'delete', 'indent', 'tableNav']);
-const globalCommands = new Set<EditorCommandId>(['save', 'saveAs', 'find', 'replace', 'mode', 'preview', 'openFileTree', 'resetWindowZoom']);
+const globalCommands = new Set<EditorCommandId>([...viewCommandIds, 'save', 'saveAs', 'find', 'replace', 'mode', 'preview', 'openFileTree', 'resetWindowZoom']);
 const tableCommands = new Set<EditorCommandId>([
   'cellBreak', 'rowAbove', 'rowBelow', 'rowDelete', 'columnBefore', 'columnAfter', 'columnDelete',
   'moveRowUp', 'moveRowDown', 'moveColumnLeft', 'moveColumnRight', 'alignLeft', 'alignCenter', 'alignRight', 'copyMarkdown', 'copyCsv'
@@ -48,6 +48,8 @@ export function defaultShortcuts(platform: ShortcutPlatform): Record<EditorComma
   const primary = platform === 'mac' ? 'Cmd' : 'Ctrl';
   const result = Object.fromEntries(editorCommandIds.map(id => [id, [] as readonly string[]])) as Record<EditorCommandId, readonly string[]>;
   Object.assign(result, {
+    quickActions: ['Alt + /'],
+    navigateBack: ['Alt + Shift + ArrowLeft'], navigateForward: ['Alt + Shift + ArrowRight'], lastEdit: ['Alt + Shift + L'],
     save: [`${primary} + S`], saveAs: [`${primary} + Shift + S`], undo: [`${primary} + Z`], redo: platform === 'mac' ? ['Cmd + Shift + Z'] : ['Ctrl + Y', 'Ctrl + Shift + Z'],
     find: [`${primary} + F`], replace: platform === 'mac' ? ['Cmd + Alt + F'] : ['Ctrl + H'],
     all: [`${primary} + A`], copy: [`${primary} + C`], cut: [`${primary} + X`], paste: [`${primary} + V`],
@@ -325,6 +327,7 @@ function normalizeCustomShortcut(value: unknown): CustomShortcut | null {
 export function normalizeEditingPreferences(value: unknown): EditingPreferences {
   const record = value && typeof value === 'object' ? value as Partial<EditingPreferences> : {};
   return {
+    ...(record.toolbarLayout === 'compact' || record.toolbarLayout === 'full' ? { toolbarLayout: record.toolbarLayout } : {}),
     input: { ...defaultInputAssistance, ...Object.fromEntries(Object.entries(record.input ?? {}).filter(([key, value]) => {
       if (!Object.hasOwn(defaultInputAssistance, key)) return false;
       const fallback = defaultInputAssistance[key as keyof typeof defaultInputAssistance];
@@ -358,6 +361,7 @@ export function withDefaultCustomShortcuts(preferences: EditingPreferences, plat
 }
 
 export function changeEditingPreferences(current: EditingPreferences, change: EditingPreferencesChange, platform: ShortcutPlatform): EditingPreferences {
+  if (change.type === 'toolbarLayout') return { ...current, toolbarLayout: change.value };
   if (change.type === 'input') return { ...current, input: { ...current.input, [change.key]: change.value } };
   if (change.type === 'resetShortcuts') return { ...current, shortcuts: {}, ...(current.customShortcuts ? {
     customShortcuts: current.customShortcuts.map(shortcut => ({ ...shortcut, strokes: [] }))
