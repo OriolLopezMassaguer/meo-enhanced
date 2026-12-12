@@ -253,7 +253,7 @@ function assertLiveResourceBound(
     resources.resizeObservers <= connectedResizeOwners,
     `${kind} allocated ResizeObservers outside the connected rich surface: ${JSON.stringify({ sample, resources })}`
   );
-  // CodeMirror, column-width projection, and block-header content/fullscreen own four.
+  // CodeMirror, column widths, block-header layout, and Live copy controls own four.
   // Each connected table owns two sticky-header observers; math controls own one.
   const connectedMutationOwners = 4 + sample.tables * 2 + sample.math;
   assert.ok(resources.mutationObservers <= connectedMutationOwners,

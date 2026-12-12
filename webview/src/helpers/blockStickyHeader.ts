@@ -111,8 +111,7 @@ class BlockStickyHeader {
   private identity = '';
   private previewOwner: Measurement['previewOwner'] = null;
   private previewCleanup: () => void = () => undefined;
-  private readonly contentObserver: MutationObserver;
-  private readonly fullscreenObserver: MutationObserver;
+  private readonly layoutObserver: MutationObserver;
   private readonly inlineResizeObserver: ResizeObserver;
   private inlinePreview: HTMLElement | null = null;
   private destroyed = false;
@@ -145,10 +144,9 @@ class BlockStickyHeader {
       view.scrollDOM.scrollBy(event.deltaX * scale, event.deltaY * scale);
     }, { passive: false });
     view.scrollDOM.addEventListener('scroll', this.requestMeasure, { passive: true });
-    this.contentObserver = new MutationObserver(this.requestMeasure);
-    this.contentObserver.observe(view.contentDOM, { childList: true, subtree: true });
-    this.fullscreenObserver = new MutationObserver(this.requestMeasure);
-    this.fullscreenObserver.observe(view.dom.ownerDocument.body, { childList: true });
+    this.layoutObserver = new MutationObserver(this.requestMeasure);
+    this.layoutObserver.observe(view.contentDOM, { childList: true, subtree: true });
+    this.layoutObserver.observe(view.dom.ownerDocument.body, { childList: true });
     this.inlineResizeObserver = new ResizeObserver(this.requestMeasure);
     this.requestMeasure();
   }
@@ -327,7 +325,7 @@ class BlockStickyHeader {
     this.inlineResizeObserver.disconnect();
     this.destroyed = true;
     this.view.scrollDOM.removeEventListener('scroll', this.requestMeasure);
-    this.contentObserver.disconnect(); this.fullscreenObserver.disconnect();
+    this.layoutObserver.disconnect();
     this.clear(); this.header.remove();
   }
 }

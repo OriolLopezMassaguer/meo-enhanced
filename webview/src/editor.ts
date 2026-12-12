@@ -157,7 +157,7 @@ import {
 } from './helpers/tables';
 import { parseFrontmatter, parseFrontmatterCandidate } from './helpers/frontmatter';
 import { collectLatexMathRanges, renderLatexMathToHtml } from './helpers/math';
-import { observeRenderedBlockImageAvailability, refreshRenderedBlockImageLabel } from './helpers/renderedBlockImage';
+import { refreshRenderedBlockImageLabel } from './helpers/renderedBlockImage';
 import { suppressRenderedBlockPointerFocus } from './helpers/renderedBlockActionFocus';
 import { diagnosticDataField, diagnosticField, setDiagnosticsEffect, type EditorDiagnostic } from './helpers/diagnostics';
 import type { GitBaselinePayload } from '../../src/protocol/git';
@@ -2968,7 +2968,6 @@ export function createEditor({
     state,
     parent
   });
-  const stopImageAvailability = observeRenderedBlockImageAvailability(view.dom);
   const editableTarget = (target: EventTarget | null): HTMLElement | null => {
     if (!(target instanceof Element) || !view.contentDOM.contains(target)) return null;
     const editable = target.closest<HTMLElement>('textarea, input, [contenteditable="true"]');
@@ -4222,7 +4221,6 @@ export function createEditor({
         window.removeEventListener('mouseup', onWindowMouseUp);
         onWindowMouseUp = null;
       }
-      stopImageAvailability();
       if (onEditorFocusIn) view.dom.removeEventListener('focusin', onEditorFocusIn, true);
       if (onEditorFocusCapture) view.dom.removeEventListener('focus', onEditorFocusCapture, true);
       if (onEditorFocusOut) view.dom.removeEventListener('focusout', onEditorFocusOut, true);

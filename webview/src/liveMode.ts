@@ -13,6 +13,7 @@ import { liveViewportPresentationExtensions, restrictLiveWidgetPresentation, get
   isLiveViewportPresentationEffect, livePresentationBandChanged } from './helpers/liveViewportPresentation';
 import { undoDepth } from '@codemirror/commands';
 import { blockStickyHeaderExtension } from './helpers/blockStickyHeader';
+import { observeRenderedBlockImageAvailability } from './helpers/renderedBlockImage';
 import { livePointerSelectionActiveField, setLivePointerSelectionActiveEffect, sourcePresentationSelection } from './editor/livePointerSelection';
 import { blockReadingFocusAt, enterBlockSource, isBlockInteractionEffect } from './editor/blockInteraction';
 import { bindWidgetClick, disposeWidgetClick } from './editor/widgetPointer';
@@ -28,6 +29,7 @@ import {
   Direction,
   EditorView,
   GutterMarker,
+  ViewPlugin,
   WidgetType,
   gutterLineClass,
   lineNumberWidgetMarker,
@@ -5416,6 +5418,7 @@ export function liveModeExtensions(options: { readonly largeDocument?: boolean; 
     renderedBlockLineNumberMarker,
     ...longCodeBlockSessionUiExtension(),
     ...blockStickyHeaderExtension(),
+    ViewPlugin.define(view => ({ destroy: observeRenderedBlockImageAvailability(view.dom) })),
     liveLineNumberMarkerField,
     styledLineNumberMarkerField,
     ...detailsBlockLiveExtensions()

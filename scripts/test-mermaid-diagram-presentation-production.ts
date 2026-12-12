@@ -303,6 +303,11 @@ async function main(): Promise<void> {
     await reveal();
     await page.waitForFunction(() => (window as any).__visibilityCalls.length === 1 && !!document.querySelector('.meo-mermaid-svg-wrapper'));
     await settleVisibility();
+    assert.equal(await page.evaluate(() => {
+      const scope = window as any;
+      return Array.from<IntersectionObserver>(scope.__activeDiagramObservers)
+        .filter(observer => observer.root === scope.__visibilityEditor.view.scrollDOM).length;
+    }), 0, 'an admitted diagram no longer needs its approach observer');
     await page.evaluate(() => { (window as any).__visibleDiagramSvg = document.querySelector('.meo-mermaid-svg-wrapper'); });
     await page.evaluate(() => {
       const scope = window as any;

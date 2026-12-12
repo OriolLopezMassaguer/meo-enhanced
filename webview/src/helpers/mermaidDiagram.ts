@@ -1051,7 +1051,14 @@ export class MermaidDiagramWidget extends WidgetType {
     });
     let needsPresentation = true;
     this.requestCurrentPresentation = (refresh = false) => {
-      if (refresh) needsPresentation = true;
+      if (refresh && !needsPresentation) {
+        needsPresentation = true;
+        if (this.visibilityObserver && !this.fullscreenSession) {
+          // Recheck a retained widget's position when its source or theme changes.
+          nearScreen = false;
+          this.visibilityObserver.observe(container);
+        }
+      }
       if (!needsPresentation || (!nearScreen && !this.fullscreenSession) || this.container !== container || !this.presentationHandle) return;
       const viewport = view && getViewportController(view);
       const present = () => {
@@ -1078,6 +1085,7 @@ export class MermaidDiagramWidget extends WidgetType {
           container.style.removeProperty('min-height');
         }
         needsPresentation = false;
+        this.visibilityObserver?.disconnect();
         this.presentationHandle.present(this.diagramText, identity.themeKey, identity.configKey);
       };
       if (!refresh && gated && !this.fullscreenSession && viewport?.isUserScrolling()) {
