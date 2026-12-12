@@ -186,14 +186,21 @@ export function createPreviewSourceGeometry(document: Document) {
       // Inline source rows and the generated footnote list follow normal
       // flow. Keep a neighbour on either side for whitespace interpolation.
       if (node.inlineRows || node.element.matches('section.footnotes')) {
-        let first = 0, last = node.children.length - 1;
+        let first = 0, last = node.children.length - 1, neighbour = 0;
         while (first <= last) {
           const middle = (first + last) >>> 1;
-          if (rect(node.children[middle]).bottom < minimum) first = middle + 1;
-          else last = middle - 1;
+          // Hidden inline text has no position. Compare the next painted row
+          // and remember the preceding visible neighbour across any gap.
+          let probe = middle;
+          while (node.inlineRows && probe <= last && !rect(node.children[probe]).height) probe++;
+          if (probe <= last && rect(node.children[probe]).bottom < minimum) {
+            neighbour = probe;
+            first = probe + 1;
+          } else last = middle - 1;
         }
-        for (let index = Math.max(0, first - 1); index < node.children.length; index++) {
+        for (let index = neighbour; index < node.children.length; index++) {
           const child = node.children[index];
+          if (node.inlineRows && !rect(child).height) continue;
           visit(child);
           if (rect(child).top > maximum) break;
         }

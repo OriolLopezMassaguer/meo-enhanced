@@ -131,7 +131,10 @@ try {
       ? '中间 **bold** [link](file.md) ' + 'wrapped text '.repeat(20) : 'Reading line ' + (index + 1)).join('\n') });
   const joined = exportRuntime.renderPreviewDocument({ sourceDocumentPath: '/fixture/joined.md', uiLanguage: 'en',
     layout: 'side', preset: 'github-readme', markdownText: 'First line  \nnext\n**same row**' });
-  const band = await page.evaluate(({ html, joined }) => {
+  const gaps = exportRuntime.renderPreviewDocument({ sourceDocumentPath: '/fixture/gaps.md', uiLanguage: 'en',
+    layout: 'side', markdownText: Array.from({ length: 2_001 }, (_, i) => i >= 999 && i <= 1_002
+      ? '<span hidden>Hidden text</span>' : 'Visible row ' + (i + 1)).join('\n') });
+  const band = await page.evaluate(({ html, joined, gaps }) => {
     const frame = document.createElement('iframe');
     frame.style.cssText = 'position:fixed;inset:0;width:420px;height:360px';
     document.body.append(frame);
@@ -168,14 +171,24 @@ try {
       doc.scrollingElement!.scrollTop = 0;
       const shared = (window as any).__createPreviewSourceGeometry(doc).viewport(0, 12)
         .filter((row: any) => row.start === row.end).map((row: any) => row.start);
-      return { snapshots, ranges, bounds, selection: picked, shared };
+      // A row containing only hidden HTML has no sortable text rectangle.
+      // Probe across the midpoint and immediately after a run of such rows.
+      doc.querySelector('main')!.innerHTML = gaps;
+      const sparse = (window as any).__createPreviewSourceGeometry(doc);
+      const neighbours = [2, 1004].map(line => {
+        const entry = sparse.entries.find((row: any) => row.start === line && row.end === line);
+        return sparse.viewport(sparse.measure(entry).top + 4, 7)
+          .filter((row: any) => row.start === row.end).map((row: any) => row.start);
+      });
+      return { snapshots, ranges, bounds, selection: picked, shared, neighbours };
     } finally { frame.remove(); }
-  }, { html: inline.html, joined: joined.html });
+  }, { html: inline.html, joined: joined.html, gaps: gaps.html });
   assert.deepEqual(band.snapshots.map(row => [row.line, row.exact, row.wrapped]),
     [[1, true, false], [1000, true, true], [1999, true, false]]);
   assert.equal(band.snapshots[1]!.top, 999 * 24);
   assert.equal(band.selection, 'bold');
   assert.deepEqual(band.shared, [1, 2, 3]);
+  assert.deepEqual(band.neighbours, [[1, 2, 3], [999, 1004, 1005]]);
   assert.ok(band.ranges <= 3 && band.bounds < 300,
     'Source geometry must not retain a Range per line or measure a whole paragraph on scroll: ' + JSON.stringify(band));
   stage = 'collapsed source geometry';
