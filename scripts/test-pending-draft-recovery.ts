@@ -92,17 +92,15 @@ assert.equal(applied.at(-1)?.draftText, 'current receipt candidate',
 // the one in-flight operation instead of duplicating recovery effects.
 {
   let racingCurrent = { version: 1, text: 'base' };
-  let releaseApply: (() => void) | null = null;
-  let signalApplyStarted: (() => void) | null = null;
-  const applyStarted = new Promise<void>(resolve => { signalApplyStarted = resolve; });
-  const applyReleased = new Promise<void>(resolve => { releaseApply = resolve; });
+  const { promise: applyStarted, resolve: signalApplyStarted } = Promise.withResolvers<void>();
+  const { promise: applyReleased, resolve: releaseApply } = Promise.withResolvers<void>();
   const racingApplied: string[] = [];
   const racing = createPendingDraftRecovery({
     readCurrentRevision: () => racingCurrent,
     applyDraft: async (_expected, text) => {
       racingApplied.push(text);
       if (racingApplied.length === 1) {
-        signalApplyStarted?.();
+        signalApplyStarted();
         await applyReleased;
       }
       racingCurrent = { version: racingCurrent.version + 1, text };
@@ -116,7 +114,7 @@ assert.equal(applied.at(-1)?.draftText, 'current receipt candidate',
   assert.equal(firstRecover, duplicateRecover, 'concurrent callers must share one recovery drain');
   await applyStarted;
   racing.remember({ type: 'draft', baseVersion: 2, text: 'latest recovery' }, 2);
-  releaseApply?.();
+  releaseApply();
   assert.equal(await firstRecover, true);
   assert.deepEqual(racingApplied, ['first recovery', 'latest recovery'],
     'the sole close recovery call must drain the newer receipt to a stable endpoint');
@@ -125,16 +123,14 @@ assert.equal(applied.at(-1)?.draftText, 'current receipt candidate',
 
 {
   let conflictCopies = 0;
-  let releaseCopy: (() => void) | null = null;
-  let signalCopyStarted: (() => void) | null = null;
-  const copyStarted = new Promise<void>(resolve => { signalCopyStarted = resolve; });
-  const copyReleased = new Promise<void>(resolve => { releaseCopy = resolve; });
+  const { promise: copyStarted, resolve: signalCopyStarted } = Promise.withResolvers<void>();
+  const { promise: copyReleased, resolve: releaseCopy } = Promise.withResolvers<void>();
   const racingConflict = createPendingDraftRecovery({
     readCurrentRevision: () => ({ version: 2, text: 'Host text' }),
     applyDraft: async () => { throw new Error('conflict must not apply'); },
     preserveConflict: async () => {
       conflictCopies += 1;
-      signalCopyStarted?.();
+      signalCopyStarted();
       await copyReleased;
       return { replace: async () => true };
     }
@@ -143,7 +139,7 @@ assert.equal(applied.at(-1)?.draftText, 'current receipt candidate',
   const firstRecover = racingConflict.recover();
   const duplicateRecover = racingConflict.recover();
   await copyStarted;
-  releaseCopy?.();
+  releaseCopy();
   assert.equal(await firstRecover, true);
   assert.equal(await duplicateRecover, true);
   assert.equal(conflictCopies, 1, 'concurrent recovery must not duplicate an untitled conflict copy');

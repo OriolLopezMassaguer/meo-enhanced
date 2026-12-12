@@ -89,7 +89,7 @@ try {
   await page.waitForSelector('.cm-content');
   await page.waitForFunction(() => {
     const button = document.querySelector<HTMLElement>('.source-preview-button');
-    return button?.offsetParent !== null && getComputedStyle(button).visibility === 'visible';
+    return button !== null && button.offsetParent !== null && getComputedStyle(button).visibility === 'visible';
   });
   await page.click('.source-preview-button');
   await page.waitForFunction(() => {
@@ -969,13 +969,13 @@ async function assertMarkerContinuity(page: import('puppeteer-core').Page, bundl
     await page.evaluate(() => {
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
       const marker = (window as any).__markerWitness = doc.querySelector('.meo-preview-source-position-marker');
-      const probe = (window as any).__markerProbe = { running: true, missing: 0, removed: 0, frames: 0, misaligned: 0, deltas: [] as number[] };
+      const probe = { running: true, missing: 0, removed: 0, frames: 0, misaligned: 0, deltas: [] as number[] };
       const observer = new MutationObserver(records => {
         for (const record of records) for (const node of record.removedNodes)
           if (node === marker || node.contains(marker)) probe.removed++;
       });
       observer.observe(doc.querySelector('main')!, { childList: true, subtree: true });
-      probe.observer = observer;
+      (window as any).__markerProbe = Object.assign(probe, { observer });
       const sample = () => {
         probe.frames++;
         if (!marker.isConnected || (marker as HTMLElement).hidden) probe.missing++;

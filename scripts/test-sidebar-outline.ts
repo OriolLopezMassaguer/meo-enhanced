@@ -49,16 +49,16 @@ const timers = {
 };
 const flush = () => { while (queue.length) queue.shift()!.run(); };
 
-let scrollListener: (() => void) | null = null;
+const listeners: { scroll: (() => void) | null } = { scroll: null };
 const interactionListeners = new Map<string, () => void>();
 const scrollElement = {
   addEventListener: (type: string, listener: () => void) => {
     interactionListeners.set(type, listener);
-    if (type === 'scroll') scrollListener = listener;
+    if (type === 'scroll') listeners.scroll = listener;
   },
   removeEventListener: (type: string, listener: () => void) => {
     if (interactionListeners.get(type) === listener) interactionListeners.delete(type);
-    if (type === 'scroll' && scrollListener === listener) scrollListener = null;
+    if (type === 'scroll' && listeners.scroll === listener) listeners.scroll = null;
   }
 } as unknown as EventTarget;
 let headings = [
@@ -85,12 +85,12 @@ reporter.schedule(); flush();
 assert.equal(posted.length, 0, 'hidden sidebar does no work');
 reporter.setEnabled(true); flush();
 assert.deepEqual(posted.at(-1), { type: 'sidebarOutline', snapshot: posted[0].snapshot, activeIndex: 0, headings: [heading(1, 'Intro', 1), heading(2, 'Detail', 4), heading(1, 'End', 9)] });
-assert.ok(scrollListener, 'scroll is observed while enabled');
+assert.ok(listeners.scroll, 'scroll is observed while enabled');
 reporter.schedule(); flush();
 assert.equal(posted.length, 1, 'unchanged headings are not resent');
-anchor = 35; visibleRange = { fromLine: 4, toLine: 8 }; scrollListener!(); scrollListener!(); flush();
+anchor = 35; visibleRange = { fromLine: 4, toLine: 8 }; listeners.scroll!(); listeners.scroll!(); flush();
 assert.deepEqual(posted.slice(1), [{ type: 'sidebarOutline', snapshot: posted[0].snapshot, activeIndex: 1 }], 'scroll sends only the current heading, once per frame');
-visibleRange = { fromLine: 3, toLine: 7 }; scrollListener!(); flush();
+visibleRange = { fromLine: 3, toLine: 7 }; listeners.scroll!(); flush();
 assert.equal(posted.length, 2, 'changing the visible range within the same section sends nothing');
 headings = [...headings, { level: 2, text: 'More', from: 90, line: 11 }];
 pending = true; reporter.schedule();
@@ -109,7 +109,7 @@ pending = true;
 const beforePendingReveal = scrolled.length;
 reporter.reveal(endKey, posted.at(-1).snapshot);
 assert.deepEqual(scrolled, [9, 19], 'pending cached headings cannot validate a stale navigation target');
-scrollListener!();
+listeners.scroll!();
 reporter.refreshViewport();
 pending = false;
 flush();
@@ -150,7 +150,7 @@ assert.equal(scrolled.length, beforeDuplicate, 'inserting a duplicate invalidate
 reporter.reveal(renamedKey, snapshotBeforeDuplicate);
 assert.equal(scrolled.length, beforeDuplicate, 'a delayed old row cannot select the new duplicate after publication');
 reporter.setEnabled(false);
-assert.equal(scrollListener, null, 'disabling releases the scroll listener');
+assert.equal(listeners.scroll, null, 'disabling releases the scroll listener');
 assert.equal(interactionListeners.size, 0, 'disabling releases all navigation interaction listeners');
 const resumedKey = outlineHeadingKeys(headings)[0];
 reporter.setEnabled(true);
@@ -272,9 +272,9 @@ const rightHandle = outline.attach(right as any, documentFor('/w/2.md') as any);
 await settle();
 assert.equal(contextKeys.get(SIDEBAR_OUTLINE_CONTEXT_KEY), true);
 assert.equal(treeView.description, '1.md', 'the active editor is shown');
-assert.deepEqual(left.posted, [], 'subscription waits for the Panel Session initialization boundary');
+assert.deepEqual([...left.posted], [], 'subscription waits for the Panel Session initialization boundary');
 leftHandle.setReady(true); rightHandle.setReady(true); await settle();
-assert.deepEqual(left.posted, [{ type: 'sidebarOutlineSubscription', enabled: false }]);
+assert.deepEqual([...left.posted], [{ type: 'sidebarOutlineSubscription', enabled: false }]);
 treeView.visible = true; treeView.visibility.fire(); await settle();
 assert.deepEqual(right.posted.at(-1), { type: 'sidebarOutlineSubscription', enabled: false }, 'background editors remain unsubscribed');
 

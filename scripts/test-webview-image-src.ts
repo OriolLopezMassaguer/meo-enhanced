@@ -6,6 +6,7 @@ import { encodeMarkdownPath } from '../src/foundation/linkDestination';
 const existingFiles = new Map<string, Uint8Array>();
 const fileKey = (fsPath: string) => path.sep === '\\' ? fsPath.toLowerCase() : fsPath;
 let readFileCount = 0;
+const reads = () => readFileCount;
 
 mock.module('vscode', () => ({
   Uri: TestUri,
@@ -82,7 +83,7 @@ const localWebview = createWebview([TestUri.file(documentDirectory)]);
 const localResult = await resolveWebviewImageSrc('local.png', documentUri as never, localWebview.webview as never);
 assert(localResult.startsWith('vscode-webview-resource:'), 'document-local image did not use its authorized webview URI');
 assert(localWebview.optionsAssignments === 0, 'document-local image changed webview options');
-assert(readFileCount === 0, 'document-local image was unnecessarily copied into a data URL');
+assert(reads() === 0, 'document-local image was unnecessarily copied into a data URL');
 
 for (const source of [
   './local.png', 'nested/../local.png', 'nested\\..\\local.png',
@@ -94,7 +95,7 @@ for (const source of [
 const missingResult = await resolveWebviewImageSrc('missing.png', documentUri as never, localWebview.webview as never);
 assert(missingResult === '', 'missing image was exposed as an authorized resource');
 assert(localWebview.optionsAssignments === 0, 'local image path variants changed webview options');
-assert(readFileCount === 0, 'local image path variants unnecessarily copied image bytes');
+assert(reads() === 0, 'local image path variants unnecessarily copied image bytes');
 
 const collectedRoots = collectWebviewImageResourceRoots(
   `![external](${externalTarget})`,
@@ -110,7 +111,7 @@ const externalWebview = createWebview([TestUri.file(documentDirectory), ...colle
 const externalResult = await resolveWebviewImageSrc(externalTarget, documentUri as never, externalWebview.webview as never);
 assert(externalResult.startsWith('vscode-webview-resource:'), 'initial external image did not use its exact authorized URI');
 assert(externalWebview.optionsAssignments === 0, 'external image changed webview options and can reload the editor');
-assert(readFileCount === 0, `initial external image was unnecessarily copied ${readFileCount} times`);
+assert(reads() === 0, `initial external image was unnecessarily copied ${readFileCount} times`);
 const embeddedPreviewResult = await resolveWebviewImageSrc(
   externalTarget,
   documentUri as never,
@@ -118,7 +119,7 @@ const embeddedPreviewResult = await resolveWebviewImageSrc(
   { delivery: 'embedded' }
 );
 assert(embeddedPreviewResult === 'data:image/jpeg;base64,AQID', 'Preview did not request iframe-compatible image data');
-assert(readFileCount === 1, 'embedded Preview image was not read exactly once');
+assert(reads() === 1, 'embedded Preview image was not read exactly once');
 
 const newExternalResult = await resolveWebviewImageSrc(
   absoluteImageTarget(newExternalImage),
@@ -127,7 +128,7 @@ const newExternalResult = await resolveWebviewImageSrc(
 );
 assert(newExternalResult === 'data:image/jpeg;base64,AQID', `unexpected new image result: ${newExternalResult.slice(0, 40)}`);
 assert(externalWebview.optionsAssignments === 0, 'new external image changed webview options and can reload the editor');
-assert(readFileCount === 2, `new external image read count was ${readFileCount}`);
+assert(reads() === 2, `new external image read count was ${readFileCount}`);
 
 // Exercise the actual Preview-to-Host seam: Markdown normalizes Windows
 // backslashes to %5C before the deferred resource request reaches the resolver.

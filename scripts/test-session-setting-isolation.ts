@@ -52,12 +52,11 @@ const document = createPanelSessionTestDocument(
 const persistedConfiguration = new Map<string, unknown>();
 let beforeConfigurationWrite: (key: string, value: unknown) => Promise<void> = async () => {};
 const saveErrors: string[] = [];
-const vscodeMock = createPanelSessionVscodeMock(document) as {
-  workspace: { getConfiguration(): unknown };
-  window: { showErrorMessage(message: string): Promise<void> };
-};
-vscodeMock.window.showErrorMessage = async message => { saveErrors.push(message); };
-vscodeMock.workspace.getConfiguration = () => ({
+const vscodeMock = createPanelSessionVscodeMock(document);
+Object.assign(vscodeMock.window, {
+  showErrorMessage: async (message: string) => { saveErrors.push(message); }
+});
+const getConfiguration = () => ({
   get: <T>(key: string, fallback?: T): T | undefined => (
     persistedConfiguration.has(key) ? persistedConfiguration.get(key) as T : fallback
   ),
@@ -70,6 +69,7 @@ vscodeMock.workspace.getConfiguration = () => ({
     else persistedConfiguration.set(key, value);
   }
 });
+Object.assign(vscodeMock.workspace, { getConfiguration });
 mock.module('vscode', () => vscodeMock);
 const { createPanelSessionController } = await import('../src/extension/panelSession');
 

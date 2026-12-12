@@ -79,7 +79,7 @@ for (const definition of [...previewPresets, custom]) {
     check('unsafe schemes', () => assert.ok(!anchors.some(node => /^(?:javascript|vbscript):/i.test(node.attribs.href ?? ''))));
   }
   const preview = exportRuntime.renderPreviewDocument({
-    markdownText: markdown, sourceDocumentPath: path.resolve('tmp/export-links/source.md'), preset: definition.id,
+    markdownText: markdown, sourceDocumentPath: path.resolve('tmp/export-links/source.md'), preset: definition.id, uiLanguage: 'en',
     presetDefinition: definition, styleEnvironment: { previewFontFamily: '' }
   });
   const previewDoc = parseDocument(preview.html);

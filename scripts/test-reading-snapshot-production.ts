@@ -109,6 +109,7 @@ const commonOutput = {
   outputFilePath: 'C:/notes/output.html',
   mermaidRuntimeSrc: 'file:///mermaid.js',
   katexStylesHref: 'file:///katex.css',
+  shikiLanguageAssetsRoot: '',
   baseHref: 'file:///C:/notes/',
   title: 'output'
 };
@@ -122,8 +123,7 @@ for (const target of ['html', 'pdf'] as const) {
   assert.equal(firstSnapshot.latexDelimiters, true, 'the accepted snapshot retains its math syntax preference');
   assert.match(rendered.htmlDocument, /class="meo-export-math(?:\s|")/, 'export uses the captured opt-in syntax after current settings change');
   assert.doesNotMatch(rendered.htmlDocument, /later edit/);
-  assert.match(rendered.htmlDocument, target === 'docx' ? /--meo-bg:\s*#ffffff/ : /--meo-bg:\s*#101010/);
-  if (target === 'docx') assert.doesNotMatch(rendered.htmlDocument, /#101010/);
+  assert.match(rendered.htmlDocument, /--meo-bg:\s*#101010/);
   assert.match(rendered.htmlDocument, /MEO Synthetic Sans/);
   assert.doesNotMatch(rendered.htmlDocument, /MEO Synthetic Serif/);
 }

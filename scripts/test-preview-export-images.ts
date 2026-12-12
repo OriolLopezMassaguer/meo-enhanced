@@ -24,6 +24,7 @@ const markdownText = `![local](${localImageTarget} "title")\n\n<img src="${local
 const baseOptions = {
   sourceDocumentPath: path.join(tempDir, 'document.md'),
   mermaidRuntimeSrc: 'mermaid.min.js',
+  shikiLanguageAssetsRoot: '',
   baseHref: pathToFileURL(tempDir + path.sep).toString(),
   title: 'Image coverage'
 };
@@ -94,7 +95,7 @@ try {
     for (const target of ['html', 'pdf'] as const) {
       const exportedVariant = (await exportRuntime.renderExportHtmlDocument({
         ...baseOptions, target, outputFilePath: path.join(tempDir, `variant.${target}`),
-        readingSnapshot: { snapshotId: `network-${target}`, text, appearance: 'dark', uiLanguage: 'en', environment: {} }
+        readingSnapshot: { snapshotId: `network-${target}`, text, appearance: 'dark', uiLanguage: 'en', environment: { previewFontFamily: '' } }
       })).htmlDocument;
       if (exportedVariant.includes('data-meo-deferred-image-src=')) {
         throw new Error(`${target} export depends on Preview's resource lifecycle: ${source}`);
@@ -116,7 +117,7 @@ try {
   ] as const) {
     const { htmlDocument } = await exportRuntime.renderExportHtmlDocument({
       ...baseOptions, target, outputFilePath: path.join(tempDir, 'output', `network.${target}`),
-      readingSnapshot: { snapshotId: `network-path-${target}`, text, appearance: 'dark', uiLanguage: 'en', environment: {} }
+      readingSnapshot: { snapshotId: `network-path-${target}`, text, appearance: 'dark', uiLanguage: 'en', environment: { previewFontFamily: '' } }
     });
     assert.ok(htmlDocument.includes(expected), `${target} export resolves ${text}`);
     assert.ok(!htmlDocument.includes('file://images.example.test'), `${target} export writes no file address on another host: ${text}`);

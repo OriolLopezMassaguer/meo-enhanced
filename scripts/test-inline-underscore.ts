@@ -7,7 +7,8 @@ function decoratedTags(text: string): string[] {
   const state = EditorState.create({ doc: text, extensions: [markdownTagField] });
   const tags: string[] = [];
   for (const decorations of state.facet(EditorView.outerDecorations)) {
-    decorations.between(0, state.doc.length, (from, to) => tags.push(state.sliceDoc(from, to)));
+    if (typeof decorations === 'function') throw new Error('Expected a static tag decoration set');
+    decorations.between(0, state.doc.length, (from, to) => { tags.push(state.sliceDoc(from, to)); });
   }
   return tags;
 }
@@ -29,7 +30,8 @@ const tagState = EditorState.create({ doc: '#123_dkkg', extensions: [markdownTag
 const outerTagDecorations = tagState.facet(EditorView.outerDecorations);
 const tagRanges: Array<{ from: number; to: number }> = [];
 for (const decorations of outerTagDecorations) {
-  decorations.between(0, tagState.doc.length, (from, to) => tagRanges.push({ from, to }));
+  if (typeof decorations === 'function') throw new Error('Expected a static tag decoration set');
+  decorations.between(0, tagState.doc.length, (from, to) => { tagRanges.push({ from, to }); });
 }
 if (tagRanges.length !== 1 || tagRanges[0].from !== 0 || tagRanges[0].to !== tagState.doc.length) {
   throw new Error(`Tag decoration was not kept as one outer range: ${JSON.stringify(tagRanges)}`);

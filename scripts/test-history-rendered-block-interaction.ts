@@ -1,5 +1,6 @@
 import {
   HISTORY_RENDERED_BLOCK_ASYNC_BOUNDARIES,
+  HistoryRenderedBlockInteractionError,
   runHistoryRenderedBlockInteraction,
   type HistoryRenderedBlockAsyncBoundary,
   type HistoryRenderedBlockInteractionAdapter
@@ -432,7 +433,7 @@ const matrix: Array<[string, () => Promise<void>]> = [
     for (const operation of [...releaseOps, ...currentOps]) {
       const subject = fixture({ primaryFailure: 'upValidate', replacement: 1, cleanupFailures: [operation] });
       const error = await expectInteractionFailure(() => runHistoryRenderedBlockInteraction({ kind: 'math', lineNumber: 10, targetMode: 'source' }, subject.adapter));
-      check(error instanceof AggregateError && error.hasPrimary, `${operation} changed cleanup-only fault into another result`);
+      check(error instanceof HistoryRenderedBlockInteractionError && error.hasPrimary, `${operation} changed cleanup-only fault into another result`);
       check(String(error.errors[0]).includes('synthetic upValidate'), `${operation} masked the primary failure`);
       check(cleanupCount(subject, operation) === 1, `${operation} was not attempted exactly once`);
       const expectedPointer: PhysicalPointer = operation === 'safeReleaseMove' || operation === 'cancelPointer'
@@ -456,7 +457,7 @@ const matrix: Array<[string, () => Promise<void>]> = [
       cleanupValues: { observerSnapshot: undefined }
     });
     const error = await expectInteractionFailure(() => runHistoryRenderedBlockInteraction({ kind: 'math', lineNumber: 12, targetMode: 'source' }, subject.adapter));
-    check(error instanceof AggregateError && error.hasPrimary, 'combined cleanup faults lost the primary state');
+    check(error instanceof HistoryRenderedBlockInteractionError && error.hasPrimary, 'combined cleanup faults lost the primary state');
     assertAggregateSequence(error, [
       'synthetic upValidate', 'safeReleaseMove', 'safeTargetDispose', 'handleDispose',
       'observerCleanup', 'observerSentinel', 'observerEvidence'
@@ -483,7 +484,7 @@ const matrix: Array<[string, () => Promise<void>]> = [
       cleanupFailures: ['supersededHandleDispose', 'currentHandleDispose', 'observerCleanup', 'observerSentinel', 'observerSnapshot']
     });
     const error = await expectInteractionFailure(() => runHistoryRenderedBlockInteraction({ kind: 'mermaid', lineNumber: 14, targetMode: 'split' }, subject.adapter));
-    check(error instanceof AggregateError && !error.hasPrimary, 'cleanup-only aggregate incorrectly has a primary');
+    check(error instanceof HistoryRenderedBlockInteractionError && !error.hasPrimary, 'cleanup-only aggregate incorrectly has a primary');
     assertAggregateSequence(error, [
       'supersededHandleDispose', 'handleDispose', 'observerCleanup', 'observerSentinel', 'observerEvidence'
     ]);

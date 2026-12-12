@@ -1,3 +1,5 @@
+import type { ImagePresentationFactory } from '../webview/src/editor/imagePresentation';
+
 class FakeClassList {
   add() {}
   remove() {}
@@ -142,7 +144,10 @@ if (!preloadedImage?.complete) {
 }
 
 const lifecycleHandles: Array<{ disposed: boolean }> = [];
-const lifecycleFactory = {
+const lifecycleFactory: ImagePresentationFactory = {
+  getIntrinsicSize: () => null,
+  seedIntrinsicSizes() {},
+  async whenVisiblePresentationsSettle() {},
   acquire: () => () => {},
   preload: async () => undefined,
   create() {
@@ -150,6 +155,8 @@ const lifecycleFactory = {
     lifecycleHandles.push(state);
     return {
       present() {},
+      async refresh() {},
+      async whenCurrentPresentationSettles() {},
       externalDocumentPresented() {},
       dispose() { state.disposed = true; }
     };

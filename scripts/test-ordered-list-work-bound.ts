@@ -114,16 +114,17 @@ function fullDocumentOracle(state: EditorState): ListChange[] {
 }
 
 function invokeProductionFilter(transaction: Transaction): {
-  readonly result: Transaction | readonly TransactionSpec[];
   readonly final: Transaction;
 } {
   const filter = transaction.startState.facet(EditorState.transactionFilter)[0];
   assert.ok(filter, 'the production ordered-list transaction filter must be installed on the raw start state');
   const result = filter(transaction);
-  if (!Array.isArray(result)) return { result, final: transaction };
+  if (!Array.isArray(result)) {
+    assert.equal(result, transaction, 'unchanged input must retain the original transaction');
+    return { final: transaction };
+  }
   const normalization = result[1] as TransactionSpec;
   return {
-    result,
     final: transaction.state.update({ changes: normalization.changes, sequential: true })
   };
 }

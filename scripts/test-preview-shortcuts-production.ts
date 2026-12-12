@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import type { KeyInput } from 'puppeteer-core';
 import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
 import exportRuntime from '../src/export/runtime';
 
@@ -72,7 +73,7 @@ try {
       await new Promise(resolve => setTimeout(resolve, 250));
       const frame = await (await page.$('.preview-frame'))!.contentFrame();
       assert.ok(frame);
-      const chord = async (key: string, alt = false) => {
+      const chord = async (key: KeyInput, alt = false) => {
         await page.keyboard.down('Control');
         if (alt) await page.keyboard.down('Alt');
         try { await page.keyboard.press(key); }

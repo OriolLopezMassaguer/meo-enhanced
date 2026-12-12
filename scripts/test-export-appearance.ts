@@ -19,6 +19,7 @@ const baseOptions = {
   outputFilePath: 'C:/tmp/export.html',
   target: 'html' as const,
   mermaidRuntimeSrc: 'mermaid.min.js',
+  shikiLanguageAssetsRoot: '',
   baseHref: 'file:///C:/tmp/',
   title: 'Export appearance'
 };

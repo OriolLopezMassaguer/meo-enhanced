@@ -363,7 +363,7 @@ try {
   assert.equal(await page.$eval(stateful, element => element.matches(':focus-visible')), true,
     'the stateful probe must receive keyboard focus');
   await page.waitForFunction(() => !!document.querySelector('.meo-tooltip.is-visible'));
-  for (const key of ['Enter', 'Space']) {
+  for (const key of ['Enter', 'Space'] as const) {
     await page.keyboard.press(key);
     await assertCurrentHint(stateful);
   }
@@ -439,7 +439,7 @@ try {
     await page.waitForFunction(({ selector, previous }) => {
       const button = document.querySelector(selector) as HTMLElement;
       const reading = document.querySelector('.meo-mermaid-toolbar.meo-block-reading-target');
-      return button?.dataset.tooltip !== previous && document.activeElement === reading && reading.matches(':focus-visible');
+      return button?.dataset.tooltip !== previous && reading !== null && document.activeElement === reading && reading.matches(':focus-visible');
     }, {}, { selector, previous: sourceHint });
     assert.equal(await page.$eval(selector, element => document.getElementById(element.getAttribute('aria-describedby') ?? '')?.classList.contains('is-visible') ?? false), false,
       'Completion moves keyboard focus to the block and closes the former button hint');
@@ -554,7 +554,7 @@ try {
     const button = document.querySelector('.source-preview-scroll-sync-button')!;
     return document.getElementById(button.getAttribute('aria-describedby')!)?.classList.contains('is-visible');
   });
-  for (const key of ['Enter', 'Space']) {
+  for (const key of ['Enter', 'Space'] as const) {
     const previous = await page.$eval(sync, element => (element as HTMLElement).dataset.tooltip);
     await page.keyboard.press(key);
     await page.waitForFunction(previous => (document.querySelector('.source-preview-scroll-sync-button') as HTMLElement)?.dataset.tooltip !== previous, {}, previous);

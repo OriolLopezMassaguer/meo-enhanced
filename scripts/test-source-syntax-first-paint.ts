@@ -82,7 +82,7 @@ try {
   });
   assert.equal(cancelled, false, 'Superseded mode intents must stop preparation');
   await page.evaluate(() => (window as any).__editor.destroy());
-  assert.deepEqual(errors, []);
+  assert.deepEqual([...errors], []);
 
   // Exercise the actual mode application and bootstrap, including a cancelled
   // cold request. Hold task boundaries, not the tokenizer or its color output.
@@ -172,7 +172,7 @@ try {
     return (window as any).__sourceFrames as number[];
   });
   assert.ok(samples.every(count => count === 0), 'Every revealed Source frame must contain complete syntax colors');
-  assert.deepEqual(errors, []);
+  assert.deepEqual([...errors], []);
   const largeSource = '# Large source budget\n\n' + 'Synthetic paragraph for the source work budget.\n\n'.repeat(5_000);
   assert.equal(assessLargeDocument(largeSource).lightweightSourceSyntax, true,
     'The long fixture must cross the actual Source policy boundary');
@@ -284,6 +284,6 @@ try {
     await headingPage.close();
   }
   assert.deepEqual(headingResults[1], headingResults[0], 'Large Source headings, heading marks and link targets must match the native TextMate path');
-  assert.deepEqual(errors, []);
+  assert.deepEqual([...errors], []);
   console.log('Source prewarm, roundtrip, first-paint colors and large-document budget checks passed');
 } finally { await closeTestBrowser(browser); }

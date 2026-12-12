@@ -898,7 +898,7 @@
     "test:changes-review": "bun scripts/test-changes-review.ts && bun scripts/test-git-diff-background.ts",
     "test:basic-capability-production": "bun scripts/test-basic-capability-production-matrix.ts",
     "typecheck": "bun run typecheck:extension && bun run typecheck:webview && bun run typecheck:scripts",
-    "typecheck:scripts": "tsc -p scripts/tsconfig.json --noEmit",
+    "typecheck:scripts": "bun scripts/check-script-types.ts",
     "typecheck:extension": "tsc -p tsconfig.json --noEmit",
     "typecheck:webview": "bun scripts/test-webview-strict-config.ts && tsc -p webview/tsconfig.json --noEmit",
     "build": "bun run build:webview && bun run build:extension",

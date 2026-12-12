@@ -416,6 +416,9 @@ workflow registration, without waiting for the user to request it:
    fixtures must be explicitly referenced by a reachable owner. A filename alone
    is not registration. Keep nonliteral fixture construction explicitly registered
    or change it to an auditable reference.
+   The [script type check](../scripts/check-script-types.ts) includes TypeScript
+   entries in the unit suite and quick plan automatically. Other test groups
+   join through [the scripts configuration](../scripts/tsconfig.json).
 3. For supplementary targeted, native or endurance checks, add an exact entry in
    `scripts/test-inventory.json` with the classification, invocation and reason
    for separate execution. Preserve existing release coverage. An exception is

@@ -47,22 +47,22 @@ const coordinator = createGitBaselineRefreshCoordinator({
 coordinator.request({ forcePost: true, forceReload: true });
 await drain();
 assert.equal(invalidations, 1, 'forceReload must invalidate Git immediately');
-assert.deepEqual(published, [], 'refresh must wait until the Host Session is ready');
+assert.deepEqual([...published], [], 'refresh must wait until the Host Session is ready');
 
 ready = true;
 coordinator.request();
 await drain();
-assert.deepEqual(published, [{ forcePost: true, forceReload: true }], 'pre-ready flags must be retained and merged');
+assert.deepEqual([...published], [{ forcePost: true, forceReload: true }], 'pre-ready flags must be retained and merged');
 
 published.length = 0;
 coordinator.request({ forcePost: true, delayMs: 10 });
 coordinator.request({ forceReload: true, delayMs: 20 });
 assert.equal(scheduled.at(-2)?.cancelled, true, 'a later delayed request must replace the earlier timer');
 assert.equal(scheduled.at(-1)?.delayMs, 20);
-assert.deepEqual(published, []);
+assert.deepEqual([...published], []);
 scheduled.at(-1)?.run();
 await drain();
-assert.deepEqual(published, [{ forcePost: true, forceReload: true }], 'delayed requests must OR force flags');
+assert.deepEqual([...published], [{ forcePost: true, forceReload: true }], 'delayed requests must OR force flags');
 
 published.length = 0;
 let unblockFirst!: () => void;
@@ -86,7 +86,7 @@ await drain();
 runningCoordinator.request({ forceReload: true });
 unblockFirst();
 await drain();
-assert.deepEqual(published, [
+assert.deepEqual([...published], [
   { forcePost: true, forceReload: false },
   { forcePost: false, forceReload: true }
 ], 'a request arriving during publish must run in the next cycle');
@@ -97,7 +97,7 @@ coordinator.request({ forcePost: true });
 await drain();
 coordinator.request({ forceReload: true });
 await drain();
-assert.deepEqual(published, [
+assert.deepEqual([...published], [
   { forcePost: true, forceReload: false },
   { forcePost: false, forceReload: true }
 ], 'a transient failure must not kill later refreshes');

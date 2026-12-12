@@ -177,7 +177,7 @@ assert.ok(validatePresetCss('@media print { @page { margin: var(--legacy-page-ma
 const marginCss = ':root { --legacy-page-margin: 12mm; } @media print { @page { margin: 0; margin-left: var(--legacy-page-margin); } }';
 const marginPreset = await library.import(JSON.stringify({ ...basic, id: 'page-margins' }), async () => marginCss);
 const marginExport = await exportRuntime.renderExportHtmlDocument({
-  readingSnapshot: { snapshotId: 'margins', text: '# Page margins', appearance: 'light', uiLanguage: 'en', environment: { previewSourceColoring: false }, preset: marginPreset.id },
+  readingSnapshot: { snapshotId: 'margins', text: '# Page margins', appearance: 'light', uiLanguage: 'en', environment: { previewFontFamily: '', previewSourceColoring: false }, preset: marginPreset.id },
   presetDefinition: marginPreset, sourceDocumentPath: 'C:/tmp/test.md', outputFilePath: 'C:/tmp/test.pdf', target: 'pdf',
   mermaidRuntimeSrc: '', baseHref: '', title: 'Page margins', shikiLanguageAssetsRoot: ''
 });

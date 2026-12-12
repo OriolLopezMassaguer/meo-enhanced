@@ -24,8 +24,10 @@ const markdownTail = ['## Recovered heading', '**Recovered bold** and `inline co
 const htmlPrefixes = ['</table>', '<table>\n<tr><td>cell</td></tr>\n</table>', '<div>\nbody\n</div>'];
 let checked = 0;
 for (const theme of [darkPlus, lightPlus]) {
+  const { name, type, colors, tokenColors } = theme;
+  assert.ok(name && (type === 'light' || type === 'dark') && colors && Array.isArray(tokenColors), 'Incomplete test theme');
   for (const surface of ['source', 'editor', 'preview'] as const) {
-    setShikiTheme(theme, surface);
+    setShikiTheme({ ...theme, name, type, colors, tokenColors }, surface);
     const release = activateShikiCodeHighlighting(surface);
     try {
       const baseline = await tokensFor(surface, 'markdown', markdownTail.join('\n'));
