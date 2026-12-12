@@ -28,19 +28,9 @@
       }
     },
     {
-      "label": "watch:webview",
+      "label": "build:webview",
       "type": "shell",
-      "command": "bun run watch:webview",
-      "problemMatcher": [],
-      "isBackground": true,
-      "presentation": {
-        "group": "build-tasks"
-      }
-    },
-    {
-      "label": "kill",
-      "type": "shell",
-      "command": "pkill -TERM -f 'bun build webview/src/index.js.*--watch'",
+      "command": "bun run build:webview",
       "problemMatcher": [],
       "isBackground": false,
       "presentation": {

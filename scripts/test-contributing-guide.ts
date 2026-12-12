@@ -28,6 +28,21 @@ for (const readme of ['README.md', 'README.zh-CN.md']) {
 }
 
 const scripts = packageJson.scripts ?? {};
+const tasks = (JSON.parse(readRepoFile('.vscode/tasks.json')) as {
+  tasks: Array<{ label: string; command: string }>;
+}).tasks;
+const launches = (JSON.parse(readRepoFile('.vscode/launch.json')) as {
+  configurations: Array<{ preLaunchTask?: string }>;
+}).configurations;
+for (const { label, command } of tasks) {
+  const script = /^bun run ([\w:-]+)$/.exec(command)?.[1];
+  if (script && !scripts[script]) throw new Error(`VS Code task ${label} references missing package script ${script}`);
+}
+for (const { preLaunchTask } of launches) {
+  if (preLaunchTask && !tasks.some(task => task.label === preLaunchTask)) {
+    throw new Error(`VS Code launch references missing task ${preLaunchTask}`);
+  }
+}
 const documentedScripts = [
   ...guide.matchAll(/\bbun run ([a-z0-9:-]+)\b/g)
 ].map((match) => match[1]);

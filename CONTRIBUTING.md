@@ -35,7 +35,8 @@ sends the new stylesheet to each open editor; the normal installed extension
 uses the built CSS instead.
 
 This live path covers CSS only. After changing Webview TypeScript, run
-`bun run build:webview` and restart the `Run` session to load the new JavaScript.
+`bun run build:webview` or choose **Tasks → Run Task → build:webview** in VS Code.
+Restart the `Run` session to load the new JavaScript.
 If a CSS edit does not appear, check that the file was saved and that the visible
 window is the Extension Development Host with a MEO editor open. The focused
 contract for the live style path is `bun scripts/test-development-style-refresh.ts`.
