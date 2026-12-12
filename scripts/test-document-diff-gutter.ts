@@ -148,13 +148,13 @@ async function assertDetailRowAlignment(page: Page, label: string): Promise<void
 }
 
 async function assertWrappedDetailSignsMatchFirstVisualLine(page: Page, label: string): Promise<void> {
-  const mismatches = await page.evaluate(() => (['original', 'current'] as const).flatMap((kind) => {
+  const mismatches = await page.evaluate(() => (['original', 'current'] as const).map((kind) => {
     const row = document.querySelector<HTMLElement>(`.meo-git-diff-${kind}-line`);
     const sign = document.querySelector<HTMLElement>(`.meo-git-diff-sign.is-${kind}`);
     const lineNumber = document.querySelector<HTMLElement>(
       `.cm-lineNumbers .meo-git-diff-${kind}-gutter-row`
     );
-    if (!row || !sign) return [{ kind, missing: true }];
+    if (!row || !sign) return { kind, missing: true };
     const rowRect = row.getBoundingClientRect();
     const lineHeight = Number.parseFloat(getComputedStyle(row).lineHeight);
     const signRect = sign.getBoundingClientRect();
@@ -173,9 +173,9 @@ async function assertWrappedDetailSignsMatchFirstVisualLine(page: Page, label: s
     return geometry.visualRows < 2 ||
       Math.abs(geometry.signCenter - geometry.firstLineCenter) > 1 ||
       (geometry.lineNumberCenter !== null && Math.abs(geometry.signCenter - geometry.lineNumberCenter) > 2)
-      ? [geometry]
-      : [];
-  }));
+      ? geometry
+      : null;
+  }).filter(Boolean));
   if (mismatches.length) {
     throw new Error(`${label} diff signs did not align with the first visual line: ${JSON.stringify(mismatches)}`);
   }

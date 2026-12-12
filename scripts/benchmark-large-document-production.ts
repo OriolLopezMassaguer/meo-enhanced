@@ -457,7 +457,7 @@ async function main(): Promise<void> {
     for (const fixture of fixtures) {
       const page = await browser.newPage();
       const pageErrors: string[] = [];
-      page.on('pageerror', (error) => pageErrors.push(error.message));
+      page.on('pageerror', (error) => pageErrors.push(error instanceof Error ? error.message : String(error)));
       try {
         await preparePage(page);
         console.log(`[benchmark] ${fixture.kind} initial Live`);

@@ -40,7 +40,8 @@ export async function testFeedbackVersionPopover(ownerPage: Page, script: string
       const popover = harness.createFeedbackVersionPopover({ anchor, menu, information, focusNext: () => next.focus() });
       popover.setLanguage(language);
       const popup = document.querySelector<HTMLElement>('.feedback-version-popover')!;
-      const timing = scope.feedbackTiming = { events: [], hiddenAt: 0 };
+      const events: Array<{ type: string; key?: string; target: string; hidden: boolean; at: number }> = [];
+      const timing = scope.feedbackTiming = { events, hiddenAt: 0 };
       for (const target of [anchor, popup, next]) for (const type of ['pointerenter', 'pointerleave', 'focusin', 'focusout', 'keydown']) target.addEventListener(type, event => timing.events.push({ type: event.type, key: (event as KeyboardEvent).key, target: target.className, hidden: popup.hidden, at: performance.now() }));
       new MutationObserver(() => { if (popup.hidden) timing.hiddenAt = performance.now(); }).observe(popup, { attributes: true, attributeFilter: ['hidden'] });
       scope.feedbackFixture = { popover, source, anchor, menu, next };

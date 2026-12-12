@@ -169,7 +169,7 @@ try {
   assert.equal((runtime.renderPreviewDocument({ markdownText: source, sourceDocumentPath: document.fsPath, uiLanguage: 'en', preset: 'github-readme' }).html.match(/<img /g) ?? []).length, 0, 'GitHub preset keeps its Markdown semantics');
   for (const target of ['html', 'pdf', 'docx'] as const) {
     const exported = await runtime.renderExportHtmlDocument({ wikiResources: resources, sourceDocumentPath: document.fsPath,
-      readingSnapshot: { snapshotId: `wiki-${target}`, text: source, appearance: 'light', uiLanguage: 'en', environment: { previewSourceColoring: false } },
+      readingSnapshot: { snapshotId: `wiki-${target}`, text: source, appearance: 'light', uiLanguage: 'en', environment: { previewFontFamily: '', previewSourceColoring: false } },
       outputFilePath: path.join(directory, `output.${target}`), target, mermaidRuntimeSrc: '', baseHref: '', title: 'Wiki test', shikiLanguageAssetsRoot: '' });
     assert.ok(!exported.htmlDocument.includes('meo-wiki-image:'), 'exports must contain resolved assets');
     assert.ok(exported.htmlDocument.includes(target === 'pdf' ? pathToFileURL(image.fsPath).toString() : `data:image/png;base64,${bytes.toString('base64')}`), `${target}: ${exported.htmlDocument.match(/<img[^>]+>/)?.[0]}`);

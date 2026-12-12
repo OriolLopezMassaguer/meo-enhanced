@@ -43,7 +43,7 @@ function readProductState(options: Surface, includeText: boolean, beforeClick?: 
       const rect = node.getBoundingClientRect();
       witness = { id: registry.nodes.get(node), classes: node.className, top: rect.top, height: rect.height };
     }
-    const state = { ranges: selection.ranges.map((range: any) => ({ anchor: range.anchor, head: range.head })), mainIndex: selection.mainIndex, nativeRanges,
+    const state: Omit<HistoryInteractionState, 'text'> = { ranges: selection.ranges.map((range: any) => ({ anchor: range.anchor, head: range.head })), mainIndex: selection.mainIndex, nativeRanges,
       focus: { kind: table ? 'table' : active === view.contentDOM ? 'document' : 'other',
         row: table ? active.dataset.tableRow ?? null : null, col: table ? active.dataset.tableCol ?? null : null,
         from: table ? active.selectionStart : null, to: table ? active.selectionEnd : null,
@@ -56,8 +56,11 @@ function readProductState(options: Surface, includeText: boolean, beforeClick?: 
   if (beforeClick) {
     const node = document.querySelector(beforeClick);
     if (!node) throw new Error('History contract: missing command boundary');
-    const boundary = scope.__historyAction = { node, listener: null, state: null };
-    boundary.listener = () => { const value = read(); boundary.state = { ...value.state, text: value.text }; };
+    const boundary: { node: Element; listener: () => void; state: HistoryInteractionState | null } = {
+      node, state: null,
+      listener() { const value = read(); boundary.state = { ...value.state, text: value.text }; }
+    };
+    scope.__historyAction = boundary;
     node.addEventListener('click', boundary.listener, { capture: true, once: true });
     return;
   }

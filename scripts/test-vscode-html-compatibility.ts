@@ -42,7 +42,7 @@ const port = await new Promise<number>((resolve,reject) => {
     reservation.close(error => error ? reject(error) : resolve(address.port));
   });
 });
-const env = {...process.env,MEO_HTML_COMPAT_OUTPUT:output,MEO_HTML_COMPAT_BROWSER_URL:`http://127.0.0.1:${port}`};
+const env: NodeJS.ProcessEnv = {...process.env,MEO_HTML_COMPAT_OUTPUT:output,MEO_HTML_COMPAT_BROWSER_URL:`http://127.0.0.1:${port}`};
 delete env.ELECTRON_RUN_AS_NODE;
 const stdout = fs.openSync(path.join(output,'stdout.log'),'w');
 const stderr = fs.openSync(path.join(output,'stderr.log'),'w');

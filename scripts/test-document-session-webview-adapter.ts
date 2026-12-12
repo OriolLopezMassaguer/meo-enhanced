@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { ChangeSet, Text } from '@codemirror/state';
 import { createPendingDraftRecovery } from '../src/application/pendingDraftRecovery';
 import { createDraftRecoveryReceiver } from '../src/host/draftRecoveryReceiver';
-import type { HostToWebviewMessage, WebviewToHostMessage } from '../src/protocol/messages';
+import type { WebviewToHostMessage } from '../src/protocol/messages';
 import type { InitMessage } from '../src/protocol/readyInit';
 import { createDocumentSessionWebviewAdapter } from '../webview/src/adapters/documentSessionWebviewAdapter';
 import { documentEdit, documentSnapshotFromString } from '../webview/src/adapters/documentSnapshot';
@@ -50,7 +50,7 @@ assert.deepEqual(posted.slice(0, 2), [
 
 assert.equal(adapter.accept({ type: 'applied', requestId: `${pageId}:1`, version: 2 }), true);
 assert.equal(adapter.accept({ type: 'docChanged', version: 3, text: 'remote' }), true);
-assert.equal(adapter.accept({ type: 'themeChanged' } as HostToWebviewMessage), false);
+assert.equal(adapter.accept({ type: 'toggleMode' }), false);
 await adapter.whenIdle();
 assert.deepEqual(presented.at(-1), { text: 'remote', source: 'revision' });
 assert.equal(adapter.readCurrentText()?.toString(), 'remote', 'accepted Host revisions replace the shared read surface');
@@ -348,7 +348,7 @@ for (const microtasksBeforeClose of [0, 1, 2, 3, 4, 5, 6]) {
   const recovery = messages.filter(message => message.type === 'draftChanged');
   assert.ok(recovery.every(message => message.text === 'one final at a microtask boundary'),
     `close after ${microtasksBeforeClose} microtasks must preserve only the latest local recovery text`);
-  assert.equal(recovery.filter(message => message.terminal === true).length, 1,
+  assert.equal(recovery.filter(message => 'terminal' in message && message.terminal === true).length, 1,
     `close after ${microtasksBeforeClose} microtasks must emit exactly one terminal recovery snapshot`);
   await closing.whenIdle();
   assert.equal(messages.filter(message => message.type === 'draftChanged').length, recovery.length,
@@ -575,11 +575,11 @@ for (const closeImmediately of [false, true]) {
   const finalRecovery = messages.at(-1);
   assert.equal(finalRecovery?.type, 'draftChanged',
     'a large pending close edit must be independently recoverable after page replacement');
-  assert.equal(finalRecovery?.terminal, true);
+  assert.ok(finalRecovery && 'terminal' in finalRecovery && finalRecovery.terminal);
   assert.equal(finalRecovery?.text, finalText);
   assert.ok(typeof finalRecovery?.text === 'string' && finalRecovery.text.length > 262_144,
     'the one terminal close snapshot intentionally materializes the full pending document');
-  assert.equal(messages.filter(message => message.type === 'draftChanged' && message.terminal === true).length, 1,
+  assert.equal(messages.filter(message => message.type === 'draftChanged' && 'terminal' in message && message.terminal === true).length, 1,
     'beforeunload materializes one full terminal transfer, not one per queued/late action');
   const count = messages.length;
   closing.accept({ type: 'saveDocumentRevisionResult', requestId: save.requestId,
@@ -618,10 +618,10 @@ for (const closeImmediately of [false, true]) {
   closing.localDraftChanged('already posted local draft');
   await closing.whenIdle();
   const ordinary = messages.find(message => message.type === 'draftChanged' && message.text === 'already posted local draft');
-  assert.equal(ordinary?.terminal, undefined);
+  assert.ok(ordinary && !('terminal' in ordinary), 'a live recovery packet must precede the terminal retry');
   closing.dispose();
   closing.dispose();
-  const terminal = messages.filter(message => message.type === 'draftChanged' && message.terminal === true);
+  const terminal = messages.filter(message => message.type === 'draftChanged' && 'terminal' in message && message.terminal === true);
   assert.deepEqual(terminal, [{
     type: 'draftChanged', pageId, text: 'already posted local draft', baseVersion: 1, terminal: true, receiptVersion: 1
   }], 'teardown emits one full terminal retry and repeated dispose does not duplicate it');
@@ -648,7 +648,7 @@ for (const closeImmediately of [false, true]) {
   await native.whenIdle();
   native.dispose();
   assert.equal(messages.some(message => message.type === 'draftChanged'
-    && message.terminal === true && message.text === 'one native'), false,
+    && 'terminal' in message && message.terminal === true && message.text === 'one native'), false,
   'Dispose after a later Host revision must not resend the accepted native text');
 }
 

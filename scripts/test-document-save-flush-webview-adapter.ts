@@ -157,7 +157,7 @@ for (const outcome of ['complete', 'reject', 'dispose'] as const) {
   collecting.accept({ type: 'flushDocumentEdits', requestId: outcome });
   await Promise.resolve();
   assert.equal(read, true);
-  assert.deepEqual(responses, [], 'snapshot collection must drain the work it produces');
+  assert.equal(responses.length, 0, 'snapshot collection must drain the work it produces');
   if (outcome === 'dispose') collecting.dispose();
   if (outcome === 'reject') collected.reject(new Error('collected apply failed'));
   else collected.resolve();

@@ -213,7 +213,7 @@ try {
             await page.waitForFunction(() => (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view.state.doc.toString().includes('BENCH_EDIT_TARGET8'));
           } else {
             const scrollStarted = performance.now();
-            const geometry = await page.$eval('.preview-frame', (frame: HTMLIFrameElement) => {
+            const geometry = await page.$eval('iframe.preview-frame', frame => {
               const rect = frame.getBoundingClientRect(), scroller = frame.contentDocument!.scrollingElement!;
               return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2,
                 top: scroller.scrollTop, scrollable: scroller.scrollHeight > scroller.clientHeight + 4 };

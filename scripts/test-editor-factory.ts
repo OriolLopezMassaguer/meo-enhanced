@@ -41,7 +41,7 @@ const factory = createMermaidDiagramPresentationFactory({
 });
 
 type ProductionOptions = Parameters<typeof createProductionEditor>[0];
-type TestEditorOptions = Omit<ProductionOptions, 'onApplyTransaction'> & {
+type TestEditorOptions = Omit<ProductionOptions, 'onApplyTransaction' | 'mermaidDiagramPresentationFactory'> & {
   onApplyChanges?: (text: string) => void;
   onApplyTransaction?: ProductionOptions['onApplyTransaction'];
 };
@@ -54,7 +54,11 @@ export function createEditor(options: TestEditorOptions) {
       || document.body.classList.contains('vscode-light');
     applyUiTheme(light ? 'light' : 'dark', true);
   }
-  if (!isShikiThemeReady('source')) setShikiTheme(darkPlus, 'source');
+  if (!isShikiThemeReady('source')) {
+    const { name, type, colors, tokenColors } = darkPlus;
+    if (!name || type !== 'dark' || !colors || !Array.isArray(tokenColors)) throw new Error('Invalid Dark+ test theme');
+    setShikiTheme({ ...darkPlus, name, type, colors, tokenColors }, 'source');
+  }
   return createProductionEditor({
     ...options,
     onApplyTransaction: options.onApplyTransaction ?? (edit => options.onApplyChanges?.(edit.after.toString())),

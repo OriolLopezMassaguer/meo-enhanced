@@ -17,6 +17,7 @@ group.tabs = [group.activeTab];
 const saved = new Set<(doc: unknown) => void>();
 const saving = new Set<(event: unknown) => void>();
 let targetFixture: ReturnType<typeof fixture> | undefined;
+const openedDestination = () => targetFixture;
 let nextPageId = 0;
 let nativeMEO = true;
 let memoryEnabled = false;
@@ -88,14 +89,15 @@ for (nativeMEO of [true, false]) for (memoryEnabled of [true, false]) {
   await original.controller.handleMessage({ type: 'ready', pageId: original.pageId });
   await original.controller.handleMessage({ type: 'readingPositionChanged', position });
   await original.controller.handleMessage({ type: 'saveDocumentAs', requestId: 'save-as-position', text, viewState });
-  assert.ok(targetFixture);
-  const init = targetFixture.messages.find(message => message.type === 'init');
+  const destination = openedDestination();
+  assert.ok(destination);
+  const init = destination.messages.find(message => message.type === 'init');
   assert.equal(init?.mode, 'source');
   assert.deepEqual(init?.saveAsViewState, viewState, 'the destination must receive its view state with its first init');
-  assert.equal(targetFixture.messages.filter(message => message.type === 'revealSelection').length, 0,
+  assert.equal(destination.messages.filter(message => message.type === 'revealSelection').length, 0,
     'the replaced native editor must not reveal its old selection over the Save As view');
   assert.equal(handoff.take(target.uri.toString(), text), null, 'a consumed state must not leak into a later open');
-  original.controller.dispose(); targetFixture.controller.dispose();
+  original.controller.dispose(); destination.controller.dispose();
 }
 const release = handoff.stage(target.uri.toString(), text, viewState);
 assert.equal(handoff.take(target.uri.toString(), `${text} changed`), null, 'different content must not inherit a view');

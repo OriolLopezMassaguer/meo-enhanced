@@ -124,7 +124,7 @@ try {
   const preview = exportRuntime.renderPreviewDocument({ markdownText: readingText, sourceDocumentPath: 'C:/fixture/note.md', uiLanguage: 'en' });
   const exported = await exportRuntime.renderExportHtmlDocument({ sourceDocumentPath: 'C:/fixture/note.md', outputFilePath: 'C:/fixture/output.html',
     wikiResources: { 'image.png': { uri: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>') } },
-    readingSnapshot: { snapshotId: 'wiki-dimensions', text: readingText, appearance: 'light', uiLanguage: 'en', environment: { previewSourceColoring: false } },
+    readingSnapshot: { snapshotId: 'wiki-dimensions', text: readingText, appearance: 'light', uiLanguage: 'en', environment: { previewFontFamily: '', previewSourceColoring: false } },
     target: 'html', mermaidRuntimeSrc: '', baseHref: '', title: 'Dimensions', shikiLanguageAssetsRoot: '' });
   for (const html of [`<style>${preview.styles.light}</style><div class="meo-export-doc">${preview.html}</div>`, exported.htmlDocument]) {
     await page.setContent(html);

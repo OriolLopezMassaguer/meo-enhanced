@@ -1,3 +1,4 @@
+import type { Page } from 'puppeteer-core';
 import {
   HistoryRenderedBlockInteractionError,
   runHistoryRenderedBlockInteraction,
@@ -41,7 +42,7 @@ function nextMode(mode: HistoryRenderedBlockTargetMode): HistoryRenderedBlockTar
   return mode === 'preview' ? 'split' : mode === 'split' ? 'source' : 'preview';
 }
 
-async function currentMode(page: any, labels: ModeLabels): Promise<HistoryRenderedBlockTargetMode | null> {
+async function currentMode(page: Page, labels: ModeLabels): Promise<HistoryRenderedBlockTargetMode | null> {
   return page.evaluate((known) => {
     const group = document.querySelector<HTMLElement>(`[role="group"][aria-label="${known.controls}"]`);
     const label = Array.from(group?.querySelectorAll<HTMLButtonElement>('button[aria-label]') ?? [])
@@ -52,11 +53,11 @@ async function currentMode(page: any, labels: ModeLabels): Promise<HistoryRender
 }
 
 async function openHistoryObserver(
-  page: any,
+  page: Page,
   requested: { readonly kind: HistoryRenderedBlockKind; readonly lineNumber: number },
   labels: ModeLabels
 ): Promise<ChromiumHistoryObserver> {
-  let handle: any = null;
+  let handle;
   const pageErrors: string[] = [];
   const pageErrorListener = (error: unknown) => { pageErrors.push(String(error)); };
   page.on('pageerror', pageErrorListener);
@@ -172,7 +173,7 @@ async function openHistoryObserver(
         return {
           currentModeLabels,
           targetConnected: Boolean(target?.isConnected),
-          targetRect: rect ? rectOf(target) : null,
+          targetRect: target ? rectOf(target) : null,
           targetHit,
           elementsFromPoint: !targetHit && point ? describeHitStack(point) : [],
           hitTarget: hit ? {
@@ -350,21 +351,21 @@ async function openHistoryObserver(
   }
 
   const snapshotCurrent = async () => {
-    const evidence = await handle.evaluate((observer: any) => observer.snapshot());
+    const evidence = await handle.evaluate((observer) => observer.snapshot());
     return { ...evidence, pageErrors: [...pageErrors] };
   };
   return {
     configureTarget: (currentLabel, expectedLabel) => handle.evaluate(
-      (observer: any, configured) => observer.configureTarget(configured),
+      (observer, configured) => observer.configureTarget(configured),
       { controls: labels.controls, currentLabel, expectedLabel }
     ),
     settleAndValidatePointer: (point, phase, currentLabel) => handle.evaluate(
-      (observer: any, known) => observer.settleAndValidatePointer(known),
+      (observer, known) => observer.settleAndValidatePointer(known),
       { controls: labels.controls, currentLabel, point, phase }
     ),
     cleanup: async () => {
       try {
-        await handle.evaluate((observer: any) => observer.cleanup());
+        await handle.evaluate((observer) => observer.cleanup());
       } finally {
         page.off('pageerror', pageErrorListener);
       }
@@ -376,10 +377,9 @@ async function openHistoryObserver(
         return { ...evidence, sentinelRejected: true };
       } finally {
         await handle.dispose();
-        handle = null;
       }
     },
-    verifySentinel: () => handle.evaluate((observer: any) => observer.verifySentinel())
+    verifySentinel: () => handle.evaluate((observer) => observer.verifySentinel())
   };
 }
 
@@ -410,7 +410,7 @@ async function closeHistoryObserver(observer: ChromiumHistoryObserver) {
  * the accessible group, its current button and the scroller geometry.
  */
 export async function runHistoryRenderedBlockChromiumInteraction(
-  page: any,
+  page: Page,
   interaction: { readonly kind: HistoryRenderedBlockKind; readonly lineNumber: number; readonly targetMode: HistoryRenderedBlockTargetMode },
   editorGlobal: '__historyMatrixEditor' | '__renderedHistoryStressEditor'
 ): Promise<HistoryRenderedBlockInteractionResult> {
@@ -596,7 +596,7 @@ export async function runHistoryRenderedBlockChromiumInteraction(
       validateCurrentHandle: async (handle, phase) => {
         const element = handle.asElement();
         if (!element) throw new Error(`Missing stable mode button before ${phase}: ${labels.controls}`);
-        return element.evaluate((button: HTMLButtonElement, known) => {
+        return element.evaluate((button: HTMLButtonElement, known: { controls: string; currentLabel: string; phase: string }) => {
           const scroller = document.querySelector<HTMLElement>('.cm-editor > .cm-scroller');
           const group = document.querySelector<HTMLElement>(`[role="group"][aria-label="${known.controls}"]`);
           const current = Array.from(group?.querySelectorAll<HTMLButtonElement>('button[aria-label]') ?? [])

@@ -21,7 +21,7 @@ window.acquireVsCodeApi = () => {
   const api = originalAcquireVsCodeApi();
   return {
     ...api,
-    postMessage(message: unknown) {
+    postMessage(message: WebviewMessage) {
       if (typeof message === 'object' && message !== null && (message as { type?: unknown }).type === 'ready') {
         const received = (message as { pageId?: unknown }).pageId;
         if (typeof received !== 'string') throw new Error('Fixture Webview ready message omitted pageId');

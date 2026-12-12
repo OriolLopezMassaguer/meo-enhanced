@@ -22,7 +22,10 @@ const flushPromises = async (): Promise<void> => {
 };
 
 const wikiMessages: Array<{ type: string; requestId: string; targets: string[] }> = [];
-initializeWikiLinkHandling({ postMessage: (message: typeof wikiMessages[number]) => wikiMessages.push(message) });
+initializeWikiLinkHandling({ postMessage(message) {
+  assert.equal(message.type, 'resolveWikiLinks');
+  wikiMessages.push(message);
+} });
 requestWikiLinkStatuses('[[Old]]');
 const clearedWikiRequest = wikiMessages.at(-1)!;
 requestWikiLinkStatuses('no wiki links');
@@ -58,7 +61,10 @@ assert.equal(getWikiLinkStatus('Latest'), true);
 assert.equal(getWikiLinkStatus('Older'), null, 'An out-of-order Wiki Link response must not replace the latest result');
 
 const localMessages: Array<{ type: string; requestId: string; targets: string[] }> = [];
-initializeLocalLinkHandling({ postMessage: (message: typeof localMessages[number]) => localMessages.push(message) });
+initializeLocalLinkHandling({ postMessage(message) {
+  assert.equal(message.type, 'resolveLocalLinks');
+  localMessages.push(message);
+} });
 requestLocalLinkStatuses('[Old](old.md)');
 const clearedLocalRequest = localMessages.at(-1)!;
 requestLocalLinkStatuses('no local links');

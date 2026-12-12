@@ -45,9 +45,11 @@ contract for the live style path is `bun scripts/test-development-style-refresh.
 
 Use the tiered workflow in [docs/testing-workflow.md](docs/testing-workflow.md).
 `bun run typecheck` covers the extension (including its `.mts` entry), Webview,
-and shared test infrastructure. The infrastructure entry points are listed in
-`scripts/tsconfig.json`; their imported dependencies are checked too. Browser
-fixtures and individual test scripts retain their runtime behavior checks.
+and the script groups in [scripts/tsconfig.json](scripts/tsconfig.json). These
+include shared helpers, benchmarks, fixtures, runners, and focused document,
+session, protocol, Wiki and export tests. Keep new helpers in the matching
+group and run `bun run typecheck:scripts` when changing them. Individual browser
+tests still need their runtime checks.
 When adding, moving or changing tests, follow the guide's
 [test registration procedure](docs/testing-workflow.md#adding-or-changing-tests)
 and run `bun run test:inventory`. Agents own this step without a user reminder.

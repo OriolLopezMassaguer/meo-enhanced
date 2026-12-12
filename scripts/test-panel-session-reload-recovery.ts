@@ -198,7 +198,7 @@ assert.equal(typeof immediateCloseFixture.getReceiveMessage(), 'function');
         recoveryEffects.push({
           text: message.text,
           receiptVersion: message.receiptVersion,
-          ...(message.terminal === true ? { terminal: true as const } : {})
+          ...('terminal' in message && message.terminal === true ? { terminal: true as const } : {})
         });
       }
       void fixture.controller.handleMessage(message);
@@ -508,7 +508,7 @@ assert.equal(typeof immediateCloseFixture.getReceiveMessage(), 'function');
     await fixture.controller.handleMessage({ type: 'ready', pageId: generation });
   }
   const packet = { type: 'draftChanged', pageId: 'page_equiv_a', text: 'equivalent final',
-    baseVersion: 1, terminal: true, receiptVersion: 1 };
+    baseVersion: 1, terminal: true, receiptVersion: 1 } as const;
   await fixture.controller.handleMessage(packet);
   await flushMicrotasks();
   document.text = 'later authoritative Host'; document.version += 1;
@@ -526,7 +526,7 @@ assert.equal(typeof immediateCloseFixture.getReceiveMessage(), 'function');
   const fixture = createHostFixture('Host text', 'Host text', () => mayPreserve);
   await fixture.controller.handleMessage({ type: 'ready', pageId: 'page_failed_a' });
   const packet = { type: 'draftChanged', pageId: 'page_failed_a', text: 'conflicting local',
-    conflictBaseText: 'base', baseVersion: 1, receiptVersion: 1 };
+    conflictBaseText: 'base', baseVersion: 1, receiptVersion: 1 } as const;
   await fixture.controller.handleMessage(packet);
   await fixture.controller.handleMessage({ type: 'ready', pageId: 'page_failed_b' });
   await fixture.controller.handleMessage({ ...packet, terminal: true });
@@ -551,7 +551,7 @@ assert.equal(typeof immediateCloseFixture.getReceiveMessage(), 'function');
   const fixture = createHostFixture('Host current', 'Host current');
   await fixture.controller.handleMessage({ type: 'ready', pageId: 'page_copy_a' });
   const candidate = { type: 'draftChanged', pageId: 'page_copy_a', text: 'local first',
-    baseVersion: 1, conflictBaseText: 'base', receiptVersion: 1 };
+    baseVersion: 1, conflictBaseText: 'base', receiptVersion: 1 } as const;
   await fixture.controller.handleMessage(candidate);
   await fixture.controller.handleMessage({ type: 'ready', pageId: 'page_copy_b' });
   assert.equal(fixture.getRecoveryCopies().length, 1);
