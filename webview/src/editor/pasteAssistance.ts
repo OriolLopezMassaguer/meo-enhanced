@@ -7,8 +7,8 @@ import type MarkdownIt from 'markdown-it';
 import type { InputAssistance } from '../../../src/foundation/editingPreferences';
 import { getIndentedCodeLinePrefix, indentedCodeBlockAt } from './codeBlockSource';
 import { inputAssistanceFacet } from './typingAssistance';
-import { markdownTableFromCells, parseMarkdownTable } from '../application/delimitedTable';
-import { parseMeoTableClipboard, parseHtmlTableElement, parseTsvTableClipboard, meoTableClipboardMime, maxClipboardCells } from './tableClipboard';
+import { markdownTableFromCells, maxTableCells } from '../application/delimitedTable';
+import { parseMeoTableClipboard, parseHtmlTableElement, parseTsvTableClipboard, meoTableClipboardMime, readTableCellClipboard, tablePasteLimitEvent } from './tableClipboard';
 import { clipboardHtmlToMarkdown, clipboardHtmlBlockEdges, parseClipboardHtml, safeClipboardUrl } from './htmlPaste';
 import { clipboardHtmlText, clipboardMarkdownText, clipboardTableText } from './clipboardPlainText';
 import { pasteOptionsMenu } from './pasteOptionsMenu';
@@ -122,13 +122,24 @@ export const pasteAssistance = (
     }
     if ([selection.from, selection.to].some(position => isCodeInput(view, position)
       || hasInputSyntax(view, position, /^(?:HTMLBlock|HTMLTag)$/))) return false;
+    let oversizedTable = false;
+    const tableTarget = sourceTableAt(view.state, selection.head, () => { oversizedTable = true; });
+    if (tableTarget || oversizedTable) {
+      const payload = readTableCellClipboard(clipboard, preferences.pasteHtml);
+      if (payload) {
+        event.preventDefault();
+        const transaction = tableTarget && payload !== 'limit' ? sourceTablePaste(tableTarget, payload) : null;
+        if (transaction) view.dispatch(transaction);
+        else view.dom.dispatchEvent(new Event(tablePasteLimitEvent));
+        return true;
+      }
+    }
     const text = clipboard.getData('text/plain');
     const meoText = clipboard.getData(meoTableClipboardMime);
     const meoMatrix = parseMeoTableClipboard(meoText);
     const htmlText = clipboard.getData('text/html');
     const html = meoMatrix ? null : parseClipboardHtml(htmlText);
     const tables = html ? Array.from(html.querySelectorAll('table')) : [];
-    const tableTarget = sourceTableAt(view.state);
     // Markdown cannot represent nested tables without flattening their contents.
     const nestedTable = !tableTarget && tables.some(table => table.parentElement?.closest('table'));
     // Prose owns the complete fragment; cell paste still extracts the first matrix.
@@ -146,17 +157,6 @@ export const pasteAssistance = (
       ?? (tables.length && (tableTarget || singleTable) ? parseHtmlTableElement(tables[0], keepFormatting) : null)
       ?? readTsv();
     const matrix = readMatrix(preferences.pasteHtml);
-    if (tableTarget) {
-      const markdown = !matrix ? parseMarkdownTable(text) : null;
-      const cellMatrix = matrix ?? (markdown ? { cells: markdown.cells, source: 'meo' as const } : null);
-      if (cellMatrix) {
-        const transaction = sourceTablePaste(view.state, cellMatrix);
-        if (transaction) view.dispatch(transaction);
-        event.preventDefault();
-        return true;
-      }
-    }
-
     const url = safeClipboardUrl(text);
     const fromLink = url ? enclosingLink(view, selection.from, linkTarget) : null;
     const link = fromLink ?? (url && selection.to !== selection.from ? enclosingLink(view, selection.to, linkTarget) : null);
@@ -196,7 +196,7 @@ export const pasteAssistance = (
           insert = clipboardHtmlToMarkdown(html, table => {
             if (invalid) return '';
             const matrix = parseHtmlTableElement(table, true);
-            if (!matrix || (cells += matrix.cells.length * matrix.cells[0].length) > maxClipboardCells) {
+            if (!matrix || (cells += matrix.cells.length * matrix.cells[0].length) > maxTableCells) {
               invalid = true;
               return '';
             }

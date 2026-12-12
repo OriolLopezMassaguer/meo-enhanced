@@ -112,6 +112,62 @@ async function main() {
     });
     assert.equal(ordinary, false, 'ordinary multiline text must remain a native cell paste');
     await page.evaluate(() => (window as any).__clipboardEditor.destroy());
+
+    // Both the clipboard and the resulting rectangle have a budget. A rejected
+    // matrix must not leak into the native field or leave an undo entry.
+    for (const mode of ['live', 'source']) {
+      for (const large of [false, true]) {
+        await page.evaluate(({ mode, large }) => {
+          const host = window as any;
+          const row = '| ' + Array(10).fill('cell').join(' | ') + ' |';
+          const text = [row, row.replaceAll('cell', '---'), ...Array(large ? 1000 : 1).fill(row),
+            '', large ? 'Long document.\n\n'.repeat(22000) : ''].join('\n');
+          host.limits = 0;
+          host.__clipboardEditor = host.TableStabilityHarness.createEditor({
+            parent: document.getElementById('app')!, text, initialMode: mode,
+            onTablePasteLimit: () => host.limits++, onApplyChanges() {}
+          });
+          const { view } = host.__clipboardEditor;
+          view.dispatch({ selection: { anchor: 3 } });
+          view.focus();
+        }, { mode, large });
+        if (mode === 'live') await page.waitForSelector('textarea[data-table-col="0"]');
+        const result = await page.evaluate(({ mode, large }) => {
+          const host = window as any;
+          const editor = host.__clipboardEditor;
+          const { view } = editor;
+          const target = mode === 'live'
+            ? view.dom.querySelector('textarea[data-table-col="0"]') as HTMLTextAreaElement
+            : view.contentDOM as HTMLElement;
+          target.focus();
+          if (target instanceof HTMLTextAreaElement) target.setSelectionRange(1, 2);
+          const before = view.state;
+          const selection = () => target instanceof HTMLTextAreaElement
+            ? [target.value, target.selectionStart, target.selectionEnd] : view.state.selection.toJSON();
+          const selected = selection();
+          const results = [];
+          for (const [type, text] of [
+            ['text/plain', large ? 'A\tB' : 'A\tB\n'.repeat(5000)],
+            ['text/plain', 'A\tB\n'.repeat(5001)],
+            ['text/html', '<table><tr><td colspan="10001">many</td></tr></table>']
+          ]) {
+            const clipboard = new DataTransfer();
+            clipboard.setData(type, text);
+            const paste = new ClipboardEvent('paste', { clipboardData: clipboard, bubbles: true, cancelable: true });
+            target.dispatchEvent(paste);
+            results.push([paste.defaultPrevented, host.limits, document.activeElement === target,
+              before.doc === view.state.doc, JSON.stringify(selection()) === JSON.stringify(selected)]);
+          }
+          const history = editor.getHistoryDepth();
+          const budget = host.TableStabilityHarness.usesLargeDocumentDerivedWorkBudget(view.state);
+          editor.destroy();
+          return { results, history, budget };
+        }, { mode, large });
+        assert.equal(result.budget, large);
+        assert.deepEqual(result.results, [1, 2, 3].map(n => [true, n, true, true, true]), mode + ' large=' + large);
+        assert.deepEqual(result.history, { undo: 0, redo: 0 });
+      }
+    }
   } finally {
     await browser.close();
   }

@@ -4,18 +4,18 @@ import { isolateHistory } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
 import { createDocumentTextReplacement } from '../../../src/foundation/documentText';
 import type { TableCommand } from '../application/tableCommand';
-import { externalTableCellToMarkdown, markdownTableFromCells, parseMarkdownTable, type MarkdownTable } from '../application/delimitedTable';
-import type { TableClipboardMatrix } from './tableClipboard';
+import { maxTableCells, markdownTableFromCells, parseMarkdownTable, type MarkdownTable } from '../application/delimitedTable';
+import { pasteTableCells, planTablePaste, type TableClipboardMatrix } from './tableClipboard';
 import type { TableCommandEditorTarget } from './tableCommandAdapter';
 
 export { tableShortcutCommands } from '../application/tableCommand';
 export type SourceTable = { readonly from: number; readonly to: number; readonly source: string; readonly row: number; readonly column: number; readonly prefix: string; readonly matrix: MarkdownTable };
-export function sourceTableAt(state: EditorState, position = state.selection.main.head): SourceTable | null {
+export function sourceTableAt(state: EditorState, position = state.selection.main.head, onLimit?: () => void): SourceTable | null {
   let node = syntaxTree(state).resolveInner(position, -1);
   while (node.parent && node.name !== 'Table') node = node.parent;
   if (node.name !== 'Table') return null;
   const source = state.sliceDoc(node.from, node.to);
-  const matrix = parseMarkdownTable(source); if (!matrix) return null;
+  const matrix = parseMarkdownTable(source, onLimit); if (!matrix) return null;
   const line = state.doc.lineAt(position), first = state.doc.lineAt(node.from);
   const row = Math.max(0, Math.min(matrix.cells.length - 1, line.number - first.number - (line.number > first.number ? 1 : 0)));
   const prefix = /^\s*(?:>\s*)*/.exec(first.text)?.[0] ?? '';
@@ -41,18 +41,12 @@ export function sourceTableTransaction(table: SourceTable, matrix: MarkdownTable
     annotations: [Transaction.userEvent.of('input.table-command'), isolateHistory.of('full')]
   };
 }
-export function sourceTablePaste(state: EditorState, payload: TableClipboardMatrix): TransactionSpec | null {
-  const table = sourceTableAt(state); if (!table) return null;
-  const cells = table.matrix.cells.map(row => row.slice()); const alignments = table.matrix.alignments.slice();
-  const width = Math.max(cells[0].length, table.column + payload.cells[0].length);
-  const height = Math.max(cells.length, table.row + payload.cells.length);
-  if (width * height > 10_000) return null;
-  for (const row of cells) while (row.length < width) row.push('');
-  while (cells.length < height) cells.push(Array<string>(width).fill(''));
-  while (alignments.length < width) alignments.push(null);
-
-  payload.cells.forEach((row, r) => row.forEach((value, c) => { cells[table.row + r][table.column + c] = payload.source === 'meo' ? value : externalTableCellToMarkdown(value); }));
-  return sourceTableTransaction(table, { cells, alignments });
+export function sourceTablePaste(table: SourceTable, payload: TableClipboardMatrix): TransactionSpec | null {
+  const { cells, alignments } = table.matrix;
+  const plan = planTablePaste({
+    row: table.row, column: table.column, height: cells.length, width: cells[0].length
+  }, payload);
+  return plan ? sourceTableTransaction(table, pasteTableCells(plan, cells, alignments, null)) : null;
 }
 export function createSourceTableCommandTarget(
   view: EditorView, table: SourceTable, preserveViewport: (run: () => void) => void, revealCaret: () => void
@@ -67,7 +61,7 @@ export function createSourceTableCommandTarget(
       let row = target.row ?? table.row, column = target.column ?? table.column;
       const width = cells[0].length;
       if (command === 'insert-row-above' || command === 'insert-row-below') {
-        if (command === 'insert-row-above' && row === 0 || (cells.length + 1) * width > 10_000) return { transaction: null, outcome: 'no-op' };
+        if (command === 'insert-row-above' && row === 0 || (cells.length + 1) * width > maxTableCells) return { transaction: null, outcome: 'no-op' };
         if (command === 'insert-row-below') row++;
         cells.splice(row, 0, Array<string>(width).fill(''));
         if (target.insertedRowFocus === 'first-cell') column = 0;
@@ -79,7 +73,7 @@ export function createSourceTableCommandTarget(
         if (row === 0 || next <= 0 || next >= cells.length) return { transaction: null, outcome: 'no-op' };
         [cells[row], cells[next]] = [cells[next], cells[row]]; row = next;
       } else if (command === 'insert-column-left' || command === 'insert-column-right') {
-        if (cells.length * (width + 1) > 10_000) return { transaction: null, outcome: 'no-op' };
+        if (cells.length * (width + 1) > maxTableCells) return { transaction: null, outcome: 'no-op' };
         if (command === 'insert-column-right') column++;
         cells.forEach(row => row.splice(column, 0, '')); alignments.splice(column, 0, null);
       } else if (command === 'delete-column') {

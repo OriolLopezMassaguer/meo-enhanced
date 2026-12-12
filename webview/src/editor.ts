@@ -19,6 +19,7 @@ import type { LinkCandidate } from '../../src/protocol/editorServices';
 import { sourceTableAt, createSourceTableCommandTarget, tableShortcutCommands, type SourceTable } from './editor/sourceTableCommands';
 import type { TableCommand, TableCommandTarget } from './application/tableCommand';
 import { webviewShortcutPlatform } from './helpers/shortcuts';
+import { tablePasteLimitEvent } from './editor/tableClipboard';
 import { emptyMarkdownTable, parseMarkdownTable, serializeDelimitedTable } from './application/delimitedTable';
 import { requestMountedTableShortcut, mountedTableClipboardText } from './helpers/tables';
 import { htmlCommentEditing } from './editor/htmlCommentEditing';
@@ -256,6 +257,7 @@ type CreateEditorOptions = {
   onStatisticsChange?: () => void;
   onOpenLink?: (href: string) => void;
   onCommentBlocked?: () => void;
+  onTablePasteLimit?: () => void;
   onSelectionChange?: (state: SelectionMenuState & { from?: number; to?: number }) => void;
   /** Includes confirmed native-cell drafts; unfinished IME input keeps history unavailable. */
   onHistoryAvailabilityChange?: (availability: { undo: boolean; redo: boolean }) => void;
@@ -315,6 +317,7 @@ export function createEditor({
   onStatisticsChange,
   onOpenLink,
   onCommentBlocked,
+  onTablePasteLimit,
   onSelectionChange,
   onHistoryAvailabilityChange,
   onHistoryError,
@@ -3654,6 +3657,7 @@ export function createEditor({
     }
   };
   view.dom.addEventListener('meo-table-interaction', onTableInteraction);
+  if (onTablePasteLimit) view.dom.addEventListener(tablePasteLimitEvent, onTablePasteLimit);
   onWidgetOpenLink = (event) => {
     const detail: unknown = event instanceof CustomEvent ? event.detail : null;
     const href = detail && typeof detail === 'object' && 'href' in detail ? detail.href : null;
@@ -4325,6 +4329,7 @@ export function createEditor({
       }
       if (onTableInteraction) {
         view.dom.removeEventListener('meo-table-interaction', onTableInteraction);
+        if (onTablePasteLimit) view.dom.removeEventListener(tablePasteLimitEvent, onTablePasteLimit);
         onTableInteraction = null;
       }
       if (onWidgetOpenLink) {

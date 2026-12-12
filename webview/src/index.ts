@@ -3281,6 +3281,7 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
     onStatisticsChange: () => documentStatistics.schedule(),
     onOpenLink: (href: string) => vscode.postMessage({ type: 'openLink', href }),
     onCommentBlocked: () => editorNotice.setEditorNotice(activeUiStrings.commentSelectionBlocked),
+    onTablePasteLimit: () => failureNotice.setFailureNotice(() => activeUiStrings.tablePasteLimit, 'warning'),
     onSelectionChange: (state: any) => selectionMenuController.update(state),
     onHistoryAvailabilityChange: availability => {
       historyAvailability = availability;

@@ -396,6 +396,7 @@ export type UiStrings = Readonly<{
   dismissNotification: string;
   dismissNotificationButton: string;
   commentSelectionBlocked: string;
+  tablePasteLimit: string;
   noticeInfoTitle: string;
   noticeWarningTitle: string;
   noticeErrorTitle: string;
@@ -664,6 +665,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     changesComparedWith: (summary: string, baseline: string) => `${summary} · Compared with ${baseline}`,
     dismissNotification: 'Dismiss notification',
     dismissNotificationButton: 'Dismiss',
+    tablePasteLimit: 'Paste canceled. The resulting table can have up to 10,000 cells and the clipboard up to 5,000,000 characters. Split the table or paste as plain text.',
     commentSelectionBlocked: 'The selection contains a comment or code. Narrow the selection and try again.',
     noticeInfoTitle: 'Status',
     noticeWarningTitle: 'Action needed',
@@ -950,6 +952,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     changesComparedWith: (summary: string, baseline: string) => `${summary} · 与${baseline}对比`,
     dismissNotification: '关闭通知',
     dismissNotificationButton: '关闭',
+    tablePasteLimit: '未粘贴。粘贴后的表格最多可有 10,000 个单元格，剪贴板内容最多 5,000,000 个字符。请拆分表格或粘贴为纯文本。',
     commentSelectionBlocked: '选区包含已有注释或代码，请缩小选区后重试。',
     noticeInfoTitle: '状态',
     noticeWarningTitle: '需要处理',

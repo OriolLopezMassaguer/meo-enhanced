@@ -18,7 +18,7 @@ import { latexDelimitersFacet } from '../editor/mathSyntaxPreference';
 import { parseTableInlineSyntax } from './inlineMarkdownParser';
 import { wireNativeSymbolInput, nativeSymbolInput } from '../editor/nativeTypingAssistance';
 import { automaticSymbolPairs, symbolOriginEpoch, replaceAutomaticSymbolPairArea, inputAssistanceFacet, type AutomaticSymbolPair } from '../editor/typingAssistance';
-import { markdownTableFromCells, serializeDelimitedTable, parseMarkdownTable, externalTableCellToMarkdown } from '../application/delimitedTable';
+import { markdownTableFromCells, serializeDelimitedTable } from '../application/delimitedTable';
 import { defaultInputAssistance, type EditorCommandId } from '../../../src/foundation/editingPreferences';
 import { countColumn, findClusterBreak, ChangeSet, EditorState, Facet, RangeSet, RangeValue, StateEffect, StateField, Transaction, Text as CodeMirrorText, type ChangeDesc, type ChangeSpec, type Range } from '@codemirror/state';
 import { ensureSyntaxTree, indentUnit, syntaxTree } from '@codemirror/language';
@@ -129,10 +129,11 @@ import {
 } from '../editor/tableCellSelection';
 import {
   meoTableClipboardMime,
-  parseHtmlTableClipboard,
-  parseMeoTableClipboard,
-  parseTsvTableClipboard,
-  type TableClipboardMatrix
+  pasteTableCells,
+  planTablePaste,
+  readTableCellClipboard,
+  tablePasteLimitEvent,
+  type TablePastePlan
 } from '../editor/tableClipboard';
 import { estimateBlockWidgetHeight, estimateTableLayout } from '../editor/blockWidgetHeight';
 import { windowedTableColumnWidths } from '../editor/tableColumnMeasurements';
@@ -4546,50 +4547,18 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     return cells;
   }
 
-  clipboardPayload(event: ClipboardEvent): TableClipboardMatrix | null {
-    const clipboard = event.clipboardData;
-    if (!clipboard) return null;
-    return parseMeoTableClipboard(clipboard.getData(meoTableClipboardMime))
-      ?? parseHtmlTableClipboard(clipboard.getData('text/html'), this.view?.state.facet(inputAssistanceFacet).pasteHtml ?? defaultInputAssistance.pasteHtml)
-      ?? parseTsvTableClipboard(clipboard.getData('text/plain')) ?? (() => { const table = parseMarkdownTable(clipboard.getData('text/plain')); return table ? { cells: table.cells, source: 'meo' as const } : null; })();
-  }
-
-  buildPasteCellsTransaction(
-    payload: TableClipboardMatrix,
-    target: CellCoords
-  ): TableCommandTransactionPlan {
+  buildPasteCellsTransaction(paste: TablePastePlan, target: CellCoords): TableCommandTransactionPlan {
     const dom = this.domRefs?.wrap;
-    if (!dom || !payload.cells.length) return { transaction: null, outcome: 'no-op' };
+    if (!dom) return { transaction: null, outcome: 'no-op' };
     const matrix = this.readCellMatrix();
     if (!matrix.headerCells.length) return { transaction: null, outcome: 'no-op' };
-    const sourceWidth = Math.max(...payload.cells.map((row) => row.length));
-    const requiredColumns = target.col + sourceWidth;
-    const finalColumns = Math.max(matrix.headerCells.length, requiredColumns);
-    while (matrix.headerCells.length < finalColumns) matrix.headerCells.push('');
-    matrix.rows = matrix.rows.map((row) => normalizeRow(row, finalColumns, ''));
-    const alignments = normalizeRow(this.tableData.alignments, finalColumns, '').map((value) => value ?? null);
-    matrix.alignments = alignments;
-    const requiredTableRows = target.row + payload.cells.length;
-    while (matrix.rows.length + 1 < requiredTableRows) {
-      matrix.rows.push(new Array(finalColumns).fill(''));
-    }
-    const sourceValue = (value: string) => payload.source === 'meo'
-      ? value
-      : externalTableCellToMarkdown(value);
-    for (let rowOffset = 0; rowOffset < payload.cells.length; rowOffset += 1) {
-      const destinationRow = target.row + rowOffset;
-      const destination = destinationRow === 0
-        ? matrix.headerCells
-        : matrix.rows[destinationRow - 1];
-      if (!destination) continue;
-      for (let columnOffset = 0; columnOffset < payload.cells[rowOffset].length; columnOffset += 1) {
-        destination[target.col + columnOffset] = sourceValue(payload.cells[rowOffset][columnOffset]);
-      }
-    }
-    return this.buildMatrixTransaction(matrix, dom, target, { preserveScrollPosition: true });
+    const { cells: [headerCells, ...rows], alignments } = pasteTableCells(
+      paste, [matrix.headerCells, ...matrix.rows], this.tableData.alignments, ''
+    );
+    return this.buildMatrixTransaction({ headerCells, rows, alignments }, dom, target, { preserveScrollPosition: true });
   }
 
-  applyTablePaste(payload: TableClipboardMatrix, target: CellCoords) {
+  applyTablePaste(paste: TablePastePlan, target: CellCoords) {
     const view = this.view;
     if (!view) return;
     const commit = this.cellInteraction.accept({ type: 'commit', reason: 'command' }).commit;
@@ -4599,7 +4568,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     if (confirmation) this.cancelPendingCellAutoCommit();
     let plan: TableCommandTransactionPlan;
     try {
-      plan = this.buildPasteCellsTransaction(payload, target);
+      plan = this.buildPasteCellsTransaction(paste, target);
     } catch (error) {
       confirmation?.settle('failed');
       throw error;
@@ -4928,17 +4897,18 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
 
     const onPaste = (event: ClipboardEvent) => {
       if (!(event.target instanceof Node) || !table.contains(event.target)) return;
-      const payload = this.clipboardPayload(event);
-      if (!payload) return;
       const targetCell = this.findCellElement(event.target);
       const target = targetCell ? this.coordsFromCell(targetCell) : this.cellSelection.snapshot().anchor;
-      if (!target) return;
+      if (!target || !event.clipboardData || !this.view) return;
+      const payload = readTableCellClipboard(event.clipboardData, this.view.state.facet(inputAssistanceFacet).pasteHtml);
+      if (!payload) return;
       event.preventDefault();
       event.stopPropagation();
-      const height = Math.max(this.tableData.rows.length + 1, target.row + payload.cells.length);
-      const width = Math.max(this.tableData.colCount, target.col + payload.cells[0].length);
-      if (height * width > 10_000) return;
-      this.applyTablePaste(payload, target);
+      const paste = payload === 'limit' ? null : planTablePaste({
+        row: target.row, column: target.col, height: this.tableData.rows.length + 1, width: this.tableData.colCount
+      }, payload);
+      if (paste) this.applyTablePaste(paste, target);
+      else this.view.dom.dispatchEvent(new Event(tablePasteLimitEvent));
     };
 
     const onDragStart = (event: DragEvent) => {

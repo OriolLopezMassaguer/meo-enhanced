@@ -1,3 +1,4 @@
+import { maxTableCharacters } from '../application/delimitedTable';
 import { inlineCodeMarkers } from '../application/symbolInput';
 
 export function safeClipboardUrl(value: string): string | null {
@@ -19,7 +20,7 @@ function allowedDestination(value: string): boolean {
 }
 
 export function parseClipboardHtml(html: string): HTMLElement | null {
-  if (!html || html.length > 5_000_000) return null;
+  if (!html || html.length > maxTableCharacters) return null;
   return new DOMParser().parseFromString(html, 'text/html').body;
 }
 

@@ -128,6 +128,21 @@ try {
       await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('[data-action="saveAs"]')!.disabled);
       await page.click('[data-mode="live"]');
       await page.waitForSelector('textarea[data-table-col="0"]');
+      const limited = await page.evaluate(() => {
+        const input = document.querySelector<HTMLTextAreaElement>('textarea[data-table-row="1"]')!;
+        input.focus();
+        const clipboard = new DataTransfer();
+        clipboard.setData('text/plain', 'a\tb\n'.repeat(5000));
+        const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: clipboard });
+        input.dispatchEvent(event);
+        return event.defaultPrevented && document.activeElement === input;
+      });
+      assert.equal(limited, true);
+      const limitNotice = await page.$eval('.editor-notice.is-visible .editor-notice-message', element => element.textContent);
+      assert.match(limitNotice ?? '', language === 'en' ? /10,000 cells.*paste as plain text/ : /10,000 个单元格.*粘贴为纯文本/);
+      assert.equal(await read(), original);
+      await page.screenshot({ path: `${directory}/table-limit-${theme}-${language}.png`, clip: { x: 0, y: 0, width: 1200, height: 185 } });
+      await page.click('.editor-notice-close');
       await page.evaluate(() => {
         const input = document.querySelector<HTMLTextAreaElement>('textarea[data-table-col="0"]')!;
         input.focus(); input.value = 'First pending cell'; input.dispatchEvent(new Event('input', { bubbles: true }));
