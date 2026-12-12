@@ -203,11 +203,23 @@ async function checkSourceExpansionAnchor(page: Page): Promise<void> {
       ? '<p id="expansion-target" style="text-align:center;color:#2563eb;font-size:20px;font-weight:bold">居中、蓝色、20px、加粗</p>'
       : '$$\nx^2 + 1\n$$';
     const text = `${Array.from({ length: 40 }, (_, n) => `Leading paragraph ${n}.\n`).join('\n')}\n${before}\n${block}\n\n${after}\n\n${Array.from({ length: 40 }, (_, n) => `Trailing paragraph ${n}.\n`).join('\n')}`;
-    await page.evaluate(text => {
-      const editor = (window as any).__htmlEditor;
+    const reveals = await page.evaluate(async text => {
+      const editor = (window as any).__htmlEditor, view = editor.view;
       editor.setText(text, true);
-      editor.scrollToLine(editor.view.state.doc.lineAt(text.indexOf('Expansion witness')).number, 'center');
+      const position = text.indexOf('Expansion witness');
+      editor.scrollToLine(view.state.doc.lineAt(position).number, 'center');
+      // A pending restore from setText must not scroll the freshly mounted
+      // destination back to the beginning on the following paint.
+      const frames: Array<{ mounted: boolean; top: number }> = [];
+      for (let n = 0; n < 12; n++) {
+        await new Promise(requestAnimationFrame);
+        frames.push({ mounted: view.viewport.from <= position && position <= view.viewport.to, top: view.scrollDOM.scrollTop });
+      }
+      return frames;
     }, text);
+    const landed = reveals.findIndex(frame => frame.mounted);
+    assert.ok(landed >= 0 && reveals.slice(landed).every(frame => frame.mounted && frame.top > 0),
+      `${kind}: the explicit center jump must supersede the previous document anchor: ${JSON.stringify(reveals)}`);
     const target = kind === 'html' ? '#expansion-target' : '.meo-md-math-fenced-display .katex';
     await page.waitForSelector(target);
     await page.evaluate(async target => {

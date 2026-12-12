@@ -4831,10 +4831,10 @@ export function createEditor({
       if (align === 'upper' && revealRenderedSourceLine(line.number)) {
         return;
       }
+      // Both jumps issue a native scroll. Retire the old reading correction
+      // before CodeMirror lands, even when the controller then sees no delta.
+      if (align === 'top' || align === 'center') viewportController.markInteraction();
       if (align === 'top') {
-        // An explicit line-top jump supersedes an older document's queued
-        // reading correction, even when this target already starts at the top.
-        viewportController.markInteraction();
         // Let CodeMirror choose the first atomic landing for content and
         // gutters, then retain that exact on-screen Y while late height-map
         // measurements settle. A second forced line-top restore would expose
