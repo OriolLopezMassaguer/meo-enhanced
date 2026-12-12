@@ -55,6 +55,14 @@ async function main(): Promise<void> {
         parent, text: line.repeat(count), initialMode: 'source', onApplyChanges() {}
       });
       try {
+        let idleSearchEvents = 0;
+        const countIdleEvent = () => { idleSearchEvents++; };
+        editor.view.dom.addEventListener('meo-search-state-change', countIdleEvent);
+        editor.view.dispatch({ selection: { anchor: 1 } });
+        editor.view.dispatch({ selection: { anchor: 0 } });
+        for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame);
+        editor.view.dom.removeEventListener('meo-search-state-change', countIdleEvent);
+        if (idleSearchEvents) throw new Error('Idle selection changes notified table search consumers');
         const measure = (window as any).__countSearchDecorations;
         const queryWork = measure(() => editor.setSearchQuery('needle'));
         const selectionWork = measure(() => editor.findNext('needle', { focusEditor: false }));

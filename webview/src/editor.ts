@@ -2933,8 +2933,10 @@ export function createEditor({
 
         // Search indicators consume accepted Document/Selection and must not
         // stand between the public change callback and its owner.
-        if (!liveDerivedRefresh && (update.docChanged || update.selectionSet || searchQueryChanged ||
-          update.transactions.some(transaction => editorSearch.anchorChanged(transaction)))) {
+        const searchIndicatorsChanged = searchQueryChanged || (editorSearch.query(update.state).text !== '' && (
+          update.docChanged || update.selectionSet || update.transactions.some(transaction => editorSearch.anchorChanged(transaction))
+        ));
+        if (!liveDerivedRefresh && searchIndicatorsChanged) {
           requestLiveInputDerivedWork(update.view, searchDerivedConsumer, () => {
             emitSearchStateChange();
             searchOverviewRuler?.refresh();

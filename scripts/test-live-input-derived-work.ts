@@ -4,6 +4,7 @@ import { markdown } from '@codemirror/lang-markdown';
 import { Decoration, WidgetType } from '@codemirror/view';
 import { mapStableLiveDecorations, prepareLiveWidgetPositions, replaceLivePresentationRanges,
   hasLiveWidgetEditingPreview, refreshLiveWidgetPreviews, liveWidgetEditingPreview, mapLiveWidgetPositions } from '../webview/src/editor/liveWidgetPositions';
+import { editorSearch } from '../webview/src/editor/searchPresentation';
 import { displayMathResultField } from '../webview/src/helpers/displayMathEditing';
 import {
   createLiveInputDerivedWorkScheduler,
@@ -47,6 +48,37 @@ assert.equal(
   false,
   'states without the Live phase extension must remain outside the deferred path'
 );
+
+// Pending typing retains the accepted literal hits until the scheduled rescan.
+// Compare with CodeMirror's per-boundary semantics, including multi-caret edits.
+for (const largeDocument of [false, true]) {
+  const source = 'hit and hit, '.repeat(largeDocument ? 12_000 : 32);
+  const setup = EditorState.create({ doc: source, extensions: [
+    ...liveInputDerivedWorkExtensions({ largeDocument }), editorSearch.extension, editorSearch.highlightExtension
+  ] });
+  const state = setup.update({ effects: editorSearch.queryEffect(editorSearch.normalizeQuery('hit')) }).state;
+  const hits = editorSearch.matches(state);
+  assert.equal(hits.length, largeDocument ? 24_000 : 64);
+  for (const changes of [
+    [{ from: source.length, insert: 'z' }],
+    [{ from: 0, insert: 'prefix' }],
+    [{ from: 3, insert: 'end' }],
+    [{ from: 1, to: 5, insert: '' }, { from: 11, insert: 'xy' }],
+    [{ from: 0, to: 16, insert: 'z' }, { from: 22, to: 23, insert: 'zz' }],
+    [{ from: 5, to: 10, insert: 'hi' }, { from: 15, to: source.length - 1, insert: '' }]
+  ]) {
+    const transaction = state.update({ changes, userEvent: 'input.type' });
+    assert.ok(shouldDeferLiveInputDerivedWork(transaction));
+    const actual = editorSearch.matches(transaction.state);
+    if (changes[0]!.from === source.length) {
+      assert.ok(actual === hits, 'appending after all matches should retain the active search projection');
+    } else {
+      const expected = hits.map(hit => ({ start: transaction.changes.mapPos(hit.start, 1), end: transaction.changes.mapPos(hit.end, -1) }))
+        .filter(hit => hit.end > hit.start);
+      assert.deepEqual(actual, expected);
+    }
+  }
+}
 
 const productionState = EditorState.create({
   doc: 'before',

@@ -1,4 +1,4 @@
-import { EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Transaction, type Extension } from '@codemirror/state';
+import { EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Transaction, type ChangeDesc, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, type ViewUpdate } from '@codemirror/view';
 import { readDocumentTextProjection } from '../application/documentTextProjection';
 import { createTextSearch } from '../application/searchCaseFolding';
@@ -117,6 +117,32 @@ const searchQueryField = StateField.define({
   }
 });
 
+/** Unchanged spans share one offset. Only hits crossing an edit need the
+ * boundary bias and deletion rules of CodeMirror's individual position map. */
+function mapPendingMatches(matches: SearchMatchRange[], changes: ChangeDesc): SearchMatchRange[] {
+  const last = matches.at(-1);
+  if (!last || !changes.touchesRange(0, last.end - 1)) return matches;
+  const mapped: SearchMatchRange[] = [];
+  let index = 0;
+  const mapEditedUntil = (limit: number) => {
+    while (index < matches.length && matches[index]!.start < limit) {
+      const hit = matches[index++]!;
+      const start = changes.mapPos(hit.start, 1), end = changes.mapPos(hit.end, -1);
+      if (end > start) mapped.push({ start, end });
+    }
+  };
+  changes.iterGaps((from, nextFrom, length) => {
+    mapEditedUntil(from);
+    const shift = nextFrom - from;
+    while (index < matches.length && matches[index]!.end <= from + length) {
+      const hit = matches[index++]!;
+      mapped.push(shift ? { start: hit.start + shift, end: hit.end + shift } : hit);
+    }
+  });
+  mapEditedUntil(changes.length);
+  return mapped;
+}
+
 const searchMatchField = StateField.define<SearchMatchRange[]>({
   create: () => [],
   update(value, tr: Transaction) {
@@ -141,11 +167,7 @@ const searchMatchField = StateField.define<SearchMatchRange[]>({
     // A new Find query must read the accepted document even if typing has not
     // flushed its decorations yet. Other input consumers retain their schedule.
     if (!changedQuery && !calculated && shouldDeferLiveInputDerivedWork(tr)) {
-      if (!tr.docChanged) return value;
-      return value.map((match) => ({
-        start: tr.changes.mapPos(match.start, 1),
-        end: tr.changes.mapPos(match.end, -1)
-      })).filter((match) => match.end > match.start);
+      return tr.docChanged ? mapPendingMatches(value, tr.changes) : value;
     }
 
     if (tr.docChanged || changedQuery || isLiveInputDerivedWorkRefresh(tr)) {
