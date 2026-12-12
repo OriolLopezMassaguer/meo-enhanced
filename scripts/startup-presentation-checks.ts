@@ -81,7 +81,7 @@ export async function checkStartupPresentation(browser: Browser): Promise<void> 
               hostText = hostText.slice(0, change.from) + change.insert + hostText.slice(change.to);
             }
             acceptInput();
-            return { type: 'applied', version: ++version };
+            return { type: 'applied', requestId: message.requestId, version: ++version };
           }
           if (message.type === 'requestPreviewDocument') return { type: 'previewDocumentResult', requestId: message.requestId,
             documentId: message.documentId, result: { ok: true, value: await documents.get(message.documentId)!.run(message.operation) } };

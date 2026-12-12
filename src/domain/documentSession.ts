@@ -35,6 +35,8 @@ export type DocumentSessionState = {
   readonly savedRevision: SavedRevision | null;
   readonly draft: Draft | null;
   readonly pendingChange: Change | null;
+  /** A failed revision read must be resolved before submitting more offsets. */
+  readonly revisionUnconfirmed?: boolean;
   /** Suppresses replayed conflicts until the Draft context or accepted Revision changes. */
   readonly lastRejectedExternalRevision: Revision | null;
   readonly savePhase: 'idle' | 'awaiting-change' | 'saving';
@@ -44,7 +46,8 @@ export type DocumentSessionState = {
 export type DocumentSessionEvent =
   | { readonly type: 'draftChanged'; readonly text: DocumentText; readonly edit?: DocumentTextEdit }
   | { readonly type: 'submitDraft' }
-  | { readonly type: 'revisionReceived'; readonly revision: Revision }
+  | { readonly type: 'revisionReceived'; readonly revision: Revision; readonly rejectedChange?: boolean; readonly confirmed?: boolean }
+  | { readonly type: 'resyncFailed' }
   | { readonly type: 'saveRequested' }
   | { readonly type: 'saveCompleted'; readonly revision: Revision }
   | { readonly type: 'saveFailed'; readonly revision: Revision }
@@ -60,6 +63,8 @@ export type DocumentSessionEffect =
       readonly onPresented?: DocumentPresentationCompletion;
     }
   | { readonly type: 'reportExternalConflict' }
+  | { readonly type: 'reportChangeRejected' }
+  | { readonly type: 'reportSaveFailure' }
   | { readonly type: 'requestResync' }
   | { readonly type: 'saveRevision'; readonly revision: Revision };
 
@@ -150,6 +155,14 @@ export function transitionDocumentSession(
     };
   }
 
+  if (event.type === 'resyncFailed') {
+    return {
+      state: { ...state, revisionUnconfirmed: true,
+        savePhase: state.savePhase === 'awaiting-change' ? 'idle' : state.savePhase },
+      effects: []
+    };
+  }
+
   if (event.type === 'revisionReceived') {
     const revision = event.revision;
     if (revision.number < state.revision.number) {
@@ -160,10 +173,30 @@ export function transitionDocumentSession(
       return { state, effects: [] };
     }
     if (revision.number === state.revision.number) {
-      return equalDocumentText(revision.text, state.revision.text)
-        ? { state, effects: [] }
-        : { state, effects: [{ type: 'requestResync' }] };
+      if (!equalDocumentText(revision.text, state.revision.text)) {
+        return { state, effects: [{ type: 'requestResync' }] };
+      }
+      const retry = state.revisionUnconfirmed && event.confirmed;
+      // An explicit read is ordered after the Host edit. It can also settle a
+      // refusal whose first response contradicted the base text.
+      if (!retry && !((event.rejectedChange || event.confirmed) && state.pendingChange)) return { state, effects: [] };
+      // A correlated refusal is distinct from an unsolicited duplicate. Keep
+      // the newest Draft, including edits typed while waiting for the Host.
+      const waiting = state.savePhase === 'awaiting-change';
+      const unchanged = state.draft !== null && equalDocumentText(state.draft.text, revision.text);
+      const cleared: DocumentSessionState = {
+        ...state, revisionUnconfirmed: false, pendingChange: null,
+        draft: unchanged ? null : state.draft, savePhase: waiting ? 'idle' : state.savePhase
+      };
+      const effects: DocumentSessionEffect[] = unchanged ? [{ type: 'persistDraft', draft: null }] : [];
+      if (waiting && (retry || unchanged)) {
+        const next = transitionDocumentSession(cleared, { type: 'saveRequested' });
+        return { state: next.state, effects: [...effects, ...next.effects] };
+      }
+      if (cleared.draft) effects.push({ type: 'reportChangeRejected' });
+      return { state: cleared, effects };
     }
+    if (state.revisionUnconfirmed) state = { ...state, revisionUnconfirmed: false };
     if (state.pendingChange !== null && equalDocumentText(revision.text, state.pendingChange.text)) {
       if (state.draft !== null && !equalDocumentText(state.draft.text, state.pendingChange.text)) {
         const edit = state.pendingChange.edit && state.draft.edit
@@ -287,6 +320,9 @@ export function transitionDocumentSession(
   if (event.type === 'saveRequested') {
     if (state.savePhase !== 'idle') return { state, effects: [] };
     if (state.draft?.conflictBaseText !== undefined) return { state, effects: [{ type: 'reportExternalConflict' }] };
+    if (state.revisionUnconfirmed) {
+      return { state: { ...state, savePhase: 'awaiting-change' }, effects: [{ type: 'requestResync' }] };
+    }
     if (state.pendingChange !== null) {
       return { state: { ...state, savePhase: 'awaiting-change' }, effects: [] };
     }
@@ -326,7 +362,7 @@ export function transitionDocumentSession(
       || event.revision.number !== state.savingRevision.number
       || !equalDocumentText(event.revision.text, state.savingRevision.text)
       ? { state, effects: [] }
-      : { state: { ...state, savePhase: 'idle', savingRevision: null }, effects: [] };
+      : { state: { ...state, savePhase: 'idle', savingRevision: null }, effects: [{ type: 'reportSaveFailure' }] };
   }
 
   if (event.type === 'reloadedFromDisk') {
@@ -339,6 +375,7 @@ export function transitionDocumentSession(
       state: {
         ...state,
         revision: event.revision,
+        revisionUnconfirmed: false,
         savedRevision: { revisionNumber: event.revision.number, text: event.revision.text },
         draft: null,
         pendingChange: null,
@@ -357,7 +394,7 @@ export function transitionDocumentSession(
     };
   }
 
-  if (state.draft === null || state.pendingChange !== null || state.draft.conflictBaseText !== undefined) {
+  if (state.revisionUnconfirmed || state.draft === null || state.pendingChange !== null || state.draft.conflictBaseText !== undefined) {
     return { state, effects: [] };
   }
   const pendingChange = { ...state.draft };

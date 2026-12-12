@@ -44,7 +44,8 @@ export type DocumentSessionRuntimeDependencies = {
     source: DocumentPresentationSource
   ) => boolean | void | Promise<boolean | void>;
   readonly executeRemote: (action: RemoteDocumentSessionAction) => Promise<DocumentSessionInput>;
-  readonly showNotice: (notice: DocumentSessionNotice) => void;
+  readonly showNotice: (notice: DocumentSessionNotice, detail?: string) => void;
+  readonly clearNotice?: (kind: 'change' | 'save') => void;
 };
 
 /** Owns the one production Document Session coordinator and serializes its inputs. */
@@ -85,7 +86,8 @@ export function createDocumentSessionRuntime(
         postMessage: message => { if (!disposed) dependencies.postMessage(message); },
         presentText: (text, source) => disposed ? false : dependencies.presentText(text, source),
         executeRemote: action => disposed ? Promise.reject(new Error('Document Session closed')) : dependencies.executeRemote(action),
-        showNotice: notice => { if (!disposed) dependencies.showNotice(notice); },
+        showNotice: (notice, detail) => { if (!disposed) dependencies.showNotice(notice, detail); },
+        clearNotice: kind => { if (!disposed) dependencies.clearNotice?.(kind); },
         handleInput: (input) => disposed ? [] : requireSession().coordinator.handle(input)
       });
       return operation;

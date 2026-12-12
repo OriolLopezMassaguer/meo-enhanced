@@ -153,7 +153,7 @@ assert.deepEqual(rejectedMismatchedSave, {
   requestId: 'mismatch',
   result: {
     ok: false,
-    error: { code: 'operation-failed', message: 'Document Revision changed before save' }
+    error: { code: 'stale-revision', message: 'Document Revision changed before save' }
   }
 });
 
@@ -261,7 +261,7 @@ assert.deepEqual(await mismatchedSavePromise, {
   type: 'hostSaveFailed',
   version: 5,
   text: 'authoritative',
-  message: 'Host confirmed a different document Revision'
+  reason: 'save-mismatch', message: 'Host confirmed a different document Revision'
 });
 
 for (const revision of [
@@ -272,7 +272,7 @@ for (const revision of [
   const requestId = (postedMessages.at(-1) as { requestId: string }).requestId;
   transport.accept({ type: 'saveDocumentRevisionResult', requestId, result: { ok: true, value: { revision } } });
   assert.deepEqual(await confirmation, { type: 'hostSaveFailed', version: 5, text: 'first\nsecond',
-    message: 'Host confirmed a different document Revision' }, 'Text and version mismatches must still reject CRLF save confirmations');
+    reason: 'save-mismatch', message: 'Host confirmed a different document Revision' }, 'Text and version mismatches must still reject CRLF save confirmations');
 }
 
 const timedOutRevision = transport.execute({ type: 'requestRevision' });

@@ -54,7 +54,7 @@ try {
         const doc = fixture.documents.get(uri)!;
         if (doc.version !== message.baseVersion) return { type: 'docChanged', text: doc.text, version: doc.version };
         let text = doc.text; for (const change of [...message.changes].sort((x: any, y: any) => y.from - x.from)) text = text.slice(0, change.from) + change.insert + text.slice(change.to);
-        fixture.change(uri, text); return { type: 'applied', version: doc.version };
+        fixture.change(uri, text); return { type: 'applied', requestId: message.requestId, version: doc.version };
       }
       if (message.type === 'requestPreviewRender') return { type: 'previewRenderResult', requestId: message.requestId, result: { ok: true, value: await worker.render('task-preview', { markdownText: message.text, sourceDocumentPath: 'C:/fixture/task.md', uiLanguage: message.uiLanguage, styleEnvironment: message.environment, preset: message.preset, contentWidth: message.contentWidth, layout: message.layout }) } };
       if (message.type === 'requestDocumentRevision') { const doc = fixture.documents.get(uri)!; return { type: 'documentRevisionResult', requestId: message.requestId, result: { ok: true, value: { text: doc.text, version: doc.version } } }; }

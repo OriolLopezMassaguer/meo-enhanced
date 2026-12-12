@@ -707,6 +707,10 @@ export function bindTooltips(root: HTMLElement, options: {
   view.addEventListener('resize', () => activeTooltip?.reposition(), { signal: events.signal });
   scan(root);
   return {
+    dismiss() {
+      hoverReadyUntil = 0;
+      activeTooltip?.hide();
+    },
     refreshShortcuts() {
       prepare(root);
       for (const element of root.querySelectorAll<HTMLElement>('[data-tooltip-command]')) prepare(element);

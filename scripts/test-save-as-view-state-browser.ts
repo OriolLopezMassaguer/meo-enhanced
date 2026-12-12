@@ -57,7 +57,7 @@ try {
             for (const change of [...message.changes].sort((a, b) => b.from - a.from))
               scope.__hostText = scope.__hostText.slice(0, change.from) + change.insert + scope.__hostText.slice(change.to);
             const version = ++scope.__hostVersion;
-            queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'applied', version } })));
+            queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'applied', requestId: message.requestId, version } })));
           }
         }, getState() {}, setState() {} });
       }, { text: data.text, hold: holdPresentation });

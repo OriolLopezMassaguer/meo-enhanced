@@ -18,7 +18,7 @@ try {
       const errors: string[] = [];
       let hostVersion = 1;
       let hostText = original;
-      let diskText = original;
+      let diskText = original, rejectSave = false, rejectChange = false;
       page.on('pageerror', error => errors.push(String(error)));
       await page.setViewport({ width: 1200, height: 760 });
       await page.setContent(`<!doctype html><style>html,body,#app{height:100%;margin:0}</style><body class="vscode-${theme}"><div id="app"></div></body>`);
@@ -26,15 +26,18 @@ try {
       await page.addStyleTag({ content: `:root{--vscode-font-family:Arial;--vscode-editor-font-family:monospace;--vscode-editor-font-size:14px;--vscode-editor-background:${theme === 'dark' ? '#202124' : '#ffffff'};--vscode-editor-foreground:${theme === 'dark' ? '#dddddd' : '#222222'};--vscode-foreground:${theme === 'dark' ? '#dddddd' : '#222222'};--vscode-editorWidget-background:${theme === 'dark' ? '#28292c' : '#f3f3f3'}}` });
       await page.exposeFunction('__toolbarHost', (message: any) => {
         if (message.type === 'applyChanges') {
+          if (rejectChange) return { type: 'docChanged', rejectedRequestId: message.requestId, version: hostVersion, text: hostText };
           for (const change of [...message.changes].reverse()) {
             hostText = hostText.slice(0, change.from) + change.insert + hostText.slice(change.to);
           }
           hostVersion += 1;
-          return [{ type: 'applied', version: hostVersion },
+          return [{ type: 'applied', requestId: message.requestId, version: hostVersion },
             { type: 'documentSaveStateChanged', isDirty: hostText !== diskText }];
         }
         if (message.type === 'saveDocumentRevision') {
           assert.equal(message.revision.text, hostText);
+          if (rejectSave) return { type: 'saveDocumentRevisionResult', requestId: message.requestId,
+            result: { ok: false, error: { code: 'save-rejected', message: 'simulated save refusal' } } };
           diskText = hostText;
           return [{ type: 'saveDocumentRevisionResult', requestId: message.requestId,
             result: { ok: true, value: { revision: { version: hostVersion, text: hostText } } } },
@@ -337,6 +340,31 @@ try {
         await waitUnsaved(true);
         await page.click('[data-action="redo"]');
         await waitUnsaved(false);
+      }
+      await page.click('[data-mode="source"]');
+      await page.waitForSelector('.editor-host > .cm-editor .cm-content', { visible: true });
+      await page.hover(saveSelector);
+      await page.waitForSelector('.meo-tooltip.is-visible');
+      for (const failure of ['change', 'save']) {
+        rejectChange = failure === 'change'; rejectSave = failure === 'save';
+        const previous = diskText;
+        if (rejectChange) await edit('!');
+        else await page.click(saveSelector);
+        const retry = '.editor-notice-action[data-action="retry-save"]';
+        await page.waitForSelector(retry, { visible: true });
+        assert.equal(await page.$eval(retry, button => button.textContent), language === 'en' ? 'Retry save' : '重试保存');
+        assert.equal(diskText, previous);
+        if (failure === 'save') {
+          const message = await page.$eval('.editor-notice.is-visible', element => element.textContent);
+          assert.match(message ?? '', language === 'en' ? /VS Code declined the save/ : /VS Code 未接受本次保存/);
+        }
+        assert.ok(await page.$('.editor-notice-action[data-action="save-copy"]'));
+        assert.equal(await page.$('.meo-tooltip.is-visible'), null, 'the notice must dismiss the old hover');
+        await page.screenshot({ path: `${directory}/${failure}-refused-${theme}-${language}.png`, clip: { x: 0, y: 0, width: 1200, height: 155 } });
+        rejectChange = rejectSave = false;
+        await page.click(retry);
+        await page.waitForSelector('.editor-notice.is-visible', { hidden: true });
+        assert.equal(diskText, await read());
       }
       assert.deepEqual(errors, []);
       await page.close();

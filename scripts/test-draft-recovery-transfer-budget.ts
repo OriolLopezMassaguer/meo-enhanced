@@ -87,7 +87,7 @@ for (let index = 0; index < 32; index += 1) {
   await adapter.whenIdle();
   // Include the normal receipt/clear cycle; a clear must not force the next
   // keystroke to retransmit the same megabyte checkpoint.
-  adapter.accept({ type: 'applied', version: index + 2 });
+  adapter.accept({ type: 'applied', requestId: `transfer-budget-page:${index + 1}`, version: index + 2 });
   await adapter.whenIdle();
 }
 const encodedCharacters = messages.reduce((sum, message) => sum + JSON.stringify(message).length, 0);
@@ -181,12 +181,12 @@ console.log(`Draft recovery transfer budget passed (${encodedCharacters} seriali
   for (let index = 0; index < 24; index += 1) {
     await edit([{ from: 12, insert: 'x' }, { from: value.length - 12, insert: 'y' }]);
   }
-  session.accept({ type: 'applied', version: 2 });
+  session.accept({ type: 'applied', requestId: 'transaction-budget-page:1', version: 2 });
   await session.whenIdle();
   await edit({ from: 200, to: 202, insert: '中文' });
-  session.accept({ type: 'applied', version: 3 });
+  session.accept({ type: 'applied', requestId: 'transaction-budget-page:2', version: 3 });
   await session.whenIdle();
-  session.accept({ type: 'applied', version: 4 });
+  session.accept({ type: 'applied', requestId: 'transaction-budget-page:3', version: 4 });
   await session.whenIdle();
   assert.equal(fullReads, 0, 'ordinary transactions and ACKs must not materialize full document snapshots');
   let hostText = initial;

@@ -53,7 +53,7 @@ const normalCompactPatch = messages.find(message => message.type === 'draftPatch
 assert.ok(normalCompactPatch && !('terminal' in normalCompactPatch), 'ordinary large recovery traffic is never terminal');
 assert.ok(JSON.stringify(normalCompactPatch).length < initial.length / 100,
   'ordinary large recovery keeps its compact patch transfer budget; only beforeunload materializes a full terminal snapshot');
-adapter.accept({ type: 'applied', version: 2 });
+adapter.accept({ type: 'applied', requestId: `${pageId}:1`, version: 2 });
 await adapter.whenIdle();
 recoveryVersion = 2;
 assert.equal(await recovery.recover(), true, 'an acknowledgement of an older edit must retain the newer pending draft');

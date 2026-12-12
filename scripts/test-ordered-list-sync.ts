@@ -69,7 +69,7 @@ async function main(): Promise<void> {
               currentVersion: beforeVersion, scheduledVersion: nextVersion,
               before: window.__orderedSummary(beforeText), after: window.__orderedSummary(nextText)
             });
-            window.dispatchEvent(new MessageEvent('message', { data: { type: 'applied', version: nextVersion } }));
+            window.dispatchEvent(new MessageEvent('message', { data: { type: 'applied', requestId: message.requestId, version: nextVersion } }));
             window.dispatchEvent(new MessageEvent('message', { data: { type: 'docChanged', text: nextText, version: nextVersion } }));
           }, 140);
         },

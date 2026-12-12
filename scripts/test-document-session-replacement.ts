@@ -67,6 +67,8 @@ for (const eol of ['\n', '\r\n']) {
       readDiskText: () => document.text
     }) as never);
     try {
+      const pageId = 'page_replacement';
+      await controller.handleMessage({ type: 'ready', pageId });
       const coordinator = createDocumentSessionCoordinator({
         documentId: document.uri.toString(),
         revision: { number: 1, text: before },
@@ -76,12 +78,12 @@ for (const eol of ['\n', '\r\n']) {
       const action = coordinator.handle({ type: 'submitPendingDraft' })
         .find(action => action.type === 'applyTextChange');
       assert.ok(action);
-      await controller.handleMessage({ type: 'applyChanges', baseVersion: action.baseVersion, changes: [...action.changes] });
+      await controller.handleMessage({ type: 'applyChanges', requestId: `${pageId}:1`, baseVersion: action.baseVersion, changes: [...action.changes] });
       assert.equal(document.text, after.replaceAll('\n', eol), 'Host must apply normalized edit ranges without changing the surrounding line endings');
       assert.ok(messages.some(message => message.type === 'applied' && message.version === 2));
       assert.equal(appliedEdits.length, 1);
       const accepted = document.text;
-      await controller.handleMessage({ type: 'applyChanges', baseVersion: 1, changes: [...action.changes] });
+      await controller.handleMessage({ type: 'applyChanges', requestId: `${pageId}:2`, baseVersion: 1, changes: [...action.changes] });
       assert.equal(document.text, accepted, 'a stale replacement must not be applied twice');
       assert.equal(document.version, 2);
     } finally {

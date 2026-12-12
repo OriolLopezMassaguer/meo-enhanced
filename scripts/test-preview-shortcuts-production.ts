@@ -20,7 +20,7 @@ try {
       await page.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}</style><div id="app"></div>');
       await page.addStyleTag({ path: 'webview/src/styles.css' });
       await page.exposeFunction('__renderShortcutPreview', (message: any) => {
-        if (message.type === 'applyChanges') return { type: 'applied', version: message.baseVersion + 1 };
+        if (message.type === 'applyChanges') return { type: 'applied', requestId: message.requestId, version: message.baseVersion + 1 };
         if (message.type === 'saveDocumentAs') return {
           type: 'documentSaveAsResult', requestId: message.requestId,
           result: { ok: true, value: { status: 'not-completed' } }

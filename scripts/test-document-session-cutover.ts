@@ -126,7 +126,7 @@ async function main(): Promise<void> {
     snapshot = await page.evaluate(() => (window as any).__documentSessionCandidate.snapshot());
     assert.equal(snapshot.editorText.endsWith('protected-draft'), true);
     assert.equal(snapshot.persistedDraft.endsWith('protected-draft'), true);
-    assert.deepEqual(snapshot.notices, ['resync-failed']);
+    assert.deepEqual(snapshot.notices, ['save-failed', 'resync-failed']);
     await page.evaluate(() => (window as any).__documentSessionCandidate.releaseApplyChanges());
 
     snapshot = await page.evaluate(() => (window as any).__documentSessionCandidate.snapshot());

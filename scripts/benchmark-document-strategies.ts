@@ -132,7 +132,7 @@ try {
         if (message.type === 'applyChanges') {
           assert.equal(message.baseVersion, version);
           for (const change of [...message.changes].sort((a: any, b: any) => b.from - a.from)) currentText = currentText.slice(0, change.from) + change.insert + currentText.slice(change.to);
-          return { type: 'applied', version: ++version };
+          return { type: 'applied', requestId: message.requestId, version: ++version };
         }
         if (message.type === 'requestPreviewRender') {
           const started = performance.now(), options = { markdownText: message.text, sourceDocumentPath: 'C:/strategy.md',

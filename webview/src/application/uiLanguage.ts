@@ -404,6 +404,12 @@ export type UiStrings = Readonly<{
   noticeLiveRenderIssueTitle: string;
   noticeEditorLoadFailedTitle: string;
   noticeDocumentSyncFailedTitle: string;
+  changeRejectedNotice: string;
+  saveFailureTitle: string;
+  saveUnconfirmedTitle: string;
+  saveUnconfirmedNotice: string;
+  saveFailureNotice: Record<'save-failed' | 'stale-revision' | 'save-rejected' | 'save-read-failed' | 'save-mismatch', string>;
+  retrySave: string;
   noticeExternalConflictTitle: string;
   noticeReloadDiskFailedTitle: string;
   noticeExternalFileModifiedTitle: string;
@@ -667,6 +673,18 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     noticeLiveRenderIssueTitle: 'Live rendering interrupted',
     noticeEditorLoadFailedTitle: 'Editor failed to load',
     noticeDocumentSyncFailedTitle: 'Document sync failed',
+    changeRejectedNotice: 'VS Code did not apply the edit. Your draft is still here. Retry saving or save a copy.',
+    saveFailureTitle: 'Could not save the document',
+    saveFailureNotice: {
+      'save-failed': 'Could not verify the saved file. Check the file before retrying, or save a copy.',
+      'stale-revision': 'The document changed before saving. Review the changes and retry, or save a copy.',
+      'save-rejected': 'VS Code declined the save. Retry or save a copy.',
+      'save-read-failed': 'Could not read the file back after saving. Check the file before retrying.',
+      'save-mismatch': 'The saved text differs from your draft. Check the file or save a separate copy.'
+    },
+    saveUnconfirmedTitle: 'Save not confirmed',
+    saveUnconfirmedNotice: 'The save may still be in progress. Check the file before trying again.',
+    retrySave: 'Retry save',
     noticeExternalConflictTitle: 'External change detected',
     noticeReloadDiskFailedTitle: 'Disk reload failed',
     noticeExternalFileModifiedTitle: 'File changed on disk',
@@ -941,6 +959,18 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     noticeLiveRenderIssueTitle: '实时渲染暂时中断',
     noticeEditorLoadFailedTitle: '编辑器加载失败',
     noticeDocumentSyncFailedTitle: '文档同步失败',
+    changeRejectedNotice: 'VS Code 未应用这次编辑。本地草稿已保留，可以重试保存或另存副本。',
+    saveFailureTitle: '文档保存失败',
+    saveFailureNotice: {
+      'save-failed': '未能确认文件已正确保存。请检查文件后重试，或另存副本。',
+      'stale-revision': '保存前文档已发生变化。请核对改动后重试，或另存副本。',
+      'save-rejected': 'VS Code 未接受本次保存。请重试或另存副本。',
+      'save-read-failed': '保存后无法重新读取文件。请检查文件内容后再重试。',
+      'save-mismatch': '保存后的文件与当前草稿不一致。请核对文件，或将草稿另存为副本。'
+    },
+    saveUnconfirmedTitle: '尚未确认保存结果',
+    saveUnconfirmedNotice: '保存可能仍在进行中，请先检查目标文件再重试。',
+    retrySave: '重试保存',
     noticeExternalConflictTitle: '检测到外部修改',
     noticeReloadDiskFailedTitle: '磁盘重新加载失败',
     noticeExternalFileModifiedTitle: '磁盘文件已修改',

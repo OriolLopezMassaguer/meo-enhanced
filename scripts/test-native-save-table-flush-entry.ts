@@ -46,7 +46,7 @@ function applyChanges(message: ApplyChangesMessage): void {
     nextText = nextText.slice(0, change.from) + change.insert + nextText.slice(change.to);
   }
   hostRevision = { version: hostRevision.version + 1, text: nextText };
-  documentSession.accept({ type: 'applied', version: hostRevision.version });
+  documentSession.accept({ type: 'applied', requestId: message.requestId, version: hostRevision.version });
 }
 
 function handleWebviewMessage(raw: unknown): void {

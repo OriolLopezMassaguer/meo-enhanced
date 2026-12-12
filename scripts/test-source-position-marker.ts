@@ -818,7 +818,7 @@ async function assertMarkerContinuity(page: import('puppeteer-core').Page, bundl
     await page.exposeFunction('__markerContinuityHost', async (message: any) => {
       if (message.type === 'resolveImageSrc') return { type: 'resolvedImageSrc', requestId: message.requestId, result: { ok: true,
         value: { resolvedUrl: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="361" height="190"><rect width="361" height="190" fill="#789"/></svg>') } } };
-      if (message.type === 'applyChanges') return { type: 'applied', version: message.baseVersion + 1 };
+      if (message.type === 'applyChanges') return { type: 'applied', requestId: message.requestId, version: message.baseVersion + 1 };
       if (message.type === 'requestPreviewRender') {
         await renderGate;
         assert.equal(Boolean(message.window), windowed, `${label}: production Preview policy`);

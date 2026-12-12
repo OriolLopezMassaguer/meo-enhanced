@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { mock } from 'bun:test';
+import { ChangeSet, Text } from '@codemirror/state';
+import { documentEdit } from '../webview/src/adapters/documentSnapshot';
+import { createDocumentSessionWebviewAdapter } from '../webview/src/adapters/documentSessionWebviewAdapter';
+import { decodeHostToWebviewMessage, decodeWebviewToHostMessage } from '../src/protocol/messages';
 import { createPendingDraftRecovery } from '../src/application/pendingDraftRecovery';
 import { createDocumentOffsetMapper, normalizeDocumentText } from '../src/foundation/documentText';
 import { createPanelSessionControllerParams, createPanelSessionTestDocument,
@@ -14,12 +18,14 @@ class WorkspaceEdit {
 type Change = { rangeOffset: number; rangeLength: number; text: string };
 let onChange: (event: { document: typeof document; contentChanges: Change[] }) => void = () => undefined;
 let foreignDuringApply = false;
-let failApply = false;
+let failApply: 'reject' | 'throw' | null = null;
 const notify = (changes: Change[]) => onChange({ document, contentChanges: changes });
 mock.module('vscode', () => createPanelSessionVscodeMock(document, {
   Range, WorkspaceEdit,
   onDidChangeTextDocument: listener => { onChange = listener; return panelSessionDisposable(); },
   applyEdit: async (edit: WorkspaceEdit) => {
+    if (failApply === 'reject') return false;
+    if (failApply === 'throw') throw new Error('Simulated workspace edit failure');
     const eol = document.text.includes('\r\n') ? '\r\n' : '\n';
     const changes = edit.edits.map(({ range, text }) => ({ rangeOffset: range.start.offset,
       rangeLength: range.end.offset - range.start.offset, text: text.replace(/\r?\n/g, eol) }));
@@ -32,7 +38,7 @@ mock.module('vscode', () => createPanelSessionVscodeMock(document, {
       document.version += 1;
       notify([{ rangeOffset: document.text.length - 9, rangeLength: 0, text: '\nexternal' }]);
     }
-    return !failApply;
+    return true;
   }
 }));
 const { createPanelSessionController } = await import('../src/extension/panelSession');
@@ -79,7 +85,7 @@ for (const eol of ['\n', '\r\n']) {
   try {
     await controller.handleMessage({ type: 'ready', pageId });
     for (let index = 0; index < 12; index += 1) {
-      await controller.handleMessage({ type: 'applyChanges', baseVersion: document.version,
+      await controller.handleMessage({ type: 'applyChanges', requestId: `${pageId}:${document.version}`, baseVersion: document.version,
         changes: [{ from: 25, to: 25, insert: index % 2 ? '😁\n' : 'x' }] });
       await settle();
     }
@@ -101,7 +107,7 @@ for (const eol of ['\n', '\r\n']) {
       return charCodeAt.call(this, index);
     };
     try {
-      await controller.handleMessage({ type: 'applyChanges', baseVersion: document.version, changes });
+      await controller.handleMessage({ type: 'applyChanges', requestId: `${pageId}:${document.version}`, baseVersion: document.version, changes });
       await settle();
     } finally { String.prototype.charCodeAt = charCodeAt; }
     assert.equal(document.text, expected.replaceAll('\n', eol), 'distant replacements must retain the exact physical line endings');
@@ -111,7 +117,7 @@ for (const eol of ['\n', '\r\n']) {
     assert.equal(posted.filter(message => message.type === 'docChanged').length, 0);
     foreignDuringApply = true;
     const base = document.version;
-    await controller.handleMessage({ type: 'applyChanges', baseVersion: base,
+    await controller.handleMessage({ type: 'applyChanges', requestId: `${pageId}:${document.version}`, baseVersion: base,
       changes: [{ from: 0, to: 0, insert: 'local' }] });
     await settle();
     assert.ok(posted.some(message => message.type === 'applied' && message.version === base + 1),
@@ -120,17 +126,28 @@ for (const eol of ['\n', '\r\n']) {
       && message.text === document.text), 'external edits during apply must still broadcast');
     foreignDuringApply = false;
     posted.length = 0;
-    await controller.handleMessage({ type: 'applyChanges', baseVersion: base,
+    await controller.handleMessage({ type: 'applyChanges', requestId: `${pageId}:${document.version}`, baseVersion: base,
       changes: [{ from: 0, to: 0, insert: 'stale' }] });
     assert.equal(posted.at(-1)?.type, 'docChanged', 'stale input must still request reconciliation');
-    failApply = true;
-    posted.length = 0;
-    await controller.handleMessage({ type: 'applyChanges', baseVersion: document.version,
-      changes: [{ from: 0, to: 0, insert: 'rejected' }] });
-    await settle();
-    assert.equal(posted.filter(message => message.type === 'applied').length, 0);
-    assert.ok(posted.some(message => message.type === 'docChanged'), 'failed apply must restore a complete revision');
-    failApply = false;
+    for (const failure of ['reject', 'throw'] as const) {
+      failApply = failure;
+      posted.length = 0;
+      const requestId = pageId + (failure === 'reject' ? ':101' : ':102');
+      const { version, text } = document;
+      const report = console.error;
+      const logged: unknown[][] = [];
+      try {
+        console.error = (...args) => { logged.push(args); };
+        await controller.handleMessage({ type: 'applyChanges', requestId, baseVersion: version,
+          changes: [{ from: 0, to: 0, insert: 'rejected' }] });
+        await settle();
+      } finally { console.error = report; }
+      assert.deepEqual(logged.map(([message, error]) => [message, (error as Error).message]),
+        failure === 'throw' ? [['Workspace edit failed', 'Simulated workspace edit failure']] : []);
+      assert.deepEqual(posted, [{ type: 'docChanged', rejectedRequestId: requestId, version, text }],
+        'a refusal without a version increment returns a correlated authoritative revision');
+      failApply = null;
+    }
     await controller.handleMessage({ type: 'draftChanged', pageId, receiptVersion: 1, baseVersion: document.version, text: 'full checkpoint 😀' });
     await controller.handleMessage({ type: 'draftPatched', pageId, baseVersion: document.version, baseReceiptVersion: 1, receiptVersion: 2,
       change: { from: 0, to: 4, insert: 'latest' } });
@@ -140,6 +157,83 @@ for (const eol of ['\n', '\r\n']) {
       change: { from: 0, to: 0, insert: 'bad' } });
     assert.equal(posted.at(-1)?.type, 'requestDraftRecoverySnapshot');
     assert.equal(posted.at(-1)?.pageId, pageId, 'recovery requests must stay bound to the ready page');
+    const preceding = document.text;
+    const enqueue = (id: number) => controller.handleMessage({ type: 'applyChanges', requestId: pageId + ':' + id,
+      baseVersion: document.version, changes: [{ from: 0, to: 0, insert: 'accepted before refresh' }] });
+    const queued = enqueue(103);
+    const replacement = controller.handleMessage({ type: 'ready', pageId: pageId + '-new' });
+    await Promise.all([queued, replacement]);
+    assert.equal(document.text.length, preceding.length + 'accepted before refresh'.length,
+      'a page refresh must not silently drop an edit already admitted by the Host');
+    assert.equal(document.text, 'accepted before refresh' + preceding);
+    await enqueue(104);
+    assert.equal(document.text, 'accepted before refresh' + preceding, 'late messages from the retired page are ignored');
   } finally { controller.dispose(); }
+}
+// Drive startup and the first edit through both production message decoders.
+// A preference read is deliberately asynchronous, even with no user presets.
+for (const source of ['one', 'first\r\nsecond\r\n中文😀', '中😀文\r\n'.repeat(180_000) + 'last']) {
+  for (const duringPreferences of [true, false]) {
+    document.text = source;
+    document.version = 1;
+    let disk = source;
+    const pageId = 'page_startup_change';
+    const notices: string[] = [];
+    const recovery = createPendingDraftRecovery({
+      readCurrentRevision: () => ({ version: document.version, text: document.text }),
+      applyDraft: async () => true, preserveConflict: async () => false
+    });
+    const report = (error: unknown) => { throw error; };
+    const viewer = createDocumentSessionWebviewAdapter({
+      pageId, showNotice: notice => notices.push(notice),
+      reportUnexpectedError: (_context, error) => report(error),
+      presentText() {}, restoreReloadedView() {},
+      postMessage(message) {
+        const command = decodeWebviewToHostMessage(message);
+        assert.ok(command);
+        void linked.handleMessage(command).catch(report);
+      }
+    });
+    const externalEdit = () => {
+      document.text = disk = 'EXT-' + source;
+      document.version++;
+      notify([{ rangeOffset: 0, rangeLength: 0, text: 'EXT-' }]);
+    };
+    const linked = createPanelSessionController(createPanelSessionControllerParams({
+      panel: { ...panel, webview: { ...panel.webview, postMessage: async (raw: unknown) => {
+        const message = decodeHostToWebviewMessage(raw);
+        assert.ok(message);
+        if (message.type === 'init') viewer.start(message);
+        else viewer.accept(message);
+        return true;
+      } } },
+      document, pendingDraftRecovery: recovery, readDiskText: () => disk,
+      overrides: {
+        getPreviewPresetPreferences: async () => {
+          await Promise.resolve();
+          if (duringPreferences) externalEdit();
+          return undefined;
+        },
+        saveDocument: async () => { disk = document.text; return true; }
+      }
+    }) as never);
+    const drain = async () => { await settle(); await viewer.whenIdle(); await settle(); await viewer.whenIdle(); };
+    try {
+      await linked.handleMessage({ type: 'ready', pageId });
+      if (!duringPreferences) externalEdit();
+      await drain();
+      const before = Text.of(viewer.readCurrentText()!.toString().split('\n'));
+      const changes = ChangeSet.of({ from: before.length, insert: '!' }, before.length);
+      viewer.localDraftChanged(documentEdit(changes, before, changes.apply(before)));
+      await drain();
+      viewer.requestSave();
+      await drain();
+      assert.equal(document.text, 'EXT-' + source + '!', 'the first edit must use the text for the accepted version');
+      assert.equal(viewer.readCurrentText()!.toString(), normalizeDocumentText(document.text));
+      assert.equal(disk, document.text, 'the exact first edit must survive save and readback');
+      assert.equal(recovery.hasPending(), false);
+      assert.deepEqual(notices, []);
+    } finally { viewer.dispose(); linked.dispose(); }
+  }
 }
 console.log('Panel local-echo budget, foreign edit, stale apply and failure checks passed (LF/CRLF)');

@@ -16,6 +16,11 @@ import { equalDocumentText, readDocumentText, type DocumentText, type DocumentTe
 export type { DocumentPresentationSource } from '../domain/documentSession';
 export type { DocumentPresentationCompletion } from '../domain/documentSession';
 
+export type DocumentSaveFailure = {
+  readonly reason?: 'stale-revision' | 'save-rejected' | 'save-read-failed' | 'save-mismatch' | 'timeout';
+  readonly message?: string;
+};
+
 export type DocumentSessionInput =
   | { readonly type: 'localDraftChanged'; readonly text: DocumentText; readonly edit?: DocumentTextEdit }
   /** A native-input recovery projection which must not become the session Draft. */
@@ -28,15 +33,12 @@ export type DocumentSessionInput =
     }
   | { readonly type: 'submitPendingDraft' }
   | { readonly type: 'hostChangeApplied'; readonly version: number }
-  | { readonly type: 'hostRevisionChanged'; readonly version: number; readonly text: DocumentText }
+  | { readonly type: 'hostRevisionChanged'; readonly version: number; readonly text: DocumentText;
+      readonly rejectedChange?: boolean; readonly confirmed?: boolean }
+  | { readonly type: 'resyncFailed' }
   | { readonly type: 'saveRequested' }
   | { readonly type: 'hostSaveSucceeded'; readonly version: number; readonly text: DocumentText }
-  | {
-      readonly type: 'hostSaveFailed';
-      readonly version: number;
-      readonly text: DocumentText;
-      readonly message?: string;
-    }
+  | ({ readonly type: 'hostSaveFailed'; readonly version: number; readonly text: DocumentText } & DocumentSaveFailure)
   | { readonly type: 'hostRevisionRequestFailed'; readonly message: string }
   | { readonly type: 'hostReloadedFromDisk'; readonly version: number; readonly text: DocumentText };
 
@@ -69,6 +71,8 @@ export type DocumentSessionAction =
       readonly onPresented?: DocumentPresentationCompletion;
     }
   | { readonly type: 'showExternalConflict' }
+  | { readonly type: 'showChangeRejected' }
+  | ({ readonly type: 'showSaveFailure' } & DocumentSaveFailure)
   | { readonly type: 'saveDocument'; readonly revision: Revision }
   | { readonly type: 'requestRevision' };
 
@@ -215,7 +219,8 @@ export function createDocumentSessionCoordinator(input: {
         state,
         transition.effects,
         inputReceiptVersion,
-        canonicalInput.type === 'localDraftChanged' ? canonicalInput.edit : undefined
+        canonicalInput.type === 'localDraftChanged' ? canonicalInput.edit : undefined,
+        canonicalInput.type === 'hostSaveFailed' ? canonicalInput : undefined
       );
       if (validatedAcceptedSource !== null && validatedAcceptedSource !== currentText()) {
         // The accepted document identity changed. Retain no historical large
@@ -318,7 +323,7 @@ export function createDocumentSessionCoordinator(input: {
     currentText: () => state.draft?.text ?? state.revision.text,
     confirmedRevisionFor(text) {
       const revision = state.revision;
-      if (revision.text.length === text.length && readDocumentText(revision.text) === text) {
+      if (!state.revisionUnconfirmed && revision.text.length === text.length && readDocumentText(revision.text) === text) {
         return { documentId: input.documentId, version: revision.number };
       }
     },
@@ -353,9 +358,10 @@ function mapInput(
       revision: { number: input.version, text: state.pendingChange.text }
     };
   }
+  if (input.type === 'resyncFailed') return { type: 'resyncFailed' };
   if (input.type === 'hostRevisionChanged') {
     return {
-      type: 'revisionReceived',
+      type: 'revisionReceived', rejectedChange: input.rejectedChange, confirmed: input.confirmed,
       revision: { number: input.version, text: input.text }
     };
   }
@@ -388,7 +394,8 @@ function mapEffects(
   nextState: DocumentSessionState,
   effects: readonly DocumentSessionEffect[],
   inputReceiptVersion: number | null,
-  localEdit?: DocumentTextEdit
+  localEdit?: DocumentTextEdit,
+  failure?: DocumentSaveFailure
 ): readonly DocumentSessionAction[] {
   return effects.map((effect): DocumentSessionAction => {
     if (effect.type === 'persistDraft') {
@@ -428,6 +435,12 @@ function mapEffects(
     if (effect.type === 'saveRevision') {
       return { type: 'saveDocument', revision: effect.revision };
     }
+    if (effect.type === 'reportChangeRejected') return { type: 'showChangeRejected' };
+    if (effect.type === 'reportSaveFailure') return {
+      type: 'showSaveFailure',
+      ...(failure?.reason ? { reason: failure.reason } : {}),
+      ...(failure?.message ? { message: failure.message } : {})
+    };
     if (effect.type === 'reportExternalConflict') {
       return { type: 'showExternalConflict' };
     }

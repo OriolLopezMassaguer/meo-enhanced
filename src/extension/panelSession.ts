@@ -565,6 +565,8 @@ export function createPanelSessionController(params: PanelSessionControllerParam
 
   const sendInit = async (pageId: string): Promise<boolean> => {
     const savedRevision = await readInitialSavedRevision();
+    // Finish asynchronous preparation before capturing the live text, version and mode.
+    const previewPresetPreferences = await params.getPreviewPresetPreferences?.();
     const diffBaselineState = diffBaselineSelection.getState();
     const editorFontSizePreference = getEditorFontSizePreference();
     // Preview compares render responses with CodeMirror's LF-normalized text.
@@ -589,7 +591,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
           && !params.getDisabledPreviewPresets?.().includes(stored) ? stored : stored === undefined ? undefined : 'default';
       })(),
       customPreviewPresets: params.getCustomPreviewPresets?.() ?? [],
-      previewPresetPreferences: await params.getPreviewPresetPreferences?.(),
+      previewPresetPreferences,
       previewPresetDiagnostics: params.getPreviewPresetDiagnostics?.() ?? [],
       disabledPreviewPresets: params.getDisabledPreviewPresets?.() ?? [],
       documentId: documentKey,
@@ -665,9 +667,10 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     return postToWebview(message);
   };
 
-  const sendDocChanged = async (): Promise<boolean> => {
+  const sendDocChanged = async (rejectedRequestId?: string): Promise<boolean> => {
     const message: DocumentChangedMessage = {
       type: 'docChanged',
+      ...(rejectedRequestId ? { rejectedRequestId } : {}),
       text: document.getText(),
       version: document.version
     };
@@ -683,9 +686,9 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     runBackground(postToWebview({ type: 'documentSaveStateChanged', isDirty }), 'documentSaveStateChanged');
   };
 
-  const sendApplied = async (version: number): Promise<boolean> => {
+  const sendApplied = async (requestId: string, version: number): Promise<boolean> => {
     const message: AppliedMessage = {
-      type: 'applied',
+      type: 'applied', requestId,
       version
     };
     return postToWebview(message);
@@ -706,7 +709,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     if (current.version !== expected.version || current.text !== expected.text) {
       return {
         ok: false,
-        error: { code: 'operation-failed', message: 'Document Revision changed before save' }
+        error: { code: 'stale-revision', message: 'Document Revision changed before save' }
       };
     }
     const previousDisk = savedRevisionTracker.getCurrentEditBaseline();
@@ -714,13 +717,13 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       () => savedRevisionLifecycle.saveAndReadBack(expected)
     );
     if (!readBack.ok && readBack.reason === 'save-rejected') {
-      return { ok: false, error: { code: 'operation-failed', message: 'VS Code rejected the document save' } };
+      return { ok: false, error: { code: 'save-rejected', message: 'VS Code rejected the document save' } };
     }
     if (!readBack.ok && readBack.reason === 'read-failed') {
-      return { ok: false, error: { code: 'operation-failed', message: 'Saved document could not be read back' } };
+      return { ok: false, error: { code: 'save-read-failed', message: 'Saved document could not be read back' } };
     }
     if (!readBack.ok) {
-      return { ok: false, error: { code: 'operation-failed', message: 'Saved text differs from the requested Revision' } };
+      return { ok: false, error: { code: 'save-mismatch', message: 'Saved text differs from the requested Revision' } };
     }
     if (readBack.text !== null) {
       savedRevisionTracker.getCurrentEditBaseline()
@@ -1298,9 +1301,20 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         return;
       }
       case 'applyChanges':
+        // Admission is synchronous. A later ready message changes activePageId
+        // immediately, but its Init is queued behind edits we already accepted.
+        if (!activePageId || !raw.requestId.startsWith(activePageId + ':')) return;
         agentReviewHandoff.noteRecentMEOOwnedFileChangeForUri(document.uri);
         const applyCompletion = enqueue(async () => {
-          await applyDocumentChanges(document, raw, sendDocChanged, sendApplied, documentEditEcho);
+          let version: number | null;
+          try {
+            version = await applyDocumentChanges(document, raw, documentEditEcho);
+          } catch (error) {
+            console.error('Workspace edit failed', error);
+            version = null;
+          }
+          if (version === null) await sendDocChanged(raw.requestId);
+          else await sendApplied(raw.requestId, version);
         });
         latestDocumentApplyCompletion = applyCompletion.then(() => undefined, () => undefined);
         await applyCompletion;
@@ -1594,14 +1608,9 @@ export function createPanelSessionController(params: PanelSessionControllerParam
 async function applyDocumentChanges(
   document: vscode.TextDocument,
   message: ApplyChangesMessage,
-  sendDocChanged: () => Promise<boolean>,
-  sendApplied: (version: number) => Promise<boolean>,
   echoFilter: ReturnType<typeof createDocumentEditEchoFilter>
-): Promise<void> {
-  if (message.baseVersion !== document.version) {
-    await sendDocChanged();
-    return;
-  }
+): Promise<number | null> {
+  if (message.baseVersion !== document.version) return null;
 
   const edit = new vscode.WorkspaceEdit();
   const sortedChanges = [...message.changes].sort((a, b) => b.from - a.from);
@@ -1631,12 +1640,8 @@ async function applyDocumentChanges(
     acceptedVersion = receipt.close();
   }
 
-  if (!applied) {
-    await sendDocChanged();
-    return;
-  }
-
-  await sendApplied(acceptedVersion ?? document.version);
+  const version = acceptedVersion ?? document.version;
+  return applied && version > message.baseVersion ? version : null;
 }
 
 async function handleSaveImageFromClipboard(

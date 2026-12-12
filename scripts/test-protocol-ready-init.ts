@@ -250,7 +250,15 @@ assert.deepEqual(
 assert.deepEqual(decodeDocumentSyncMessage({ type: 'docChanged', text: 'next', version: 4 }), {
   type: 'docChanged', text: 'next', version: 4
 });
-assert.deepEqual(decodeDocumentSyncMessage({ type: 'applied', version: 4 }), { type: 'applied', version: 4 });
+for (const requestId of [undefined, null, '', 'page:1', pageId + ':0', pageId + ':1:suffix', pageId + ':1.2']) {
+  assert.equal(decodeDocumentSyncCommand({ type: 'applyChanges', requestId, baseVersion: 1, changes: [] }), null);
+  assert.equal(decodeDocumentSyncMessage({ type: 'applied', requestId, version: 2 }), null);
+  if (requestId !== undefined) assert.equal(decodeDocumentSyncMessage({ type: 'docChanged',
+    version: 1, text: '', rejectedRequestId: requestId }), null);
+}
+const refused = { type: 'docChanged', version: 1, text: 'unchanged', rejectedRequestId: pageId + ':1' };
+assert.deepEqual(decodeDocumentSyncMessage(refused), refused);
+assert.deepEqual(decodeDocumentSyncMessage({ type: 'applied', requestId: `${pageId}:1`, version: 4 }), { type: 'applied', requestId: `${pageId}:1`, version: 4 });
 assert.deepEqual(decodeDocumentSyncMessage({ type: 'documentReloadedFromDisk', reloadId: 2, text: 'base', version: 5 }), {
   type: 'documentReloadedFromDisk', reloadId: 2, text: 'base', version: 5, topLine: 1, topLineOffset: 0
 });
@@ -289,9 +297,9 @@ assert.equal(decodeDocumentSyncCommand({
   type: 'documentReloadPresentationCompleted', reloadId: 2, presented: true
 }), null);
 assert.deepEqual(decodeDocumentSyncCommand({
-  type: 'applyChanges', baseVersion: 2, changes: [{ from: 0, to: 1, insert: 'x' }]
-}), { type: 'applyChanges', baseVersion: 2, changes: [{ from: 0, to: 1, insert: 'x' }] });
-assert.equal(decodeDocumentSyncCommand({ type: 'applyChanges', baseVersion: 2, changes: [{ from: 2, to: 1, insert: 'x' }] }), null);
+  type: 'applyChanges', requestId: `${pageId}:1`, baseVersion: 2, changes: [{ from: 0, to: 1, insert: 'x' }]
+}), { type: 'applyChanges', requestId: `${pageId}:1`, baseVersion: 2, changes: [{ from: 0, to: 1, insert: 'x' }] });
+assert.equal(decodeDocumentSyncCommand({ type: 'applyChanges', requestId: `${pageId}:1`, baseVersion: 2, changes: [{ from: 2, to: 1, insert: 'x' }] }), null);
 assert.deepEqual(decodeResolveImageSrcRequest({ type: 'resolveImageSrc', requestId: 'img-1', url: 'images/a.png' }), {
   type: 'resolveImageSrc', requestId: 'img-1', url: 'images/a.png'
 });

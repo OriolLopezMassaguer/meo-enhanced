@@ -20,6 +20,12 @@ try {
   await page.addScriptTag({ path: 'node_modules/mermaid/dist/mermaid.min.js' });
   await page.addScriptTag({ content: `
     window.acquireVsCodeApi=()=>({getState(){},setState(){},postMessage(message){
+      if (message.type === 'applyChanges') {
+        queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', { data: {
+          type: 'applied', requestId: message.requestId, version: message.baseVersion + 1
+        } })));
+        return;
+      }
       if(message.type!=='requestPreviewRender') return;
       // The Host fixture supplies reading HTML; iframe binding remains the production path.
       queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{
@@ -573,7 +579,8 @@ try {
       title: document.querySelector('a')?.getAttribute('title'),
       tooltip: document.querySelector<HTMLElement>('a')?.dataset.tooltip,
       styles: document.querySelectorAll('[data-meo-tooltip-style]').length,
-      hints: document.querySelectorAll('.meo-tooltip').length,
+      notice: document.querySelector('.editor-notice.is-visible')?.textContent,
+    hints: document.querySelectorAll('.meo-tooltip').length,
       theme: document.documentElement.dataset.meoTooltipAppearance,
       viewport: [innerWidth, innerHeight],
       anchor: document.querySelector('a')?.getBoundingClientRect().toJSON(),
@@ -777,6 +784,7 @@ try {
     focusedVisible: document.activeElement?.matches(':focus-visible'),
     focused: document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.className,
     hovered: Array.from(document.querySelectorAll(':hover')).map(element => element.className),
+    notice: document.querySelector('.editor-notice.is-visible')?.textContent,
     hints: Array.from(document.querySelectorAll('.meo-tooltip.is-visible')).map(element => element.textContent),
     links: Array.from(document.querySelectorAll('[data-meo-link-href]')).map(element => ({ html: element.outerHTML.slice(0, 500), hovered: element.matches(':hover'), described: element.getAttribute('aria-describedby') })),
     descriptions: Array.from(document.querySelectorAll('[aria-describedby]')).map(element => ({ tag: element.tagName, class: element.className, id: element.getAttribute('aria-describedby') })),

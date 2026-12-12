@@ -80,6 +80,7 @@ export function createDocumentSessionTransport(
             type: 'hostSaveFailed',
             version: expected.version,
             text: expected.text,
+            ...(result.error.code === 'operation-failed' ? {} : { reason: result.error.code }),
             message: result.error.message
           };
         }
@@ -89,6 +90,7 @@ export function createDocumentSessionTransport(
             type: 'hostSaveFailed',
             version: expected.version,
             text: expected.text,
+            reason: 'save-mismatch',
             message: 'Host confirmed a different document Revision'
           };
         }

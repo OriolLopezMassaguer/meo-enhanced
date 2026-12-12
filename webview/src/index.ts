@@ -3097,8 +3097,26 @@ const documentSessionAdapter = createDocumentSessionWebviewAdapter({
     void message;
     pendingReloadViewport = null;
   },
-  showNotice: (notice) => {
+  clearNotice: kind => failureNotice.clearFailureNotice('document-' + kind),
+  showNotice: (notice, detail) => {
     pendingReloadPreviewViewport = null;
+    tooltipBinding.dismiss();
+    if (notice === 'save-failed' || notice === 'save-unconfirmed' || notice === 'change-rejected'
+      || notice === 'save-rejected' || notice === 'save-read-failed' || notice === 'save-mismatch' || notice === 'stale-revision') {
+      const rejected = notice === 'change-rejected';
+      const uncertain = notice === 'save-unconfirmed';
+      if (detail) console.warn('[MEO] Save not confirmed', detail);
+      failureNotice.setFailureNotice(() => uncertain ? {
+        title: activeUiStrings.saveUnconfirmedTitle, message: activeUiStrings.saveUnconfirmedNotice,
+        actions: [saveCopyAction()]
+      } : {
+        title: rejected ? activeUiStrings.noticeDocumentSyncFailedTitle : activeUiStrings.saveFailureTitle,
+        message: rejected ? activeUiStrings.changeRejectedNotice : activeUiStrings.saveFailureNotice[notice],
+        actions: [{ id: 'retry-save', label: activeUiStrings.retrySave, emphasis: 'primary', run: requestSave },
+          saveCopyAction('secondary')]
+      }, uncertain ? 'warning' : 'error', rejected ? 'document-change' : 'document-save');
+      return;
+    }
     const resolveMessage = () => {
       if (notice === 'external-conflict') {
         return {
@@ -3111,7 +3129,8 @@ const documentSessionAdapter = createDocumentSessionWebviewAdapter({
         return {
           title: activeUiStrings.noticeDocumentSyncFailedTitle,
           message: activeUiStrings.resyncFailureNotice,
-          actions: [saveCopyAction()]
+          actions: [{ id: 'retry-save', label: activeUiStrings.retrySave, emphasis: 'primary' as const, run: requestSave },
+            saveCopyAction('secondary')]
         };
       }
       return {
@@ -3120,7 +3139,7 @@ const documentSessionAdapter = createDocumentSessionWebviewAdapter({
         actions: [saveCopyAction()]
       };
     };
-    failureNotice.setFailureNotice(resolveMessage, 'warning');
+    failureNotice.setFailureNotice(resolveMessage, 'warning', notice === 'resync-failed' ? 'document-change' : null);
   },
   reportUnexpectedError: (context, error) => {
     console.error(`[MEO webview] Document Session ${context}`, error);

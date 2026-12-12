@@ -217,7 +217,7 @@ async function open(page: Page, text: string, coldPreview = false, initialMode: 
       for (const change of [...message.changes].sort((a, b) => b.from - a.from)) {
         hostText = hostText.slice(0, change.from) + change.insert + hostText.slice(change.to);
       }
-      return { type: 'applied', version: ++version };
+      return { type: 'applied', requestId: message.requestId, version: ++version };
     }
     if (message.type === 'requestPreviewRender') {
       const request = decodePreviewRenderRequest(message);
