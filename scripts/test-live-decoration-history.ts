@@ -116,7 +116,9 @@ try {
   let windowChanges = 0;
   const windowDirections = new Set<number>();
   const maximumWindowWork = { bounds: 0, placeholders: 0 };
-  for (const direction of [1, -1]) for (let index = 0; index < 18; index++) {
+  // Travel past the retained leading edge before reversing. On short lines
+  // the first two forward expansions can both still include line one.
+  for (const direction of [1, -1]) for (let index = 0; index < 40; index++) {
     const before = await page.evaluate(() => { const scope = window as any; scope.__windowBuildReads = []; scope.__windowIndexWork = { bounds: 0, placeholders: 0 }; return scope.__liveHistory.presentationScope(scope.__windowEditor); });
     await page.mouse.wheel({ deltaY: direction * 180 }); await windowFrames();
     const result = await page.evaluate(() => {

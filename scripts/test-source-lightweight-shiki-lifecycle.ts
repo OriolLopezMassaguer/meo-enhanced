@@ -446,12 +446,25 @@ async function main(): Promise<void> {
         await new Promise(requestAnimationFrame);
       }
       const rect = editor.view.scrollDOM.getBoundingClientRect();
-      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      const view = editor.view;
+      const offset = view.state.doc.toString().indexOf('const cold_scroll_highlight');
+      const target = view.lineBlockAt(offset);
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2,
+        deltaY: view.documentTop + target.top - rect.top - rect.height / 2 };
     });
+    assert.ok(scrollBounds.deltaY > 0 && !await page.evaluate(() =>
+      document.querySelector('#first .cm-content')?.textContent?.includes('cold_scroll_highlight')),
+    'The cold fence must start outside the mounted viewport');
     await page.mouse.move(scrollBounds.x, scrollBounds.y);
-    await page.mouse.wheel({ deltaY: 5300 });
-    await page.waitForFunction(() => Array.from(document.querySelectorAll('#first .cm-line'))
-      .some(line => line.textContent?.includes('cold_scroll_highlight')));
+    await page.mouse.wheel({ deltaY: scrollBounds.deltaY });
+    await page.waitForFunction(() => {
+      const viewport = document.querySelector('#first .cm-scroller')!.getBoundingClientRect();
+      return Array.from(document.querySelectorAll('#first .cm-line')).some(line => {
+        if (!line.textContent?.includes('cold_scroll_highlight')) return false;
+        const rect = line.getBoundingClientRect();
+        return rect.bottom > viewport.top && rect.top < viewport.bottom;
+      });
+    });
     for (let n = 0; n < 5; n++) {
       await page.mouse.wheel({ deltaY: 1 });
       await new Promise(resolve => setTimeout(resolve, 80));

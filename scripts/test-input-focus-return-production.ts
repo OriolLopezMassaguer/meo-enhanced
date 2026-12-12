@@ -3,6 +3,8 @@ import { mkdir } from 'node:fs/promises';
 import type { Frame, Page } from 'puppeteer-core';
 import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
 import exportRuntime from '../src/export/runtime';
+import { decodePreviewRenderRequest } from '../src/protocol/previewRender';
+import { readPreviewFixtureText } from './preview-render-fixture';
 
 const text = 'alpha beta\n\nA document selection witness.\n\n| Cell |\n| --- |\n| Table selection |\n\n' + 'More reading content.\n\n'.repeat(30);
 const build = await Bun.build({ entrypoints: ['scripts/test-settings-window-production-entry.ts'], target: 'browser', format: 'iife' });
@@ -502,7 +504,8 @@ async function checkOffscreenReturn(page: Page, frame: Frame, target: 'table' | 
     const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
     const input = document.querySelector<HTMLTextAreaElement>('tbody textarea');
     if (target === 'table') {
-      input!.focus(); input!.setSelectionRange(2, backward ? 7 : 2, backward ? 'backward' : 'none');
+      if (!input || input !== document.activeElement) throw new Error('Cell click did not activate the target textarea');
+      input.setSelectionRange(2, backward ? 7 : 2, backward ? 'backward' : 'none');
     } else {
       const start = view.state.doc.toString().indexOf('alpha beta') + 2;
       view.dispatch({ selection: { anchor: backward ? start + 5 : start, head: start } }); view.focus();
@@ -620,13 +623,28 @@ try {
       assert.ok(frame);
       await frame.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}</style><div id="app"></div>');
       await frame.addStyleTag({ path: 'webview/src/styles.css' });
-      await page.exposeFunction('__renderFocusPreview', (message: any) => {
+      // The full focus sequence outlives the document-sync deadline. Keep a
+      // real revision for edits and preview instead of covering cells with a
+      // failed-sync notice from a silent host.
+      let hostText = text, version = 1;
+      await page.exposeFunction('__focusHost', (message: any) => {
+        if (message.type === 'applyChanges') {
+          assert.equal(message.baseVersion, version);
+          for (const change of [...message.changes].sort((a, b) => b.from - a.from)) {
+            hostText = hostText.slice(0, change.from) + change.insert + hostText.slice(change.to);
+          }
+          return { type: 'applied', requestId: message.requestId, version: ++version };
+        }
         if (message.type !== 'requestPreviewRender') return null;
+        const request = decodePreviewRenderRequest(message);
+        assert.ok(request);
+        const source = readPreviewFixtureText(request, { documentId: 'file:///input-focus.md', version, text: hostText });
+        if (!source.ok) return { type: 'previewRenderResult', requestId: message.requestId, result: source };
         return { type: 'previewRenderResult', requestId: message.requestId, result: { ok: true, value: exportRuntime.renderPreviewDocument({
-          markdownText: message.text, sourceDocumentPath: 'C:/tmp/input-focus.md', uiLanguage: message.uiLanguage, styleEnvironment: message.environment
+          markdownText: source.value, sourceDocumentPath: 'C:/tmp/input-focus.md', uiLanguage: message.uiLanguage, styleEnvironment: message.environment
         }) } };
       });
-      await frame.addScriptTag({ content: `window.__messages=[];window.acquireVsCodeApi=()=>({getState(){},setState(){},postMessage(message){window.__messages.push(message);parent.__renderFocusPreview(message).then(reply=>{if(reply)window.dispatchEvent(new MessageEvent('message',{data:reply}));});}});` });
+      await frame.addScriptTag({ content: `window.__messages=[];window.acquireVsCodeApi=()=>({getState(){},setState(){},postMessage(message){window.__messages.push(message);parent.__focusHost(message).then(reply=>{if(reply)window.dispatchEvent(new MessageEvent('message',{data:reply}));});}});` });
       await frame.addScriptTag({ content: bundle });
       await frame.evaluate(({ text, mode }) => window.dispatchEvent(new MessageEvent('message', { data: {
         type: 'init', documentId: 'file:///input-focus.md', text, version: 1, savedRevision: { version: 1, text }, diagnostics: [],
