@@ -188,13 +188,20 @@ try {
   });
   assert.deepEqual(nativeReturn, {callsBeforeHost: 1, callsAfterHost: 1, editorFocused: true},
     'native return must recover immediately without a duplicate focus call from the Host');
-  await frame.evaluate(() => {
+  const registrationReads = await frame.evaluate(() => {
     const { controller } = (window as any).fixture;
     const input = document.createElement('input'); input.id = 'registered'; input.value = 'selection witness';
     const other = document.createElement('input'); other.id = 'unregistered';
     document.getElementById('app')!.append(input, other);
+    let reads = 0;
+    for (const axis of ['scrollLeft', 'scrollTop']) {
+      Object.defineProperty(input, axis, { configurable: true, get() { reads++; return 0; } });
+    }
     (window as any).fixture.unregister = controller.registerInput(input);
+    for (const axis of ['scrollLeft', 'scrollTop']) Reflect.deleteProperty(input, axis);
+    return reads;
   });
+  assert.equal(registrationReads, 0, 'Registering unfocused shell inputs must not flush layout during startup');
   // Both blur/focusout orders occur in Chromium and the native Webview.
   for (const blurFirst of [true, false]) {
     const result = await frame.evaluate(blurFirst => {
