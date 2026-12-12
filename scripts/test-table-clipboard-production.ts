@@ -123,16 +123,20 @@ async function main() {
           const text = [row, row.replaceAll('cell', '---'), ...Array(large ? 1000 : 1).fill(row),
             '', large ? 'Long document.\n\n'.repeat(22000) : ''].join('\n');
           host.limits = 0;
+          host.statisticsChanges = 0;
+          host.openedLinks = 0;
           host.__clipboardEditor = host.TableStabilityHarness.createEditor({
             parent: document.getElementById('app')!, text, initialMode: mode,
-            onTablePasteLimit: () => host.limits++, onApplyChanges() {}
+            onTablePasteLimit: () => host.limits++, onApplyChanges() {},
+            onStatisticsChange: () => host.statisticsChanges++,
+            onOpenLink: () => host.openedLinks++
           });
           const { view } = host.__clipboardEditor;
           view.dispatch({ selection: { anchor: 3 } });
           view.focus();
         }, { mode, large });
         if (mode === 'live') await page.waitForSelector('textarea[data-table-col="0"]');
-        const result = await page.evaluate(({ mode, large }) => {
+        const result = await page.evaluate(async ({ mode, large }) => {
           const host = window as any;
           const editor = host.__clipboardEditor;
           const { view } = editor;
@@ -160,10 +164,31 @@ async function main() {
           }
           const history = editor.getHistoryDepth();
           const budget = host.TableStabilityHarness.usesLargeDocumentDerivedWorkBudget(view.state);
+          const dom: HTMLElement = view.dom;
+          const selectionChanged = () => dom.dispatchEvent(new Event('meo-table-selection-change'));
+          const openLink = () => dom.dispatchEvent(new CustomEvent('meo-open-link', { detail: { href: './note.md' } }));
+          await Promise.resolve();
+          const previous = host.statisticsChanges;
+          selectionChanged();
+          selectionChanged();
+          openLink();
+          await Promise.resolve();
+          const coalesced = host.statisticsChanges - previous;
+          selectionChanged();
           editor.destroy();
-          return { results, history, budget };
+          const afterDestroy = host.statisticsChanges;
+          selectionChanged();
+          openLink();
+          dom.dispatchEvent(new Event('meo-table-paste-limit'));
+          await Promise.resolve();
+          return { results, history, budget, coalesced, lateChanges: host.statisticsChanges - afterDestroy,
+            links: host.openedLinks, limits: host.limits };
         }, { mode, large });
         assert.equal(result.budget, large);
+        assert.equal(result.coalesced, 1, 'one notification for a burst of cell selection events');
+        assert.equal(result.lateChanges, 0, 'queued selection work must not outlive the editor');
+        assert.equal(result.links, 1, 'detached editor ignores link events');
+        assert.equal(result.limits, 3, 'detached editor ignores paste warnings');
         assert.deepEqual(result.results, [1, 2, 3].map(n => [true, n, true, true, true]), mode + ' large=' + large);
         assert.deepEqual(result.history, { undo: 0, redo: 0 });
       }

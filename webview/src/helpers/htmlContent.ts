@@ -37,7 +37,7 @@ import { scanHtmlTags, splitHtmlBlockFragments } from '../../../src/foundation/h
 import { renderHtmlMarkdown } from '../../../src/shared/htmlMarkdown';
 import { mapHtmlStyleUrls } from '../../../src/shared/htmlStyleResources';
 import { createOpenLinkButton } from './linkOpenButton';
-import { isPrimaryModifierPointerClick } from './linkNavigation';
+import { isPrimaryModifierPointerClick } from '../editor/linkGesture';
 import { currentSyntaxTree, resolvedSyntaxTree, resolvedSyntaxTreeAt } from './markdownSyntax';
 import { indexSourceRanges } from './sourceRangeIndex';
 import { getViewportController } from './viewportController';

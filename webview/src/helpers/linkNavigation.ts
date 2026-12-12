@@ -21,7 +21,6 @@ type LinkLookupOptions = {
   exactTextHit?: boolean;
 };
 type LinkPointerEvent = Pick<MouseEvent, 'clientX' | 'clientY' | 'target'>;
-type ModifierPointerEvent = Pick<MouseEvent, 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>;
 
 function childNodeByName(node: any, name: string): any | null {
   for (let child = node?.firstChild ?? null; child; child = child.nextSibling) {
@@ -333,13 +332,6 @@ export function getLinkHrefAtSourcePosition(state: EditorState, pos: number, opt
     return rawHref;
   }
   return '';
-}
-
-export function isPrimaryModifierPointerClick(event: ModifierPointerEvent): boolean {
-  if (event.altKey || event.shiftKey) {
-    return false;
-  }
-  return event.metaKey || event.ctrlKey;
 }
 
 export function getDecoratedLinkHrefFromTarget(target: EventTarget | null): string {

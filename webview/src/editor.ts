@@ -19,7 +19,7 @@ import type { LinkCandidate } from '../../src/protocol/editorServices';
 import { sourceTableAt, createSourceTableCommandTarget, tableShortcutCommands, type SourceTable } from './editor/sourceTableCommands';
 import type { TableCommand, TableCommandTarget } from './application/tableCommand';
 import { webviewShortcutPlatform } from './helpers/shortcuts';
-import { tablePasteLimitEvent } from './editor/tableClipboard';
+import { bindEditorWidgetInteractions } from './editor/editorWidgetInteractions';
 import { emptyMarkdownTable, parseMarkdownTable, serializeDelimitedTable } from './application/delimitedTable';
 import { requestMountedTableShortcut, mountedTableClipboardText } from './helpers/tables';
 import { htmlCommentEditing } from './editor/htmlCommentEditing';
@@ -66,7 +66,8 @@ import { continueLiteralSourceNewline, insertIndentedCodeNewline, insertLiteralS
 import { getCodeBlockSourceLines } from './helpers/blockIndent';
 import { markdownContentStyleTheme } from './helpers/markdownContentStyleTheme';
 import { markdownTagField } from './helpers/tags';
-import { findDocumentFragmentPosition, getLinkHrefAtPointer, getLinkHrefAtSourcePosition, hrefFromSourceLinkNode, isPrimaryModifierPointerClick } from './helpers/linkNavigation';
+import { findDocumentFragmentPosition, getLinkHrefAtPointer, getLinkHrefAtSourcePosition, hrefFromSourceLinkNode } from './helpers/linkNavigation';
+import { isPrimaryModifierPointerClick } from './editor/linkGesture';
 import { documentBlocksFacet } from './editor/documentBlocks';
 import type { DocumentBlocksPort } from './editor/documentBlocks';
 import {
@@ -287,7 +288,6 @@ type PointerClickState = { pointerId: number };
 type NativePointerCaretHit = { doc: Text; position: number; x: number; y: number };
 type InlineCodeClickState = PointerClickState & { inInlineCode: boolean; nativeHit?: NativePointerCaretHit };
 type FrontmatterBoundaryClickState = PointerClickState & { cursorEnd: number };
-type PointerPosition = { x: number; y: number };
 type TableTextTransform = (value: string, start: number, end: number) => boolean;
 type TableFormatAction = 'inlineCode' | 'kbd' | 'underline' | 'bold' | 'italic' | 'lineover' | 'strike' | 'highlight' | 'link' | 'wikiLink';
 type SyncChange = { from: number; to: number; insert: string };
@@ -420,11 +420,7 @@ export function createEditor({
   let tableInteractionActive = false;
   let tableInteractionOwner: HTMLElement | null = null;
   let tableInteractionClassFrame = 0;
-  let onTableInteraction: EventListener | null = null;
-  let onWidgetOpenLink: EventListener | null = null;
-  let onWidgetActivateImage: EventListener | null = null;
-  let onTableSelectionChange: EventListener | null = null;
-  let tableSelectionChangeQueued = false;
+  let widgetInteractions: ReturnType<typeof bindEditorWidgetInteractions> | undefined;
   let onScroll: (() => void) | null = null;
   let viewportController: ViewportController;
   let interactionContinuity: ReturnType<typeof createEditorInteractionContinuity> | null = null;
@@ -434,7 +430,6 @@ export function createEditor({
   let onWindowMouseUp: ((event: MouseEvent) => void) | null = null;
   let onWindowBlur: (() => void) | null = null;
   let onDocumentSelectionChange: (() => void) | null = null;
-  let onHtmlContentPointerDown: ((event: PointerEvent) => void) | null = null;
   let onGitDiffSelectionPointerDown: ((event: PointerEvent) => void) | null = null;
   let suppressSelectionMenuForNativeHtml = false;
   let onBlockActionPointerMove: ((event: PointerEvent) => void) | null = null;
@@ -452,8 +447,6 @@ export function createEditor({
   let blockActionToolbarReconcileFrame: number | null = null;
   let gitDiffOverviewRuler: ReturnType<typeof createGitDiffOverviewRulerController> | null = null;
   let searchOverviewRuler: ReturnType<typeof createSearchOverviewRulerController> | null = null;
-  let editableLinkHoverPointerActive = false;
-  let editableLinkHoverPosition: PointerPosition | null = null;
   let editableLinkHoverMode = currentMode;
   let hoveredBlockActionToolbar: HTMLElement | null = null;
   let hoveredBlockActionRange: { from: number; to: number } | null = null;
@@ -740,57 +733,6 @@ export function createEditor({
     clearPointerSelection();
     return openHref(href, editorView);
   };
-  const setEditableLinkHoverCursor = (editorView: EditorView, active: boolean) => {
-    if (editableLinkHoverPointerActive === active) {
-      return;
-    }
-    editableLinkHoverPointerActive = active;
-    const cursor = active ? 'pointer' : '';
-    editorView.dom.style.cursor = cursor;
-    editorView.contentDOM.style.cursor = cursor;
-    editorView.dom.classList.toggle('meo-link-modifier-hover', active);
-  };
-  const isEditableLinkTarget = (target: EventTarget | null, editorView: EditorView) => {
-    if (!(target instanceof Node)) return false;
-    return (currentMode === 'source' || currentMode === 'live') && editorView.contentDOM.contains(target);
-  };
-  const updateEditableLinkHoverCursor = (event: PointerEvent, editorView: EditorView) => {
-    const target = event.target;
-    if (!isEditableLinkTarget(target, editorView)) {
-      editableLinkHoverPosition = null;
-      setEditableLinkHoverCursor(editorView, false);
-      return;
-    }
-    editableLinkHoverPosition = { x: event.clientX, y: event.clientY };
-    const href = isPrimaryModifierPointerClick(event)
-      ? editableLinkHrefAtPointer(event, editorView)
-      : '';
-    setEditableLinkHoverCursor(editorView, Boolean(href));
-  };
-  const updateEditableLinkHoverCursorForModifier = (event: KeyboardEvent, editorView: EditorView) => {
-    if (!editableLinkHoverPosition) {
-      setEditableLinkHoverCursor(editorView, false);
-      return;
-    }
-    const target = document.elementFromPoint(editableLinkHoverPosition.x, editableLinkHoverPosition.y);
-    if (!isEditableLinkTarget(target, editorView)) {
-      setEditableLinkHoverCursor(editorView, false);
-      return;
-    }
-    const pointerEvent = {
-      altKey: event.altKey,
-      ctrlKey: event.ctrlKey,
-      metaKey: event.metaKey,
-      shiftKey: event.shiftKey,
-      clientX: editableLinkHoverPosition.x,
-      clientY: editableLinkHoverPosition.y,
-      target
-    };
-    const href = isPrimaryModifierPointerClick(pointerEvent)
-      ? editableLinkHrefAtPointer(pointerEvent, editorView)
-      : '';
-    setEditableLinkHoverCursor(editorView, Boolean(href));
-  };
   const isLiveMode = (editorView: EditorView) => editorView.dom.classList.contains('meo-mode-live');
   const isPlainPrimaryPointerEvent = (event: PointerEvent) => (
     event.button === 0 && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
@@ -1066,8 +1008,7 @@ export function createEditor({
     view.dom.style.setProperty('--meo-active-editor-line-height', isLiveModeActive ? 'var(--meo-line-height-live)' : 'var(--meo-line-height-source)');
     if (editableLinkHoverMode !== currentMode) {
       editableLinkHoverMode = currentMode;
-      editableLinkHoverPosition = null;
-      setEditableLinkHoverCursor(view, false);
+      widgetInteractions?.resetLinkHover();
     }
   };
 
@@ -3620,91 +3561,22 @@ export function createEditor({
   view.dom.addEventListener('pointerdown', onHistoryPointerDown, true);
   view.dom.addEventListener('wheel', onHistoryWheel, { capture: true, passive: true });
   view.dom.addEventListener('blur', onHistoryBlur, true);
-  // Widgets can filter CodeMirror handlers, and a hovered editor need not own
-  // keyboard focus. Observe these events without consuming editing shortcuts.
-  const onLinkPointerMove = (event: PointerEvent) => updateEditableLinkHoverCursor(event, view);
-  const onTableLinkPointerDown = (event: PointerEvent) => {
-    // Embedded inputs filter CodeMirror's handlers; use the same link gesture here.
-    if (event.button === 0 && event.target instanceof HTMLTextAreaElement && event.target.closest('.meo-md-html-table-shell')) {
-      openLinkIfModifierClick(event, view);
-    }
-  };
-  const onLinkPointerLeave = () => {
-    editableLinkHoverPosition = null;
-    setEditableLinkHoverCursor(view, false);
-  };
-  const onLinkModifierChange = (event: KeyboardEvent) => {
-    if (event.key === 'Control' || event.key === 'Meta' || event.key === 'Alt' || event.key === 'Shift') {
-      updateEditableLinkHoverCursorForModifier(event, view);
-    }
-  };
-  view.dom.addEventListener('pointermove', onLinkPointerMove, true);
-  view.dom.addEventListener('pointerdown', onTableLinkPointerDown, true);
-  view.dom.addEventListener('pointerleave', onLinkPointerLeave);
-  window.addEventListener('keydown', onLinkModifierChange, true);
-  window.addEventListener('keyup', onLinkModifierChange, true);
-  onTableInteraction = (event) => {
-    const detail: unknown = event instanceof CustomEvent ? event.detail : null;
-    const active = Boolean(detail && typeof detail === 'object' && 'active' in detail && detail.active);
-    const owner = detail && typeof detail === 'object' && 'owner' in detail && detail.owner instanceof HTMLElement
-      ? detail.owner
-      : null;
-    if (active) setTableInteractionActive(true, owner);
-    else {
-      // Removing a table widget can emit this during CodeMirror's DOM update.
-      // Release its interaction after that update; an intervening new owner wins.
-      queueMicrotask(() => { if (!editorDestroyed) setTableInteractionActive(false, owner); });
-    }
-  };
-  view.dom.addEventListener('meo-table-interaction', onTableInteraction);
-  if (onTablePasteLimit) view.dom.addEventListener(tablePasteLimitEvent, onTablePasteLimit);
-  onWidgetOpenLink = (event) => {
-    const detail: unknown = event instanceof CustomEvent ? event.detail : null;
-    const href = detail && typeof detail === 'object' && 'href' in detail ? detail.href : null;
-    if (typeof href !== 'string' || !href) {
-      return;
-    }
-    openHref(href, view);
-  };
-  view.dom.addEventListener('meo-open-link', onWidgetOpenLink);
-  onWidgetActivateImage = (event) => {
-    const detail: unknown = event instanceof CustomEvent ? event.detail : null;
-    const from = detail && typeof detail === 'object' && 'from' in detail ? detail.from : null;
-    if (typeof from !== 'number' || !Number.isInteger(from)) {
-      return;
-    }
-    if (tableInteractionActive) {
-      setTableInteractionActive(false);
-    }
-    const anchor = Math.max(0, Math.min(from + 1, view.state.doc.length));
-    view.dispatch({ selection: { anchor } });
-    view.focus();
-  };
-  view.dom.addEventListener('meo-activate-image', onWidgetActivateImage);
-  onTableSelectionChange = () => {
-    if (tableSelectionChangeQueued) return;
-    tableSelectionChangeQueued = true;
-    // Widget disposal can publish during CodeMirror's DOM update. Read the
-    // current selection once that update ends, including when no selection
-    // transaction follows, and discard work owned by a destroyed editor.
-    queueMicrotask(() => {
-      tableSelectionChangeQueued = false;
-      if (editorDestroyed) return;
+  widgetInteractions = bindEditorWidgetInteractions(view, {
+    linkAtPointer: editableLinkHrefAtPointer,
+    openLinkIfModifierClick,
+    openHref,
+    setTableInteractionActive,
+    onTablePasteLimit,
+    onTableSelectionChange() {
       onStatisticsChange?.();
       emitSelectionChange();
       emitHistoryAvailability();
-    });
-  };
-  view.dom.addEventListener('meo-table-selection-change', onTableSelectionChange);
-  onHtmlContentPointerDown = (event) => {
-    const target = event.target instanceof Element ? event.target : null;
-    if (!target?.closest('.meo-md-html-content')) {
-      return;
+    },
+    onNativeHtmlPointerDown() {
+      suppressSelectionMenuForNativeHtml = true;
+      onSelectionChange?.({ visible: false });
     }
-    suppressSelectionMenuForNativeHtml = true;
-    onSelectionChange?.({ visible: false });
-  };
-  view.dom.addEventListener('pointerdown', onHtmlContentPointerDown, true);
+  });
   onGitDiffSelectionPointerDown = (event) => {
     if (event.button !== 0) return;
     const target = event.target instanceof Element ? event.target : null;
@@ -3846,7 +3718,7 @@ export function createEditor({
   onWindowBlur = () => {
     inlineCodeClick = null;
     pendingNativeCaretHit = null;
-    onLinkPointerLeave();
+    widgetInteractions?.resetLinkHover();
     // Electron can blur/refocus the Webview during an activation press, before
     // its matching pointerup. Retire the presentation hold, but keep that
     // gesture's focus destination until release/cancel or a newer intent.
@@ -4327,27 +4199,8 @@ export function createEditor({
         window.clearTimeout(imeCompositionFlushTimer);
         imeCompositionFlushTimer = null;
       }
-      if (onTableInteraction) {
-        view.dom.removeEventListener('meo-table-interaction', onTableInteraction);
-        if (onTablePasteLimit) view.dom.removeEventListener(tablePasteLimitEvent, onTablePasteLimit);
-        onTableInteraction = null;
-      }
-      if (onWidgetOpenLink) {
-        view.dom.removeEventListener('meo-open-link', onWidgetOpenLink);
-        onWidgetOpenLink = null;
-      }
-      if (onWidgetActivateImage) {
-        view.dom.removeEventListener('meo-activate-image', onWidgetActivateImage);
-        onWidgetActivateImage = null;
-      }
-      if (onTableSelectionChange) {
-        view.dom.removeEventListener('meo-table-selection-change', onTableSelectionChange);
-        onTableSelectionChange = null;
-      }
-      if (onHtmlContentPointerDown) {
-        view.dom.removeEventListener('pointerdown', onHtmlContentPointerDown, true);
-        onHtmlContentPointerDown = null;
-      }
+      widgetInteractions?.dispose();
+      widgetInteractions = undefined;
       if (onGitDiffSelectionPointerDown) {
         view.dom.removeEventListener('pointerdown', onGitDiffSelectionPointerDown, true);
         onGitDiffSelectionPointerDown = null;
@@ -4388,16 +4241,10 @@ export function createEditor({
         window.removeEventListener('blur', onWindowBlur);
         onWindowBlur = null;
       }
-      view.dom.removeEventListener('pointermove', onLinkPointerMove, true);
-      view.dom.removeEventListener('pointerdown', onTableLinkPointerDown, true);
-      view.dom.removeEventListener('pointerleave', onLinkPointerLeave);
-      window.removeEventListener('keydown', onLinkModifierChange, true);
-      window.removeEventListener('keyup', onLinkModifierChange, true);
       if (capturedPointerId !== null) {
         releasePointerCaptureIfHeld(capturedPointerId);
         capturedPointerId = null;
       }
-      setEditableLinkHoverCursor(view, false);
       editorHistoryRuntime?.dispose();
       editorHistoryRuntime = null;
       tableCommandRuntime.dispose();

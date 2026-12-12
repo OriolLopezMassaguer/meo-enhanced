@@ -37,7 +37,8 @@ import { AlertIconWidget } from './alerts';
 import { readMarkdownAlertDirective } from '../../../src/foundation/markdownAlert';
 import { normalizeFootnoteLabel, parseFootnotes } from './footnotes';
 import { createLatexMathElement, parseLatexMathAt } from './math';
-import { hrefFromMarkdownReference, isPrimaryModifierPointerClick, markdownReferenceTargetSignature } from './linkNavigation';
+import { hrefFromMarkdownReference, markdownReferenceTargetSignature } from './linkNavigation';
+import { isPrimaryModifierPointerClick } from '../editor/linkGesture';
 import { wikiLinkScheme } from './wikiLinks';
 import { isWikiImageTarget, parseWikiReference, wikiImageSrc } from '../../../src/foundation/wikiReference';
 import { normalizeExplicitSourceHref, normalizeSourceHref } from './rawUrls';
@@ -4659,6 +4660,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
   }
 
   wireTableSelection(table: HTMLTableElement) {
+    const document = table.ownerDocument;
     const getWrap = () => this.domRefs?.wrap ?? table;
     const getContainer = () => this.domRefs?.container ?? getWrap();
     let pendingOutsidePointerId: number | null = null;
@@ -5075,33 +5077,36 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
       }, 0);
     };
 
-    table.addEventListener('pointerdown', onPointerDown);
-    table.addEventListener('pointermove', onPointerMove);
-    table.addEventListener('pointerup', endPointerSelection);
-    table.addEventListener('dblclick', onDoubleClick);
-    table.addEventListener('pointercancel', endPointerSelection);
-    table.addEventListener('lostpointercapture', endPointerSelection);
-    document.addEventListener('copy', onCopy, true);
-    document.addEventListener('paste', onPaste, true);
-    table.addEventListener('dragstart', onDragStart);
-    table.addEventListener('keydown', onKeyDown, true);
-    document.addEventListener('keydown', onDocumentKeyDown, true);
-    table.addEventListener('focusout', onFocusOut);
+    const lifetime = new AbortController();
+    const { signal } = lifetime;
+    const capture = { capture: true, signal };
+    table.addEventListener('pointerdown', onPointerDown, { signal });
+    table.addEventListener('pointermove', onPointerMove, { signal });
+    table.addEventListener('pointerup', endPointerSelection, { signal });
+    table.addEventListener('dblclick', onDoubleClick, { signal });
+    table.addEventListener('pointercancel', endPointerSelection, { signal });
+    table.addEventListener('lostpointercapture', endPointerSelection, { signal });
+    document.addEventListener('copy', onCopy, capture);
+    document.addEventListener('paste', onPaste, capture);
+    table.addEventListener('dragstart', onDragStart, { signal });
+    table.addEventListener('keydown', onKeyDown, capture);
+    document.addEventListener('keydown', onDocumentKeyDown, capture);
+    table.addEventListener('focusout', onFocusOut, { signal });
     // Find and other explicit navigation can return to a cell before a prior
     // outside click's deferred commit runs. That old gesture must not end the
     // new native editing session or blur its selection on the following frame.
-    table.addEventListener('focusin', cancelOutsidePointerExit);
-    document.addEventListener('pointerdown', onDocumentPointerDown, true);
-    document.addEventListener('pointermove', onDocumentPointerMove, true);
-    document.addEventListener('pointerup', onDocumentPointerEnd, true);
-    document.addEventListener('pointercancel', onDocumentPointerEnd, true);
+    table.addEventListener('focusin', cancelOutsidePointerExit, { signal });
+    document.addEventListener('pointerdown', onDocumentPointerDown, capture);
+    document.addEventListener('pointermove', onDocumentPointerMove, capture);
+    document.addEventListener('pointerup', onDocumentPointerEnd, capture);
+    document.addEventListener('pointercancel', onDocumentPointerEnd, capture);
     const onExternalPresentation = (event: Event) => {
       if (!(event instanceof CustomEvent) || event.detail?.owner !== this.view?.dom) return;
       this.releaseCellPresentation();
       this.discardPendingCellEdits();
       this.exitTableInteraction(getWrap(), 'external');
     };
-    document.addEventListener('meo-table-selection-external-presentation', onExternalPresentation);
+    document.addEventListener('meo-table-selection-external-presentation', onExternalPresentation, { signal });
     const onCommitTableEdits = (event: Event) => {
       const hadPendingEdits = this.hasPendingCellEdits;
       const detail: unknown = event instanceof CustomEvent ? event.detail : null;
@@ -5114,34 +5119,12 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
         detail.committed = Boolean(detail.committed || hadPendingEdits);
       }
     };
-    document.addEventListener('meo-commit-table-edits', onCommitTableEdits);
+    document.addEventListener('meo-commit-table-edits', onCommitTableEdits, { signal });
     this.cleanupFns.push(() => {
-      table.removeEventListener('pointerdown', onPointerDown);
-      table.removeEventListener('pointermove', onPointerMove);
-      table.removeEventListener('pointerup', endPointerSelection);
-      table.removeEventListener('dblclick', onDoubleClick);
-      table.removeEventListener('pointercancel', endPointerSelection);
-      table.removeEventListener('lostpointercapture', endPointerSelection);
-      document.removeEventListener('copy', onCopy, true);
-      document.removeEventListener('paste', onPaste, true);
-      table.removeEventListener('dragstart', onDragStart);
-      table.removeEventListener('keydown', onKeyDown, true);
-      document.removeEventListener('keydown', onDocumentKeyDown, true);
-      table.removeEventListener('focusout', onFocusOut);
-      table.removeEventListener('focusin', cancelOutsidePointerExit);
-      document.removeEventListener('pointerdown', onDocumentPointerDown, true);
-      document.removeEventListener('pointermove', onDocumentPointerMove, true);
-      document.removeEventListener('pointerup', onDocumentPointerEnd, true);
-      document.removeEventListener('pointercancel', onDocumentPointerEnd, true);
-      document.removeEventListener('meo-table-selection-external-presentation', onExternalPresentation);
-      document.removeEventListener('meo-commit-table-edits', onCommitTableEdits);
-      pendingOutsidePointerId = null;
+      lifetime.abort();
+      cancelOutsidePointerExit();
       pendingTableSwitchPointerId = null;
       this.heldCellPresentation = null;
-      if (outsidePointerExitTimer !== null) {
-        window.clearTimeout(outsidePointerExitTimer);
-        outsidePointerExitTimer = null;
-      }
     });
   }
 

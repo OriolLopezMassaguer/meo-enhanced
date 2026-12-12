@@ -16,7 +16,8 @@ import { encodeMarkdownPath } from '../../../src/foundation/linkDestination';
 import { isWikiImageTarget, parseWikiReference, wikiImageSrc, wikiTargetFromImageSrc, WIKI_IMAGE_SCHEME } from '../../../src/foundation/wikiReference';
 import { openImageFullscreen, type ImageFullscreenViewer } from './imageFullscreen';
 import { placeImageToolbar } from './imageToolbarPlacement';
-import { getEnclosingSourceLinkHref, hrefFromSourceLinkNode, isPrimaryModifierPointerClick } from './linkNavigation';
+import { getEnclosingSourceLinkHref, hrefFromSourceLinkNode } from './linkNavigation';
+import { isPrimaryModifierPointerClick } from '../editor/linkGesture';
 import { createLinkOpenIcon } from './linkOpenButton';
 
 const wikiImageIssues = new Map<string, string>();
