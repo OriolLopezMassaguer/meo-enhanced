@@ -32,13 +32,13 @@ export function prepareMarkdownDocumentContext(doc: Text, tree: Tree, tabSize: n
 /** Revision/grammar validation belongs to the worker owner. These source caches
  * are independent of selection, folding and HTML editing, which stay surface-owned. */
 export function adoptMarkdownDocumentContext(doc: Text, tree: Tree, tabSize: number,
-  part: MarkdownContextPart, parser: Parser): void {
+  part: MarkdownContextPart, parser: Parser, latexDelimiters = false): void {
   if (part.kind === 'footnotes') adoptFootnoteContext(doc, tree, tabSize, part.value, parser);
   else if (part.kind === 'code') adoptCodeFenceSource(doc, tree, tabSize, part.value);
   else {
     adoptLiveBlockContext(doc, tree, tabSize, part.value.blocks);
     adoptMarkdownLiteralRanges(tree, part.value.literals);
-    adoptDocumentMathRanges(doc, tree, tabSize, part.value.math);
+    adoptDocumentMathRanges(doc, tree, tabSize, part.value.math, latexDelimiters);
     adoptDetailsBlockContext(doc, tree, tabSize, part.value.details);
     adoptHtmlDocumentStyles(doc, tree, part.value.htmlStyles ?? '');
   }

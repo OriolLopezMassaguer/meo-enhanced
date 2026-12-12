@@ -39,23 +39,70 @@ export function boundedDisplayMathRange(state: EditorState, anchor: number, to: 
   } } : {}) };
 }
 
-const fullRangeCache = new Map<EditorState['doc'], { tree: Tree; tabSize: number; ranges: readonly DocumentMathRange[]; bytes: number }>();
+type MathSnapshot = {
+  tree: Tree; tabSize: number; latexDelimiters: boolean; bytes: number;
+  ranges: readonly DocumentMathRange[];
+  fenced?: readonly DocumentMathRange[];
+  maximumEnds?: number[];
+};
+const fullRangeCache = new Map<EditorState['doc'], MathSnapshot>();
 let fullRangeBytes = 0;
 const copyRanges = (ranges: readonly DocumentMathRange[]) => ranges.map(range => ({ ...range,
   ...(range.fenceSource ? { fenceSource: { ...range.fenceSource } } : {}) }));
 
 export function adoptDocumentMathRanges(doc: EditorState['doc'], tree: Tree, tabSize: number,
-  ranges: readonly DocumentMathRange[]): void {
+  ranges: readonly DocumentMathRange[], latexDelimiters = false): void {
   const old = fullRangeCache.get(doc);
   if (old) fullRangeBytes -= old.bytes;
   fullRangeCache.delete(doc);
   const bytes = doc.length * 2 + ranges.reduce((sum, range) => sum
     + (range.content.length + range.raw.length + (range.fenceSource?.text.length ?? 0)) * 2 + 128, 0);
-  fullRangeCache.set(doc, { tree, tabSize, ranges: copyRanges(ranges), bytes }); fullRangeBytes += bytes;
+  fullRangeCache.set(doc, { tree, tabSize, latexDelimiters, ranges: copyRanges(ranges), bytes }); fullRangeBytes += bytes;
   while ((fullRangeBytes > 4 * 1024 * 1024 || fullRangeCache.size > 4) && fullRangeCache.size > 1) {
     const oldest = fullRangeCache.keys().next().value!;
     fullRangeBytes -= fullRangeCache.get(oldest)!.bytes; fullRangeCache.delete(oldest);
   }
+}
+
+function cachedMathSnapshot(state: EditorState, tree: Tree): MathSnapshot | undefined {
+  const cached = fullRangeCache.get(state.doc);
+  if (!cached || cached.tabSize !== state.tabSize || cached.latexDelimiters !== state.facet(latexDelimitersFacet)
+    || markdownStructureIdentity(cached.tree) !== markdownStructureIdentity(tree)) return;
+  fullRangeCache.delete(state.doc); fullRangeCache.set(state.doc, cached);
+  return cached;
+}
+
+/** Full-document readers share the accepted snapshot. The public collector
+ * still returns independent copies, including nested fence source positions. */
+function mathSnapshot(state: EditorState, tree: Tree): MathSnapshot {
+  const cached = cachedMathSnapshot(state, tree);
+  if (cached) return cached;
+  collectDocumentMathRanges(state, tree);
+  return fullRangeCache.get(state.doc)!;
+}
+
+export function readFencedDisplayMathRanges(state: EditorState, tree: Tree = resolvedSyntaxTree(state)): readonly Readonly<DocumentMathRange>[] {
+  const snapshot = mathSnapshot(state, tree);
+  return snapshot.fenced ??= snapshot.ranges.filter(range => range.fencedDisplay);
+}
+
+/** Keep enclosing formulas when a viewport starts partway through a block.
+ * Build this index only for readers that need positional lookups. */
+export function readMathRangesBetween(state: EditorState, from: number, to: number,
+  tree: Tree = resolvedSyntaxTree(state)): readonly Readonly<DocumentMathRange>[] {
+  const snapshot = mathSnapshot(state, tree);
+  const ranges = snapshot.ranges;
+  let end = -1;
+  const ends = snapshot.maximumEnds ??= ranges.map(range => end = Math.max(end, range.to));
+  let low = 0, high = ends.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (ends[middle]! < from) low = middle + 1;
+    else high = middle;
+  }
+  let next = low;
+  while (next < ranges.length && ranges[next]!.from <= to) next++;
+  return ranges.slice(low, next).filter(range => range.to >= from);
 }
 
 // Both scanners return source-ordered ranges. Keep the furthest end so
@@ -79,21 +126,25 @@ export function collectDocumentMathRanges(
   scope?: { from: number; to: number }
 ): DocumentMathRange[] {
   const cacheable = !scope && excludedRanges.length === 0;
-  const cached = cacheable ? fullRangeCache.get(state.doc) : undefined;
-  if (cached && markdownStructureIdentity(cached.tree) === markdownStructureIdentity(tree) && cached.tabSize === state.tabSize) {
-    fullRangeCache.delete(state.doc); fullRangeCache.set(state.doc, cached);
-    return copyRanges(cached.ranges);
+  const cached = cacheable ? cachedMathSnapshot(state, tree) : undefined;
+  if (cached) return copyRanges(cached.ranges);
+  const source = scope ? state.doc.sliceString(scope.from, scope.to) : readDocumentTextProjection(state.doc);
+  const latexDelimiters = state.facet(latexDelimitersFacet);
+  // A scoped read may be inside a fence whose opener lies outside the slice.
+  if (!scope && !source.includes('$') && !source.includes('~~~') && !source.includes('```')
+    && (!latexDelimiters || !/\\[([]/.test(source))) {
+    if (cacheable) adoptDocumentMathRanges(state.doc, tree, state.tabSize, [], latexDelimiters);
+    return [];
   }
   const literalRanges = collectMarkdownLiteralRanges(state, tree, scope);
   const baseOffset = scope?.from ?? 0;
   const exclusions = [...literalRanges.filter(range => !range.script), ...excludedRanges];
-  const source = scope ? state.doc.sliceString(scope.from, scope.to) : readDocumentTextProjection(state.doc);
   const candidates: DocumentMathRange[] = collectLatexMathRanges(source, {
     baseOffset,
     excludedRanges: exclusions.filter(range => !scope || range.to > scope.from && range.from < scope.to)
       .map(range => ({ from: Math.max(0, range.from - baseOffset), to: range.to - baseOffset })),
     includeEmptyDisplay: true,
-    latexDelimiters: state.facet(latexDelimitersFacet)
+    latexDelimiters
   });
   const scripts = filterStartsOutside(literalRanges.filter(range => range.script), candidates);
   const ranges = scripts.length ? filterStartsOutside(candidates, scripts) : candidates;
@@ -126,7 +177,7 @@ export function collectDocumentMathRanges(
     return false;
   } });
   if (ranges.length > delimiterCount) ranges.sort((left, right) => left.from - right.from);
-  if (cacheable) adoptDocumentMathRanges(state.doc, tree, state.tabSize, ranges);
+  if (cacheable) adoptDocumentMathRanges(state.doc, tree, state.tabSize, ranges, latexDelimiters);
   return ranges;
 }
 
@@ -177,8 +228,7 @@ export function getMathCompletionBody(state: EditorState, position: number,
     }
     if (!ancestor.parent) break;
   }
-  const ranges = collectDocumentMathRanges(state, tree);
-  const range = ranges.find(range => position > range.from && position < range.to);
+  const range = readMathRangesBetween(state, position, position, tree).find(range => position > range.from && position < range.to);
   if (range) {
     const source = range.fencedDisplay ? getDisplayMathSource(state, range) : null;
     return { from: source?.from ?? range.from + mathDelimiterLength(range),
@@ -205,8 +255,10 @@ export function getMathCompletionBody(state: EditorState, position: number,
   if (inline && !ambiguousNumber && (!inline.raw.startsWith('$') || !/^\d+(?:[.,]\d+)?\s+[A-Za-z]{2}/.test(inline.content))) {
     return { from: line.from + inline.from + mathDelimiterLength(inline), to: line.to, display: false, prefix: '' };
   }
-  const prefix = parseBlockLinePrefix(line.text, state.tabSize).prefix;
+  // Only a display opener can match the synthetic closing line below.
   const beforeHead = state.sliceDoc(0, position);
+  if (!beforeHead.includes('$$') && !(latexDelimiters && beforeHead.includes('\\['))) return null;
+  const prefix = parseBlockLinePrefix(line.text, state.tabSize).prefix;
   const display = (latexDelimiters ? ['$$', '\\]'] : ['$$']).flatMap(closer => {
     const closing = '\n' + prefix + closer;
     return collectLatexMathRanges(beforeHead + closing, { latexDelimiters, excludedRanges: excluded, includeEmptyDisplay: true })
@@ -214,6 +266,6 @@ export function getMathCompletionBody(state: EditorState, position: number,
   }).at(-1);
   if (!display) return null;
   const opening = state.doc.lineAt(display.from);
-  const end = findFencedDisplayMathEnd(state.doc.toString(), opening.to + 1, state.sliceDoc(opening.from, display.from), display.raw.startsWith('\\[') ? '\\]' : '$$');
+  const end = findFencedDisplayMathEnd(readDocumentTextProjection(state.doc), opening.to + 1, state.sliceDoc(opening.from, display.from), display.raw.startsWith('\\[') ? '\\]' : '$$');
   return { from: display.from + 2, to: end.closed ? state.doc.lineAt(end.to).from : end.to, display: true, prefix };
 }

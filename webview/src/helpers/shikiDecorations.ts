@@ -35,7 +35,7 @@ import { getFencedCodeBodyRange, getFencedCodeInfo, syntaxTreeChanged } from './
 import { getCodeBlockSourceLines } from './blockIndent';
 import { getViewportController } from './viewportController';
 import { isLivePointerSelectionActive } from '../editor/livePointerSelection';
-import { collectDocumentMathRanges, getDisplayMathCopySource, getDisplayMathSource, getMathCompletionBody } from './displayMathBlocks';
+import { readMathRangesBetween, getDisplayMathCopySource, getDisplayMathSource, getMathCompletionBody } from './displayMathBlocks';
 
 export const shikiRefreshEffect = StateEffect.define<null>();
 
@@ -413,7 +413,21 @@ function buildDecorations(
   const doc = view.state.doc;
   const isNeeded: TokenNeeded = (language, code) => view.state.doc === doc && canPrepare(language, code);
   try {
-    const math = collectDocumentMathRanges(view.state);
+    // A fence that crosses a viewport edge still owns its entire source. Include
+    // it in the query so a math body beyond the edge can suppress code styling.
+    let { from, to } = view.viewport;
+    const code: SyntaxNodeRef[] = [];
+    syntaxTree(view.state).iterate({
+      from, to, mode: IterMode.IgnoreMounts,
+      enter(node) {
+        if (node.name === 'Paragraph' || node.name.startsWith('ATXHeading') || node.name.startsWith('SetextHeading')) return false;
+        if (node.name !== 'FencedCode' && node.name !== 'CodeBlock') return;
+        from = Math.min(from, node.from); to = Math.max(to, node.to);
+        code.push(node.node.cursor());
+        return false;
+      }
+    });
+    const math = readMathRangesBetween(view.state, from, to);
     const bodies = math.map(range => {
       const source = range.fencedDisplay ? getDisplayMathCopySource(view.state, range) : null;
       return { from: source?.from ?? range.from + mathDelimiterLength(range),
@@ -421,29 +435,18 @@ function buildDecorations(
         prefix: range.fencedDisplay ? getDisplayMathSource(view.state, range)?.prefix ?? '' : '' };
     });
     const head = view.state.selection.main.head;
-    if (!math.some(range => range.from <= head && range.to >= head)) {
+    const atHead = head < from || head > to ? readMathRangesBetween(view.state, head, head) : math;
+    if (!atHead.some(range => range.from <= head && range.to >= head)) {
       const incomplete = getMathCompletionBody(view.state, head);
       if (incomplete) bodies.push(incomplete);
     }
     const entries: Array<{ from: number; to: number; node?: SyntaxNodeRef; prefix?: string }> = bodies
       .filter(range => range.from < view.viewport.to && range.to > view.viewport.from);
-    syntaxTree(view.state).iterate({
-      from: view.viewport.from,
-      to: view.viewport.to,
-      mode: IterMode.IgnoreMounts,
-      enter(node) {
-        // Code blocks can occur in containers, but prose/heading inline trees
-        // cannot own them. Math bodies already come from their shared index.
-        if (node.name === 'Paragraph' || node.name.startsWith('ATXHeading') || node.name.startsWith('SetextHeading')) return false;
-        if (node.name === 'FencedCode' || node.name === 'CodeBlock') {
-          if (!bodies.some(body => body.from < node.to && body.to > node.from)) {
-            entries.push({ from: node.from, to: node.to, node: node.node.cursor() });
-          }
-          return false;
-        }
-        return undefined;
+    for (const node of code) {
+      if (!bodies.some(body => body.from < node.to && body.to > node.from)) {
+        entries.push({ from: node.from, to: node.to, node });
       }
-    });
+    }
     for (const entry of entries.sort((left, right) => left.from - right.from)) {
       if (entry.node) addBlockDecorations(view, entry.node, builder, markCache, previous, allowUnseen, isNeeded);
       else addMathTokenDecorations(view, builder, markCache, entry.from, entry.to, entry.prefix ?? '', previous, allowUnseen, isNeeded);

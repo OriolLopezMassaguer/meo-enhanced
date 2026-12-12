@@ -115,7 +115,7 @@ import {
   renderLatexMathToHtml,
   type LatexMathMode
 } from './helpers/math';
-import { boundedDisplayMathRange, collectDocumentMathRanges, getDisplayMathSource, type DocumentMathRange } from './helpers/displayMathBlocks';
+import { boundedDisplayMathRange, collectDocumentMathRanges, readFencedDisplayMathRanges, getDisplayMathSource, type DocumentMathRange } from './helpers/displayMathBlocks';
 import { isMathFenceLanguage } from '../../src/shared/mathFence';
 import { diagnosticDataField, type EditorDiagnostic } from './helpers/diagnostics';
 import { gitDiffLineFlagsField, isGitDiffPresentationEffect } from './helpers/gitDiffGutter';
@@ -3191,8 +3191,7 @@ class LatexMathWidget extends UiLanguageSensitiveWidget {
         const widget = wrapper.__meoLatexMathWidget!;
         if (!widget.editing) {
           const line = view.state.doc.line(Math.min(widget.startLine + 1, view.state.doc.lines));
-          const range = collectDocumentMathRanges(view.state).find(range => range.fencedDisplay
-            && view.state.doc.lineAt(range.from).from === widget.anchor);
+          const range = readFencedDisplayMathRanges(view.state).find(range => view.state.doc.lineAt(range.from).from === widget.anchor);
           const source = range && getDisplayMathSource(view.state, range);
           enterBlockSource(view, { kind: 'math', from: widget.anchor, to: widget.blockTo }, event.clientY - view.defaultLineHeight / 2, () => {
             view.dispatch({ selection: { anchor: source?.from ?? line.from } });

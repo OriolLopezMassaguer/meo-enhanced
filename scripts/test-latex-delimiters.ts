@@ -7,7 +7,7 @@ import { mathFenceBodyRange } from '../src/shared/mathFence';
 import { renderMarkdownToHtml } from '../src/export/renderMarkdown';
 import exportRuntime, { preparePreviewDocument } from '../src/export/runtime';
 import { getInlineMarkdownExtensions } from '../webview/src/helpers/inlineMarkdownParser';
-import { collectDocumentMathRanges, getMathCompletionBody } from '../webview/src/helpers/displayMathBlocks';
+import { collectDocumentMathRanges, readFencedDisplayMathRanges, readMathRangesBetween, getMathCompletionBody } from '../webview/src/helpers/displayMathBlocks';
 import { latexDelimitersFacet } from '../webview/src/editor/mathSyntaxPreference';
 import { prepareMarkdownDocumentContext } from '../webview/src/markdownDocumentContext';
 import { decodePreviewRenderRequest } from '../src/protocol/previewRender';
@@ -92,6 +92,37 @@ for (const marked of ['\\( \\al| \\)', '\\( \\al|', '\\[\n\\al|\n\\]', '\\[\n\\a
   const context = getMathCompletionBody(state, position);
   assert.ok(context, 'complete and unfinished math supports completion: ' + marked);
   assert.equal(text.slice(context.from, position).trim(), marked.includes('12 meters') ? '12 meters \\al' : '\\al');
+}
+{
+  const text = 'Intro with $x$.\n\n\\[\na+b\n\\]\n\n~~~math\ny\n~~~';
+  const off = EditorState.create({ doc: text });
+  const on = EditorState.create({ doc: off.doc, extensions: latexDelimitersFacet.of(true) });
+  const tree = markdownLanguage.parser.parse(text);
+  for (const state of [off, on, off, on]) {
+    const ranges = collectDocumentMathRanges(state, tree);
+    assert.equal(ranges.filter(range => range.fencedDisplay).length, state === on ? 2 : 1,
+      'the same text and tree must respect the active delimiter setting');
+    const displayed = readFencedDisplayMathRanges(state, tree);
+    assert.deepEqual(displayed, ranges.filter(range => range.fencedDisplay));
+    ranges.at(-1)!.fenceSource!.prefix = 'mutated copy';
+    assert.notEqual(displayed.at(-1)?.fenceSource?.prefix, 'mutated copy');
+    assert.equal(readFencedDisplayMathRanges(state, tree), displayed, 'a stable revision reuses its display-only projection');
+  }
+}
+{
+  const text = 'Inline $x$ and $y$.\n\n'.repeat(2_000) + '$$\na+b\n$$\n\n~~~math\nc+d\n~~~\n';
+  const state = EditorState.create({ doc: text }), tree = markdownLanguage.parser.parse(text);
+  const full = collectDocumentMathRanges(state, tree);
+  const display = readFencedDisplayMathRanges(state, tree);
+  assert.equal(display.length, 2);
+  for (const position of [0, 7, 12, text.length / 2 | 0, text.indexOf('a+b'), text.indexOf('c+d'), text.length]) {
+    for (const end of [position, Math.min(position + 39, text.length)]) {
+      assert.deepEqual(readMathRangesBetween(state, position, end, tree),
+        full.filter(range => range.from <= end && range.to >= position));
+    }
+  }
+  assert.equal(readMathRangesBetween(state, text.indexOf('a+b'), text.indexOf('a+b'), tree)[0], display[0],
+    'point lookups share accepted records, including a formula starting outside the viewport');
 }
 const many = samples.slice(2, 3).map(text => text + '\n\n').join('').repeat(256);
 const prepared = preparePreviewDocument({ markdownText: many, latexDelimiters: true, sourceDocumentPath: '', uiLanguage: 'en' }, true);

@@ -2472,12 +2472,13 @@ export function createEditor({
   const historyCompartment = new Compartment();
   const inputAssistanceCompartment = new Compartment();
   const backgroundSyntax = () => {
-    const language = getEditorMarkdownLanguage(latexDelimiters);
+    const delimiters = latexDelimiters;
+    const language = getEditorMarkdownLanguage(delimiters);
     return backgroundMarkdownStructureExtensions(document.body.dataset.meoMarkdownWorkerSrc,
       (language.language.parser as MarkdownParser).nodeSet, {
         enabled: () => currentMode === 'live',
-        receive: (doc, tree, tabSize, part) => adoptMarkdownDocumentContext(doc, tree, tabSize, part, language.language.parser)
-      }, latexDelimiters);
+        receive: (doc, tree, tabSize, part) => adoptMarkdownDocumentContext(doc, tree, tabSize, part, language.language.parser, delimiters)
+      }, delimiters);
   };
   const state = EditorState.create({
     doc: initialDocument,

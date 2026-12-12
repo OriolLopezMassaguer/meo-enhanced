@@ -2,7 +2,7 @@ import { ChangeSet, EditorSelection, Facet, StateField, Transaction, type Editor
 import type { EditorView } from '@codemirror/view';
 import { isolateHistory } from '@codemirror/commands';
 import { renderLatexMathToHtml } from './math';
-import { collectDocumentMathRanges, getDisplayMathCopySource, getDisplayMathSource, type DocumentMathRange } from './displayMathBlocks';
+import { readFencedDisplayMathRanges, getDisplayMathCopySource, getDisplayMathSource, type DocumentMathRange } from './displayMathBlocks';
 import { markdownStructureAvailable } from '../editor/markdownStructure';
 import { createCopyCodeButton, createSelectAllCodeButton } from './codeBlockControls';
 import { createRenderedBlockImageButton } from './renderedBlockImage';
@@ -26,8 +26,7 @@ export const displayMathPresentationRange = Facet.define<
 
 function currentDisplayMathRange(state: EditorState, position: number) {
   if (!markdownStructureAvailable(state)) return state.facet(displayMathPresentationRange)?.(state, position) ?? null;
-  return collectDocumentMathRanges(state).find(range => range.fencedDisplay
-    && position >= state.doc.lineAt(range.from).from && position <= range.to) ?? null;
+  return readFencedDisplayMathRanges(state).find(range => position >= state.doc.lineAt(range.from).from && position <= range.to) ?? null;
 }
 
 function activeMathSource(state: EditorState) {
@@ -96,32 +95,41 @@ function mapValidResults(previous: readonly ValidResult[], transaction: Transact
 }
 
 function collectValidResults(state: EditorState, previous: readonly ValidResult[], transaction?: Transaction): ValidResult[] {
+  const ranges = readFencedDisplayMathRanges(state);
+  if (!ranges.length) return [];
   const mapped = transaction ? mapValidResults(previous, transaction) : previous;
-  const ranges = collectDocumentMathRanges(state);
   const band = getLivePresentationBand(state);
   const current = ranges.filter(range => !band || range.to >= band.from && range.from <= band.to
     || state.selection.ranges.some(selection => selection.head <= range.to && selection.head >= range.from));
-  const candidates = new Set(current.map(range => `${range.from}:${range.to}`));
-  const remaining = new Set(ranges.map(range => `${range.from}:${range.to}`));
-  const results: ValidResult[] = band ? mapped.filter(result => remaining.has(`${result.from}:${result.to}`)
-    && !candidates.has(`${result.from}:${result.to}`)) : [];
+  let results: ValidResult[] = [];
+  if (band && mapped.length) {
+    const candidates = new Set(current.map(range => `${range.from}:${range.to}`));
+    const remaining = new Set(ranges.map(range => `${range.from}:${range.to}`));
+    results = mapped.filter(result => remaining.has(`${result.from}:${result.to}`)
+      && !candidates.has(`${result.from}:${result.to}`));
+  }
   for (const range of current) {
-    if (!range.fencedDisplay || !range.content.trim()) continue;
+    if (!range.content.trim()) continue;
     const html = renderLatexMathToHtml(range.content, 'display');
     const valid = html && !html.includes('class="katex-error"') ? html : mapped.find(result => result.from === range.from && result.to === range.to)?.html;
     if (valid) results.push({ from: range.from, to: range.to, html: valid });
   }
   let bytes = results.reduce((sum, result) => sum + result.html.length * 2 + 64, 0);
-  while (bytes > 2 * 1024 * 1024 && results.length > 1) {
-    const oldest = results.shift()!; bytes -= oldest.html.length * 2 + 64;
+  let first = 0;
+  while (bytes > 2 * 1024 * 1024 && first < results.length - 1) {
+    bytes -= results[first++]!.html.length * 2 + 64;
   }
-  return results;
+  return first ? results.slice(first) : results;
 }
 
 // Retain a valid result across incomplete input, but never carry it to a replaced block.
 export const displayMathResultField = StateField.define<readonly ValidResult[]>({
   create: state => collectValidResults(state, []),
   update(value, transaction) {
+    // Reconfiguration creates the field before updating it. With unchanged
+    // text and selection, the new result already covers this presentation.
+    if (transaction.reconfigured && !transaction.docChanged && !transaction.selection
+      && !transaction.startState.field(displayMathResultField, false)) return value;
     const largeDocument = usesLargeDocumentDerivedWorkBudget(transaction.state);
     if (largeDocument && !transaction.docChanged && shouldDeferLiveInputDerivedWork(transaction)) return value;
     if (largeDocument && isMappedLiveInputRefresh(transaction)) return value;
