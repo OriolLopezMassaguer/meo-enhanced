@@ -1,5 +1,5 @@
 import { markdownLanguage } from '@codemirror/lang-markdown';
-import { Table, type LeafBlock, type LeafBlockParser, type MarkdownConfig, type MarkdownParser } from '@lezer/markdown';
+import { Table, type InlineContext, type LeafBlock, type LeafBlockParser, type MarkdownConfig, type MarkdownParser } from '@lezer/markdown';
 import { parseMarkdownTable } from '../application/delimitedTable';
 import { isThematicBreakLine } from './frontmatter';
 import { footnoteMarkdownExtension } from './footnotes';
@@ -56,7 +56,35 @@ const tableBlockBoundaryExtension: MarkdownConfig = { parseBlock: [{
   }
 }] };
 
-const literalExtensions = [plainInlineText, createMarkdownContentGrammar(), footnoteMarkdownExtension, highlightMarkdownExtension, inlineScriptMarkdownExtension, htmlCodeLiteralSyntaxExtension, wikiImageMarkdownExtension, tableBlockBoundaryExtension];
+// Lezer invalidates every earlier open link after a close. In a long, flat
+// paragraph that revisits the entire token prefix for each link. A complete
+// titleless candidate can use the same grammar on its own if every preceding
+// '[' was already consumed by one of these links. Any uncertainty leaves the
+// rest of the paragraph to the normal delimiter stack.
+const longInlineLength = 4096;
+const isolatedLink = /\[[\p{L}\p{N} .-]+\]\([^()<>\s\[\]\\'"]+\)/uy;
+const nextBracket = new WeakMap<InlineContext, number>();
+const isolatedLinkExtension: MarkdownConfig = { parseInline: [{
+  name: 'IsolatedLink', before: 'Link',
+  parse(context, next, pos) {
+    if (next !== 91 || context.text.length < longInlineLength) return -1;
+    const index = pos - context.offset;
+    const expected = nextBracket.get(context) ?? context.text.indexOf('[');
+    nextBracket.set(context, -1);
+    if (expected !== index) return -1;
+    isolatedLink.lastIndex = index;
+    const raw = isolatedLink.exec(context.text)?.[0];
+    // Keep the nested parse strictly below this extension's entry threshold.
+    if (!raw || raw.length >= longInlineLength) return -1;
+    const [link, extra] = context.parser.parseInline(raw, pos);
+    if (!link || extra || link.from !== pos || link.to !== pos + raw.length
+      || context.parser.nodeSet.types[link.type]?.name !== 'Link') return -1;
+    nextBracket.set(context, context.text.indexOf('[', index + raw.length));
+    return context.addElement(link);
+  }
+}] };
+
+const literalExtensions = [plainInlineText, isolatedLinkExtension, createMarkdownContentGrammar(), footnoteMarkdownExtension, highlightMarkdownExtension, inlineScriptMarkdownExtension, htmlCodeLiteralSyntaxExtension, wikiImageMarkdownExtension, tableBlockBoundaryExtension];
 const literalParser = (markdownLanguage.parser as MarkdownParser).configure(literalExtensions);
 export const inlineMarkdownExtensions = [...literalExtensions, createMathLiteralSyntaxExtension(literalParser), createPunctuationInlineStyleExtension(literalParser)];
 const latexInlineMarkdownExtensions = [...literalExtensions, createMathLiteralSyntaxExtension(literalParser, true), createPunctuationInlineStyleExtension(literalParser)];
