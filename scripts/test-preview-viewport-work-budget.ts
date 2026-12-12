@@ -125,6 +125,59 @@ try {
   });
   assert.deepEqual(retainedMedia, { pastMountBand: true, retained: true, released: true },
     'Measured heights can shrink the mount band without discarding nearby media. Distant media must still be released.');
+  stage = 'long paragraph inline source geometry';
+  const inline = exportRuntime.renderPreviewDocument({ sourceDocumentPath: '/fixture/lines.md', uiLanguage: 'en',
+    layout: 'side', markdownText: Array.from({ length: 2_000 }, (_, index) => index === 999
+      ? '中间 **bold** [link](file.md) ' + 'wrapped text '.repeat(20) : 'Reading line ' + (index + 1)).join('\n') });
+  const joined = exportRuntime.renderPreviewDocument({ sourceDocumentPath: '/fixture/joined.md', uiLanguage: 'en',
+    layout: 'side', preset: 'github-readme', markdownText: 'First line  \nnext\n**same row**' });
+  const band = await page.evaluate(({ html, joined }) => {
+    const frame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;inset:0;width:420px;height:360px';
+    document.body.append(frame);
+    try {
+      const doc = frame.contentDocument!;
+      doc.open(); doc.write('<!doctype html><style>body,p{margin:0;font:16px/24px sans-serif}</style>'
+        + '<main class="meo-export-doc">' + html + '</main>'); doc.close();
+      const create = doc.createRange.bind(doc);
+      const selection = doc.getSelection()!, selected = create();
+      selected.selectNodeContents(doc.querySelector('strong')!);
+      selection.removeAllRanges(); selection.addRange(selected);
+      let ranges = 0, bounds = 0;
+      doc.createRange = () => {
+        ranges++;
+        const range = create(), rect = range.getBoundingClientRect.bind(range);
+        range.getBoundingClientRect = () => { bounds++; return rect(); };
+        return range;
+      };
+      const geometry = (window as any).__createPreviewSourceGeometry(doc);
+      const snapshots = [1, 1000, 1999].map(line => {
+        const entry = geometry.entries.find((row: any) => row.start === line && row.end === line);
+        const target = geometry.measure(entry);
+        doc.scrollingElement!.scrollTop = Math.max(0, target.top - 60);
+        const top = doc.scrollingElement!.scrollTop;
+        const rows = geometry.viewport(top, 360);
+        const found = rows.find((row: any) => row.element === entry.element);
+        return { line, exact: found?.top === target.top && found?.bottom === target.bottom,
+          top: target.top, wrapped: target.bottom - target.top > 30 };
+      });
+      const picked = selection.toString();
+      // A soft break may share a visual row with the next source range.
+      // Preserve all ties on the neighbouring row used for interpolation.
+      doc.querySelector('main')!.innerHTML = joined;
+      doc.scrollingElement!.scrollTop = 0;
+      const shared = (window as any).__createPreviewSourceGeometry(doc).viewport(0, 12)
+        .filter((row: any) => row.start === row.end).map((row: any) => row.start);
+      return { snapshots, ranges, bounds, selection: picked, shared };
+    } finally { frame.remove(); }
+  }, { html: inline.html, joined: joined.html });
+  assert.deepEqual(band.snapshots.map(row => [row.line, row.exact, row.wrapped]),
+    [[1, true, false], [1000, true, true], [1999, true, false]]);
+  assert.equal(band.snapshots[1]!.top, 999 * 24);
+  assert.equal(band.selection, 'bold');
+  assert.deepEqual(band.shared, [1, 2, 3]);
+  assert.ok(band.ranges <= 3 && band.bounds < 300,
+    'Source geometry must not retain a Range per line or measure a whole paragraph on scroll: ' + JSON.stringify(band));
   stage = 'collapsed source geometry';
   const disclosure = exportRuntime.renderPreviewDocument({ sourceDocumentPath: '/fixture/disclosure.md', uiLanguage: 'en',
     markdownText: '<details open>\n<summary>Outer</summary>\n<details>\n<summary>Inner</summary>\n\n'

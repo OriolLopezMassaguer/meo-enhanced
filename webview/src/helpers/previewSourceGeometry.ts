@@ -5,24 +5,20 @@ export type PreviewSourceEntry = {
   top: number;
   bottom: number;
   rendered: boolean;
-  range?: Range;
+  inlineEnd?: HTMLElement;
   boundary?: HTMLElement;
 };
 
-type SourceNode = { element: HTMLElement; entry?: PreviewSourceEntry; children: SourceNode[] };
+type SourceNode = { element: HTMLElement; entry?: PreviewSourceEntry; children: SourceNode[]; inlineRows?: boolean };
 
-/** Pair renderer-owned inline boundaries once per accepted DOM. The Range stays
- * attached to the original formatted text; cursor queries never walk its nodes. */
+/** Pair the renderer's empty markers once per accepted DOM. Keeping a live
+ * DOM Range for every line makes every subsequent node removal update them. */
 export function createPreviewSourceEntries(main: HTMLElement): PreviewSourceEntry[] {
   const entries: PreviewSourceEntry[] = [];
   let inline: PreviewSourceEntry | undefined;
   for (const element of main.querySelectorAll<HTMLElement>('[data-source-line],[data-meo-source-inline-end]')) {
     if (element.hasAttribute('data-meo-source-inline-end')) {
-      if (inline) {
-        const range = main.ownerDocument.createRange();
-        range.setStartAfter(inline.element); range.setEndBefore(element);
-        inline.range = range; inline = undefined;
-      }
+      if (inline) { inline.inlineEnd = element; inline = undefined; }
       continue;
     }
     const start = Number.parseInt(element.dataset.sourceLine ?? '', 10);
@@ -37,10 +33,20 @@ export function createPreviewSourceEntries(main: HTMLElement): PreviewSourceEntr
   return entries;
 }
 
+// A synchronous geometry read needs one scratch range per document. Anchor
+// inside the empty markers: computing their parent-relative offsets scans
+// earlier siblings in long paragraphs. Never touch the user's selection.
+const inlineMeasurements = new WeakMap<Document, Range>();
+
 export function previewSourceEntryBounds(entry: PreviewSourceEntry): DOMRect {
-  if (!entry.range) return (entry.boundary ?? entry.element).getBoundingClientRect();
-  const rect = entry.range.getBoundingClientRect();
-  const first = Array.from(entry.range.getClientRects()).find(value => value.height > 0 && value.width > 0);
+  if (!entry.inlineEnd) return (entry.boundary ?? entry.element).getBoundingClientRect();
+  const doc = entry.element.ownerDocument;
+  let range = inlineMeasurements.get(doc);
+  if (!range) { range = doc.createRange(); inlineMeasurements.set(doc, range); }
+  range.setStart(entry.element, 0);
+  range.setEnd(entry.inlineEnd, 0);
+  const rect = range.getBoundingClientRect();
+  const first = Array.from(range.getClientRects()).find(value => value.height > 0 && value.width > 0);
   const block = entry.element.closest<HTMLElement>('p,li,h1,h2,h3,h4,h5,h6,td,th') ?? entry.element;
   const style = entry.element.ownerDocument.defaultView!.getComputedStyle(block);
   const lineHeight = Number.parseFloat(style.lineHeight);
@@ -54,11 +60,16 @@ export function previewSourceEntryBounds(entry: PreviewSourceEntry): DOMRect {
   return new DOMRect(rect.left, rect.top - leading, rect.width, rect.height + extra);
 }
 
+function isRendered(entry: PreviewSourceEntry, rect: DOMRect): boolean {
+  // The inline bounds above are non-empty only when the range had a box.
+  return rect.height > 0 && (!!entry.inlineEnd || (entry.boundary ?? entry.element).getClientRects().length > 0);
+}
+
 export function measurePreviewSourceEntry(entry: PreviewSourceEntry): PreviewSourceEntry {
   const top = entry.element.ownerDocument.scrollingElement?.scrollTop ?? 0;
   const rect = previewSourceEntryBounds(entry);
   return { ...entry, top: rect.top + top, bottom: rect.bottom + top,
-    rendered: (entry.range ?? entry.boundary ?? entry.element).getClientRects().length > 0 && rect.height > 0 };
+    rendered: isRendered(entry, rect) };
 }
 
 /** A visual lookup takes the last entry starting before its reading point.
@@ -100,6 +111,13 @@ export function createPreviewSourceGeometry(document: Document) {
     for (const child of node.children) {
       const range = includeDescendantRanges(child);
       start = Math.min(start, range.start); end = Math.max(end, range.end);
+    }
+    // Only explicit breaks separate independent rows. Presets that join
+    // source lines with spaces can put several ranges on the same visual
+    // row, where glyph bounds and source order need not agree.
+    if (node.element.tagName === 'P' && node.children.length) {
+      node.inlineRows = node.children.every((child, index, rows) => child.entry?.inlineEnd && !child.children.length
+        && (index === rows.length - 1 || child.entry.inlineEnd.nextSibling?.nodeName === 'BR'));
     }
     // A Markdown-in-HTML disclosure's opening token only labels its summary.
     // The collapsed reading box represents its entire source body as well.
@@ -153,7 +171,7 @@ export function createPreviewSourceGeometry(document: Document) {
     const result: PreviewSourceEntry[] = [];
     const visit = (node: SourceNode) => {
       const bounds = rect(node);
-      if (node.entry && bounds.height > 0 && (node.entry.range ?? node.entry.boundary ?? node.element).getClientRects().length > 0) result.push({ ...node.entry,
+      if (node.entry && isRendered(node.entry, bounds)) result.push({ ...node.entry,
         top: bounds.top + scrollTop, bottom: bounds.bottom + scrollTop, rendered: true });
       if (node.element.tagName === 'DETAILS' && !node.element.hasAttribute('open')) {
         const summary = Array.from(node.element.children).find(child => child.tagName === 'SUMMARY');
@@ -165,10 +183,9 @@ export function createPreviewSourceGeometry(document: Document) {
         if (edge) visit(edge);
         return;
       }
-      // Footnotes form one very tall source container. Descending every note
-      // would force skipped subtrees to lay out just to locate the few visible
-      // notes. Their generated list follows normal flow, like reading roots.
-      if (node.element.matches('section.footnotes')) {
+      // Inline source rows and the generated footnote list follow normal
+      // flow. Keep a neighbour on either side for whitespace interpolation.
+      if (node.inlineRows || node.element.matches('section.footnotes')) {
         let first = 0, last = node.children.length - 1;
         while (first <= last) {
           const middle = (first + last) >>> 1;
