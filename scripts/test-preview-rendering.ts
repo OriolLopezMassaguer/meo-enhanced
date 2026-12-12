@@ -404,6 +404,21 @@ for (const preset of ['default', 'github-readme'] as const) {
     assert.ok(band.from <= position && layout.top(band.to) >= Math.min(layout.total(), top + 720),
       'a block-count prefetch budget must never omit currently visible content');
   }
+  const mounted = [4, 5, 6, 381, 382, 991];
+  for (const limit of [layout.total() + 1, 8_000, 3_200]) {
+    const projection = layout.project(mounted, limit);
+    assert.ok(Math.abs(projection.toDOM(layout.total()) - Math.min(limit, layout.total())) < 1e-6);
+    for (const index of mounted) {
+      const start = projection.toDOM(layout.top(index));
+      assert.ok(Math.abs(projection.toDOM(layout.top(index + 1)) - start - layout.height(index)) < 1e-6,
+        'disjoint mounted ranges must keep their measured pixel heights');
+    }
+    for (const block of blocks) {
+      const offset = layout.top(block.index) + layout.height(block.index) * 0.37;
+      assert.ok(Math.abs(projection.fromDOM(projection.toDOM(offset)) - offset) < 1e-6,
+        'scrolling into a gap must resolve the original logical position');
+    }
+  }
 }
 
 {

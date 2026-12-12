@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
+import sharp from 'sharp';
 import { closeTestBrowser, findBrowserExecutable, launchTestBrowser } from './browser-test-helpers';
 import exportRuntime from '../src/export/runtime';
 import { createPreviewDocument } from '../src/export/previewDocument';
@@ -473,6 +474,87 @@ try {
   });
   assert.ok(await page.evaluate(() => (window as any).__previewMessages.some((message: any) => message.type === 'requestPreviewRender' && message.window)),
     'large production Preview must request a reading window');
+  stage = 'deep Preview windows keep their logical source across the browser height limit';
+  // Rectangles can be correct even when a full-height ancestor clips every
+  // child at a large scroll offset. Check actual painted text as well.
+  await page.exposeFunction('__deepPreviewInk', async () => {
+    const image = await page.screenshot({ clip: { x: 2, y: 2, width: 150, height: 200 } });
+    const { channels } = await sharp(image).stats();
+    return channels.every(channel => channel.min < 60 && channel.max > 195);
+  });
+  for (const bands of [20, 12_000]) {
+    const results = await page.evaluate(async bands => {
+      const frame = document.createElement('iframe');
+      frame.style.cssText = 'position:fixed;inset:0;width:800px;height:400px;border:0;z-index:30';
+      document.body.append(frame);
+      const doc = frame.contentDocument!;
+      const preview: Document = (window as any).__previewController.host.querySelector('iframe').contentDocument;
+      doc.open(); doc.write('<!doctype html><main></main>'); doc.close();
+      for (const style of preview.querySelectorAll('style')) doc.head.append(style.cloneNode(true));
+      doc.body.style.cssText = 'margin:0;padding:0;font:16px/24px sans-serif;color:black;background:white';
+      const root = doc.querySelector('main')!, scroll = doc.scrollingElement!;
+      // Realistic code bands exceed Chromium's layout range without allocating a million DOM rows.
+      const blocks = Array.from({ length: bands + 160 }, (_, index) => {
+        const code = index < bands, sourceLine = Math.min(index, bands) * 128 + Math.max(0, index - bands) + 1;
+        return { index, sourceLine, sourceEndLine: sourceLine + (code ? 127 : 0),
+          kind: code ? 'code_band' : 'paragraph_open', sourceCharacters: code ? 2_000 : 10 };
+      });
+      const chunk = (index: number) => ({ index, hasMermaid: false,
+        html: `<div style="height:${index < bands ? 3072 : 40}px;color:black;background:white">Block ${index}</div>` });
+      const target = bands + 68, anchorLine = blocks[target]!.sourceLine;
+      const requests: number[] = [];
+      const viewport = (window as any).__createPreviewViewport(root, {
+        id: 'deep', anchorLine, blocks, headings: [], chunks: Array.from({ length: 20 }, (_, i) => chunk(target + i))
+      }, {
+        request: async (_id: string, op: { indices: number[] }) => {
+          requests.push(op.indices.length);
+          return { kind: 'blocks', chunks: op.indices.map(chunk) };
+        },
+        mutate: (run: () => void) => run(), changed: () => {}, error: (error: unknown) => { throw error; },
+        reveal: (element: HTMLElement, block: ScrollLogicalPosition) => element.scrollIntoView({ block }), writeClipboard: async () => {}
+      });
+      const row = (index: number) => root.querySelector<HTMLElement>(`[data-meo-preview-block="${index}"]`);
+      const witness = (index: number) => {
+        const node = row(index), box = node?.getBoundingClientRect();
+        const anchor = box && viewport.readAnchor(box.top + 10);
+        return { index, visible: Boolean(box && box.bottom > 0 && box.top < frame.clientHeight),
+          mapped: Boolean(anchor?.rendered && anchor.sourceRange.startLine === blocks[index]!.sourceLine),
+          mounted: root.querySelectorAll('[data-meo-preview-block]').length };
+      };
+      try {
+        await viewport.whenReady();
+        const initial = witness(target), ink = await (window as any).__deepPreviewInk();
+        await viewport.ensure({ block: Math.floor(bands / 2) });
+        await viewport.whenReady();
+        const middle = witness(Math.floor(bands / 2));
+        await viewport.ensure({ line: anchorLine });
+        await viewport.whenReady();
+        const returned = witness(target);
+        const jumps = [];
+        for (const fraction of [0.2, 0.8, 0.5]) {
+          scroll.scrollTop = (scroll.scrollHeight - frame.clientHeight) * fraction;
+          await viewport.whenReady();
+          const y = frame.clientHeight / 2;
+          const hit = doc.elementFromPoint(60, y)?.closest<HTMLElement>('[data-meo-preview-block]');
+          const index = Number(hit?.dataset.meoPreviewBlock);
+          const anchor = viewport.readAnchor(y);
+          jumps.push({ fraction, index, visible: Boolean(hit), mapped: Boolean(hit && anchor?.rendered
+            && anchor.sourceRange.startLine === blocks[index]!.sourceLine
+            && Math.abs(viewport.position(index) - scroll.scrollTop - hit.getBoundingClientRect().top) < 2) });
+        }
+        scroll.scrollTop = scroll.scrollHeight;
+        await viewport.whenReady();
+        const end = witness(blocks.length - 1);
+        scroll.scrollTop = 0;
+        await viewport.whenReady();
+        return { ink, states: [initial, middle, returned, end, witness(0)], jumps, requests };
+      } finally { viewport.dispose(); frame.remove(); }
+    }, bands);
+    assert.ok(results.ink && results.states.every(state => state.visible && state.mapped && state.mounted < 100)
+      && results.jumps.every(jump => jump.visible && jump.mapped)
+      && results.requests.every(size => size <= 128),
+      `Preview must paint and resolve the requested rows with bounded work (${bands} bands): ${JSON.stringify(results)}`);
+  }
   stage = 'source alignment retains painted content until the destination is ready';
   const pendingProjection = await page.evaluate(async () => {
     const scope = window as any, controller = scope.__previewController;

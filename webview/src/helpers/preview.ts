@@ -219,7 +219,8 @@ html {
 body {
   max-width: 100%;
   min-width: 0;
-  overflow-x: clip;
+  /* html already clips horizontal overflow. A second clip on the full-height
+     body hides both paint and pointer targets past 2^23 device pixels in Blink. */
   scrollbar-gutter: stable;
 }
 

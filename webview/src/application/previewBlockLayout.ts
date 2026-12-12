@@ -1,5 +1,7 @@
 import type { PreviewDocumentBlock } from '../../../src/foundation/previewDocument';
 
+const unscaled = { toDOM: (offset: number) => offset, fromDOM: (offset: number) => offset };
+
 /** Logical block heights remain available after their DOM and resources are released. */
 export function createPreviewBlockLayout(blocks: readonly PreviewDocumentBlock[], options: {
   width: number; fontSize: number; lineHeight: number;
@@ -42,6 +44,38 @@ export function createPreviewBlockLayout(blocks: readonly PreviewDocumentBlock[]
     at,
     height: (index: number) => heights[index] ?? 0,
     total: () => top(blocks.length),
+    /** Only omitted ranges can shrink. Mounted rows (including disjoint selection
+     * and navigation targets) must advance by one CSS pixel per logical pixel. */
+    project(sortedMounted: readonly number[], limit: number) {
+      const total = top(blocks.length);
+      if (total <= limit) return unscaled;
+      const spans: { start: number; end: number; domStart: number }[] = [];
+      let mounted = 0;
+      for (let i = 0; i < sortedMounted.length; i++) {
+        const start = top(sortedMounted[i]!);
+        while (i + 1 < sortedMounted.length && sortedMounted[i + 1] === sortedMounted[i]! + 1) i++;
+        const end = top(sortedMounted[i]! + 1);
+        spans.push({ start, end, domStart: 0 });
+        mounted += end - start;
+      }
+      if (mounted >= total) return unscaled;
+      const scale = Math.min(1, Math.max(1, limit - mounted) / (total - mounted));
+      let preceding = 0;
+      for (const span of spans) {
+        span.domStart = preceding + (span.start - preceding) * scale;
+        preceding += span.end - span.start;
+      }
+      const map = (offset: number, inverse: boolean) => {
+        let fixed = 0;
+        for (const span of spans) {
+          const start = inverse ? span.domStart : span.start;
+          if (offset <= start) break;
+          fixed += Math.min(offset - start, span.end - span.start);
+        }
+        return fixed + (offset - fixed) * (inverse ? 1 / scale : scale);
+      };
+      return { toDOM: (offset: number) => map(offset, false), fromDOM: (offset: number) => map(offset, true) };
+    },
     measure(index: number, height: number) {
       if (index < 0 || index >= blocks.length || !Number.isFinite(height) || height < 0) return false;
       height = Math.max(1, height);
