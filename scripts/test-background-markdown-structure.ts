@@ -509,6 +509,36 @@ try {
   assert.ok(incrementalCodeSteps < 5_000, `a code edit must reuse existing inner-language fragments: ${incrementalCodeSteps} LR steps`);
   await page.evaluate(() => (window as any).__codeEditor.destroy());
 
+  stage = 'a deep code edit must not reopen the same embedded language on every preparation slice';
+  const deepCode = await page.evaluate(async () => {
+    const scope = window as any, api = scope.__liveHistory;
+    const text = '~~~javascript\nconst prior = 1;\n~~~\n\n~~~javascript\n'
+      + 'const sample = [ { x: (words + 1) } ];\n'.repeat(12_000) + '~~~\n\nEnd';
+    const editor = api.create({ parent: document.getElementById('editor'), text, initialMode: 'source',
+      initialLongCodeBlockFolding: false });
+    try {
+      await editor.prepareLiveSyntax(() => true);
+      await editor.setMode('live');
+      const pos = editor.view.state.doc.line(7_202).from + 24;
+      editor.revealSelection(pos, pos, { focusEditor: true, align: 'center' });
+      for (let i = 0; i < 8; i++) await new Promise(requestAnimationFrame);
+      scope.__hostStarts = [];
+      api.input(editor, pos, 'y');
+      const ready = await editor.prepareLiveSyntax(() => scope.__hostStarts.length < 12);
+      const published = api.markdownReady(editor), starts = scope.__hostStarts.length;
+      const deadline = performance.now() + 5000;
+      while (ready && !api.syntaxPath(editor, pos).includes('Script') && performance.now() < deadline) {
+        await new Promise(requestAnimationFrame);
+      }
+      return { ready, published, starts, embedded: api.syntaxPath(editor, pos).includes('Script'),
+        exact: editor.getText() === text.slice(0, pos) + 'y' + text.slice(pos) };
+    } finally { delete scope.__hostStarts; editor.destroy(); }
+  });
+  assert.ok(deepCode.exact && deepCode.ready && deepCode.published && deepCode.starts < 12,
+    'Publish the certified Markdown without restarting a deep code parse: ' + JSON.stringify(deepCode));
+
+  assert.ok(deepCode.embedded, 'The visible script grammar still completes after publishing the outer structure');
+
   stage = 'ordered-list numbering waits for pending background syntax';
   const numberedCode = '\n```text\n10. START\n20. WAIT\n30. STOP\n```\n\n1. one\n1. two\n';
   await page.evaluate(numberedCode => {
