@@ -9,7 +9,7 @@ import { getViewportController } from './viewportController';
 const sourceLanguage = (view: EditorView) => view.state.facet(latexDelimitersFacet) ? latexMarkdownSyntaxLanguage : 'markdown';
 const refreshSourceSyntax = StateEffect.define<null>();
 
-// The editor session retains both syntax runtimes across compartment changes.
+// Only documents using whole-document Source syntax retain this runtime.
 // Preparation has no decorations, so Source's palette never paints Live text.
 export const sourceSyntaxPreparation = ViewPlugin.fromClass(class {
   private destroyed = false;
@@ -20,7 +20,6 @@ export const sourceSyntaxPreparation = ViewPlugin.fromClass(class {
   private text = '';
   private generation = getShikiThemeVersion('source');
   private readonly releaseSource = activateShikiCodeHighlighting('source');
-  private readonly releaseEditor = activateShikiCodeHighlighting('editor');
   private readonly unsubscribe: () => void;
 
   constructor(private readonly view: EditorView) {
@@ -96,7 +95,6 @@ export const sourceSyntaxPreparation = ViewPlugin.fromClass(class {
     this.cancel();
     this.unsubscribe();
     this.releaseSource();
-    this.releaseEditor();
   }
 });
 

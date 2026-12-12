@@ -47,7 +47,7 @@ import { adoptMarkdownDocumentContext } from './markdownDocumentContext';
 import type { MarkdownParser } from '@lezer/markdown';
 import { prepareSourceSyntax, sourceSyntax, sourceSyntaxPreparation } from './helpers/sourceSyntax';
 import { prepareLiveSyntax, refreshLiveSyntax } from './editor/liveSyntaxPreparation';
-import { shikiCodeHighlight } from './helpers/shikiDecorations';
+import { liveShikiSession, shikiCodeHighlight } from './helpers/shikiDecorations';
 import type { UiLanguage } from '../../src/foundation/uiLanguage';
 import { codeEditingBlockAt, longCodeBlockEnabledFacet, revealFoldedCodeLine } from './helpers/longCodeBlocks';
 import { paragraphBoundaryInput } from './editor/paragraphBoundaryInput';
@@ -2801,6 +2801,7 @@ export function createEditor({
       ),
       markdownContentStyleTheme,
       documentBlocksCompartment.of(documentBlocks ? documentBlocksFacet.of(documentBlocks) : []),
+      liveShikiSession,
       sourcePreparationCompartment.of(lightweightSourceSyntax ? [] : sourceSyntaxPreparation),
       createHtmlSourceEditing(getHtmlEditingRange, supportedHtmlTags),
       modeCompartment.of(startMode === 'live' ? [shikiCodeHighlight, ...liveModeExtensions({ largeDocument: boundedEditorWork, language: modeLanguage() })] : sourceMode(boundedEditorWork, lightweightSourceSyntax, modeLanguage())),

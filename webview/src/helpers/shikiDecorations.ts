@@ -701,6 +701,12 @@ const shikiPlugin = ViewPlugin.fromClass(
   }
 );
 
+// Lightweight Source omits whole-document syntax preparation. Keep completed
+// Live colors across mode switches without starting an engine or doing work.
+export const liveShikiSession = ViewPlugin.define(() => ({
+  destroy: activateShikiCodeHighlighting('editor')
+}));
+
 export const shikiCodeHighlight = Prec.high(shikiPlugin);
 
 /** Projects the shared editor Shiki palette onto an editor whose whole document is one language. */
