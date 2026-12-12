@@ -256,7 +256,10 @@ try {
     assert.match(await page.$eval('.meo-actions [aria-selected=true]', el => el.textContent), /表格/);
     await capture('actions');
     await page.keyboard.press('Escape');
+    const lineIconColor = () => page.$eval('.line-jump-control > svg', icon => getComputedStyle(icon).color);
+    const idleIconColor = await lineIconColor();
     const assertQuietLineInput = async () => {
+      assert.equal(await lineIconColor(), idleIconColor, 'The line jump icon keeps its idle color during input and after dismissal');
       assert.ok(await page.$eval('.line-jump-input', el => el.getAttribute('aria-label') &&
         !el.closest('[data-tooltip], [title]') && !el.getAttribute('aria-describedby')));
       assert.equal(await page.$('.line-jump-hint'), null);
@@ -338,7 +341,9 @@ try {
     await page.hover('.line-jump-input');
     await assertQuietLineInput();
     await page.click('.line-jump-input');
+    await assertQuietLineInput();
     await page.keyboard.type('99');
+    await capture('line-jump-input');
     await assertQuietLineInput();
     await page.keyboard.press('Escape');
     await assertQuietLineInput();

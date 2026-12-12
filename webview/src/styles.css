@@ -1397,7 +1397,6 @@ html[data-editor-appearance='dark'] .preview-preset-dropdown-panel {
   color: var(--meo-ui-text-muted);
 }
 .line-jump-control:focus-within { z-index: var(--meo-layer-toolbar-popover); }
-.line-jump-control:focus-within > svg { color: var(--meo-ui-accent-text); }
 
 .line-jump-input {
   box-sizing: border-box;
