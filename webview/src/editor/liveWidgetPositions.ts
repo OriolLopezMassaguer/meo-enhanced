@@ -160,7 +160,6 @@ export function mapStableLiveDecorations(decorations: DecorationSet, changes: Ch
 } | undefined {
   let hasLaterDecorations = false;
   changes.iterChangedRanges(from => { hasLaterDecorations ||= !!decorations.iter(from).value; });
-  if (!hasLaterDecorations) return { decorations, rebasedWidgets: false };
   if (decorations.size > maxProjectionDecorations && !mappableSets.has(decorations)) return;
   const parts = projectionParts(decorations);
   if (!parts) return;
@@ -180,6 +179,9 @@ export function mapStableLiveDecorations(decorations: DecorationSet, changes: Ch
     widgets.add(cursor.from, cursor.to, replacement);
     rebasedWidgets = true;
   }
+  // A header can own the last source row even when there are no decorations
+  // at or after the edit. Its embedded positions must also agree before reuse.
+  if (!hasLaterDecorations && !rebasedWidgets) return { decorations, rebasedWidgets: false };
   const mapPoints = (part: DecorationSet, positions: Set<number>): DecorationSet => {
     const mapped = part.map(changes);
     if (!positions.size) return mapped;

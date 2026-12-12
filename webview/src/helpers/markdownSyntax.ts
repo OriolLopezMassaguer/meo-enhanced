@@ -71,6 +71,12 @@ export function withMarkdownSyntaxSnapshot<T>(state: EditorState, tree: Tree, re
   }
 }
 
+/** With no parent container or opening indentation the payload is verbatim. */
+export function isUnindentedTopLevelFence(state: EditorState, node: SyntaxNode): boolean {
+  return node.name === 'FencedCode' && node.parent?.name === 'Document'
+    && state.doc.lineAt(node.from).from === node.from;
+}
+
 /** Physical payload bounds, including container prefixes but excluding real fence rows. */
 export function getFencedCodeBodyRange(state: EditorState, node: SyntaxNode): { from: number; to: number } | null {
   const opening = state.doc.lineAt(node.from);

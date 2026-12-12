@@ -306,10 +306,8 @@ export function mapLiveInputDerivedDecorations(
   // Keep the accepted, bounded presentation provisionally, including distant
   // block heights. Rebase embedded source positions without certifying the old
   // semantics; the authoritative refresh still owns changed syntax/references.
-  let mapped = usesLargeDocumentDerivedWorkBudget(transaction.state)
-    ? mapStableLiveDecorations(decorations, transaction.changes, transaction.state)?.decorations
-      ?? decorations.map(transaction.changes)
-    : decorations.map(transaction.changes);
+  let mapped = mapStableLiveDecorations(decorations, transaction.changes, transaction.state)?.decorations
+    ?? decorations.map(transaction.changes);
   const affected: Array<{ from: number; to: number }> = [];
   transaction.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
     affected.push({ from: fromB, to: toB });

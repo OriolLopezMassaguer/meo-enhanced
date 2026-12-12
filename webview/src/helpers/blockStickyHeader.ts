@@ -183,6 +183,8 @@ class BlockStickyHeader {
     // Header geometry must not rediscover every rich block between keystrokes.
     // The accepted presentation refresh schedules another measurement.
     if (view.dom.ownerDocument.querySelector('.meo-mermaid-fullscreen-scrim, .meo-latex-math-fullscreen-scrim')) return 'fullscreen';
+    const pending = usesLargeDocumentDerivedWorkBudget(view.state) && isLiveInputDerivedWorkPending(view.state);
+    if (pending && !this.pendingRange) return null;
     const scroller = view.scrollDOM.getBoundingClientRect();
     if (scroller.height < HEADER_HEIGHT * 2) return null;
     const content = view.contentDOM.getBoundingClientRect();
@@ -194,7 +196,7 @@ class BlockStickyHeader {
       .map(element => mountedLine(view, element)).find(line => line !== null);
     const position = paintedLine ? view.posAtDOM(paintedLine, 0)
       : view.lineBlockAtHeight(Math.max(0, (scroller.top - view.documentTop + 1) / view.scaleY)).from;
-    if (usesLargeDocumentDerivedWorkBudget(view.state) && isLiveInputDerivedWorkPending(view.state)) {
+    if (pending) {
       return this.pendingRange && position >= this.pendingRange.from && position <= this.pendingRange.to ? 'pending' : null;
     }
     const block = blockHeaderAt(view, position);
@@ -272,7 +274,6 @@ class BlockStickyHeader {
       this.toolbar = block.widget.toDOM(this.view);
       const label = document.createElement('span');
       label.className = 'meo-block-sticky-language';
-      label.textContent = block.language;
       this.header.replaceChildren(label, this.toolbar);
       this.identity = identity;
     }
@@ -287,6 +288,7 @@ class BlockStickyHeader {
     this.header.classList.toggle('meo-md-code-block-start',
       block.kind === 'math' || codeNodeAt(this.view, this.view.state.doc.lineAt(block.from).to)?.name === 'FencedCode');
     const label = this.header.firstElementChild!;
+    if (label.textContent !== block.language) label.textContent = block.language;
     label.className = `meo-code-block-pill meo-block-sticky-language ${block.languageClass}`;
     label.setAttribute('aria-hidden', 'true');
     this.widget = block.widget;
@@ -308,6 +310,7 @@ class BlockStickyHeader {
 
   private clear(): void {
     this.pendingRange = null; this.stale = false;
+    if (!this.toolbar) return;
     this.inlinePreview?.classList.remove('has-sticky-header');
     if (!this.destroyed && this.inlinePreview?.isConnected &&
         this.header.querySelector('.meo-mermaid-layout-btn') === this.view.dom.ownerDocument.activeElement) {

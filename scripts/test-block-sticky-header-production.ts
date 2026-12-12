@@ -99,6 +99,96 @@ try {
     } finally { view.posAtCoords = lookup; }
   });
   assert.deepEqual(hover, { measurements: 0, codeHovered: true, plainCleared: true }, 'source hover retains toolbar ownership without synchronous coordinate measurement');
+  for (const paragraphs of [8, 4_100]) {
+    const payload = 'const a = 1;\nconst b = 2;';
+    await mount('Edit here\n\n~~~js\n' + payload + '\n~~~\n\n' + 'Paragraph.\n\n'.repeat(paragraphs));
+    const result = await page.evaluate(async () => {
+      const scope = window as any, view = scope.__editor.view;
+      view.focus();
+      view.dispatch({ selection: { anchor: view.state.doc.line(1).to } });
+      const actions = view.contentDOM.querySelector('.meo-code-block-actions') as HTMLElement;
+      const hiddenHeader = view.dom.querySelector('.meo-block-sticky-header') as HTMLElement;
+      const writes: MutationRecord[] = [];
+      const observer = new MutationObserver(records => writes.push(...records));
+      observer.observe(hiddenHeader, { attributes: true, attributeFilter: ['hidden'] });
+      let detached = 0;
+      for (const insert of 'abcdefghij') {
+        const from = view.state.selection.main.head;
+        view.dispatch({ changes: { from, insert }, selection: { anchor: from + 1 }, userEvent: 'input.type' });
+        if (!actions.isConnected) detached++;
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+      observer.disconnect();
+      const current = view.contentDOM.querySelector('.meo-code-block-actions') as HTMLElement;
+      const positions = [Number(current.dataset.meoBlockFrom), Number(current.dataset.meoBlockTo)];
+      const expected = [view.state.doc.line(3).from, view.state.doc.line(6).to];
+      current.querySelector<HTMLElement>('.meo-copy-code-btn')!.click();
+      let selections = 0;
+      const dispatch = view.dispatch;
+      view.dispatch = function (...args: any[]) {
+        if (args[0]?.selection) selections++;
+        return dispatch.apply(this, args);
+      };
+      try { current.querySelector<HTMLElement>('.meo-select-all-code-btn')!.click(); }
+      finally { view.dispatch = dispatch; }
+      const { from, to } = view.state.selection.main;
+      return { detached, hiddenWrites: writes.length, positions, expected, selections, selected: view.state.sliceDoc(from, to), copied: scope.__clipboard };
+    });
+    assert.deepEqual(result.positions, result.expected);
+    assert.equal(result.copied, payload);
+    assert.equal(result.selected, payload);
+    assert.deepEqual([result.detached, result.selections, result.hiddenWrites], [0, 1, 0],
+      'Input before a fence retains controls and leaves hidden chrome alone. Select all dispatches once.');
+    const immediate = await page.evaluate(() => {
+      const view = (window as any).__editor.view;
+      const from = view.state.doc.line(4).to - 2;
+      view.dispatch({ changes: { from, to: from + 1, insert: '9' }, selection: { anchor: from + 1 }, userEvent: 'input.type' });
+      view.contentDOM.querySelector('.meo-copy-code-btn').click();
+      return (window as any).__clipboard;
+    });
+    assert.equal(immediate, payload.replace('1', '9'), 'a same-length edit must reach copy before idle rendering');
+    await frames(15);
+    await page.$eval('.cm-content .meo-copy-code-btn', el => (el as HTMLElement).click());
+    assert.equal(await page.evaluate(() => (window as any).__clipboard), payload.replace('1', '9'));
+  }
+  for (const openCode of ['~~~js\nhello', '    hello']) {
+    await mount(openCode);
+    const atEnd = await page.evaluate(() => {
+      const scope = window as any, view = scope.__editor.view;
+      const from = view.state.doc.length;
+      view.dispatch({ selection: { anchor: from } });
+      view.dispatch({ changes: { from, insert: 'XYZ' }, selection: { anchor: from + 3 }, userEvent: 'input.type' });
+      scope.__clipboard = '';
+      view.contentDOM.querySelector('.meo-copy-code-btn').click();
+      view.contentDOM.querySelector('.meo-select-all-code-btn').click();
+      const selection = view.state.selection.main;
+      return [scope.__clipboard, view.state.sliceDoc(selection.from, selection.to)];
+    });
+    assert.deepEqual(atEnd, ['helloXYZ', 'helloXYZ'], 'an edit past the final decoration still moves the end owned by its header');
+  }
+  const longPayload = Array.from({ length: 12_000 }, (_, i) => 'const row' + (i + 1) + ' = ' + i + ';').join('\n');
+  await mount('~~~javascript\n' + longPayload + '\n  ~~~');
+  for (const row of [7_200, 12_000, 1]) {
+    await page.evaluate(row => (window as any).__editor.scrollToLine(row + 1, 'center'), row);
+    await frames(10);
+    const visible = await page.evaluate(row => {
+      const view = (window as any).__editor.view;
+      const bounds = view.scrollDOM.getBoundingClientRect();
+      const numbers = [...view.contentDOM.querySelectorAll('.cm-line')].flatMap((el: HTMLElement) => {
+        const rect = el.getBoundingClientRect();
+        const line = view.state.doc.lineAt(view.posAtDOM(el));
+        if (line.number <= 1 || line.number === view.state.doc.lines || rect.bottom < bounds.top || rect.top > bounds.bottom) return [];
+        return [{ row: line.number - 1, number: Number(el.dataset.meoCodeLineNumber) }];
+      });
+      return { target: numbers.some(x => x.row === row), errors: numbers.filter(x => x.number !== x.row) };
+    }, row);
+    assert.deepEqual(visible, { target: true, errors: [] }, 'jumping across a source fence keeps every visible number absolute');
+    if (row === 7_200) {
+      await page.click(header + ' .meo-copy-code-btn');
+      assert.equal(await page.evaluate(() => (window as any).__clipboard), longPayload,
+        'the floating toolbar still copies the entire offscreen payload');
+    }
+  }
   const code = ['```typescript', ...Array.from({ length: 180 }, (_, i) => `const value${i} = ${i};`), '```'].join('\n');
   const after = '\n\n' + Array.from({ length: 30 }, (_, i) => `Paragraph ${i}`).join('\n\n');
   await mount(code + after);
