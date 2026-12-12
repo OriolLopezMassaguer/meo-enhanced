@@ -55,7 +55,18 @@ const tableBlockBoundaryExtension: MarkdownConfig = { parseBlock: [{
   }
 }] };
 
-const literalExtensions = [createMarkdownContentGrammar(), footnoteMarkdownExtension, highlightMarkdownExtension, inlineScriptMarkdownExtension, htmlCodeLiteralSyntaxExtension, wikiImageMarkdownExtension, tableBlockBoundaryExtension];
+// Plain text has no inline nodes. Reject the entire shortcut on any delimiter,
+// hard break, or possible GFM autolink, leaving resolution to the full grammar.
+const inlineSyntax = /[\\`&<*_\[\]!~^=$:@]|www\.|  \n/;
+const plainInlineText: MarkdownConfig = { parseInline: [{
+  name: 'PlainInlineText', before: 'Escape',
+  parse(context, _next, position) {
+    if (position !== context.offset || context.text.length < 16 || inlineSyntax.test(context.text)) return -1;
+    return context.end;
+  }
+}] };
+
+const literalExtensions = [plainInlineText, createMarkdownContentGrammar(), footnoteMarkdownExtension, highlightMarkdownExtension, inlineScriptMarkdownExtension, htmlCodeLiteralSyntaxExtension, wikiImageMarkdownExtension, tableBlockBoundaryExtension];
 const literalParser = (markdownLanguage.parser as MarkdownParser).configure(literalExtensions);
 export const inlineMarkdownExtensions = [...literalExtensions, createMathLiteralSyntaxExtension(literalParser), createPunctuationInlineStyleExtension(literalParser)];
 const latexInlineMarkdownExtensions = [...literalExtensions, createMathLiteralSyntaxExtension(literalParser, true), createPunctuationInlineStyleExtension(literalParser)];

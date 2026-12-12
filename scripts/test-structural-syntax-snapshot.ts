@@ -60,6 +60,28 @@ try {
 } finally { Tree.prototype.iterate = iterate; }
 
 const outerParser = (markdownLanguage.parser as MarkdownParser).configure([...inlineMarkdownExtensions, { remove: ['Emoji'] }]);
+{
+  let probes = 0;
+  const observed = outerParser.configure({ parseInline: [{
+    name: 'CountInlineVisits', before: 'Entity', parse() { probes++; return -1; }
+  }] });
+  const prose = '一段纯正文。 Ordinary words and numbers 123.\n'.repeat(1_000);
+  observed.parse(prose);
+  assert.equal(probes, 0, 'unmarked prose must not dispatch inline syntax rules for every character');
+  const full = outerParser.configure({ remove: ['PlainInlineText'] });
+  const ranges = (tree: Tree) => {
+    const nodes: [string, number, number][] = [];
+    tree.iterate({ enter(node) { nodes.push([node.name, node.from, node.to]); } });
+    return nodes;
+  };
+  for (const suffix of ['', '**em** _x_ ~~strike~~ ~sub~ ^sup^ ==mark==', '[a](b) ![[asset]] &amp; <u>x</u>',
+    'www.example.org', 'https://example.org', 'name@example.org', 'mailto:user@example.org',
+    'hard   \nbreak', 'escape\\* and `code`', '$x$ and <code>literal</code>']) {
+    const sample = '> quoted prose with enough letters to exercise an inline paragraph.\n> ' + suffix + '\n\n'
+      + prose.slice(0, 300) + suffix;
+    assert.deepEqual(ranges(observed.parse(sample)), ranges(full.parse(sample)), 'preserve syntax and offsets for ' + suffix);
+  }
+}
 for (const sample of [
   'Reference[^n], literal `[^unused]`.\n\n[^n]: **Definition**\n\n    continued\n\n    ```\n    literal[^unused]\n    ```\n\n[^unused]: Unused\n',
   'Formula[^n].\n\n[^n]: Definition\n\n    ```math\n    x^2\n    ```\n\n    $$\n    y^2\n    $$\n',
