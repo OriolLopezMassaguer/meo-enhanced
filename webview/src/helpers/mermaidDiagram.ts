@@ -681,7 +681,7 @@ export class MermaidDiagramWidget extends WidgetType {
   private readonly blockViewportState?: MermaidViewportState;
   fullscreenSession: MermaidFullscreenSession | null;
   themeSignature: string;
-  cachePreviewHeight: boolean;
+  private readonly editingPreview: boolean;
   previewResizeObserver: ResizeObserver | null;
   measuredHeight: number;
   measuredContentWidth: number;
@@ -705,7 +705,7 @@ export class MermaidDiagramWidget extends WidgetType {
     endLine: number = 0,
     options: {
       presentationFactory: MermaidDiagramPresentationConsumer;
-      cachePreviewHeight?: boolean;
+      editingPreview?: boolean;
       indentColumns?: number;
       uiLanguage?: UiLanguage;
       viewportState?: MermaidViewportState;
@@ -729,7 +729,7 @@ export class MermaidDiagramWidget extends WidgetType {
     this.embeddedInteractionCleanup = () => undefined;
     this.embeddedControlsCleanup = () => undefined;
     this.uiLanguage = options.uiLanguage ?? 'en';
-    this.cachePreviewHeight = options.cachePreviewHeight ?? true;
+    this.editingPreview = options.editingPreview ?? false;
     this.indentColumns = options.indentColumns ?? 0;
     this.previewResizeObserver = null;
     const request = mermaidRenderRequest(this.diagramText, this.themeSignature);
@@ -849,7 +849,7 @@ export class MermaidDiagramWidget extends WidgetType {
     container.className = 'meo-mermaid-block';
     // Editing uses a content-box canvas with its own padding. A reading-mode
     // measurement includes toolbar padding and cannot be used as its min-height.
-    const sourceContentHeight = this.cachePreviewHeight ? -1
+    const sourceContentHeight = !this.editingPreview ? -1
       : estimateCachedMermaidContentHeight(this.intrinsicSvg ?? undefined, currentMermaidContentWidth());
     const initialHeight = sourceContentHeight > 0 ? sourceContentHeight : this.estimatedHeight;
     if (initialHeight > 0 && (!this.staleSvg || gated)) {
@@ -873,7 +873,7 @@ export class MermaidDiagramWidget extends WidgetType {
       container.classList.add('meo-mermaid-math-block');
     }
     if (this.staleSvg && !gated) this.renderSvg(container, this.staleSvg, view, false);
-    if (this.cachePreviewHeight && view && typeof ResizeObserver !== 'undefined') {
+    if (!this.editingPreview && view && typeof ResizeObserver !== 'undefined') {
       this.previewResizeObserver = new ResizeObserver(() => {
         const height = container.getBoundingClientRect().height;
         if (height > 0 && container.querySelector('.meo-mermaid-svg-wrapper')) {
@@ -1053,7 +1053,7 @@ export class MermaidDiagramWidget extends WidgetType {
     this.requestCurrentPresentation = (refresh = false) => {
       if (refresh && !needsPresentation) {
         needsPresentation = true;
-        if (this.visibilityObserver && !this.fullscreenSession) {
+        if (this.visibilityObserver && !this.fullscreenSession && !this.editingPreview) {
           // Recheck a retained widget's position when its source or theme changes.
           nearScreen = false;
           this.visibilityObserver.observe(container);
@@ -1085,7 +1085,9 @@ export class MermaidDiagramWidget extends WidgetType {
           container.style.removeProperty('min-height');
         }
         needsPresentation = false;
-        this.visibilityObserver?.disconnect();
+        // A live editing preview needs the current visibility on the next
+        // keystroke. Static diagrams can stop observing until invalidated.
+        if (!this.editingPreview) this.visibilityObserver?.disconnect();
         this.presentationHandle.present(this.diagramText, identity.themeKey, identity.configKey);
       };
       if (!refresh && gated && !this.fullscreenSession && viewport?.isUserScrolling()) {

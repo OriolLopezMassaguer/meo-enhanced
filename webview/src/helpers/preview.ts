@@ -942,6 +942,7 @@ export function createPreviewController({
   // Late diagram callbacks outlive the settling window and its shared reference.
   let appearanceRetentionGeneration = 0;
   let viewportInteractionGeneration = 0;
+  let pendingOutlineJump: { text: string; headings: OutlineHeading[]; index: number } | null = null;
   let retainedViewportProjection: {
     readonly document: Document;
     readonly position: PreviewViewportPosition;
@@ -1025,6 +1026,7 @@ export function createPreviewController({
     // Explicit navigation owns the new reading position even when its control
     // lives outside the iframe or uses Enter without a pointer gesture.
     viewportInteractionGeneration += 1;
+    pendingOutlineJump = null;
     navigationDestination = null;
     appearanceRetention?.release();
     retainedViewportProjection = null;
@@ -2041,6 +2043,7 @@ export function createPreviewController({
 
   const setStatus = (message: string | null) => {
     if (message) {
+      pendingOutlineJump = null;
       finishLoadingPresentation();
       // Keep resize and reading preparation from restarting failed block work.
       previewViewport?.refresh({ active: false });
@@ -2328,6 +2331,7 @@ export function createPreviewController({
         frame.style.removeProperty('visibility');
         scrollToTopController.sync();
         onRendered?.({ skipLinkedViewportProjection: preserveViewport });
+        finishOutlineJump(renderedText);
         schedulePaintReady();
       };
       // A morph resets deferred image attributes. Restore known dimensions
@@ -2768,6 +2772,7 @@ export function createPreviewController({
     }
     hasPendingRequest = true;
     pendingLayout = layout;
+    if (pendingOutlineJump && pendingOutlineJump.text !== text) pendingOutlineJump = null;
     pendingText = text;
     updateViewportAlignment();
     setStatus(null);
@@ -3721,6 +3726,18 @@ export function createPreviewController({
     return { from: fromLine, to: toLine, fromLine, toLine };
   };
 
+  // Both outlines can still show the previous frame while replacement
+  // chunks are being prepared. Only reuse identities after a line-only shift.
+  const finishOutlineJump = (text: string) => {
+    const jump = pendingOutlineJump;
+    if (!jump || jump.text !== text) return;
+    pendingOutlineJump = null;
+    const headings = getHeadings();
+    if (headings.length !== jump.headings.length || headings.some((heading, i) =>
+      heading.level !== jump.headings[i].level || heading.text !== jump.headings[i].text)) return;
+    outlineAdapter.scrollToLine(headings[jump.index].line);
+  };
+
   const outlineAdapter = {
     getHeadings,
     isOutlinePending: () => !previewViewport && frameRenderedText === null && status.hidden,
@@ -3756,6 +3773,13 @@ export function createPreviewController({
       }, () => true);
     },
     scrollToLine: (line: number) => {
+      if (frameRenderedText !== null && frameRenderedText !== pendingText && isCurrentText?.(frameRenderedText) === false) {
+        notifyViewportInteraction();
+        const headings = getHeadings();
+        const index = headings.findIndex(heading => heading.line === line);
+        if (index >= 0) pendingOutlineJump = { text: pendingText, headings, index };
+        return;
+      }
       if (previewViewport) {
         notifyViewportInteraction();
         revealWindowNavigation({ line });
@@ -3898,6 +3922,7 @@ export function createPreviewController({
         // A hidden window cannot commit a destination. Retrying its restore
         // from an already cached block would otherwise spin in microtasks.
         pendingWindowPosition = null;
+        pendingOutlineJump = null;
         previewScrollRange?.cancel();
         cancelHighlightFrame();
         cancelElementReveal();

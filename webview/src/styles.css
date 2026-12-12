@@ -1425,6 +1425,8 @@ html[data-editor-appearance='dark'] .preview-preset-dropdown-panel {
   line-height: 18px;
 }
 
+.line-jump-input::placeholder { text-align: center; }
+
 .line-jump-input:focus {
   width: 92px;
   background: var(--meo-ui-surface-raised);

@@ -625,7 +625,7 @@ export class MermaidSourcePreviewWidget extends UiLanguageSensitiveWidget {
     const widget = createGraphDiagramWidget(this.source, this.startLine, this.endLine, {
       presentationFactory: getMermaidDiagramPresentationFactory(view.state),
       viewportState: this.viewport,
-      cachePreviewHeight: false,
+      editingPreview: true,
       uiLanguage: view.state.facet(uiLanguageFacet)
     }, (() => {
       const language = mermaidSourceForAnchor(view.state, this.anchor)?.language;
