@@ -56,6 +56,17 @@ class EmptyMatch extends WidgetType {
   }
 }
 
+// Literal and accepted regex results are both ordered by source offset.
+function firstMatchStartingAtOrAfter(matches: readonly SearchMatchRange[], position: number): number {
+  let low = 0, high = matches.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (matches[middle]!.start < position) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 function firstMatchEndingAfter(matches: readonly SearchMatchRange[], position: number): number {
   let low = 0, high = matches.length;
   while (low < high) {
@@ -117,6 +128,8 @@ const searchMatchField = StateField.define<SearchMatchRange[]>({
       }
       if (effect.is(setSearchMatchesEffect)) calculated = effect.value;
     }
+
+    if (!changedQuery && !calculated && !tr.startState.field(searchQueryField).text && !value.length) return value;
 
     // Regex results belong to exactly one accepted document. Never map stale
     // capture groups across edits or fall back to a literal scan on refresh.
@@ -221,5 +234,6 @@ export const editorSearch = {
   calculatedMatchesEffect: (query: SearchQueryState, matches: SearchMatchRange[]) => setSearchMatchesEffect.of({ query, matches }),
   normalizeQuery: createSearchQueryState,
   findMatches: findSearchMatchRanges,
+  firstMatchStartingAtOrAfter,
   selectedMatchIndex: findSelectedSearchMatchIndex
 };

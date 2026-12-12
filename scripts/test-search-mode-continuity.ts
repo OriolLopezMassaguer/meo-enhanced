@@ -189,6 +189,28 @@ try {
       controller.surfaceReady();
       await waitForMatches();
       if (controller.adapter.countMatches() !== 6000) throw new Error('Initial large match count is wrong');
+      const markerSelector = '.meo-preview-search-overview-ruler-marker';
+      const waitForRuler = async (previous?: Element) => {
+        const deadline = performance.now() + 5000;
+        while (!doc.querySelector(markerSelector) || previous?.isConnected) {
+          if (performance.now() > deadline) throw new Error('Preview ruler did not settle');
+          await new Promise(requestAnimationFrame);
+        }
+        for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+      };
+      await waitForRuler();
+      const originalMarker = doc.querySelector(markerSelector)!;
+      const last = controller.adapter.findPrevious('needle', {});
+      await new Promise(resolve => setTimeout(resolve, 100));
+      if (last.current !== 6000 || !originalMarker.isConnected || doc.querySelectorAll(markerSelector + '.is-active').length !== 1) {
+        throw new Error('Navigation must activate one existing marker without rebuilding all positions');
+      }
+      if (controller.adapter.findNext('needle', {}).current !== 1 || !originalMarker.classList.contains('is-active')) {
+        throw new Error('The preview ruler must wrap synchronously to the first bucket');
+      }
+      controller.refreshLayout();
+      await waitForRuler(originalMarker);
+      if (doc.querySelectorAll(markerSelector + '.is-active').length !== 1) throw new Error('Layout lost the current hit');
       controller.adapter.setSearchQuery('other');
       await new Promise(resolve => setTimeout(resolve, 0));
       // Interrupt cleanup between its batches, then resume with a new query.

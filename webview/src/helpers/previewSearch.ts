@@ -42,6 +42,8 @@ export function createPreviewSearchController({
   let rulerTimer: number | null = null;
   let rulerGeneration = 0;
   let ruler: HTMLElement | null = null;
+  let markersByMatch: HTMLElement[] = [];
+  let activeMarker: HTMLElement | undefined;
   let overviewEnabled = true;
   let observedDocument: Document | null = null;
   let resizeObserver: ResizeObserver | null = null;
@@ -58,6 +60,8 @@ export function createPreviewSearchController({
     if (rulerFrame !== null) window.cancelAnimationFrame(rulerFrame);
     if (rulerTimer !== null) window.clearTimeout(rulerTimer);
     rulerFrame = rulerTimer = null;
+    markersByMatch = [];
+    activeMarker = undefined;
   };
   const clearMatches = () => {
     const parents = pendingNormalization;
@@ -73,6 +77,14 @@ export function createPreviewSearchController({
     activeIndex = -1;
     activeElement = null;
     ruler?.replaceChildren();
+  };
+
+  const updateActiveMarker = () => {
+    const next = markersByMatch[activeIndex];
+    if (activeMarker === next) return;
+    activeMarker?.classList.remove('is-active');
+    next?.classList.add('is-active');
+    activeMarker = next;
   };
 
   const scheduleRuler = () => {
@@ -93,7 +105,9 @@ export function createPreviewSearchController({
       }
       const height = ruler.clientHeight;
       const scrollHeight = scroll.scrollHeight;
-      const positions = new Map<number, boolean>();
+      const positions = new Map<number, HTMLElement>();
+      const markers: HTMLElement[] = [];
+      const fragment = doc.createDocumentFragment();
       let index = 0;
       const measure = () => {
         rulerTimer = null;
@@ -104,21 +118,24 @@ export function createPreviewSearchController({
           const match = matches[index]!;
           const top = Math.min(Math.max(0, height - 3), Math.max(0,
             Math.round((match.element.getBoundingClientRect().top + scroll.scrollTop) / scrollHeight * height)));
-          positions.set(top, positions.get(top) === true || index === activeIndex);
-          index += 1;
+          let marker = positions.get(top);
+          if (!marker) {
+            marker = doc.createElement('span');
+            marker.className = 'meo-preview-search-overview-ruler-marker';
+            marker.style.top = String(top) + 'px';
+            positions.set(top, marker);
+            fragment.append(marker);
+          }
+          markers[index++] = marker;
         } while (performance.now() < deadline);
         if (index < matches.length) {
           rulerTimer = window.setTimeout(measure, 0);
           return;
         }
-        const fragment = doc.createDocumentFragment();
-        for (const [top, active] of positions) {
-          const marker = doc.createElement('span');
-          marker.className = 'meo-preview-search-overview-ruler-marker' + (active ? ' is-active' : '');
-          marker.style.top = String(top) + 'px';
-          fragment.append(marker);
-        }
         ruler!.replaceChildren(fragment);
+        // Navigation can continue between batches. Publish the latest selection.
+        markersByMatch = markers;
+        updateActiveMarker();
       };
       measure();
     });
@@ -147,6 +164,10 @@ export function createPreviewSearchController({
         Math.abs(match.anchor.line - anchor!.line) < Math.abs(matches[best]!.anchor.line - anchor!.line)
           ? index : best, 0);
     }
+    updateActiveMatch();
+  };
+
+  const updateActiveMatch = () => {
     const element = matches[activeIndex]?.element ?? null;
     if (activeElement !== element) {
       activeElement?.classList.remove('is-active');
@@ -162,7 +183,7 @@ export function createPreviewSearchController({
         else revealPreviewDocumentElement(element, 'center');
       }
     }
-    scheduleRuler();
+    updateActiveMarker();
   };
 
   const startSearch = () => {
@@ -287,6 +308,7 @@ export function createPreviewSearchController({
       searchStep = null;
       dirty = false;
       applyAnchor();
+      scheduleRuler();
       onResultsChanged();
     };
     searchStep();
@@ -330,7 +352,7 @@ export function createPreviewSearchController({
     activeIndex = activeIndex < 0 ? (direction === 1 ? 0 : matches.length - 1)
       : (activeIndex + direction + matches.length) % matches.length;
     anchor = matches[activeIndex]!.anchor;
-    applyAnchor();
+    updateActiveMatch();
     if (revealElement) revealElement(matches[activeIndex]!.element, 'center');
     else revealPreviewDocumentElement(matches[activeIndex]!.element, 'center');
     return { found: true, current: activeIndex + 1, total: matches.length };

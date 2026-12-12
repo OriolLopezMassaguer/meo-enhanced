@@ -2283,27 +2283,15 @@ export function createEditor({
       return { found: false, current: 0, total };
     }
 
-    let matchIndex = -1;
+    let matchIndex = editorSearch.firstMatchStartingAtOrAfter(matches, backward ? from : to);
     if (backward) {
-      for (let index = matches.length - 1; index >= 0; index -= 1) {
-        if (matches[index].start < from) {
-          matchIndex = index;
-          break;
-        }
-      }
-      if (matchIndex < 0) {
-        matchIndex = matches.length - 1;
-      }
+      matchIndex = matchIndex ? matchIndex - 1 : total - 1;
     } else {
-      for (let index = 0; index < matches.length; index += 1) {
-        if (matches[index].start >= to && !(from === to && matches[index].start === to && matches[index].end === to && active)) {
-          matchIndex = index;
-          break;
-        }
+      // A zero-width hit at the caret is eligible only until it becomes active.
+      if (active && from === to) {
+        while (matches[matchIndex]?.start === to && matches[matchIndex].end === to) matchIndex++;
       }
-      if (matchIndex < 0) {
-        matchIndex = 0;
-      }
+      if (matchIndex === total) matchIndex = 0;
     }
 
     const match = matches[matchIndex];
@@ -2342,10 +2330,10 @@ export function createEditor({
     const remainingMatches = editorSearch.findMatches(nextText, query, options);
     const searchQuery = editorSearch.normalizeQuery(query, options);
     const postEditMatches = editorSearch.calculatedMatchesEffect(searchQuery, remainingMatches);
-    const afterReplacement = remainingMatches.findIndex((match) => match.start >= replacementEnd);
-    const wrappedMatch = afterReplacement >= 0
+    const afterReplacement = editorSearch.firstMatchStartingAtOrAfter(remainingMatches, replacementEnd);
+    const wrappedMatch = afterReplacement < remainingMatches.length
       ? afterReplacement
-      : remainingMatches.findIndex((match) => match.end <= from);
+      : remainingMatches.length && remainingMatches[0].end <= from ? 0 : -1;
     if (wrappedMatch >= 0) {
       const match = remainingMatches[wrappedMatch];
       view.dispatch({
@@ -4004,16 +3992,20 @@ export function createEditor({
       const active = editorSearch.anchor(view.state);
       const index = editorSearch.selectedMatchIndex(matches, active?.start ?? selection.from, active?.end ?? selection.to);
       if (index < 0) return null;
-      const line = view.state.doc.lineAt(matches[index]!.start).number;
-      const occurrence = matches.slice(0, index).filter(match => view.state.doc.lineAt(match.start).number === line).length;
-      return { line, occurrence };
+      const line = view.state.doc.lineAt(matches[index]!.start);
+      return { line: line.number, occurrence: index - editorSearch.firstMatchStartingAtOrAfter(matches, line.from) };
     },
     setSearchAnchor(anchor: SearchMatchAnchor | null) {
-      if (!anchor) return;
+      const { doc } = view.state;
+      if (!anchor || !Number.isInteger(anchor.line) || anchor.line < 1 || anchor.line > doc.lines
+        || !Number.isInteger(anchor.occurrence) || anchor.occurrence < 0) return;
       const matches = editorSearch.matches(view.state);
-      const candidates = matches.filter(match => view.state.doc.lineAt(match.start).number === anchor.line);
-      const match = candidates[Math.min(anchor.occurrence, candidates.length - 1)];
-      if (!match) return;
+      const line = doc.line(anchor.line);
+      const first = editorSearch.firstMatchStartingAtOrAfter(matches, line.from);
+      if (first === matches.length || matches[first].start > line.to) return;
+      // A zero-width hit at the line break belongs to this line.
+      const end = editorSearch.firstMatchStartingAtOrAfter(matches, line.to + 1);
+      const match = matches[Math.min(first + anchor.occurrence, end - 1)];
       const active = editorSearch.anchor(view.state) ?? view.state.selection.main;
       if (('start' in active ? active.start : active.from) === match.start &&
           ('end' in active ? active.end : active.to) === match.end) return;
