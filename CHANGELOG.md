@@ -3,6 +3,15 @@
 This changelog retains the release history of the original Markdown Editor
 Optimized project. New MEO Enhanced releases start from version 0.1.0.
 ---
+## 0.4.11
+
+- Search commands and custom actions with **Alt+/**, choose a compact toolbar, and jump back to recent reading and editing positions.
+- Check the current draft for missing images, broken anchors and undefined footnotes. Review issues before export or save a ZIP with the Markdown and its local attachments.
+- Use regular expressions and review replacements in Live and Source. Keep search results and distant line jumps in view across mode switches.
+- Keep very large documents readable near the end. Fix upward scroll jumps, gaps between code rows on high-density displays, and blank full or split Previews.
+- Reduce repeated work when scrolling, switching modes and highlighting code, formulas and long paragraphs.
+- Improve draft recovery after save failures, protect table edits during input method changes, and avoid leaving partial exports when a file is locked.
+
 ## 0.4.10
 
 - Improve automatic table widths in Live and the default Preview. Keep short fields compact, give long text more room, and update column widths when images finish loading.
