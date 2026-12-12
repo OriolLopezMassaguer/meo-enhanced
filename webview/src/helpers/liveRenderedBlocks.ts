@@ -1,3 +1,4 @@
+import { readDocumentTextProjection } from '../application/documentTextProjection';
 import { documentLines } from './documentLines';
 import { language, type Language } from '@codemirror/language';
 import { EditorState, type ChangeDesc } from '@codemirror/state';
@@ -154,8 +155,52 @@ function createRenderedBlock(
   };
 }
 
-function isTableContentLine(lineText: string): boolean {
-  return lineText.includes('|');
+type FallbackTable = { startLineNo: number; endLineNo: number };
+const fallbackTables = new WeakMap<EditorState['doc'], { tabSize: number; blocks: readonly FallbackTable[] }>();
+
+/** Block discovery and decoration share the same source candidates. Scoped
+ * rebuilds must never flatten the document or consult a partial table cache. */
+export function fallbackTableCandidates(
+  state: EditorState,
+  scope?: { fromLine: number; toLine: number }
+): readonly FallbackTable[] {
+  if (!scope) {
+    const cached = fallbackTables.get(state.doc);
+    if (cached?.tabSize === state.tabSize) return cached.blocks;
+    // Delimiter repair always requires a pipe. The preceding whole-document
+    // math scan shares this immutable projection.
+    if (!readDocumentTextProjection(state.doc).includes('|')) {
+      fallbackTables.set(state.doc, { tabSize: state.tabSize, blocks: [] });
+      return [];
+    }
+  }
+  const blocks: FallbackTable[] = [];
+  let scannedThrough = 1;
+  for (const delimiterLine of documentLines(state.doc, scope?.fromLine, scope?.toLine)) {
+    const lineNo = delimiterLine.number;
+    if (lineNo <= scannedThrough) continue;
+    const delimiterText = delimiterLine.text;
+    if (!delimiterText.includes('|') || !canRepairMarkdownTableDelimiter(parseBlockLinePrefix(delimiterText).content)) continue;
+    const prefix = parseBlockLinePrefix(delimiterText, state.tabSize).prefix;
+
+    const headerLineNo = lineNo - 1;
+    const headerLine = state.doc.line(headerLineNo);
+    const headerText = headerLine.text;
+    if (!headerText.includes('|') || parseBlockLinePrefix(headerText, state.tabSize).prefix !== prefix) continue;
+
+    let endLineNo = lineNo;
+    for (let rowLineNo = lineNo + 1; rowLineNo <= state.doc.lines; rowLineNo += 1) {
+      const rowLine = state.doc.line(rowLineNo);
+      const rowText = rowLine.text;
+      if (!rowText.includes('|') || parseBlockLinePrefix(rowText, state.tabSize).prefix !== prefix) break;
+      endLineNo = rowLineNo;
+    }
+
+    blocks.push({ startLineNo: headerLineNo, endLineNo });
+    scannedThrough = endLineNo;
+  }
+  if (!scope) fallbackTables.set(state.doc, { tabSize: state.tabSize, blocks });
+  return blocks;
 }
 
 function detectFallbackTableBlocks(
@@ -170,46 +215,16 @@ function detectFallbackTableBlocks(
   parsedTableRanges.sort((left, right) => left.from - right.from);
   codeRanges.sort((left, right) => left.from - right.from);
   let tableIndex = 0, codeIndex = 0;
-  let scannedThrough = 1;
-  for (const delimiterLine of documentLines(state.doc)) {
-    const lineNo = delimiterLine.number;
-    if (lineNo <= scannedThrough) continue;
-    const delimiterText = delimiterLine.text;
-    if (!canRepairMarkdownTableDelimiter(parseBlockLinePrefix(delimiterText).content)) continue;
-    const prefix = parseBlockLinePrefix(delimiterText, state.tabSize).prefix;
-
-    const headerLineNo = lineNo - 1;
-    const headerLine = state.doc.line(headerLineNo);
-    const headerText = headerLine.text;
-    if (!isTableContentLine(headerText) || parseBlockLinePrefix(headerText, state.tabSize).prefix !== prefix) continue;
-
-    let endLineNo = lineNo;
-    for (let rowLineNo = lineNo + 1; rowLineNo <= state.doc.lines; rowLineNo += 1) {
-      const rowLine = state.doc.line(rowLineNo);
-      const rowText = rowLine.text;
-      if (!isTableContentLine(rowText) || parseBlockLinePrefix(rowText, state.tabSize).prefix !== prefix) break;
-      endLineNo = rowLineNo;
-    }
-
+  for (const { startLineNo: headerLineNo, endLineNo } of fallbackTableCandidates(state)) {
     const from = state.doc.line(headerLineNo).from;
     const to = state.doc.line(endLineNo).to;
     while (tableIndex < parsedTableRanges.length && parsedTableRanges[tableIndex]!.to <= from) tableIndex++;
-    if (tableIndex < parsedTableRanges.length && parsedTableRanges[tableIndex]!.from < to) {
-      scannedThrough = endLineNo;
-      continue;
-    }
+    if (tableIndex < parsedTableRanges.length && parsedTableRanges[tableIndex]!.from < to) continue;
     while (codeIndex < codeRanges.length && codeRanges[codeIndex]!.to <= from) codeIndex++;
-    if (codeIndex < codeRanges.length && codeRanges[codeIndex]!.from <= from) {
-      scannedThrough = endLineNo;
-      continue;
-    }
-    const block = createRenderedBlock('table', headerLineNo, endLineNo, lineNo);
-    if (block) {
-      blocks.push(block);
-    }
-    scannedThrough = endLineNo;
+    if (codeIndex < codeRanges.length && codeRanges[codeIndex]!.from <= from) continue;
+    const block = createRenderedBlock('table', headerLineNo, endLineNo, headerLineNo + 1);
+    if (block) blocks.push(block);
   }
-
   return blocks;
 }
 

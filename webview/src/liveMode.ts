@@ -1,6 +1,5 @@
 import { editorScrollIntoView, isEditorScrollEffect } from './editor/scrollEffects';
 import { insertedTableLineCount } from './editor/blockInsertion';
-import { canRepairMarkdownTableDelimiter } from '../../src/shared/markdownContentRules';
 import { isCodeMirrorSyntaxPublicationEffect } from './adapters/codeMirrorSyntaxPublication';
 import { viewportSyntaxHighlighting } from './editor/viewportSyntaxHighlighting';
 import { backgroundMarkdownParser, prepareBackgroundMarkdownPresentation } from './editor/backgroundMarkdownStructure';
@@ -103,7 +102,7 @@ import {
   type FootnoteReference,
   type ParsedFootnotes
 } from './helpers/footnotes';
-import { getLiveRenderedBlocks, projectUnchangedLiveRenderedBlocks, type LiveRenderedBlock } from './helpers/liveRenderedBlocks';
+import { fallbackTableCandidates, getLiveRenderedBlocks, projectUnchangedLiveRenderedBlocks, type LiveRenderedBlock } from './helpers/liveRenderedBlocks';
 import { findRawSourceUrlMatches, normalizeExplicitSourceHref, normalizeSourceHref } from './helpers/rawUrls';
 import { hrefFromSourceLinkNode } from './helpers/linkNavigation';
 import { trimDecoratedUrlRange } from './helpers/urlDecorationRange';
@@ -395,7 +394,6 @@ const renderedBlockLineNumberMarker = lineNumberWidgetMarker.of((view, widget, b
   }
   return null;
 });
-const isTableContentLine = (lineText: string): boolean => lineText.includes('|');
 
 type DecorationCollector = Array<Range<Decoration>>;
 type SourceRange = { from: number; to: number };
@@ -2166,7 +2164,8 @@ function buildDecorationRanges(state: EditorState, previous?: DecorationSet, cha
     if (node.name === 'Table') { renderedTableRanges.push({ from: node.from, to: node.to }); return false; }
   } });
   else renderedTableRanges.push(...collectRenderedTableRanges(state, getLiveRenderedBlocks(state)));
-  if (scope) for (const block of detectTableBlocks(state, scope)) {
+  const fallbackTables = fallbackTableCandidates(state, scope);
+  if (scope) for (const block of fallbackTables) {
     const from = state.doc.line(block.startLineNo).from, to = state.doc.line(block.endLineNo).to;
     if (!isInsideCodeBlock(tree, from) && !overlapsParsedTableRange(from, to, renderedTableRanges)) renderedTableRanges.push({ from, to });
   }
@@ -2760,7 +2759,7 @@ function buildDecorationRanges(state: EditorState, previous?: DecorationSet, cha
     );
   }
 
-  addFallbackTableDecorations(ranges, state, tree, parsedTableRanges, diagnostics, scope);
+  addFallbackTableDecorations(ranges, state, tree, fallbackTables, parsedTableRanges, diagnostics, scope);
   addRawFileUrlDecorations(ranges, state, tree, inlineSource.intersects, frontmatter, scope);
   // Source prose and rendered blocks consume the same task-marker width delta.
   for (const line of scopedDocumentLines(state, scope)) {
@@ -5143,50 +5142,15 @@ function buildLiveLineNumberMarkers(state: EditorState): RangeSet<GutterMarker> 
   return builder.finish();
 }
 
-const fallbackTableCache = new WeakMap<EditorState['doc'], Array<{ startLineNo: number; endLineNo: number }>>();
-function detectTableBlocks(state: EditorState, scope?: LiveDecorationScope): Array<{ startLineNo: number; endLineNo: number }> {
-  const cached = !scope && fallbackTableCache.get(state.doc);
-  if (cached) return cached;
-  const blocks: Array<{ startLineNo: number; endLineNo: number }> = [];
-  let scannedThrough = 1;
-  for (const delimiterLine of scopedDocumentLines(state, scope)) {
-    const lineNo = delimiterLine.number;
-    if (lineNo <= scannedThrough) continue;
-    const delimiterText = delimiterLine.text;
-    if (!canRepairMarkdownTableDelimiter(parseBlockLinePrefix(delimiterText).content)) continue;
-    const commonIndent = parseBlockLinePrefix(delimiterText, state.tabSize).prefix;
-
-    const headerLineNo = lineNo - 1;
-    const headerLine = state.doc.line(headerLineNo);
-    const headerText = headerLine.text;
-    if (parseBlockLinePrefix(headerText, state.tabSize).prefix !== commonIndent) continue;
-    if (!isTableContentLine(headerText)) continue;
-
-    let endLineNo = lineNo;
-    for (let rowLineNo = lineNo + 1; rowLineNo <= state.doc.lines; rowLineNo += 1) {
-      const rowLine = state.doc.line(rowLineNo);
-      const rowText = rowLine.text;
-      if (!isTableContentLine(rowText)) break;
-      if (parseBlockLinePrefix(rowText, state.tabSize).prefix !== commonIndent) break;
-      endLineNo = rowLineNo;
-    }
-
-    blocks.push({ startLineNo: headerLineNo, endLineNo });
-    scannedThrough = endLineNo;
-  }
-  if (!scope) fallbackTableCache.set(state.doc, blocks);
-  return blocks;
-}
-
 function addFallbackTableDecorations(
   builder: DecorationCollector,
   state: EditorState,
   tree: Tree,
+  tableBlocks: ReturnType<typeof fallbackTableCandidates>,
   parsedTableRanges: ReadonlyArray<SourceRange>,
   diagnostics: EditorDiagnostic[] = [],
   scope?: LiveDecorationScope
 ): void {
-  const tableBlocks = detectTableBlocks(state, scope);
   for (const block of tableBlocks) {
     if (scope && (block.endLineNo < scope.fromLine || block.startLineNo > scope.toLine)) continue;
     const from = state.doc.line(block.startLineNo).from;

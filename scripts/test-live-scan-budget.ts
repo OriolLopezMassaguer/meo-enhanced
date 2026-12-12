@@ -387,6 +387,21 @@ for (const text of ['', '\n', 'a\n', '\n\n', '汉字\n😀\nlast',
   }
 }
 
+{
+  const state = EditorState.create({ doc: 'No table here.\n'.repeat(12_000), extensions: editorMarkdownLanguage });
+  const tree = ensureSyntaxTree(state, state.doc.length, 2_000)!;
+  const iterLines = Text.prototype.iterLines;
+  let walked = 0;
+  Text.prototype.iterLines = function (from = 1, to = this.lines + 1) {
+    if (this === state.doc) walked += to - from;
+    return iterLines.call(this, from, to);
+  };
+  try {
+    assert.deepEqual(getLiveRenderedBlocks(state, { tree }), []);
+  } finally { Text.prototype.iterLines = iterLines; }
+  assert.equal(walked, 0, 'block discovery must skip the table walk when the text contains no pipes');
+}
+
 // A plain document still exercises Live's HTML, list, table, tag and conflict
 // fallbacks. Count random line lookups rather than imposing machine-speed limits.
 const original = 'Plain paragraph with ordinary words.\n\n'.repeat(2_500) + 'EDIT';
