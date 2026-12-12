@@ -90,6 +90,58 @@ import { detailsBlockStateExtensions } from '../webview/src/helpers/detailsBlock
 }
 
 {
+  const prose = 'A long unbroken paragraph with #ab12cd and ordinary words.\n';
+  const text = prose.repeat(12_000);
+  const anchor = prose.length * 7_000 + 2;
+  const base = EditorState.create({ doc: text, selection: { anchor }, extensions: editorMarkdownLanguage });
+  const tree = ensureSyntaxTree(base, text.length, 10_000)!;
+  const ready = base.update({}).state;
+  const slice = ready.doc.sliceString;
+  let longest = 0;
+  ready.doc.sliceString = function (from, to = this.length, separator) {
+    longest = Math.max(longest, to - from);
+    return slice.call(this, from, to, separator);
+  };
+  try { assert.deepEqual(collectRenderableHtmlBlocks(ready, tree, { from: anchor, to: anchor + 120 }), []); }
+  finally { ready.doc.sliceString = slice; }
+  assert.ok(longest <= 120, 'checking a visible span for HTML must not copy its entire paragraph: ' + longest);
+  const state = ready.update({ effects: StateEffect.appendConfig.of(liveModeExtensions({ largeDocument: true })) }).state;
+  const band = getLivePresentationBand(state)!;
+  const window = livePresentationWindow(state, tree)!;
+  assert.equal(window.scope.from, band.from, 'a leaf paragraph must not expand the window to line one');
+  assert.equal(window.scope.to, band.to, 'a leaf paragraph must not expand the window to the final line');
+  const swatches = (source: EditorState) => {
+    const positions: number[] = [];
+    const decorations = getLivePresentationDecorations(source);
+    decorations.between(band.from, band.to, (from, _to, value) => {
+      if (value.spec.widget) positions.push(from);
+    });
+    return positions.sort((a, b) => a - b);
+  };
+  const expected = swatches(state);
+  assert.ok(expected.length > 100, 'line-local presentation survives clipping');
+  const iterLines = Text.prototype.iterLines;
+  let widest = 0;
+  Text.prototype.iterLines = function (from = 1, to = this.lines + 1) {
+    widest = Math.max(widest, to - from);
+    return iterLines.call(this, from, to);
+  };
+  try {
+    const moved = state.update({ selection: { anchor: anchor + 2 * prose.length } }).state;
+    assert.deepEqual(swatches(moved), expected);
+  } finally { Text.prototype.iterLines = iterLines; }
+  assert.ok(widest < 200, 'moving the caret must not read the entire paragraph: ' + widest);
+  for (const [open, close] of [['**', '**'], ['- ', ''], ['$$\n', '\n$$'], ['<span>', '</span>']]) {
+    const source = open + 'Words in a retained root.\n'.repeat(400).trimEnd() + close;
+    const sample = EditorState.create({ doc: source, selection: { anchor: Math.floor(source.length / 2) },
+      extensions: [editorMarkdownLanguage, liveViewportPresentationExtensions()] });
+    const scope = livePresentationWindow(sample, ensureSyntaxTree(sample, source.length, 10_000)!)!.scope;
+    assert.equal(scope.fromLine, 1, open + ' keeps the opening boundary');
+    assert.equal(scope.toLine, sample.doc.lines, open + ' keeps the closing boundary');
+  }
+}
+
+{
   const text = 'Ordinary #sample words.\n'.repeat(9_000);
   let state = EditorState.create({ doc: text, selection: { anchor: text.indexOf('Ordinary', text.length / 2) }, extensions: editorMarkdownLanguage });
   ensureSyntaxTree(state, state.doc.length, 10_000);

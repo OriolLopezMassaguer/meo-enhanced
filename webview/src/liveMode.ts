@@ -57,7 +57,7 @@ import { latexDelimitersFacet } from './editor/mathSyntaxPreference';
 import { mathDelimiterLength } from './helpers/math';
 import { collectKbdTagRangesFromText, hasKbdTagMarker } from './helpers/kbd';
 import { currentSyntaxTree, getFencedCodeInfo, headingContentRange, headingLevelFromName, resolvedSyntaxTree, syntaxTreeChanged, withMarkdownSyntaxSnapshot } from './helpers/markdownSyntax';
-import { hasSameLiveMarkdownSyntax, hasSameLiveMarkdownOutsideBlock } from './helpers/livePresentationSyntax';
+import { hasSameLiveMarkdownSyntax, hasSameLiveMarkdownOutsideBlock, isLineLocalParagraph } from './helpers/livePresentationSyntax';
 import { indexSourceRanges } from './helpers/sourceRangeIndex';
 import { detailsBlockLiveExtensions, getDetailsBlocks, toggleDetailsBlock } from './helpers/detailsBlocks';
 import {
@@ -4170,6 +4170,7 @@ function rebuildLiveSelectionWithSyntax(decorations: DecorationSet, transaction:
   includeChangedRange(previousMath?.searchReveal, nextMath?.searchReveal);
   includeChangedRange(getHtmlEditingRange(before), getHtmlEditingRange(state));
   includeChangedRange(blockReadingFocusAt(before), blockReadingFocusAt(state));
+  const scopes: SourceRange[] = [];
   if (bandChanged) {
     const entering: SourceRange[] = [];
     if (previousWindow && nextWindow) {
@@ -4186,12 +4187,18 @@ function rebuildLiveSelectionWithSyntax(decorations: DecorationSet, transaction:
     for (const range of entering) tree.iterate({ ...range, enter(node) {
       if (node.name === 'Document') return;
       if (node.to <= range.from || node.from >= range.to) return false;
+      if (isLineLocalParagraph(state.doc, node.node)) {
+        // The raw band may move entirely within one long paragraph. Rebuild
+        // every entering physical line, including its color and file links.
+        scopes.push({ from: state.doc.lineAt(Math.max(node.from, range.from)).from,
+          to: state.doc.lineAt(Math.min(node.to, range.to)).to });
+        return false;
+      }
       active.add(state.doc.lineAt(node.from).number);
       active.add(state.doc.lineAt(node.to).number);
       return false;
     } });
   }
-  const scopes: SourceRange[] = [];
   const frontmatter = parseFrontmatter(state);
   const details = getDetailsBlocks(state, tree);
   const definitions = parseFootnotes(state).definitions;
@@ -4207,7 +4214,8 @@ function rebuildLiveSelectionWithSyntax(decorations: DecorationSet, transaction:
     for (const position of [range.from, range.to]) {
       let node = tree.cursor(IterMode.IgnoreMounts).moveTo(position, position === range.from ? 1 : -1).node;
       while (node.parent && node.parent.name !== 'Document') node = node.parent;
-      if (node.name !== 'Document' && node.from <= range.to && node.to >= range.from) {
+      if (node.name !== 'Document' && node.from <= range.to && node.to >= range.from
+        && !(getLivePresentationBand(state) && isLineLocalParagraph(state.doc, node))) {
         expanded.from = Math.min(expanded.from, state.doc.lineAt(node.from).from);
         expanded.to = Math.max(expanded.to, state.doc.lineAt(node.to).to);
         // Native HTML editing also owns the preview widget on the following

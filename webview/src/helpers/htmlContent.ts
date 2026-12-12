@@ -345,6 +345,9 @@ export function collectRenderableHtmlBlocks(state: EditorState, tree: Tree = res
   tree.iterate({ ...scope, enter(node: SyntaxNodeRef) {
     if (node.name === 'HTMLBlock') nodes.push({ from: node.from, to: node.to });
     else if (node.name === 'Paragraph') {
+      // A scoped tree walk can visit an entire multi-line paragraph. Reject
+      // ordinary text before projecting it, preserving leading whitespace.
+      if (/[^\s<]/.test(state.doc.sliceString(node.from, node.from + 1))) return;
       const source = state.doc.sliceString(node.from, node.to);
       if (!source.trimStart().startsWith('<')) return;
       const fragments = splitHtmlBlockFragments(source);

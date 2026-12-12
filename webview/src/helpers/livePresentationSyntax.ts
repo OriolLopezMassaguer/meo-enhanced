@@ -1,6 +1,24 @@
-import { IterMode, type Tree } from '@lezer/common';
-import type { ChangeDesc } from '@codemirror/state';
+import { IterMode, type SyntaxNode, type Tree } from '@lezer/common';
+import type { ChangeDesc, Text } from '@codemirror/state';
 import { markdownStructureIdentity } from '../editor/markdownStructure';
+
+// A leaf paragraph may still contain raw TeX, HTML, footnotes or table
+// delimiters. Cache this negative proof on immutable text chunks, so an edit
+// rechecks only the changed branches. Colors and raw URLs are line-local.
+const independentText = new WeakMap<Text, boolean>();
+function isLineLocalText(text: Text): boolean {
+  const known = independentText.get(text);
+  if (known !== undefined) return known;
+  const local = text.children ? text.children.every(isLineLocalText) : !/[$<>\[\]\\|]/.test(text.sliceString(0));
+  independentText.set(text, local);
+  return local;
+}
+
+export function isLineLocalParagraph(doc: Text, node: SyntaxNode): boolean {
+  return node.name === 'Paragraph' && node.parent?.name === 'Document' && !node.firstChild
+    && doc.lineAt(node.from).number !== doc.lineAt(node.to).number
+    && isLineLocalText(doc.slice(node.from, node.to));
+}
 
 /** Compare trees for the same immutable Markdown text. Embedded language parsing
  * does not change Live's Markdown presentation. False also means inconclusive. */
