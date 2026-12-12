@@ -1,3 +1,4 @@
+import { readTestScripts } from './test-workflow-commands';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -16,9 +17,7 @@ const repoRoot = resolve(import.meta.dir, '..');
 const workflow = Bun.YAML.parse(
   readFileSync(resolve(repoRoot, '.github/workflows/architecture-gate.yml'), 'utf8')
 ) as Workflow;
-const packageJson = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8')) as {
-  scripts?: Record<string, string>;
-};
+const packageScripts = readTestScripts(repoRoot);
 
 if (workflow.name !== 'CI checks') {
   throw new Error('CI workflow name must describe all checks, not only architecture');
@@ -79,10 +78,13 @@ const consolidatedUnitContracts = [
   'scripts/test-document-session-protocol.ts',
   'scripts/test-document-session-actions.ts',
   'scripts/test-document-session-production-cutover.ts',
+  'scripts/test-panel-session-ready-init.ts',
+  'scripts/test-panel-session-change-echo.ts',
+  'scripts/test-document-session-webview-adapter.ts',
   'scripts/test-protocol-ready-init.ts',
   'scripts/test-protocol-stale-responses.ts'
 ];
-const testUnit = packageJson.scripts?.['test:unit'] ?? '';
+const testUnit = packageScripts['test:unit'] ?? '';
 for (const contract of consolidatedUnitContracts) {
   if (!testUnit.includes(`bun ${contract}`)) {
     throw new Error(`test:unit no longer contains ${contract}`);
@@ -92,7 +94,7 @@ for (const contract of consolidatedUnitContracts) {
   }
 }
 
-const testBrowser = packageJson.scripts?.['test:browser'] ?? '';
+const testBrowser = packageScripts['test:browser'] ?? '';
 if (!testBrowser.includes('bun scripts/test-history-matrix.ts')) {
   throw new Error('test:browser must include the production mixed history matrix');
 }

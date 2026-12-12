@@ -2,12 +2,13 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, posix, resolve } from 'node:path';
 import type { TestWorkflowCommand } from './test-workflow-policy';
-import { commandIdentity, expandTestCommand } from './test-workflow-commands';
+import { commandIdentity, expandTestCommand, resolveTestScripts, type TestSuites } from './test-workflow-commands';
 import { featureCoveragePath, inspectFeatureCoverage, parseFeatureCoverage, referencesTestPath } from './feature-coverage';
 
 type Exception = { kind: 'targeted' | 'native' | 'endurance'; command: string; reason: string };
 type InventoryCommand = TestWorkflowCommand;
 export type TestInventory = {
+  suites?: TestSuites;
   separate: Record<string, Exception>;
   repeats: Array<InventoryCommand & { count: number; reason: string }>;
   resources: { process: string[]; exclusive: string[] };
@@ -48,8 +49,8 @@ export function readInventorySnapshot(root: string, staged: boolean): Snapshot {
 export function inspectTestInventory(files: Snapshot, commands: TestWorkflowCommand[], inventory: TestInventory): string[] {
   const errors: string[] = [];
   const manifest = JSON.parse(files.get('package.json') ?? '{}');
-  const scripts = manifest.scripts as Record<string, string>;
-  if (!scripts || !inventory.separate || !Array.isArray(inventory.repeats)) throw new Error('Invalid test inventory configuration');
+  if (!manifest.scripts || !inventory.separate || !Array.isArray(inventory.repeats)) throw new Error('Invalid test inventory configuration');
+  const scripts = resolveTestScripts(manifest.scripts, inventory.suites);
   const executable: InventoryCommand[] = [];
   const expand = (command: InventoryCommand) => expandTestCommand(command, scripts, 'inventory');
   for (const command of commands) executable.push(...expand(command));

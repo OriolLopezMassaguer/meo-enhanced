@@ -3065,7 +3065,16 @@ package validation finishes the base gate. Workflow contracts
 verify both that every sub-suite from `bun run test` appears exactly once in
 the release plan and that every non-UAT targeted contract is transitively
 included in the full suite, so scheduling changes cannot silently remove
-coverage. Each runnable test also has a resource classification in
+coverage.
+
+The ordered commands for `test:unit`, `test:browser-high-risk` and `test:browser`
+live in `suites` in [the test inventory](../scripts/test-inventory.json). Add one
+command per entry, including any arguments. The direct runner stops at the first
+failure. The workflow expands the same entries for scheduling and reporting.
+CI runs `test:unit`, including initialization, change acknowledgements and
+Webview recovery. Run `bun run test:inventory` to check registration and repeats.
+
+Each runnable test also has a resource classification in
 `scripts/test-inventory.json`: `process` permits bounded concurrency for isolated
 process-only work; `exclusive` runs without any other command in this workflow.
 Browser, real frame/pixel/timing, desktop focus, clipboard and native input checks

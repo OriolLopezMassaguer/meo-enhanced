@@ -1,3 +1,4 @@
+import { readTestScripts } from './test-workflow-commands';
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -290,10 +291,7 @@ assert.throws(
 );
 
 const repoRoot = resolve(import.meta.dir, '..');
-const packageJson = JSON.parse(
-  readFileSync(resolve(repoRoot, 'package.json'), 'utf8')
-) as { scripts?: Record<string, string> };
-const packageScripts = packageJson.scripts ?? {};
+const packageScripts = readTestScripts(repoRoot);
 for (const contract of [
   'scripts/test-host-view-navigation-lifecycle.ts',
   'scripts/test-panel-session-tab-navigation.ts',

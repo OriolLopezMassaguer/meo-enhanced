@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkTestInventory, inspectTestInventory, readInventorySnapshot, type TestInventory } from './check-test-inventory';
@@ -10,6 +10,16 @@ const fixture = (scripts: Record<string, string> = { test: 'bun scripts/test-a.t
   ['package.json', JSON.stringify({ scripts })], ['scripts/test-a.ts', 'export const value = 1;']
 ]);
 assert.deepEqual(inspectTestInventory(fixture(), [command], empty()), []);
+const grouped = fixture({ test: 'bun run test:unit', 'test:unit': 'bun scripts/run-test-suite.ts test:unit' });
+const suite = (entries: string[]): TestInventory => ({ ...empty(), suites: { 'test:unit': entries } });
+assert.deepEqual(inspectTestInventory(grouped, [command], suite(['bun scripts/test-a.ts --mode=fixture'])), []);
+assert.throws(() => inspectTestInventory(grouped, [command], empty()), /Missing test suite/);
+assert.throws(() => inspectTestInventory(fixture(), [command], suite(['bun scripts/test-a.ts'])), /matching package entry/);
+for (const entries of [[], [''], ['bun scripts/test-a.ts && bun scripts/test-a.ts']]) {
+  assert.throws(() => inspectTestInventory(grouped, [command], suite(entries)), /Invalid test suite/);
+}
+assert.throws(() => inspectTestInventory(grouped, [command], suite(['bun run test:unit'])), /Cyclic/);
+assert.throws(() => inspectTestInventory(grouped, [command], suite(['bun scripts/test-a.ts || true'])), /Unsupported/);
 const orphan = fixture({ test: 'bun scripts/test-a.ts', 'test:new': 'bun scripts/test-new.ts' });
 orphan.set('scripts/test-new.ts', 'throw new Error("must never execute during inventory");');
 assert.ok(inspectTestInventory(orphan, [command], empty()).some(error => error.includes('Unregistered test: scripts/test-new.ts')));
@@ -93,9 +103,9 @@ try {
   git('init', '--quiet');
   mkdirSync(join(root, 'scripts'));
   const save = (path: string, text: string) => writeFileSync(join(root, path), text);
-  save('package.json', fixture().get('package.json')!);
+  save('package.json', grouped.get('package.json')!);
   save('scripts/test-a.ts', 'import "./test-workflow-policy"; throw new Error("inventory must never run tests");');
-  save('scripts/test-inventory.json', JSON.stringify(empty()));
+  save('scripts/test-inventory.json', JSON.stringify(suite(['bun scripts/test-a.ts'])));
   save('scripts/test-workflow-policy.ts', `
     export const parseTestWorkflowRequest = () => ({});
     export const createTestWorkflowPlan = () => ({});
@@ -106,8 +116,9 @@ try {
   save('scripts/test-new.ts', '');
   assert.ok(readInventorySnapshot(root, false).has('scripts/test-new.ts'), 'Discover untracked, nonignored new tests');
   git('add', 'scripts/test-new.ts');
-  save('package.json', JSON.stringify({ scripts: { test: 'bun scripts/test-a.ts && bun scripts/test-new.ts' } }));
-  save('scripts/test-inventory.json', JSON.stringify({ ...empty(), resources: { process: ['scripts/test-a.ts', 'scripts/test-new.ts'], exclusive: [] } }));
+  const both = { ...suite(['bun scripts/test-a.ts', 'bun scripts/test-new.ts']),
+    resources: { process: ['scripts/test-a.ts', 'scripts/test-new.ts'], exclusive: [] } };
+  save('scripts/test-inventory.json', JSON.stringify(both));
   await checkTestInventory(root, false);
   await assert.rejects(checkTestInventory(root, true), /Unregistered test: scripts\/test-new.ts/,
     'An unstaged registration must not fix the staged snapshot');
@@ -130,7 +141,7 @@ try {
     export const flattenTestWorkflowCommands = () => [{ args: ['run', 'test'] }];
   `);
   save('package.json', JSON.stringify({
-    scripts: { test: 'bun scripts/test-a.ts && bun scripts/test-new.ts' },
+    scripts: JSON.parse(grouped.get('package.json')!).scripts,
     contributes: { configuration: { properties: { 'meoEnhanced.fixture': {} } } }
   }));
   mkdirSync(join(root, 'docs'));
@@ -153,6 +164,28 @@ try {
   await checkTestInventory(root, false);
   await assert.rejects(checkTestInventory(root, true), /Obsolete public capability: meoEnhanced.removed/,
     'An unstaged catalog repair cannot hide a staged obsolete public ID');
+
+  // Exercise the package entry in a disposable project, including argument forwarding
+  // and the same stop-on-first-failure behavior as the old && chain.
+  save('package.json', JSON.stringify({ scripts: {
+    'test:unit': 'bun scripts/run-test-suite.ts test:unit', 'test:nested': 'bun scripts/test-a.ts --mode=first'
+  } }));
+  save('scripts/test-inventory.json', JSON.stringify(suite([
+    'bun run test:nested', 'bun scripts/test-new.ts', 'bun scripts/test-a.ts --mode=last'
+  ])));
+  save('scripts/test-a.ts', 'console.log("received", process.argv[2]);');
+  save('scripts/test-new.ts', 'process.exit(17);');
+  const run = (name: string) => spawnSync(process.execPath, [join(import.meta.dir, 'run-test-suite.ts'), name],
+    { cwd: root, env, encoding: 'utf8' });
+  const failed = run('test:unit');
+  assert.equal(failed.status, 17, failed.stderr);
+  assert.match(failed.stdout, /received --mode=first/);
+  assert.doesNotMatch(failed.stdout, /--mode=last/);
+  save('scripts/test-new.ts', 'console.log("middle");');
+  const passed = run('test:unit');
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /received --mode=first[\s\S]*middle[\s\S]*received --mode=last/);
+  assert.match(run('test:nested').stderr, /Unknown test suite/);
 } finally {
   for (const [key, value] of inheritedGit) process.env[key] = value;
   rmSync(root, { recursive: true, force: true });
