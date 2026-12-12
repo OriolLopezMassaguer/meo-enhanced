@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { createNormalizedOffsetMapper } from '../foundation/documentText';
 import type { SerializedDiagnostic } from '../protocol/diagnostics';
 
 export type VscodeDiagnosticsAdapter = {
@@ -10,29 +11,6 @@ export function createVscodeDiagnosticsAdapter(document: vscode.TextDocument): V
   return {
     read: () => serializeDiagnostics(document)
   };
-}
-
-function mapDocumentOffsetToNormalizedOffset(documentText: string, documentOffset: number): number {
-  const target = Math.max(0, Math.min(documentOffset, documentText.length));
-  let normalizedIndex = 0;
-  let documentIndex = 0;
-
-  while (documentIndex < target) {
-    if (documentText.charCodeAt(documentIndex) === 13) {
-      if (documentText.charCodeAt(documentIndex + 1) === 10 && documentIndex + 1 < target) {
-        documentIndex += 2;
-      } else {
-        documentIndex += 1;
-      }
-      normalizedIndex += 1;
-      continue;
-    }
-
-    documentIndex += 1;
-    normalizedIndex += 1;
-  }
-
-  return normalizedIndex;
 }
 
 function normalizeDiagnosticCode(code: vscode.Diagnostic['code']): string | undefined {
@@ -56,11 +34,12 @@ function serializeDiagnostics(document: vscode.TextDocument): SerializedDiagnost
   if (!diagnostics.length) return [];
 
   const documentText = document.getText();
-  const normalizedTextLength = documentText.replace(/\r\n?/g, '\n').length;
+  const normalizedOffset = createNormalizedOffsetMapper(documentText);
+  const normalizedTextLength = normalizedOffset(documentText.length);
   const serialized: SerializedDiagnostic[] = [];
   for (const diagnostic of diagnostics) {
-    const from = mapDocumentOffsetToNormalizedOffset(documentText, document.offsetAt(diagnostic.range.start));
-    const to = mapDocumentOffsetToNormalizedOffset(documentText, document.offsetAt(diagnostic.range.end));
+    const from = normalizedOffset(document.offsetAt(diagnostic.range.start));
+    const to = normalizedOffset(document.offsetAt(diagnostic.range.end));
     const range = clampDiagnosticRange(from, to, normalizedTextLength);
     if (!range) continue;
     const severity = diagnostic.severity;

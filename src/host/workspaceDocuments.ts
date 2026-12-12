@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { createHash } from 'node:crypto';
-import { normalizeDocumentText } from '../foundation/documentText';
+import { createDocumentOffsetMapper, normalizeDocumentText } from '../foundation/documentText';
 import type { MarkdownListItem, WorkspaceDocumentsValue } from '../foundation/workspaceDocument';
 import { decodeWorkspaceDocumentsRequest, decodeDocumentOperationResponse, type DocumentOperation, type DocumentOperationResponse, type WorkspaceDocumentsRequest } from '../protocol/workspaceDocuments';
 
@@ -134,7 +134,7 @@ export function createWorkspaceDocumentsHost(dependencies: {
         else {
           const raw = targetDocument.getText();
           if (normalizeDocumentText(raw) !== text) throw stale();
-          const rawOffset = (offset: number) => { let at = 0, normalized = 0; while (normalized < offset && at < raw.length) { if (raw[at] === '\r' && raw[at + 1] === '\n') at++; at++; normalized++; } return at; };
+          const rawOffset = createDocumentOffsetMapper(raw);
           const change = new vscode.WorkspaceEdit();
           change.replace(uri, new vscode.Range(targetDocument.positionAt(rawOffset(edit.from)), targetDocument.positionAt(rawOffset(edit.from + edit.expected.length))), edit.insert);
           if (!await vscode.workspace.applyEdit(change)) throw new Error('Edit was rejected / 编辑未能完成');

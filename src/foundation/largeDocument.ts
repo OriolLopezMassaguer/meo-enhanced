@@ -47,6 +47,27 @@ const countMatches = (text: string, pattern: RegExp, excluded: readonly FenceRan
   return count;
 };
 
+// Scan each destination only once. Thousands of incomplete openers on a
+// single line must not each search the remaining line for a closing bracket.
+function countInlineImages(text: string, excluded: readonly FenceRange[]): number {
+  const opener = /!\[(?:[^\[\]\\\r\n]|\\[^\r\n]|\[[^\[\]\r\n]*\])*\]\(/gu;
+  const boundary = /[)\r\n]/g;
+  let count = 0, cursor = 0;
+  for (let start; (start = opener.exec(text)) !== null;) {
+    while (cursor < excluded.length && excluded[cursor]!.to <= start.index) cursor++;
+    if (cursor < excluded.length && start.index >= excluded[cursor]!.from) {
+      opener.lastIndex = excluded[cursor]!.to;
+      continue;
+    }
+    boundary.lastIndex = opener.lastIndex;
+    const end = boundary.exec(text);
+    if (!end) break;
+    if (end[0] === ')') count++;
+    opener.lastIndex = boundary.lastIndex;
+  }
+  return count;
+}
+
 const lineDimensions = (text: string): { lines: number; maxLineLength: number } => {
   let lines = 1, start = 0, maxLineLength = 0;
   for (let index = 0; index < text.length; index += 1) {
@@ -86,7 +107,7 @@ export function assessLargeDocument(text: string): LargeDocumentAssessment {
     maxCodeBlockLength = Math.max(maxCodeBlockLength, text.length - opened.from);
   }
   const tableDelimiter = /^(?! {4}| {0,3}\t)[ \t]*(?=[|:-])(?=[^\r\n]*\|)\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/gmu;
-  const tables = countMatches(text, tableDelimiter, excluded);
+  let tables = 0;
   let maxTableRows = 0, fenceIndex = 0, tableBodyTo = 0;
   for (const match of text.matchAll(tableDelimiter)) {
     // Delimiter-shaped cell contents are still rows of the current table.
@@ -94,6 +115,7 @@ export function assessLargeDocument(text: string): LargeDocumentAssessment {
     if (match.index < tableBodyTo) continue;
     while (fenceIndex < excluded.length && excluded[fenceIndex]!.to <= match.index) fenceIndex++;
     if (fenceIndex < excluded.length && match.index >= excluded[fenceIndex]!.from) continue;
+    tables++;
     let from = text.indexOf('\n', match.index), rows = 0;
     while (from >= 0 && ++from < text.length) {
       const end = text.indexOf('\n', from), line = text.slice(from, end < 0 ? text.length : end);
@@ -103,7 +125,7 @@ export function assessLargeDocument(text: string): LargeDocumentAssessment {
     maxTableRows = Math.max(maxTableRows, rows);
     tableBodyTo = from < 0 ? text.length : from;
   }
-  const images = countMatches(text, /!\[[^\]\r\n]*\]\([^\r\n]+\)/gu, excluded);
+  const images = countInlineImages(text, excluded);
   const displayMathDelimiters = countMatches(text, /^\$\$\s*$/gmu, excluded);
   // Admission counts potential rich blocks conservatively; the explicit syntax
   // preference still owns whether these markers are rendered as mathematics.
