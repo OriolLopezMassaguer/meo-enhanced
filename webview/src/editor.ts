@@ -4457,6 +4457,10 @@ export function createEditor({
           acquiredMermaidPresentationResources = mermaidDiagramPresentationConsumer.acquire();
         }
         try {
+          // CodeMirror synchronizes the native selection before notifying
+          // update listeners. Its first layout must see the destination font
+          // and line height, after we captured the previous reading position.
+          syncModeClasses();
           // Line-number extensions are shared by both modes. Keep their
           // compartment so switching does not rebuild the gutter.
           view.dispatch({
@@ -4500,7 +4504,6 @@ export function createEditor({
           tableColumnWidthAdapter.adapter.acquire();
         }
         documentReadingPreparation?.schedule(view.state);
-        syncModeClasses();
         // Reconfiguration invalidates CodeMirror's height map. Finish its queued
         // measurement before the browser can paint the unanchored intermediate frame.
         flushEditorLayout(view);

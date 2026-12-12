@@ -23,12 +23,16 @@ try {
         .find((element: any) => element.textContent === '#') as HTMLElement;
       const sourceMarkerColor = marker ? getComputedStyle(marker).color : null;
       const before = { text: editor.getText(), history: editor.getHistoryDepth(), selection: editor.view.state.selection.toJSON() };
+      editor.view.dom.style.setProperty('--meo-font-live-size', '19px');
+      editor.view.dom.style.setProperty('--meo-font-source-size', '13px');
+      const sizes = h.observeModeTypography(editor.view);
       const retained = [];
       for (const mode of ['live', 'source', 'live', 'source']) {
         const tree = h.currentSyntaxTree(editor.view.state);
         editor.setMode(mode);
         retained.push(h.currentSyntaxTree(editor.view.state) === tree);
       }
+      const firstSizes = sizes.slice();
       const after = { text: editor.getText(), history: editor.getHistoryDepth(), selection: editor.view.state.selection.toJSON() };
       editor.setText(text + '\n\nChanged tail');
       h.forceParsing(editor.view, editor.getText().length, 5000);
@@ -48,11 +52,12 @@ try {
       const refreshWork = h.captureLiveProjectionWork(editor);
       editor.refreshDecorations();
       const explicitRefreshRebuilt = refreshWork();
-      return { before, after, retained, sourceMarkerColor, changedRetained: h.currentSyntaxTree(editor.view.state) === changedTree,
+      return { before, after, retained, firstSizes, sourceMarkerColor, changedRetained: h.currentSyntaxTree(editor.view.state) === changedTree,
         emptyRetained, identicalSelectionRebuilt, changedSelectionRebuilt, explicitRefreshRebuilt, stableBefore, stableAfter,
         changedText: editor.getText(), expectedChangedText: text + '\n\nChanged tail' };
     } finally { editor.destroy(); }
   });
+  assert.deepEqual(result.firstSizes, ['19px', '13px', '19px', '13px'], 'The first DOM update uses the destination mode font size');
   assert.deepEqual(result.retained, [true, true, true, true], 'Mode switches must retain the completed Markdown parse');
   assert.deepEqual(result.after, result.before, 'Parser reuse must preserve Document, History and Selection');
   assert.equal(result.changedRetained, true, 'An updated Document parse must also survive switching');
