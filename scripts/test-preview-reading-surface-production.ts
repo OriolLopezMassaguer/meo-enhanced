@@ -1357,6 +1357,7 @@ async function main(): Promise<void> {
           return value;
         })(),
         exportMenuBackground: exportMenuStyle.backgroundColor,
+        exportMenuRadius: Number.parseFloat(exportMenuStyle.borderRadius),
         panelRadius: Number.parseFloat(panelStyle.borderRadius),
         panelShadow: panelStyle.boxShadow,
         triggerShadow: triggerStyle.boxShadow
@@ -1374,6 +1375,8 @@ async function main(): Promise<void> {
       'The open Preview font trigger must use the shared selected border');
     assert.equal(dropdownThemeContract.panelShadow, dropdownThemeContract.floatingShadow,
       'Preview font popup must share the floating surface shadow');
+    assert.equal(dropdownThemeContract.panelRadius, dropdownThemeContract.exportMenuRadius,
+      'Preview font dropdown and export menu share the same popup corners');
     assert.deepEqual({
       controlAppearance: dropdownThemeContract.controlAppearance,
       panelAppearance: dropdownThemeContract.panelAppearance,
@@ -1384,7 +1387,7 @@ async function main(): Promise<void> {
       controlAppearance: 'light',
       panelAppearance: 'light',
       panelHidden: false,
-      panelRadius: 6,
+      panelRadius: 10,
       triggerShadow: 'none'
     }, 'Preview dropdown popup must keep its rounded native UI surface and shadow');
     await page.keyboard.press('Escape');
