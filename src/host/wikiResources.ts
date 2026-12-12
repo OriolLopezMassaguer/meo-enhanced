@@ -1,11 +1,12 @@
 import * as vscode from 'vscode';
-import { collectWikiReferences, isWikiImageTarget, type ResolvedWikiResources } from '../foundation/wikiReference';
+import { collectWikiReferences, isWikiImageTarget, wikiImageExtensions, type ResolvedWikiResources } from '../foundation/wikiReference';
 import { resolveUiLanguage } from '../foundation/uiLanguage';
 import { load as parseYaml } from 'js-yaml';
 import MarkdownIt from 'markdown-it';
 import { searchWikiCandidates, shortestWikiTarget, type WikiSearchEntry } from '../application/wikiCandidateSearch';
 import type { LinkCandidate } from '../protocol/editorServices';
 import { markdownFileExtensions } from '../foundation/markdownFileExtensions';
+import { excludedDirectories, extensionPatterns, markdownPatterns, markdownSearchGlob, workspaceSearchExcludes } from './workspaceFileSearch';
 
 export type WikiResourceResolution = {
   uri?: vscode.Uri;
@@ -15,10 +16,11 @@ export type WikiResourceResolution = {
 
 type WikiRoot = { uri: vscode.Uri; obsidian: boolean };
 type WikiFileIndex = { files: vscode.Uri[]; byName: Map<string, vscode.Uri[]> };
+type FileKind = 'notes' | 'images' | 'attachments' | 'bare';
+type FileSearch = { pending: Promise<WikiFileIndex>; cancellation?: vscode.CancellationTokenSource };
 type FileIndex = {
-  files?: Promise<WikiFileIndex>;
+  searches: Map<FileKind, FileSearch>;
   watcher?: vscode.FileSystemWatcher;
-  cancellation?: vscode.CancellationTokenSource;
   metadata: Map<string, { title?: string; aliases?: string[] }>;
   metadataJob?: Promise<void>;
   metadataGeneration: number;
@@ -31,7 +33,21 @@ let candidateTimer: ReturnType<typeof setTimeout> | undefined;
 let lifetime = 0;
 const markdownExtensions = markdownFileExtensions;
 const MAX_INDEX_FILES = 50_000;
-const ignoredDirectories = new Set(['.git', 'node_modules', 'dist', '.cache', '.obsidian']);
+const LOOKUP_TIMEOUT_MS = 5000;
+const imagePatterns = extensionPatterns(wikiImageExtensions);
+const imageSearchGlob = '{' + imagePatterns.join(',') + '}';
+const noteSuffix = new RegExp('\\.(?:' + markdownExtensions.map(extension => extension.slice(1)).join('|') + ')$', 'i');
+const kindOf = (name: string): FileKind => noteSuffix.test(name) ? 'notes'
+  : isWikiImageTarget(name) ? 'images' : /\.[^/]+$/.test(name) ? 'attachments' : 'bare';
+
+function searchWorkspace(root: vscode.Uri, kind: FileKind, token: vscode.CancellationToken) {
+  const include = kind === 'notes' ? markdownSearchGlob : kind === 'images' ? imageSearchGlob
+    : kind === 'bare' ? '**/*' : '**/*.*';
+  const exclude = kind === 'bare' ? ['**/*.*']
+    : kind === 'attachments' ? [...markdownPatterns, ...imagePatterns] : [];
+  return vscode.workspace.findFiles(new vscode.RelativePattern(root, include),
+    workspaceSearchExcludes(root, exclude), MAX_INDEX_FILES + 1, token);
+}
 const metadataParser = new MarkdownIt();
 
 function issue(uri: vscode.Uri, english: string, chinese: string): string {
@@ -43,19 +59,28 @@ function incompleteIndex(root: vscode.Uri): Error {
 }
 
 /** findFiles only searches open workspaces; a standalone vault uses its filesystem provider. */
-async function readVaultFiles(root: vscode.Uri, cancellation: vscode.CancellationToken): Promise<vscode.Uri[]> {
+async function readVaultFiles(root: vscode.Uri, kind: FileKind, cancellation: vscode.CancellationToken): Promise<vscode.Uri[]> {
   const directories = [root];
   const files: vscode.Uri[] = [];
-  let entriesRead = 0;
+  let directoriesSeen = 1;
+  const deadline = Date.now() + LOOKUP_TIMEOUT_MS;
+  let visited = 0;
   while (directories.length) {
-    if (cancellation.isCancellationRequested) throw incompleteIndex(root);
+    if (cancellation.isCancellationRequested || Date.now() >= deadline) throw incompleteIndex(root);
     const currentDirectory = directories.pop()!;
     for (const [name, type] of await vscode.workspace.fs.readDirectory(currentDirectory)) {
-      if (++entriesRead > MAX_INDEX_FILES) throw incompleteIndex(root);
-      // Never follow directory symlinks out of the vault or into a traversal cycle.
+      if (++visited % 1024 === 0 && (cancellation.isCancellationRequested || Date.now() >= deadline)) {
+        throw incompleteIndex(root);
+      }
+      // Bound directory traversal separately so unrelated assets cannot exhaust the note budget.
       if (type & vscode.FileType.Directory) {
-        if (!ignoredDirectories.has(name) && !(type & vscode.FileType.SymbolicLink)) directories.push(vscode.Uri.joinPath(currentDirectory, name));
-      } else if (type & vscode.FileType.File) files.push(vscode.Uri.joinPath(currentDirectory, name));
+        if (excludedDirectories.has(name) || (type & vscode.FileType.SymbolicLink)) continue;
+        if (++directoriesSeen > MAX_INDEX_FILES) throw incompleteIndex(root);
+        directories.push(vscode.Uri.joinPath(currentDirectory, name));
+      } else if ((type & vscode.FileType.File) && kindOf(name) === kind) {
+        if (files.length >= MAX_INDEX_FILES) throw incompleteIndex(root);
+        files.push(vscode.Uri.joinPath(currentDirectory, name));
+      }
     }
   }
   return files;
@@ -92,8 +117,8 @@ function rootFor(document: vscode.Uri): Promise<WikiRoot> {
 
 function invalidate(entry: FileIndex, namesChanged = true): void {
   if (namesChanged) {
-    entry.cancellation?.cancel();
-    entry.files = undefined;
+    for (const search of entry.searches.values()) search.cancellation?.cancel();
+    entry.searches.clear();
     roots.clear();
   }
   if (changeTimer) clearTimeout(changeTimer);
@@ -107,20 +132,28 @@ function fileIndexFor(root: vscode.Uri): FileIndex {
   const key = root.toString();
   let entry = indexes.get(key);
   if (!entry) {
-    entry = { metadata: new Map(), metadataGeneration: 0 };
+    entry = { searches: new Map(), metadata: new Map(), metadataGeneration: 0 };
     indexes.set(key, entry);
     const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**/*'));
     entry.watcher = watcher;
     const current = entry;
     const relevant = (uri: vscode.Uri) => !/(?:^|\/)(?:\.git|node_modules|dist|\.cache)(?:\/|$)/.test(uri.path.slice(root.path.length));
-    const changedName = (uri: vscode.Uri) => { if (relevant(uri)) { current.metadata.delete(uri.toString()); current.metadataGeneration++; current.metadataJob = undefined; invalidate(current); } };
+    const changedName = (uri: vscode.Uri) => {
+      if (!relevant(uri)) return;
+      // A create/delete event can concern a whole directory, even when
+      // its name has a file extension. Retain metadata for unchanged notes.
+      current.metadata.delete(uri.toString());
+      current.metadataGeneration++;
+      current.metadataJob = undefined;
+      invalidate(current);
+    };
     watcher.onDidCreate(changedName);
     watcher.onDidDelete(changedName);
     // Content changes keep the filename index; note metadata and images refresh independently.
     watcher.onDidChange(uri => {
       if (!relevant(uri)) return;
       if (isWikiImageTarget(uri.path)) invalidate(current, false);
-      else if (/\.(?:md|markdown|mdx|mdc)$/i.test(uri.path)) {
+      else if (noteSuffix.test(uri.path)) {
         current.metadata.delete(uri.toString()); current.metadataGeneration++; current.metadataJob = undefined; notifyCandidates();
       }
     });
@@ -164,7 +197,7 @@ function prepareMetadata(root: vscode.Uri, files: readonly vscode.Uri[]): void {
   const worker = async () => {
     while (next < files.length && generation === entry.metadataGeneration && owner === lifetime) {
       const uri = files[next++], key = uri.toString();
-      if (!/\.(?:md|markdown|mdx|mdc)$/i.test(uri.path) || entry.metadata.has(key)) continue;
+      if (entry.metadata.has(key)) continue;
       let metadata: { title?: string; aliases?: string[] } = {};
       try {
         const open = vscode.workspace.textDocuments?.find(document => document.uri.toString() === key);
@@ -190,21 +223,21 @@ export async function wikiPathDirectory(path: string, document: vscode.Uri): Pro
 
 /** Completion and navigation use the same root and complete filename index. */
 export async function wikiLinkCandidates(query: string, document: vscode.Uri): Promise<readonly LinkCandidate[]> {
-  const root = await rootFor(document), index = await indexedFiles(root.uri), entry = fileIndexFor(root.uri);
+  const root = await rootFor(document), index = await indexedFiles(root.uri, 'notes'), entry = fileIndexFor(root.uri);
   prepareMetadata(root.uri, index.files);
-  const paths = index.files.filter(uri => /\.(?:md|markdown|mdx|mdc)$/i.test(uri.path))
+  const paths = index.files
     .map(uri => ({ uri, path: uri.path.slice(root.uri.path.replace(/\/$/, '').length + 1) }))
     .filter(value => value.path.length <= 1000 && !/[\r\n|#]|\[\[|\]\]/.test(value.path));
   const records: WikiSearchEntry[] = paths.map(({ uri, path }) => {
     const open = vscode.workspace.textDocuments?.find(document => document.uri.toString() === uri.toString());
-    return { path, name: path.split('/').at(-1)!.replace(/\.(?:md|markdown|mdx|mdc)$/i, ''),
+    return { path, name: path.split('/').at(-1)!.replace(noteSuffix, ''),
       ...(open ? readMetadata(open.getText()) : entry.metadata.get(uri.toString())) };
   });
   const directory = document.path.slice(root.uri.path.replace(/\/$/, '').length + 1).split('/').slice(0, -1).join('/');
   const groups = new Map<string, string[]>();
-  for (const uri of index.files.filter(uri => /\.(?:md|markdown|mdx|mdc)$/i.test(uri.path))) {
+  for (const uri of index.files) {
     const path = uri.path.slice(root.uri.path.replace(/\/$/, '').length + 1);
-    const key = fold(path.split('/').at(-1)!.replace(/\.(?:md|markdown|mdx|mdc)$/i, ''), root.uri);
+    const key = fold(path.split('/').at(-1)!.replace(noteSuffix, ''), root.uri);
     const group = groups.get(key) ?? []; group.push(path); groups.set(key, group);
   }
   return searchWikiCandidates(records, query, directory).map(({ entry: candidate, display }) => {
@@ -214,28 +247,28 @@ export async function wikiLinkCandidates(query: string, document: vscode.Uri): P
   }).filter(candidate => candidate.insert.length <= 1000);
 }
 
-async function indexedFiles(root: vscode.Uri): Promise<WikiFileIndex> {
+async function indexedFiles(root: vscode.Uri, kind: FileKind): Promise<WikiFileIndex> {
   const generation = lifetime;
   const entry = fileIndexFor(root);
-  if (!entry.files) {
-    const current = entry;
+  let search = entry.searches.get(kind);
+  if (!search) {
     const cancellation = new vscode.CancellationTokenSource();
-    current.cancellation = cancellation;
+    const token = cancellation.token;
     let timer: ReturnType<typeof setTimeout>;
     const timeout = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => { cancellation.cancel(); reject(incompleteIndex(root)); }, 5000);
+      timer = setTimeout(() => { cancellation.cancel(); reject(incompleteIndex(root)); }, LOOKUP_TIMEOUT_MS);
     });
-    const search = vscode.workspace.getWorkspaceFolder(root) ? vscode.workspace.findFiles(
-      new vscode.RelativePattern(root, '**/*'), '**/{.git,node_modules,dist,.cache,.obsidian}/**', MAX_INDEX_FILES + 1, cancellation.token
-    ) : readVaultFiles(root, cancellation.token);
-    const pending = Promise.race([search, timeout]).then(files => {
-      if (cancellation.token.isCancellationRequested || files.length > MAX_INDEX_FILES) {
-        throw incompleteIndex(root);
+    const lookup = async () => vscode.workspace.getWorkspaceFolder(root)
+      ? searchWorkspace(root, kind, token) : readVaultFiles(root, kind, token);
+    const pending = Promise.race([lookup(), timeout]).then(files => {
+      if (token.isCancellationRequested || files.length > MAX_INDEX_FILES) throw incompleteIndex(root);
+      const prefix = fold(root.path.replace(/\/$/, '') + '/', root);
+      const scoped = files.filter(uri => uri.scheme === root.scheme && uri.authority === root.authority
+        && fold(uri.path, root).startsWith(prefix) && kindOf(uri.path) === kind);
+      if (kind === 'notes') {
+        const retained = new Set(scoped.map(uri => uri.toString()));
+        for (const key of entry.metadata.keys()) if (!retained.has(key)) entry.metadata.delete(key);
       }
-      const prefix = fold(`${root.path.replace(/\/$/, '')}/`, root);
-      const scoped = files.filter(uri => uri.scheme === root.scheme && uri.authority === root.authority && fold(uri.path, root).startsWith(prefix));
-      const retained = new Set(scoped.map(uri => uri.toString()));
-      for (const key of current.metadata.keys()) if (!retained.has(key)) current.metadata.delete(key);
       const byName = new Map<string, vscode.Uri[]>();
       for (const uri of scoped) {
         const name = fold(uri.path.split('/').at(-1)!, root);
@@ -244,14 +277,18 @@ async function indexedFiles(root: vscode.Uri): Promise<WikiFileIndex> {
         byName.set(name, candidates);
       }
       return { files: scoped, byName };
-    }).finally(() => { clearTimeout(timer!); cancellation.dispose(); if (current.cancellation === cancellation) current.cancellation = undefined; });
-    current.files = pending;
-    pending.catch(() => { if (current.files === pending) current.files = undefined; });
+    }).finally(() => {
+      clearTimeout(timer!);
+      if (search?.cancellation === cancellation) search.cancellation = undefined;
+      cancellation.dispose();
+    });
+    search = { pending, cancellation };
+    entry.searches.set(kind, search);
+    pending.catch(() => { if (entry.searches.get(kind) === search) entry.searches.delete(kind); });
   }
-  const pending = entry.files!;
-  const files = await pending;
+  const index = await search.pending;
   if (generation !== lifetime) throw new Error('Wiki lookup cancelled / Wiki 文件查找已取消');
-  return entry.files === pending ? files : indexedFiles(root);
+  return entry.searches.get(kind) === search ? index : indexedFiles(root, kind);
 }
 
 /** Explicit paths bypass the index. Short names must resolve uniquely within one vault. */
@@ -299,10 +336,15 @@ export async function resolveWikiResource(rawTarget: string, document: vscode.Ur
     }
   }
   try {
-    const index = await indexedFiles(root.uri);
-    const suffixes = variants.map(variant => `/${fold(variant, root.uri)}`);
-    const matches = target.includes('/') ? index.files.filter(uri => suffixes.some(suffix => fold(uri.path, root.uri).endsWith(suffix)))
-      : variants.flatMap(variant => index.byName.get(fold(variant, root.uri)) ?? []);
+    // Extensionless targets may refer to both a note and a literal file.
+    // Check both partitions to retain the original ambiguity guarantee.
+    const kinds = [...new Set(variants.map(kindOf))];
+    const matches = (await Promise.all(kinds.map(async kind => {
+      const index = await indexedFiles(root.uri, kind);
+      const names = variants.filter(variant => kindOf(variant) === kind).map(variant => fold(variant, root.uri));
+      if (!target.includes('/')) return names.flatMap(name => index.byName.get(name) ?? []);
+      return index.files.filter(uri => names.some(name => fold(uri.path, root.uri).endsWith('/' + name)));
+    }))).flat();
     if (matches.length === 1) return withFragment(matches[0]);
     if (matches.length > 1) {
       const candidates = matches.map(uri => uri.path.slice(root.uri.path.replace(/\/$/, '').length + 1)).sort();
@@ -332,6 +374,15 @@ export function onDidChangeWikiResources(listener: (candidatesOnly?: boolean) =>
   return { dispose: () => { listeners.delete(listener); } };
 }
 
+export function invalidateWikiSearch(): void {
+  roots.clear();
+  for (const entry of indexes.values()) {
+    entry.metadataGeneration++;
+    entry.metadataJob = undefined;
+    invalidate(entry);
+  }
+}
+
 export function disposeWikiResources(): void {
   lifetime++;
   if (changeTimer) clearTimeout(changeTimer);
@@ -339,7 +390,7 @@ export function disposeWikiResources(): void {
   if (candidateTimer) clearTimeout(candidateTimer);
   candidateTimer = undefined;
   for (const entry of indexes.values()) {
-    entry.cancellation?.cancel();
+    for (const search of entry.searches.values()) search.cancellation?.cancel();
     entry.watcher?.dispose();
   }
   indexes.clear();

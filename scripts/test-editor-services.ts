@@ -16,7 +16,8 @@ class CancellationTokenSource {
 mock.module('vscode', () => ({ version: '1.140.0', CancellationTokenSource, FileType: { File: 1, Directory: 2 },
   Uri: { file: URI.file, parse: URI.parse, joinPath: Utils.joinPath }, RelativePattern: class {},
   env: { appName: 'Visual Studio Code', remoteName: 'ssh-remote', clipboard: { readText: async () => clipboard, writeText: async (text: string) => { if (failWrite) throw new Error('Clipboard unavailable'); clipboard = text; } } },
-  workspace: { findFiles: async () => uris, getWorkspaceFolder: () => ({ uri: root }),
+  workspace: { getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }),
+    findFiles: async () => uris, getWorkspaceFolder: () => ({ uri: root }),
     createFileSystemWatcher: () => ({ onDidCreate() {}, onDidDelete() {}, onDidChange() {}, dispose() {} }),
     fs: { readFile: async () => new TextEncoder().encode(file), stat: async (uri: URI) => {
       stats.push(uri.path); if (!uris.some(value => value.toString() === uri.toString())) throw new Error('not found'); return { type: 1, size: file.length };

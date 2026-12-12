@@ -13,8 +13,11 @@ export type WikiReference = {
   height?: number;
 };
 
+export const wikiImageExtensions = ['png', 'jpg', 'jpeg', 'jfif', 'gif', 'webp', 'avif', 'svg', 'bmp', 'ico', 'tif', 'tiff'] as const;
+const wikiImageSuffix = new RegExp('\\.(?:' + wikiImageExtensions.join('|') + ')(?:#.*)?$', 'i');
+
 export function isWikiImageTarget(target: string): boolean {
-  return /\.(?:png|jpe?g|jfif|gif|webp|avif|svg|bmp|ico|tiff?)(?:#.*)?$/i.test(target);
+  return wikiImageSuffix.test(target);
 }
 
 /** Wiki destinations are literal filenames; URI decoding belongs to transport only. */

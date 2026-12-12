@@ -12,7 +12,7 @@ import { sendVscodeNativeSelection, watchVscodeSelectionTargets, type NativeSele
 import { createVscodeSidebarOutline } from './host/vscodeSidebarOutline';
 import { createBackgroundPreviewRenderer } from './host/previewRenderWorker';
 import { createImageDimensionCatalog } from './host/imageDimensions';
-import { disposeWikiResources, resolveDocumentWikiResources } from './host/wikiResources';
+import { disposeWikiResources, invalidateWikiSearch, resolveDocumentWikiResources } from './host/wikiResources';
 import type { ResolvedWikiResources } from './foundation/wikiReference';
 import { shouldPreloadMermaid, webviewPreloadModules } from './extension/webviewResourceHints';
 import { createGitApiWatcher, refreshRepositorySessions } from './git/gitApiWatch';
@@ -276,7 +276,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Docume
   );
 
   context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(() => invalidateWikiSearch()),
     vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration('files.exclude') || event.affectsConfiguration('search.exclude')) {
+        invalidateWikiSearch();
+      }
       if (event.affectsConfiguration('workbench.colorTheme')
         || event.affectsConfiguration('workbench.colorCustomizations')
         || event.affectsConfiguration('editor.tokenColorCustomizations')) {
