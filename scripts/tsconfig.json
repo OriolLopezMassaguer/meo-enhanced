@@ -43,6 +43,7 @@
     "test-test-*.ts",
     "test-ci-*.ts",
     "test-contributing-*.ts",
+    "test-documentation-*.ts",
     "test-feature-*.ts",
     "test-release-*.ts",
     "test-architecture-*.ts",

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120" viewBox="0 0 240 120">
+  <title>240 × 120</title>
+  <rect width="240" height="120" fill="#f6f8fa"/>
+  <rect x="10" y="10" width="220" height="100" rx="5" fill="none" stroke="#57606a" stroke-width="2"/>
+  <text x="120" y="68" font-family="Arial,sans-serif" text-anchor="middle" font-size="24" fill="#24292f">240 × 120</text>
+</svg>

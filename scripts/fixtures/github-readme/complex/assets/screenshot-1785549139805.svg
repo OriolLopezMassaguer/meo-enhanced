@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+  <title>Sample 1</title>
+  <rect x="1" y="1" width="638" height="358" rx="8" fill="#ffffff" stroke="#d1d9e0"/>
+  <path d="M12 12h616v40H12z" fill="#1a7f37"/>
+  <text x="320" y="39" font-family="Arial,sans-serif" text-anchor="middle" font-size="20" fill="#fff">Sample 1</text>
+  <rect x="20" y="70" width="213" height="268" rx="6" fill="#f0f6ff"/>
+  <path d="M253 82h320m-320 36h213m-214 24h320m-320 24h160" fill="none" stroke="#8c959f" stroke-width="10"/>
+</svg>

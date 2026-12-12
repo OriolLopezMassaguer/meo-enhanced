@@ -73,6 +73,7 @@ if (runCommands.indexOf('bun run test:unit') <= runCommands.indexOf('bun run bui
 }
 
 const consolidatedUnitContracts = [
+  'scripts/test-documentation-links.ts',
   'scripts/test-document-session.ts',
   'scripts/test-document-session-application.ts',
   'scripts/test-document-session-protocol.ts',

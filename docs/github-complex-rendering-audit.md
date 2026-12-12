@@ -71,13 +71,19 @@
 
 ## 证据与检查边界
 
-本地与 GitHub 的 DOM、尺寸、截图和输入一致性证据保存在 `tmp/github-complex-audit/`。该目录是本次审查输出，不作为运行时依赖。
+原审查将 DOM、尺寸、截图和输入一致性证据写入临时目录 `tmp/github-complex-audit/`。这些文件没有随仓库分发。以下保留原文件名，便于与本地存档核对。
 
-- [GitHub 完整样例截图](../tmp/github-complex-audit/github-top.png)
-- [GitHub HTML 行内样式](../tmp/github-complex-audit/github-html.png) / [本地对应区域](../tmp/github-complex-audit/local-html-inline.png)
-- [GitHub 最小样例的脚注和删除线](../tmp/github-complex-audit/github-probe-footnotes.png) / [本地对应区域](../tmp/github-complex-audit/local-probe-footnotes.png)
+- 完整样例截图 `github-top.png`。
+- HTML 行内样式 `github-html.png` 和 `local-html-inline.png`。
+- 最小样例的脚注和删除线 `github-probe-footnotes.png` 和 `local-probe-footnotes.png`。
 - `github-wide.json`、`local-wide.json`、`local-narrow.json`、`github-probe.json`、`local-probe-link.json`。
 
 GitHub 680px 实页重载时外部样式未能正常加载，因此 `github-narrow.json` 和相应截图不作为视觉通过证据。窄面板结论仅针对本地生产 Preview。没有将浏览器结果视为真实 VS Code 滑块拖动验收；本轮没有重测深色实页或原生 VS Code 操作。HTML/PDF/Word 使用既有合成样例验证，未将完整复杂文档的分页逐页验收。重命名后的测试文件中，指向原文件名的相对文件链接以及故意无效的 URL 也不作为本轮导航缺陷依据。
 
 后续维护重点是复杂嵌套图的布局差异和真实 VS Code 视觉验收。所有预设校准继续限定在 GitHub 分支，保持默认 Preview、Live、Source 和 Word 的既有行为。
+
+## 复查本地样例
+
+[复杂 README](../scripts/fixtures/github-readme/complex/README.md) 的正文保持原样。[本地资源](../scripts/fixtures/github-readme/complex/assets/)使用合成 SVG，包含 15 个图片目标和 3 个拼写不同的相对文件链接目标。名称中标有尺寸的占位图按该尺寸生成。历史截图的原始尺寸没有重新核对，因此新资源只用于验证加载、排版和跳转，不能作为历史像素对比基准。
+
+运行 [文档与资源检查](../scripts/test-documentation-links.ts) 可检查本地引用和图片尺寸。运行 [GitHub 兼容性检查](../scripts/test-github-readme-compatibility.ts) 和 [预设检查](../scripts/test-preview-presets.ts) 可复查渲染行为。这些检查不访问 GitHub 实页。

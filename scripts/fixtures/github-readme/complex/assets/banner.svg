@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="156" viewBox="0 0 960 156">
+  <title>Wide banner</title>
+  <rect width="960" height="156" fill="#0a3069"/>
+  <path d="M32 36h192M32 78h112M32 120h160M928 36H736M928 78H816M928 120H768" stroke="#54aeff" stroke-width="10"/>
+  <text x="480" y="92" font-family="Arial,sans-serif" text-anchor="middle" font-size="42" fill="#ffffff">Markdown preview</text>
+</svg>
