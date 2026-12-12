@@ -175,7 +175,19 @@ exports.run = async function () {
     try {
     for (const [action, command] of Object.entries(commands)) {
       assert.ok(commandIds.includes(command), `Required native command is unavailable: ${command}`);
-      await selectMode('live');
+      // Reopening the editor and updating workspace settings can move the
+      // toolbar between a coordinate read and the press. Address the actual
+      // mode button in the new frame and verify trusted activation.
+      const modeButton = 'button[data-mode="live"]';
+      await frame.page().bringToFront();
+      await frame.$eval(modeButton, button => {
+        button.addEventListener('click', event => { button.__modeActivated = event.isTrusted; }, {once: true});
+        button.focus();
+        if (document.activeElement !== button) throw Error('Live button did not receive focus');
+      });
+      await frame.page().keyboard.press('Space');
+      assert.ok(await frame.$eval(modeButton, button => button.__modeActivated), 'Live requires a trusted click after reopen');
+      await waitModeReady('live');
       const selector = '.meo-md-html-table:not(.meo-md-html-table-sticky-table) tbody textarea[data-table-col="1"]';
       await frame.click('.meo-md-html-table:not(.meo-md-html-table-sticky-table) tbody tr:first-child td:nth-child(2) .meo-md-html-table-cell-preview');
       await frame.waitForSelector(selector, { visible: true });
@@ -191,7 +203,13 @@ exports.run = async function () {
       let resolveHandoff, rejectHandoff, handoffAdmitted = false, timeout;
       const handoffDone = new Promise((resolve, reject) => { resolveHandoff = resolve; rejectHandoff = reject; });
       void handoffDone.catch(() => {});
-      await inputPage.exposeFunction(binding, before => {
+      const client = frame.client, contextId = frame.mainRealm().context?.id;
+      assert.ok(client && Number.isInteger(contextId), 'Missing active input frame context');
+      let ready = false;
+      const receive = event => {
+        if (event.name !== binding || event.executionContextId !== contextId) return;
+        if (event.payload === 'ready') { ready = true; return; }
+        const before = JSON.parse(event.payload);
         try {
           assert.equal(receipt.before, undefined, 'One real input event must initiate exactly one native handoff');
           receipt.before = before; receipt.hostBefore = doc.getText(); receipt.diskBefore = fs.readFileSync(file, 'utf8');
@@ -206,20 +224,24 @@ exports.run = async function () {
           handoffAdmitted = true;
           Promise.resolve(vscode.commands.executeCommand(command)).then(resolveHandoff, rejectHandoff);
         } catch (error) { rejectHandoff(error); }
-        return true;
-      });
+      };
+      client.on('Runtime.bindingCalled', receive);
       try {
+        await client.send('Runtime.addBinding', { name: binding, executionContextId: contextId });
         await frame.evaluate(({ selector, generationMarker, binding }) => {
+          if (typeof globalThis[binding] !== 'function') throw Error('Missing observed frame handoff binding');
+          globalThis[binding]('ready');
           globalThis.__nativeDraftHandoffGeneration = generationMarker;
           const input = document.querySelector(selector);
           const witness = event => {
             const before = { textareaValue: input.value, editorText: document.querySelector('.editor-host .cm-content').cmTile.root.view.state.doc.toString(),
               trusted: event.isTrusted, at: Date.now(), generation: globalThis.__nativeDraftHandoffGeneration };
-            void globalThis[binding](before).catch(() => {});
+            globalThis[binding](JSON.stringify(before));
           };
           input.__nativePendingHandoffWitness = witness;
           input.addEventListener('input', witness, { once: true });
         }, { selector, generationMarker, binding });
+        await waitFor(() => ready, 'active frame handoff binding');
         timeout = setTimeout(() => rejectHandoff(new Error('Native ' + action + ' handoff did not complete')), 8000);
         try { await inputPage.keyboard.sendCharacter(value); }
         catch (error) {
@@ -229,12 +251,13 @@ exports.run = async function () {
         await handoffDone;
       } finally {
         clearTimeout(timeout);
+        client.off('Runtime.bindingCalled', receive);
         try {
           if (!frame.detached) await frame.evaluate(selector => { const input = document.querySelector(selector); if (input?.__nativePendingHandoffWitness) {
             input.removeEventListener('input', input.__nativePendingHandoffWitness); delete input.__nativePendingHandoffWitness;
           } }, selector);
         } catch (error) { if (!/detached Frame|Execution context was destroyed|Cannot find context|Target closed|Session closed/i.test(String(error))) throw error; }
-        try { if (!inputPage.isClosed()) await inputPage.removeExposedFunction(binding); }
+        try { if (!inputPage.isClosed()) await client.send('Runtime.removeBinding', { name: binding }); }
         catch (error) { if (!/detached Frame|Execution context was destroyed|Cannot find context|Target closed|Session closed/i.test(String(error))) throw error; }
       }
       if (action === 'close') {
