@@ -112,6 +112,7 @@ import {
   type TableCommandTransactionPlan
 } from '../editor/tableCommandAdapter';
 import { tableShortcutCommands, type TableCommand, type TableCommandTarget } from '../application/tableCommand';
+import { TableCellComposition } from '../editor/tableCellComposition';
 import {
   createTableCellCommitConfirmation,
   createTableCellInteraction,
@@ -3367,7 +3368,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
   private wholeCellInput: HTMLTextAreaElement | null = null;
   pendingCellAutoCommitTimer: number | null;
   readonly cellSymbolSnapshots = new Map<number, readonly AutomaticSymbolPair[]>();
-  composingInput: HTMLTextAreaElement | null = null;
+  private readonly composition = new TableCellComposition();
   pendingCellSwitchCommit: boolean;
   activeTarget: TableActionTarget;
   searchState: TableSearchState | null;
@@ -3550,7 +3551,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
           // still contain the space separating it from the user's next word.
           const ownsEquivalentEdit = editingTarget?.row === row && editingTarget.col === col
             && tableCellEditorValueToSource(input.value).trim() === (values[row]?.[col] ?? '').trim();
-          if (input !== this.composingInput && !ownsPending && !ownsEquivalentEdit && input.value !== value) input.value = value;
+          if (input !== this.composition.active && !ownsPending && !ownsEquivalentEdit && input.value !== value) input.value = value;
           // A cell owns its preview; reference numbering remains a dependency
           // even when the cell's own source text has not changed.
           if (previousValues[row]?.[col] !== values[row]?.[col]
@@ -3620,7 +3621,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
   }
 
   discardPendingCellEdits() {
-    this.composingInput = null;
+    this.composition.clear();
     this.cellInteraction.accept({ type: 'invalidate', reason: 'replacement' });
     this.cancelPendingCellAutoCommit();
   }
@@ -4876,7 +4877,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
 
     const onDoubleClick = (event: MouseEvent) => {
       const presentation = this.linePresentation;
-      if (!presentation || this.composingInput || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!presentation || this.composition.active || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
       const { input, line, valueFrom } = presentation;
       const hit = document.elementFromPoint(event.clientX, event.clientY);
       if (document.activeElement !== input || this.findCellElement(hit) !== input.closest(tableCellSelector)) return;
@@ -4918,7 +4919,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (this.composingInput || event.isComposing || event.keyCode === 229) return;
+      if (this.composition.handlesKey(event)) return;
       if (this.handleHistoryShortcut(event, table)) {
         return;
       }
@@ -4939,7 +4940,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     };
 
     const onDocumentKeyDown = (event: KeyboardEvent) => {
-      if (this.composingInput || event.isComposing || event.keyCode === 229) return;
+      if (this.composition.handlesKey(event)) return;
       if (event.key !== 'Escape') return;
       // A modal owns Escape while the cell selection is kept for focus return.
       if (event.target instanceof Element && event.target.closest('dialog[open]')) return;
@@ -6291,7 +6292,6 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
           to: tableCellSourceOffsetToEditorOffset(input.value, pair.to - range.from) }));
       }
     });
-    let compositionEndedAt = Number.NEGATIVE_INFINITY;
     let scrollTopBeforeInput: number | null = null;
     let revealCaretAfterInput = false;
     let breakSuffixBeforeInput: string | null = null;
@@ -6302,7 +6302,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     const notifySelectionChange = (event?: Event) => {
       if (input.ownerDocument.activeElement === input) {
         this.updateCellLinePresentation(input);
-        if (event instanceof KeyboardEvent && !event.isComposing && this.composingInput !== input
+        if (event instanceof KeyboardEvent && !event.isComposing && this.composition.active !== input
             && tableCellCaretNavigationKeys.has(event.key)) {
           this.revealTableCellCaretIfNeeded(input);
         }
@@ -6330,14 +6330,14 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
       const { value } = input;
       const newline = value.indexOf('\n', editEnd);
       breakSuffixBeforeInput =
-        !isComposing && this.composingInput !== input
+        !isComposing && this.composition.active !== input
         && tableCellEditorBreakStart(value, newline, editEnd) !== null
           ? value.slice(newline)
           : null;
     };
     input.addEventListener('beforeinput', event => captureBeforeInput(event.isComposing), { capture: true });
     input.addEventListener('cut', event => {
-      if (this.composingInput === input || !writeTableCellTextSelection(event, input)) return;
+      if (this.composition.active === input || !writeTableCellTextSelection(event, input)) return;
       captureBeforeInput(false);
       replaceTableCellEditorSelection(input, '');
     });
@@ -6353,7 +6353,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
       normalizeTableCellEditorInput(input, breakSuffix);
       // Preedit belongs to the native textarea until the IME confirms it.
       // Save-triggered commits must not consume an unfinished candidate.
-      if (this.composingInput !== input) {
+      if (this.composition.active !== input) {
         const autoCommitGeneration = this.recordPendingCellEdit(rowIndex, colIndex, input.value);
         this.schedulePendingCellAutoCommit(input, rowIndex, colIndex, autoCommitGeneration);
       }
@@ -6400,19 +6400,17 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     input.addEventListener('pointerup', notifySelectionChange);
     input.addEventListener('scroll', () => {
       const presentation = this.linePresentation;
-      if (presentation?.input === input && this.composingInput !== input && input.scrollTop !== presentation.scrollTop) {
+      if (presentation?.input === input && this.composition.active !== input && input.scrollTop !== presentation.scrollTop) {
         input.scrollTop = presentation.scrollTop;
       }
     });
     input.addEventListener('compositionstart', () => {
-      this.composingInput = input;
-      input.parentElement?.classList.add('is-cell-composing');
+      if (this.destroyed) return;
+      this.composition.begin(input);
       this.cancelPendingCellAutoCommit();
     });
     input.addEventListener('compositionend', () => {
-      this.composingInput = null;
-      input.parentElement?.classList.remove('is-cell-composing');
-      compositionEndedAt = performance.now();
+      if (!this.composition.finish(input)) return;
       this.updateCellLinePresentation(input);
       this.schedulePendingCellAutoCommit(
         input,
@@ -6422,10 +6420,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
       );
     });
     input.addEventListener('keydown', (event) => {
-      const followsCompositionEnd = performance.now() - compositionEndedAt < 100;
-      if (this.composingInput === input || event.isComposing || event.keyCode === 229 || (
-        followsCompositionEnd && (event.key === 'Enter' || event.key === ' ')
-      )) return;
+      if (this.composition.handlesKey(event, input)) return;
       const vertical = event.key === 'ArrowUp' || event.key === 'ArrowDown';
       const projectedNavigation = !event.altKey && !event.ctrlKey && !event.metaKey;
       if (!vertical || !projectedNavigation) this.cellVerticalGoal = null;
@@ -6933,7 +6928,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
       input.style.setProperty('--meo-cell-source-align', style.textAlign);
       presentation.scrollTop = withTableCellVisualLineProbe(input, ({ lineTopAt }) => lineTopAt(valueFrom));
     }
-    if (this.composingInput !== input && input.scrollTop !== presentation.scrollTop) {
+    if (this.composition.active !== input && input.scrollTop !== presentation.scrollTop) {
       input.scrollTop = presentation.scrollTop;
     }
     if (presentation.highlight) this.textSelectionPaint.paint(content, presentation.highlight);
@@ -6970,7 +6965,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
   projectedCaretRect(input: HTMLTextAreaElement, position: number, wrapStart =
     this.cellWrapStart?.input === input && this.cellWrapStart.position === position): DOMRect | null {
     const presentation = this.linePresentation;
-    if (presentation?.input !== input || presentation.editorValue !== input.value || this.composingInput === input) return null;
+    if (presentation?.input !== input || presentation.editorValue !== input.value || this.composition.active === input) return null;
     const { sourceElement, textElement, prefixElement, bodyRuns, breakElement, line, valueFrom } = presentation;
     const offset = position - valueFrom;
     if (offset < 0 || offset > line.text.length + line.breakText.length) return null;
@@ -7134,7 +7129,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
 
   projectedSourceAtPoint(input: HTMLTextAreaElement, clientX: number, clientY: number): number | null | undefined {
     const presentation = this.linePresentation;
-    if (presentation?.input !== input || this.composingInput === input) return undefined;
+    if (presentation?.input !== input || this.composition.active === input) return undefined;
     const { bodyElement } = presentation;
     const previous = input.style.pointerEvents;
     let resolution: InlineCaretResolution;
@@ -7189,7 +7184,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     const current = this.linePresentation?.input === input ? this.linePresentation : null;
     if (!content?.classList.contains('is-editing')) return false;
     const phase = this.cellSelection.snapshot().phase;
-    if (this.composingInput === input || phase === 'text-candidate' || phase === 'dragging') return !!current;
+    if (this.composition.active === input || phase === 'text-candidate' || phase === 'dragging') return !!current;
     const projectLine = this.canProjectCellLine(input);
     if (!current && !projectLine) return false;
     const preview = content.querySelector<HTMLElement>('.meo-md-html-table-cell-preview');
@@ -8292,6 +8287,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     tableDomOwners.delete(dom);
     this.clearDeleteTableConfirmation();
     this.destroyed = true;
+    this.composition.clear();
     const selectionDisposal = this.cellSelection.accept({ type: 'dispose' });
     this.applyCellSelectionTransition(selectionDisposal);
     if (this.linePresentation) this.clearCellLinePresentation(this.linePresentation.input);

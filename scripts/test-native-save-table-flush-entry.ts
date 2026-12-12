@@ -1,6 +1,8 @@
+import { usesLargeDocumentDerivedWorkBudget } from '../webview/src/editor/liveInputDerivedWork';
 import { createEditor } from './test-editor-factory';
 import { createDocumentSessionWebviewAdapter } from '../webview/src/adapters/documentSessionWebviewAdapter';
 import { createDocumentSaveFlushWebviewAdapter } from '../webview/src/adapters/documentSaveFlushWebviewAdapter';
+import { createDraftRecoveryReceiver } from '../src/host/draftRecoveryReceiver';
 import { decodeWebviewToHostMessage } from '../src/protocol/messages';
 import type { ApplyChangesMessage } from '../src/protocol/documentSync';
 import type { FlushDocumentEditsResponse } from '../src/protocol/documentSaveFlush';
@@ -29,6 +31,13 @@ const documentSession = createDocumentSessionWebviewAdapter({
   reportUnexpectedError: (context, error) => { throw new Error(`${context}: ${String(error)}`); }
 });
 
+const drafts = createDraftRecoveryReceiver({
+  remember(candidate, receiptVersion) {
+    persistedDraft = candidate?.text ?? null;
+    return receiptVersion;
+  }
+}, () => documentSession.accept({ type: 'requestDraftRecoverySnapshot', pageId: 'native-save-table-page' }));
+
 const saveFlush = createDocumentSaveFlushWebviewAdapter({
   postMessage: handleWebviewMessage,
   commitTransientEdits: () => { editor?.commitTransientEdits(); },
@@ -52,8 +61,8 @@ function applyChanges(message: ApplyChangesMessage): void {
 function handleWebviewMessage(raw: unknown): void {
   const message = decodeWebviewToHostMessage(raw);
   if (!message) throw new Error('Webview emitted an invalid Protocol message');
-  if (message.type === 'draftChanged') {
-    persistedDraft = message.text;
+  if (message.type === 'draftChanged' || message.type === 'draftPatched') {
+    drafts.accept(message);
     return;
   }
   if (message.type === 'applyChanges') {
@@ -127,6 +136,7 @@ const harness = {
       persistedDraft,
       mode: editor.view.dom.classList.contains('meo-mode-live') ? 'live' : 'source',
       top: editor.getTopVisiblePosition(),
+      large: usesLargeDocumentDerivedWorkBudget(editor.view.state),
       activeTableInput: active instanceof HTMLTextAreaElement
         && active.closest('.meo-md-html-table') !== null,
       tableValue: document.querySelector<HTMLTextAreaElement>(

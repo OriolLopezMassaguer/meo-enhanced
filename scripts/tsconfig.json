@@ -57,6 +57,7 @@
     "test-editor-factory.ts",
     "test-vscode-*.ts",
     "test-large-document-*.ts",
+    "test-native-save-table-flush*.ts",
     "test-table-clipboard*.ts",
     "test-html-export-runtime.ts",
     "test-docx-export-runtime.ts",
