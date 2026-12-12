@@ -104,6 +104,29 @@ for (const latexDelimiters of [false, true]) {
     assert.equal(collectDocumentMathRanges(state, grammar.parse(text)).length, 0);
   }
 }
+for (const on of [false, true]) {
+  const body = 'A [link](path) and $x$.\n\n$$\na+b\n$$\n\n' + (on ? '\\[\ny\n\\]\n\n' : '');
+  const text = body.repeat(600) + 'Ordinary prose near the end.';
+  const state = EditorState.create({ doc: text, extensions: [latexDelimitersFacet.of(on)] });
+  const tree = parser(on).parse(text);
+  collectDocumentMathRanges(state, tree);
+  const slice = EditorState.prototype.sliceDoc;
+  let largest = 0;
+  EditorState.prototype.sliceDoc = function (from = 0, to = this.doc.length) {
+    if (this === state) largest = Math.max(largest, to - from);
+    return slice.call(this, from, to);
+  };
+  try {
+    for (let step = 0; step < 20; step++) assert.equal(getMathCompletionBody(state, text.length - step, tree), null);
+  } finally { EditorState.prototype.sliceDoc = slice; }
+  assert.ok(largest < 128, 'caret motion after closed equations must not copy the document prefix: ' + largest);
+  for (const snippet of ['$$\n\\al', ...(on ? ['\\[\n\\al'] : [])]) {
+    const next = state.update({ changes: { from: text.length, insert: '\n\n' + snippet } }).state;
+    const unfinished = getMathCompletionBody(next, next.doc.length, parser(on).parse(next.doc.toString()));
+    assert.ok(unfinished?.display && next.doc.sliceString(unfinished.from, next.doc.length).trim() === '\\al',
+      'a newly opened display after closed formulas still supports completion');
+  }
+}
 for (const marked of ['\\( \\al| \\)', '\\( \\al|', '\\[\n\\al|\n\\]', '\\[\n\\al|', '\\(12 meters \\al|']) {
   const position = marked.indexOf('|'), text = marked.replace('|', '');
   const state = EditorState.create({ doc: text, extensions: [latexDelimitersFacet.of(true)] });

@@ -1,5 +1,5 @@
 import { readDocumentTextProjection } from '../application/documentTextProjection';
-import { EditorState } from '@codemirror/state';
+import { EditorState, type Text } from '@codemirror/state';
 import type { Tree } from '@lezer/common';
 import { parseFrontmatterCandidate } from './frontmatter';
 import { isSuggestionAddress } from '../application/inputSuggestions';
@@ -10,8 +10,8 @@ import { collectLatexMathRanges, findFencedDisplayMathEnd } from './math';
 import { collectMarkdownLiteralRanges } from './markdownLiteralRanges';
 import { getFencedCodeInfo, resolvedSyntaxTree, resolvedSyntaxTreeAt, parseOwnedMarkdownSpan } from './markdownSyntax';
 import { markdownStructureIdentity } from '../editor/markdownStructure';
-import type { MarkdownMathRange } from '../../../src/foundation/markdownDocumentContext';
-import { indexSourceRanges } from './sourceRangeIndex';
+import type { MarkdownLiteralRange, MarkdownMathRange } from '../../../src/foundation/markdownDocumentContext';
+import { indexOrderedSourceRanges, indexSourceRanges } from './sourceRangeIndex';
 import { latexDelimitersFacet } from '../editor/mathSyntaxPreference';
 import { mathDelimiterLength } from './math';
 
@@ -42,7 +42,9 @@ type MathSnapshot = {
   tree: Tree; tabSize: number; latexDelimiters: boolean; bytes: number;
   ranges: readonly DocumentMathRange[];
   fenced?: readonly DocumentMathRange[];
-  maximumEnds?: number[];
+  mathIndex?: ReturnType<typeof indexOrderedSourceRanges<DocumentMathRange>>;
+  literalIndex?: ReturnType<typeof indexOrderedSourceRanges<MarkdownLiteralRange>>;
+  possibleUnclosedDisplay?: boolean;
 };
 const fullRangeCache = new Map<EditorState['doc'], MathSnapshot>();
 let fullRangeBytes = 0;
@@ -90,18 +92,7 @@ export function readFencedDisplayMathRanges(state: EditorState, tree: Tree = res
 export function readMathRangesBetween(state: EditorState, from: number, to: number,
   tree: Tree = resolvedSyntaxTree(state)): readonly Readonly<DocumentMathRange>[] {
   const snapshot = mathSnapshot(state, tree);
-  const ranges = snapshot.ranges;
-  let end = -1;
-  const ends = snapshot.maximumEnds ??= ranges.map(range => end = Math.max(end, range.to));
-  let low = 0, high = ends.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (ends[middle]! < from) low = middle + 1;
-    else high = middle;
-  }
-  let next = low;
-  while (next < ranges.length && ranges[next]!.from <= to) next++;
-  return ranges.slice(low, next).filter(range => range.to >= from);
+  return (snapshot.mathIndex ??= indexOrderedSourceRanges(snapshot.ranges)).between(from, to);
 }
 
 // Both scanners return source-ordered ranges. Keep the furthest end so
@@ -208,10 +199,51 @@ export function getDisplayMathCopySource(state: EditorState, range: DocumentMath
   return { text: source.text.slice(body.from, body.to), from: position(body.from), to: position(body.to) };
 }
 
+// Text children end at line boundaries, so neither two-character marker
+// crosses a child. Edits only invalidate counts on the changed branches.
+type DisplayMarkers = { dollars: number; brackets: number };
+const displayMarkers = new WeakMap<Text, DisplayMarkers>();
+function countDisplayMarkers(doc: Text): DisplayMarkers {
+  const cached = displayMarkers.get(doc);
+  if (cached) return cached;
+  let dollars = 0, brackets = 0;
+  if (doc.children) {
+    for (const child of doc.children) {
+      const counts = countDisplayMarkers(child);
+      dollars += counts.dollars;
+      brackets += counts.brackets;
+    }
+  } else {
+    const text = doc.sliceString(0);
+    for (let i = text.indexOf('$$'); i >= 0; i = text.indexOf('$$', i + 1)) dollars++;
+    for (let i = text.indexOf('\\['); i >= 0; i = text.indexOf('\\[', i + 2)) brackets++;
+  }
+  const counts = { dollars, brackets };
+  displayMarkers.set(doc, counts);
+  return counts;
+}
+
+/** Every possible opener must be accounted for by a completed display before
+ * we skip the virtual closing line. Escaped, overlapping, literal and unknown
+ * markers deliberately overcount and fall back to the normal scanner. */
+function possibleUnclosedDisplay(doc: Text, snapshot: MathSnapshot): boolean {
+  const counts = countDisplayMarkers(doc);
+  let remaining = counts.dollars + (snapshot.latexDelimiters ? counts.brackets : 0);
+  if (!remaining) return false;
+  for (const range of snapshot.ranges) {
+    if (!range.fencedDisplay || range.fenceSource) continue;
+    // A dollar display consumes two identical markers. A bracket display
+    // consumes one opener and a distinct closer.
+    remaining -= range.raw.startsWith('$$') ? 2 : 1;
+  }
+  return remaining !== 0;
+}
+
 /** Editable source bounds may include unfinished math. They are input context,
  * never a replacement for complete ranges used by rendering or export. */
 export function getMathCompletionBody(state: EditorState, position: number,
   tree: Tree = resolvedSyntaxTreeAt(state, position, 10)): MathCompletionBody | null {
+  if (position === 0) return null;
   const frontmatter = parseFrontmatterCandidate(state);
   if (frontmatter && position >= frontmatter.from && position <= frontmatter.to) return null;
   let node = tree.resolveInner(position, -1);
@@ -240,24 +272,35 @@ export function getMathCompletionBody(state: EditorState, position: number,
   }
   const line = state.doc.lineAt(position), before = state.sliceDoc(line.from, position);
   if (isSuggestionAddress(before)) return null;
-  const excluded = collectMarkdownLiteralRanges(state, tree).filter(range => !range.script);
+  const snapshot = mathSnapshot(state, tree);
+  const latexDelimiters = snapshot.latexDelimiters;
+  const checkInline = before.includes('$') || latexDelimiters && before.includes('\\(');
+  const checkDisplay = snapshot.possibleUnclosedDisplay ??= possibleUnclosedDisplay(state.doc, snapshot);
+  if (!checkInline && !checkDisplay) return null;
+  const literals = collectMarkdownLiteralRanges(state, tree);
   // A virtual closing delimiter recognizes editing context only. It is never
   // written to the document or shared with preview/export's complete syntax.
-  const latexDelimiters = state.facet(latexDelimitersFacet);
-  const inline = (latexDelimiters ? ['$', '\\)'] : ['$']).flatMap(closer =>
-    collectLatexMathRanges(before + closer, { latexDelimiters, excludedRanges: excluded.map(range => ({ from: range.from - line.from, to: range.to - line.from })) })
-      .filter(range => range.to === before.length + closer.length && range.mode === 'inline')).at(-1);
-  // A virtual closer must not turn a price into math. Numeric starts need an
-  // explicit TeX cue or operator until the author supplies a real closing $.
-  const ambiguousNumber = inline?.raw.startsWith('$') && /^[+-]?(?:\d|\.\d)/.test(inline.content)
-    && !/\\(?!\$)|[_^{}=+*/<>-]/.test(inline.content.replace(/^[+-]/, ''));
-  if (inline && !ambiguousNumber && (!inline.raw.startsWith('$') || !/^\d+(?:[.,]\d+)?\s+[A-Za-z]{2}/.test(inline.content))) {
-    return { from: line.from + inline.from + mathDelimiterLength(inline), to: line.to, display: false, prefix: '' };
+  if (checkInline) {
+    if (snapshot.literalIndex?.ranges !== literals) snapshot.literalIndex = indexOrderedSourceRanges(literals);
+    const local = snapshot.literalIndex.between(line.from, position + 1)
+      .filter(range => !range.script).map(range => ({ from: range.from - line.from, to: range.to - line.from }));
+    const inline = (latexDelimiters ? ['$', '\\)'] : ['$']).flatMap(closer =>
+      collectLatexMathRanges(before + closer, { latexDelimiters, excludedRanges: local })
+        .filter(range => range.to === before.length + closer.length && range.mode === 'inline')).at(-1);
+    // A virtual closer must not turn a price into math. Numeric starts need an
+    // explicit TeX cue or operator until the author supplies a real closing $.
+    const ambiguousNumber = inline?.raw.startsWith('$') && /^[+-]?(?:\d|\.\d)/.test(inline.content)
+      && !/\\(?!\$)|[_^{}=+*/<>-]/.test(inline.content.replace(/^[+-]/, ''));
+    if (inline && !ambiguousNumber && (!inline.raw.startsWith('$') || !/^\d+(?:[.,]\d+)?\s+[A-Za-z]{2}/.test(inline.content))) {
+      return { from: line.from + inline.from + mathDelimiterLength(inline), to: line.to, display: false, prefix: '' };
+    }
   }
   // Only a display opener can match the synthetic closing line below.
+  if (!checkDisplay) return null;
   const beforeHead = state.sliceDoc(0, position);
   if (!beforeHead.includes('$$') && !(latexDelimiters && beforeHead.includes('\\['))) return null;
   const prefix = parseBlockLinePrefix(line.text, state.tabSize).prefix;
+  const excluded = literals.filter(range => !range.script);
   const display = (latexDelimiters ? ['$$', '\\]'] : ['$$']).flatMap(closer => {
     const closing = '\n' + prefix + closer;
     return collectLatexMathRanges(beforeHead + closing, { latexDelimiters, excludedRanges: excluded, includeEmptyDisplay: true })
