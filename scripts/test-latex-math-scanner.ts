@@ -1,5 +1,33 @@
 import assert from 'node:assert/strict';
-import { scanLatexMath, scanLatexMathAt } from '../src/shared/latexMathScanner';
+import { scanLatexMath, scanLatexMathAt, scanMathInInlineContext } from '../src/shared/latexMathScanner';
+
+{
+  const input = '$x$ [link](ref) `code` '.repeat(1_024);
+  const step = input.length / 1_024;
+  let reads = 0;
+  const literals = Array.from({ length: 1_024 }, (_, i) => ({
+    get from() { reads++; return i * step + 4; }, to: i * step + 15
+  }));
+  for (let i = 0; i < 1_024; i++) {
+    assert.equal(scanMathInInlineContext(input, i * step, literals, false)?.math.content, 'x');
+  }
+  assert.ok(reads < 20 * 1_024, 'each opener should inspect only the nearby literals');
+  for (const [text, ranges] of [
+    ['$x `$` y$', [{ from: 3, to: 6 }]],
+    ['[$x$](url)', [{ from: 0, to: 10 }, { from: 6, to: 9 }]],
+    ['a $x [a](url) y$ b', [{ from: 5, to: 13 }, { from: 9, to: 12 }]],
+    ['a $x `$` y$ b', [{ from: 5, to: 7 }, { from: 6, to: 8 }]],
+    ['\\(x `\\)` + y\\)', [{ from: 4, to: 8 }]]
+  ] as const) {
+    const index = Math.max(0, text.indexOf('$'));
+    const excludedRanges = ranges.filter(range => range.from > index);
+    const expected = scanLatexMathAt(text, index, { latexDelimiters: true, excludedRanges });
+    assert.deepEqual(scanMathInInlineContext(text, index, ranges, true), expected && {
+      math: expected, children: excludedRanges.filter(range => range.to < expected.to)
+    }, text);
+  }
+}
+
 
 for (const prefix of ['', '> ', '    ']) {
   const unfinished = [prefix + '$$', prefix + '\\frac{', prefix + '$$'].join('\n');

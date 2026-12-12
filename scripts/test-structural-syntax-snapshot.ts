@@ -61,6 +61,22 @@ try {
 
 const outerParser = (markdownLanguage.parser as MarkdownParser).configure([...inlineMarkdownExtensions, { remove: ['Emoji'] }]);
 {
+  const count = 512;
+  const text = 'H~2~O and x^2^ with formula $x+1$.\n\n'.repeat(count);
+  const state = EditorState.create({ doc: text }), tree = outerParser.parse(text);
+  const scripts = collectMarkdownLiteralRanges(state, tree).filter(range => range.script);
+  assert.equal(scripts.length, 2 * count);
+  let reads = 0;
+  for (const range of scripts) {
+    const { from } = range;
+    Object.defineProperty(range, 'from', { get() { reads++; return from; } });
+  }
+  const math = collectDocumentMathRanges(state, tree);
+  assert.equal(math.length, count);
+  assert.ok(math.every(range => range.content === 'x+1'));
+  assert.ok(reads <= count * 20, 'script/math containment must advance in source order, got ' + reads + ' boundary reads');
+}
+{
   let probes = 0;
   const observed = outerParser.configure({ parseInline: [{
     name: 'CountInlineVisits', before: 'Entity', parse() { probes++; return -1; }

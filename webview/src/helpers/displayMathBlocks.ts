@@ -12,6 +12,7 @@ import { collectMarkdownLiteralRanges } from './markdownLiteralRanges';
 import { getFencedCodeInfo, resolvedSyntaxTree, parseOwnedMarkdownSpan } from './markdownSyntax';
 import { markdownStructureIdentity } from '../editor/markdownStructure';
 import type { MarkdownMathRange } from '../../../src/foundation/markdownDocumentContext';
+import { indexSourceRanges } from './sourceRangeIndex';
 import { latexDelimitersFacet } from '../editor/mathSyntaxPreference';
 import { mathDelimiterLength } from './math';
 
@@ -57,6 +58,18 @@ export function adoptDocumentMathRanges(doc: EditorState['doc'], tree: Tree, tab
   }
 }
 
+// Both scanners return source-ordered ranges. Keep the furthest end so
+// overlapping containers work as well as disjoint ones in a single pass.
+function filterStartsOutside<T extends { from: number }>(items: readonly T[], containers: readonly { from: number; to: number }[]): T[] {
+  let next = 0, coveredUntil = -1;
+  return items.filter(item => {
+    while (next < containers.length && containers[next]!.from <= item.from) {
+      coveredUntil = Math.max(coveredUntil, containers[next++]!.to);
+    }
+    return item.from >= coveredUntil;
+  });
+}
+
 /** Delimiter scanning and parsed TeX fences feed the same display component.
  * Ordinary code remains literal, and an unclosed fence stays editable source. */
 export function collectDocumentMathRanges(
@@ -74,25 +87,34 @@ export function collectDocumentMathRanges(
   const literalRanges = collectMarkdownLiteralRanges(state, tree, scope);
   const baseOffset = scope?.from ?? 0;
   const exclusions = [...literalRanges.filter(range => !range.script), ...excludedRanges];
-  const candidates: DocumentMathRange[] = collectLatexMathRanges(scope ? state.doc.sliceString(scope.from, scope.to) : readDocumentTextProjection(state.doc), {
+  const source = scope ? state.doc.sliceString(scope.from, scope.to) : readDocumentTextProjection(state.doc);
+  const candidates: DocumentMathRange[] = collectLatexMathRanges(source, {
     baseOffset,
     excludedRanges: exclusions.filter(range => !scope || range.to > scope.from && range.from < scope.to)
       .map(range => ({ from: Math.max(0, range.from - baseOffset), to: range.to - baseOffset })),
     includeEmptyDisplay: true,
     latexDelimiters: state.facet(latexDelimitersFacet)
   });
-  const scripts = literalRanges.filter(range => range.script
-    && !candidates.some(math => range.from >= math.from && range.from < math.to));
-  const ranges = candidates.filter(math => !scripts.some(script => math.from >= script.from && math.from < script.to));
-  tree.iterate({ ...scope, enter(node) {
+  const scripts = filterStartsOutside(literalRanges.filter(range => range.script), candidates);
+  const ranges = scripts.length ? filterStartsOutside(candidates, scripts) : candidates;
+  // A partial span can start inside a fence whose opener is outside the slice.
+  const partial = scope && (scope.from !== 0 || scope.to < state.doc.length);
+  const delimiterCount = ranges.length;
+  let overlapsExcluded: ReturnType<typeof indexSourceRanges> | undefined;
+  if (partial || source.includes('```') || source.includes('~~~')) tree.iterate({ ...scope, enter(node) {
+    if (node.name === 'Paragraph' || node.name === 'Table' || node.name === 'CodeBlock'
+      || node.name.startsWith('ATXHeading') || node.name.startsWith('SetextHeading')) return false;
     if (node.name !== 'FencedCode') return;
     if (!isMathFenceLanguage(getFencedCodeInfo(state, node))) return false;
     const opening = state.doc.lineAt(node.from);
     const closing = state.doc.lineAt(Math.max(node.from, node.to - 1));
     const last = node.node.lastChild;
     if (closing.number <= opening.number || last?.name !== 'CodeMark'
-      || state.doc.lineAt(last.from).number !== closing.number
-      || excludedRanges.some(range => node.from < range.to && node.to > range.from)) return false;
+      || state.doc.lineAt(last.from).number !== closing.number) return false;
+    if (excludedRanges.length) {
+      overlapsExcluded ??= indexSourceRanges(excludedRanges, 'overlaps');
+      if (overlapsExcluded(node.from, node.to)) return false;
+    }
     const lines = getCodeBlockSourceLines(state, node.node).filter(line => !line.isFence);
     const text = lines.map(line => state.doc.sliceString(line.prefixTo, line.to)).join('\n');
     const firstContent = lines.find(line => line.prefixTo < line.to);
@@ -103,7 +125,7 @@ export function collectDocumentMathRanges(
           : parseBlockLinePrefix(closing.text, state.tabSize).prefix } });
     return false;
   } });
-  ranges.sort((left, right) => left.from - right.from);
+  if (ranges.length > delimiterCount) ranges.sort((left, right) => left.from - right.from);
   if (cacheable) adoptDocumentMathRanges(state.doc, tree, state.tabSize, ranges);
   return ranges;
 }

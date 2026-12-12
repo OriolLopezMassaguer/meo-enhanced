@@ -99,21 +99,22 @@ function normalizeExcludedRanges(
   return normalized;
 }
 
-function excludedRangeAt(ranges: ReadonlyArray<SourceRange>, index: number): SourceRange | null {
-  let low = 0;
-  let high = ranges.length - 1;
-  while (low <= high) {
-    const middle = (low + high) >>> 1;
-    const range = ranges[middle];
-    if (index < range.from) {
-      high = middle - 1;
-    } else if (index >= range.to) {
-      low = middle + 1;
-    } else {
-      return range;
+type ExclusionLookup = (index: number) => SourceRange | null;
+
+function indexExclusions(input: readonly SourceRange[]): ExclusionLookup {
+  const ranges = normalizeExcludedRanges(input);
+  return index => {
+    let low = 0;
+    let high = ranges.length - 1;
+    while (low <= high) {
+      const middle = (low + high) >>> 1;
+      const range = ranges[middle];
+      if (index < range.from) high = middle - 1;
+      else if (index >= range.to) low = middle + 1;
+      else return range;
     }
-  }
-  return null;
+    return null;
+  };
 }
 
 type SameLineMathCloser = '$' | '$$' | '\\)' | '\\]';
@@ -121,14 +122,14 @@ type SameLineMathCloser = '$' | '$$' | '\\)' | '\\]';
 function findSameLineMathClose(
   text: string,
   start: number,
-  excludedRanges: ReadonlyArray<SourceRange>,
+  excludedAt: ExclusionLookup,
   closer: SameLineMathCloser
 ): number {
   const dollar = closer[0] === '$';
   let braceLevel = 0;
   let escapeEnd = -1;
   for (let index = start; index <= text.length - closer.length; index += 1) {
-    const excluded = excludedRangeAt(excludedRanges, index);
+    const excluded = excludedAt(index);
     if (excluded) {
       index = excluded.to - 1;
       continue;
@@ -199,11 +200,11 @@ type LatexMathCandidate = {
 function scanLatexMathCandidateAt(
   text: string,
   open: number,
-  excludedRanges: ReadonlyArray<SourceRange>,
+  excludedAt: ExclusionLookup,
   includeEmptyDisplay = false,
   latexDelimiters = false
 ): LatexMathCandidate {
-  const excluded = excludedRangeAt(excludedRanges, open);
+  const excluded = excludedAt(open);
   if (excluded) {
     return { range: null, nextOpen: excluded.to };
   }
@@ -225,7 +226,7 @@ function scanLatexMathCandidateAt(
     const standaloneOpen = /^[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?$/.test(openingPrefix)
       && openLineEnd >= 0 && !text.slice(open + 2, openLineEnd).trim();
     const end = standaloneOpen ? findFencedDisplayMathEnd(text, openLineEnd + 1, openingPrefix, closer) : null;
-    const close = end ? (end.closed ? end.to : -1) : findSameLineMathClose(text, open + 2, excludedRanges, closer);
+    const close = end ? (end.closed ? end.to : -1) : findSameLineMathClose(text, open + 2, excludedAt, closer);
     if (close <= open + 2) {
       return { range: null, nextOpen: open + 2 };
     }
@@ -268,7 +269,7 @@ function scanLatexMathCandidateAt(
     };
   }
   if (bracket) {
-    const close = findSameLineMathClose(text, open + 2, excludedRanges, '\\)');
+    const close = findSameLineMathClose(text, open + 2, excludedAt, '\\)');
     if (close < 0) return { range: null, nextOpen: open + 2 };
     const content = text.slice(open + 2, close).trim();
     return { range: content ? { from: open, to: close + 2, mode: 'inline', content,
@@ -277,7 +278,7 @@ function scanLatexMathCandidateAt(
   if (!text[open + 1] || isWhitespace(text[open + 1])) {
     return { range: null, nextOpen: open + 1 };
   }
-  const close = findSameLineMathClose(text, open + 1, excludedRanges, '$');
+  const close = findSameLineMathClose(text, open + 1, excludedAt, '$');
   if (close <= open + 1 || isWhitespace(text[close - 1]) || /[0-9]/.test(text[close + 1] ?? '')) {
     return { range: null, nextOpen: open + 1 };
   }
@@ -297,6 +298,36 @@ function scanLatexMathCandidateAt(
   };
 }
 
+/**
+ * Lezer has already accepted the opener in the current inline context, which
+ * may itself be a link label. Only literals starting later can hide a closer.
+ * The syntax tree supplies nested ranges in source order. Look up their first
+ * possible start once and advance only as far as this candidate needs.
+ */
+export function scanMathInInlineContext(text: string, index: number, literals: readonly SourceRange[], latexDelimiters: boolean) {
+  let first = 0, end = literals.length;
+  while (first < end) {
+    const middle = (first + end) >>> 1;
+    if (literals[middle].from <= index) first = middle + 1;
+    else end = middle;
+  }
+  let cursor = first;
+  const excludedAt = (position: number) => {
+    while (cursor < literals.length && literals[cursor].from <= position) {
+      const literal = literals[cursor++];
+      if (literal.to > position) return literal;
+    }
+    return null;
+  };
+  const math = scanLatexMathCandidateAt(text, index, excludedAt, false, latexDelimiters).range;
+  if (!math) return null;
+  const children: SourceRange[] = [];
+  for (let i = first; i < literals.length && literals[i].from < math.to; i++) {
+    if (literals[i].to < math.to) children.push(literals[i]);
+  }
+  return { math, children };
+}
+
 /** Returns the LaTeX range that starts exactly at `index`, if any. */
 export function scanLatexMathAt(
   text: string,
@@ -309,7 +340,7 @@ export function scanLatexMathAt(
   return scanLatexMathCandidateAt(
     text,
     index,
-    normalizeExcludedRanges(options.excludedRanges ?? []),
+    indexExclusions(options.excludedRanges ?? []),
     options.includeEmptyDisplay,
     options.latexDelimiters
   ).range;
@@ -320,13 +351,13 @@ export function scanLatexMathAt(
  * malformed or non-math dollar-delimited prose is left unrecognized.
  */
 export function scanLatexMath(text: string, options: LatexMathScanOptions = {}): LatexMathRange[] {
-  const excludedRanges = normalizeExcludedRanges(options.excludedRanges ?? []);
+  const excludedAt = indexExclusions(options.excludedRanges ?? []);
   const ranges: LatexMathRange[] = [];
   // Advance one native search cursor, including on backslash-heavy documents.
   const openings = options.latexDelimiters ? /[$\\]/g : /\$/g;
   for (let match; (match = openings.exec(text));) {
     const open = match.index;
-    const candidate = scanLatexMathCandidateAt(text, open, excludedRanges, options.includeEmptyDisplay, options.latexDelimiters);
+    const candidate = scanLatexMathCandidateAt(text, open, excludedAt, options.includeEmptyDisplay, options.latexDelimiters);
     if (candidate.range) {
       ranges.push(candidate.range);
     }

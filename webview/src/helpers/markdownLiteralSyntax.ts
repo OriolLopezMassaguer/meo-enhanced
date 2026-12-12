@@ -1,6 +1,6 @@
 import type { InlineContext, MarkdownConfig, MarkdownParser } from '@lezer/markdown';
 import { matchInlineHtmlCode } from '../../../src/shared/htmlPolicy';
-import { parseLatexMathAt } from './math';
+import { scanMathInInlineContext } from './math';
 
 /** Consume complete literal spans before their contents reach the delimiter stack.
  * Earlier Escape/InlineCode and the native link parser still own their scopes. */
@@ -47,11 +47,10 @@ export function createMathLiteralSyntaxExtension(parser: MarkdownParser, latexDe
         excluded = collectInlineMathExcludedRanges(parser, context.text);
         excludedByContext.set(context, excluded);
       }
-      const from = pos - context.offset;
-      const math = parseLatexMathAt(context.text, from, { latexDelimiters, excludedRanges: excluded.filter(range => range.from > from) });
-      return math ? context.addElement(context.elt('InlineMath', pos, math.to + context.offset,
-        excluded.filter(range => range.from > from && range.to < math.to).map(range =>
-          context.elt('InlineMathExcluded', context.offset + range.from, context.offset + range.to)))) : -1;
+      const match = scanMathInInlineContext(context.text, pos - context.offset, excluded, latexDelimiters);
+      if (!match) return -1;
+      return context.addElement(context.elt('InlineMath', pos, match.math.to + context.offset, match.children.map(range =>
+        context.elt('InlineMathExcluded', context.offset + range.from, context.offset + range.to))));
     }
   }] };
 }
