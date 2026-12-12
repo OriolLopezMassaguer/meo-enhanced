@@ -44,7 +44,7 @@ VSIX SHA-256 为 `7146a86fde4d3a664fae892d8e0f5a0a3a0f7397a99bf7a2043e5124b02978
 
 ## KD-002
 
-当前发布验收按[高图强制冷启动的六样本门槛](testing-workflow.md#document-scale-coverage)执行。以下为原固定基准记录。
+当前发布验收按[高图强制冷启动的六样本门槛](testing-document-scale.md#mermaid-cold-start)执行。以下为原固定基准记录。
 
 **场景。** 在 Windows 本机运行 [Mermaid 冷渲染测试的窗口化 Preview 高图夹具](../scripts/test-mermaid-reading-generation-production.ts)。
 使用 Edge 158.0.4370.33、Bun 1.4.2、1280 × 900 CSS 像素视口，以及每次新建的无头浏览器配置。
@@ -78,7 +78,7 @@ VSIX SHA-256 为 `7146a86fde4d3a664fae892d8e0f5a0a3a0f7397a99bf7a2043e5124b02978
 
 ## KD-003
 
-当前发布验收按[高图强制冷启动的六样本门槛](testing-workflow.md#document-scale-coverage)执行。以下为原固定基准记录。
+当前发布验收按[高图强制冷启动的六样本门槛](testing-document-scale.md#mermaid-cold-start)执行。以下为原固定基准记录。
 
 **场景。** Windows 本机的 Edge 158.0.4370.33、Bun 1.4.2，1280 × 900 CSS 像素视口，
 每个样本使用新的无头浏览器配置。使用 [冷渲染测试](../scripts/test-mermaid-reading-generation-production.ts)
