@@ -43,7 +43,12 @@ export default {
             if (source.includes('meo-export-math-fenced-display')) return [];
             return undefined;
           },
-          async pdf() { log('pdf'); fail('action'); }
+          async pdf(options) {
+            log('pdf');
+            if (options.path !== undefined) throw new Error('the browser must not open the export destination');
+            fail('action');
+            return new TextEncoder().encode('%PDF-fixture');
+          }
         };
       },
       async close() {
@@ -68,11 +73,13 @@ const run = async (options: { failStage?: string; pageError?: string; cleanupFai
   process.env.MEO_EXPORT_TEST_CLEANUP_FAIL = options.cleanupFail ? 'true' : '';
   fs.writeFileSync(logPath, '', 'utf8');
   const before = tempDirectories();
+  const outputPdfPath = path.join(fixtureRoot, 'output.pdf');
+  fs.writeFileSync(outputPdfPath, 'previous PDF');
   let error: unknown;
   try {
     await renderPdfFromHtmlExport({
       htmlDocument: '<!doctype html><html><body>fixture</body></html>',
-      outputPdfPath: path.join(fixtureRoot, 'output.pdf'),
+      outputPdfPath,
       browserExecutablePath: process.execPath,
       puppeteerRuntimeModulePath: runtimePath,
       timeoutMs: 1000
@@ -80,6 +87,7 @@ const run = async (options: { failStage?: string; pageError?: string; cleanupFai
   } catch (caught) {
     error = caught;
   }
+  assert.equal(fs.readFileSync(outputPdfPath, 'utf8'), error ? 'previous PDF' : '%PDF-fixture');
   const after = tempDirectories();
   assert.deepEqual([...after].filter((name) => !before.has(name)), [], 'headless export must remove its temporary directory');
   return {

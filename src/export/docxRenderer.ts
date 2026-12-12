@@ -1,4 +1,4 @@
-import * as fs from 'node:fs/promises';
+import { writeExportFile } from './exportFile';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { DomUtils, parseDocument } from 'htmlparser2';
@@ -92,7 +92,7 @@ export async function writeDocxExport(options: WriteDocxExportOptions): Promise<
     title: options.title
   });
   const output = await finalizeWordDocument(generated, headings, bookmarks);
-  await fs.writeFile(options.outputDocxPath, output);
+  await writeExportFile(options.outputDocxPath, output);
 }
 
 async function loadDocxRuntime(modulePath: string): Promise<DocxRuntimeModule> {

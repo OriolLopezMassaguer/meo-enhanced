@@ -1,4 +1,4 @@
-import * as fs from 'node:fs/promises';
+import { writeExportFile } from './exportFile';
 
 export type WriteHtmlExportOptions = {
   htmlDocument: string;
@@ -6,5 +6,5 @@ export type WriteHtmlExportOptions = {
 };
 
 export async function writeHtmlExport(options: WriteHtmlExportOptions): Promise<void> {
-  await fs.writeFile(options.outputHtmlPath, options.htmlDocument, 'utf8');
+  await writeExportFile(options.outputHtmlPath, options.htmlDocument);
 }
