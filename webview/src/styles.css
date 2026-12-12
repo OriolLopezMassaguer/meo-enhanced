@@ -1062,7 +1062,7 @@ html[data-editor-appearance='light'] .segmented-control-button:not(.is-active):i
 }
 .preview-font-picker { width: min(260px, calc(100vw - 16px)); }
 
-:is(.preview-font-search-row, .settings-shortcut-picker-search) {
+.preview-font-search-row, .settings-shortcut-picker-search {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
@@ -1073,9 +1073,9 @@ html[data-editor-appearance='light'] .segmented-control-button:not(.is-active):i
 }
 
 :is(.preview-font-search-row, .settings-shortcut-picker-search) > svg { flex: 0 0 auto; }
-:is(.preview-font-search-row, .settings-shortcut-picker-search):focus-within { border-bottom-color: var(--meo-ui-focus); }
+.preview-font-search-row:focus-within, .settings-shortcut-picker-search:focus-within { border-bottom-color: var(--meo-ui-focus); }
 
-:is(.preview-font-search, .settings-shortcut-picker-input) {
+.preview-font-search, .settings-shortcut-picker-input {
   flex: 1 1 auto;
   box-sizing: border-box;
   width: 100%;
@@ -1089,10 +1089,10 @@ html[data-editor-appearance='light'] .segmented-control-button:not(.is-active):i
   line-height: 1.5;
 }
 
-:is(.preview-font-search, .settings-shortcut-picker-input):focus { outline: none; }
-:is(.preview-font-search, .settings-shortcut-picker-input)::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
+.preview-font-search:focus, .settings-shortcut-picker-input:focus { outline: none; }
+.preview-font-search::-webkit-search-cancel-button, .settings-shortcut-picker-input::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
 
-:is(.preview-font-clear, .settings-shortcut-picker-clear) {
+.preview-font-clear, .settings-shortcut-picker-clear {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
@@ -1111,7 +1111,7 @@ html[data-editor-appearance='light'] .segmented-control-button:not(.is-active):i
 :is(.preview-font-clear, .settings-shortcut-picker-clear) > svg { opacity: 0.6; }
 :is(.preview-font-clear, .settings-shortcut-picker-clear):is(:hover, :focus-visible) { color: var(--meo-ui-text); background: var(--meo-ui-surface-hover); }
 :is(.preview-font-clear, .settings-shortcut-picker-clear):is(:hover, :focus-visible) > svg { opacity: 1; }
-:is(.preview-font-clear, .settings-shortcut-picker-clear):focus-visible { outline: 1px solid var(--meo-ui-focus); outline-offset: -1px; }
+.preview-font-clear:focus-visible, .settings-shortcut-picker-clear:focus-visible { outline: 1px solid var(--meo-ui-focus); outline-offset: -1px; }
 
 .preview-font-actions {
   display: flex;
@@ -1149,7 +1149,7 @@ html[data-editor-appearance='light'] .segmented-control-button:not(.is-active):i
   min-height: 0;
 }
 
-:is(.preview-font-results, .settings-shortcut-picker-results) {
+.preview-font-results, .settings-shortcut-picker-results {
   flex: 1 1 auto;
   min-height: 0;
   /* Fourteen normal rows; the popup's viewport limit can shrink this further. */
@@ -1161,15 +1161,21 @@ html[data-editor-appearance='light'] .segmented-control-button:not(.is-active):i
   scrollbar-color: auto;
 }
 
-:is(.preview-font-results, .settings-shortcut-picker-results)::-webkit-scrollbar { width: 6px; }
-:is(.preview-font-results, .settings-shortcut-picker-results)::-webkit-scrollbar-track,
-:is(.preview-font-results, .settings-shortcut-picker-results)::-webkit-scrollbar-track-piece,
-:is(.preview-font-results, .settings-shortcut-picker-results)::-webkit-scrollbar-corner { background: transparent; border: 0; box-shadow: none; }
-:is(.preview-font-results, .settings-shortcut-picker-results)::-webkit-scrollbar-thumb { min-height: 24px; border: 1px solid transparent; border-radius: 999px; background: transparent; background-clip: padding-box; }
-:is(.preview-font-picker, .settings-shortcut-picker):is(:hover, :focus-within) :is(.preview-font-results, .settings-shortcut-picker-results)::-webkit-scrollbar-thumb { background-color: var(--meo-ui-scrollbar); }
-:is(.preview-font-picker, .settings-shortcut-picker) :is(.preview-font-results, .settings-shortcut-picker-results)::-webkit-scrollbar-thumb:hover { background-color: var(--meo-ui-scrollbar-hover); }
-:is(.preview-font-picker, .settings-shortcut-picker) :is(.preview-font-results, .settings-shortcut-picker-results)::-webkit-scrollbar-thumb:active { background-color: var(--meo-ui-scrollbar-active); }
-:is(.preview-font-results, .settings-shortcut-picker-results)::-webkit-scrollbar-button { display: none; }
+.preview-font-results::-webkit-scrollbar, .settings-shortcut-picker-results::-webkit-scrollbar { width: 6px; }
+.preview-font-results::-webkit-scrollbar-track,
+.settings-shortcut-picker-results::-webkit-scrollbar-track,
+.preview-font-results::-webkit-scrollbar-track-piece,
+.settings-shortcut-picker-results::-webkit-scrollbar-track-piece,
+.preview-font-results::-webkit-scrollbar-corner,
+.settings-shortcut-picker-results::-webkit-scrollbar-corner { background: transparent; border: 0; box-shadow: none; }
+.preview-font-results::-webkit-scrollbar-thumb, .settings-shortcut-picker-results::-webkit-scrollbar-thumb { min-height: 24px; border: 1px solid transparent; border-radius: 999px; background: transparent; background-clip: padding-box; }
+:is(.preview-font-picker, .settings-shortcut-picker):is(:hover, :focus-within) .preview-font-results::-webkit-scrollbar-thumb,
+:is(.preview-font-picker, .settings-shortcut-picker):is(:hover, :focus-within) .settings-shortcut-picker-results::-webkit-scrollbar-thumb { background-color: var(--meo-ui-scrollbar); }
+:is(.preview-font-picker, .settings-shortcut-picker) .preview-font-results::-webkit-scrollbar-thumb:hover,
+:is(.preview-font-picker, .settings-shortcut-picker) .settings-shortcut-picker-results::-webkit-scrollbar-thumb:hover { background-color: var(--meo-ui-scrollbar-hover); }
+:is(.preview-font-picker, .settings-shortcut-picker) .preview-font-results::-webkit-scrollbar-thumb:active,
+:is(.preview-font-picker, .settings-shortcut-picker) .settings-shortcut-picker-results::-webkit-scrollbar-thumb:active { background-color: var(--meo-ui-scrollbar-active); }
+.preview-font-results::-webkit-scrollbar-button, .settings-shortcut-picker-results::-webkit-scrollbar-button { display: none; }
 
 :is(.preview-dropdown-panel.preview-font-picker, .settings-shortcut-picker) .preview-dropdown-option {
   display: flex;
@@ -2269,8 +2275,12 @@ button:focus-visible > .menu-switch {
   box-shadow: inset 0 0 0 1px var(--meo-ui-selection-border);
 }
 
-.preview-toolbar-dropdown[aria-expanded='true'] :is(.preview-preset-heading, .preview-select-label, .preview-toolbar-dropdown-chevron),
-.preview-toolbar-dropdown:disabled :is(.preview-preset-heading, .preview-select-label, .preview-toolbar-dropdown-chevron) {
+.preview-toolbar-dropdown[aria-expanded='true'] .preview-preset-heading,
+.preview-toolbar-dropdown[aria-expanded='true'] .preview-select-label,
+.preview-toolbar-dropdown[aria-expanded='true'] .preview-toolbar-dropdown-chevron,
+.preview-toolbar-dropdown:disabled .preview-preset-heading,
+.preview-toolbar-dropdown:disabled .preview-select-label,
+.preview-toolbar-dropdown:disabled .preview-toolbar-dropdown-chevron {
   color: inherit;
 }
 
@@ -2294,7 +2304,10 @@ html[data-meo-ui-contrast='high'] :is(.format-button, .preview-toolbar-action, .
   box-shadow: none;
 }
 
-:is(.format-button, .preview-toolbar-action, .preview-toolbar-dropdown, .changes-review-trigger):disabled {
+.format-button:disabled,
+.preview-toolbar-action:disabled,
+.preview-toolbar-dropdown:disabled,
+.changes-review-trigger:disabled {
   color: var(--meo-ui-text-disabled, var(--meo-ui-text-muted));
   cursor: default;
   background-color: transparent;
@@ -2934,7 +2947,7 @@ html[data-editor-appearance='dark'] .cm-editor.meo-mode-live {
   display: none;
 }
 
-.cm-editor.meo-mode-live :is(.meo-md-marker-active, .meo-md-table-inline-marker) {
+.cm-editor.meo-mode-live .meo-md-marker-active, .cm-editor.meo-mode-live .meo-md-table-inline-marker {
   display: inline !important;
   line-height: inherit;
   color: var(--meo-semantic-markdownSyntax) !important;
@@ -2963,7 +2976,11 @@ html[data-editor-appearance='dark'] .cm-editor.meo-mode-live {
   --meo-markdown-marker-font-weight: var(--meo-heading-token-weight);
 }
 
-.cm-editor.meo-mode-live .cm-line:is(.meo-md-h1, .meo-md-h2, .meo-md-h3, .meo-md-h4, .meo-md-h5, .meo-md-h6) :is(.meo-md-em, .meo-md-strong, .meo-md-strike, .meo-md-highlight, .meo-md-inline-code),
+.cm-editor.meo-mode-live .cm-line:is(.meo-md-h1, .meo-md-h2, .meo-md-h3, .meo-md-h4, .meo-md-h5, .meo-md-h6) .meo-md-em,
+.cm-editor.meo-mode-live .cm-line:is(.meo-md-h1, .meo-md-h2, .meo-md-h3, .meo-md-h4, .meo-md-h5, .meo-md-h6) .meo-md-strong,
+.cm-editor.meo-mode-live .cm-line:is(.meo-md-h1, .meo-md-h2, .meo-md-h3, .meo-md-h4, .meo-md-h5, .meo-md-h6) .meo-md-strike,
+.cm-editor.meo-mode-live .cm-line:is(.meo-md-h1, .meo-md-h2, .meo-md-h3, .meo-md-h4, .meo-md-h5, .meo-md-h6) .meo-md-highlight,
+.cm-editor.meo-mode-live .cm-line:is(.meo-md-h1, .meo-md-h2, .meo-md-h3, .meo-md-h4, .meo-md-h5, .meo-md-h6) .meo-md-inline-code,
 .cm-editor.meo-mode-live .meo-md-heading-content,
 .cm-editor.meo-mode-live .meo-md-heading-content .meo-md-em,
 .cm-editor.meo-mode-live .meo-md-heading-content .meo-md-strong,
@@ -3146,15 +3163,31 @@ html[data-editor-appearance='dark'] .meo-tooltip-shortcut { background: rgba(255
   -webkit-text-fill-color: var(--meo-ui-link) !important;
 }
 
-.cm-editor.meo-mode-live :is(.meo-md-marker, .meo-md-marker-active, .meo-md-code-marker, .meo-md-code-marker-active, .meo-md-table-inline-marker),
-.cm-editor.meo-mode-live :is(.meo-md-marker, .meo-md-marker-active, .meo-md-code-marker, .meo-md-code-marker-active, .meo-md-table-inline-marker) * {
+.cm-editor.meo-mode-live .meo-md-marker,
+.cm-editor.meo-mode-live .meo-md-marker-active,
+.cm-editor.meo-mode-live .meo-md-code-marker,
+.cm-editor.meo-mode-live .meo-md-code-marker-active,
+.cm-editor.meo-mode-live .meo-md-table-inline-marker,
+.cm-editor.meo-mode-live .meo-md-marker *,
+.cm-editor.meo-mode-live .meo-md-marker-active *,
+.cm-editor.meo-mode-live .meo-md-code-marker *,
+.cm-editor.meo-mode-live .meo-md-code-marker-active *,
+.cm-editor.meo-mode-live .meo-md-table-inline-marker * {
   font-style: normal !important;
   font-weight: var(--meo-markdown-marker-font-weight) !important;
   text-decoration: none !important;
 }
 
-.cm-editor.meo-mode-live :is(.meo-md-marker, .meo-md-marker-active, .meo-md-code-marker, .meo-md-code-marker-active, .meo-md-table-inline-marker)::selection,
-.cm-editor.meo-mode-live :is(.meo-md-marker, .meo-md-marker-active, .meo-md-code-marker, .meo-md-code-marker-active, .meo-md-table-inline-marker) *::selection {
+.cm-editor.meo-mode-live .meo-md-marker::selection,
+.cm-editor.meo-mode-live .meo-md-marker-active::selection,
+.cm-editor.meo-mode-live .meo-md-code-marker::selection,
+.cm-editor.meo-mode-live .meo-md-code-marker-active::selection,
+.cm-editor.meo-mode-live .meo-md-table-inline-marker::selection,
+.cm-editor.meo-mode-live .meo-md-marker *::selection,
+.cm-editor.meo-mode-live .meo-md-marker-active *::selection,
+.cm-editor.meo-mode-live .meo-md-code-marker *::selection,
+.cm-editor.meo-mode-live .meo-md-code-marker-active *::selection,
+.cm-editor.meo-mode-live .meo-md-table-inline-marker *::selection {
   color: var(--meo-semantic-markdownSyntax) !important;
   -webkit-text-fill-color: var(--meo-semantic-markdownSyntax) !important;
 }
@@ -3288,11 +3321,13 @@ html[data-editor-appearance='dark'] .meo-tooltip-shortcut { background: rgba(255
   cursor: pointer;
 }
 
-.cm-editor.meo-mode-live :is(.meo-md-footnote-ref, .meo-md-footnote-backref, .meo-md-footnote-separator) {
+.cm-editor.meo-mode-live .meo-md-footnote-ref,
+.cm-editor.meo-mode-live .meo-md-footnote-backref,
+.cm-editor.meo-mode-live .meo-md-footnote-separator {
   color: var(--meo-ui-link);
 }
 
-.cm-editor.meo-mode-live :is(.meo-md-footnote-ref, .meo-md-footnote-backref) {
+.cm-editor.meo-mode-live .meo-md-footnote-ref, .cm-editor.meo-mode-live .meo-md-footnote-backref {
   background: var(--meo-ui-link-background);
 }
 
@@ -3534,7 +3569,7 @@ html[data-editor-appearance='dark'] .meo-tooltip-shortcut { background: rgba(255
 }
 
 /* Equal prefix widths keep the body still while preserving ordered caret stops. */
-.cm-editor.meo-mode-live :is(.meo-md-quote-marker, .meo-md-quote-marker-active) {
+.cm-editor.meo-mode-live .meo-md-quote-marker, .cm-editor.meo-mode-live .meo-md-quote-marker-active {
   display: inline-block !important;
   width: var(--meo-live-container-ch);
   text-indent: 0;
@@ -3688,7 +3723,8 @@ html[data-editor-appearance='dark'] .meo-tooltip-shortcut { background: rgba(255
   background-blend-mode: multiply;
 }
 
-.cm-editor :is(.meo-md-link-open-btn, .meo-md-link-clear-btn),
+.cm-editor .meo-md-link-open-btn,
+.cm-editor .meo-md-link-clear-btn,
 .cm-editor.meo-mode-live .meo-md-color-swatch {
   vertical-align: middle;
   /* Center on the glyphs without growing the line box when padding expands the link target. */
@@ -4090,7 +4126,9 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
   pointer-events: auto;
 }
 
-.meo-math-copy-actions :is(.meo-copy-code-btn, .meo-select-all-code-btn, .meo-copy-image-btn) {
+.meo-math-copy-actions .meo-copy-code-btn,
+.meo-math-copy-actions .meo-select-all-code-btn,
+.meo-math-copy-actions .meo-copy-image-btn {
   position: static;
   display: inline-flex;
   align-items: center;
@@ -4104,7 +4142,9 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
   color: var(--meo-code-action-foreground);
 }
 
-.meo-math-copy-actions :is(.meo-copy-code-btn, .meo-select-all-code-btn, .meo-copy-image-btn):hover,
+.meo-math-copy-actions .meo-copy-code-btn:hover,
+.meo-math-copy-actions .meo-select-all-code-btn:hover,
+.meo-math-copy-actions .meo-copy-image-btn:hover,
 .meo-math-copy-actions :is(.meo-copy-code-btn, .meo-select-all-code-btn, .meo-copy-image-btn):focus-visible:not([data-meo-pointer-focus]) {
   background: var(--meo-semantic-codeCopyHoverBackground);
   color: var(--meo-code-action-hover-foreground);
@@ -4317,7 +4357,8 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
   }
 }
 
-.meo-mermaid-toolbar :is(.meo-copy-code-btn, .meo-copy-image-btn),
+.meo-mermaid-toolbar .meo-copy-code-btn,
+.meo-mermaid-toolbar .meo-copy-image-btn,
 .meo-latex-math-toolbar .meo-copy-code-btn {
   position: static;
 }
@@ -4419,7 +4460,13 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
 }
 
 .cm-editor :is(.meo-code-block-actions, .meo-mermaid-toolbar, .meo-latex-math-toolbar)
-  > :is(.meo-code-block-pill, .meo-mermaid-mode-btn, .meo-mermaid-layout-btn, .meo-latex-math-mode-btn) {
+  > .meo-code-block-pill,
+.cm-editor :is(.meo-code-block-actions, .meo-mermaid-toolbar, .meo-latex-math-toolbar)
+  > .meo-mermaid-mode-btn,
+.cm-editor :is(.meo-code-block-actions, .meo-mermaid-toolbar, .meo-latex-math-toolbar)
+  > .meo-mermaid-layout-btn,
+.cm-editor :is(.meo-code-block-actions, .meo-mermaid-toolbar, .meo-latex-math-toolbar)
+  > .meo-latex-math-mode-btn {
   border: 0;
   border-radius: 6px;
   background-color: transparent;
@@ -4533,7 +4580,8 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
   margin: 0;
 }
 
-.cm-editor .meo-rendered-block-preview > :is(.meo-mermaid-block, .meo-md-math-fenced-display) {
+.cm-editor .meo-rendered-block-preview > .meo-mermaid-block,
+.cm-editor .meo-rendered-block-preview > .meo-md-math-fenced-display {
   /* Reserve equal space above and below the visual for the shared toolbar. */
   padding-top: 28px;
   padding-bottom: 28px;
@@ -4760,8 +4808,13 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
   max-height: var(--meo-html-image-max-height, 240px);
 }
 
-.cm-editor :is(.meo-copy-code-btn, .meo-copy-image-btn, .meo-select-all-code-btn, .meo-mermaid-mode-btn,
-  .meo-mermaid-layout-btn, .meo-latex-math-mode-btn, .meo-long-code-action):active {
+.cm-editor .meo-copy-code-btn:active,
+.cm-editor .meo-copy-image-btn:active,
+.cm-editor .meo-select-all-code-btn:active,
+.cm-editor .meo-mermaid-mode-btn:active,
+.cm-editor .meo-mermaid-layout-btn:active,
+.cm-editor .meo-latex-math-mode-btn:active,
+.cm-editor .meo-long-code-action:active {
   background: var(--meo-document-block-pressed);
 }
 
@@ -6080,7 +6133,9 @@ html[data-editor-appearance='light'] .meo-visual-control-btn {
   color: var(--meo-outline-emphasis, var(--meo-ui-text-emphasis-content, #79b8ff));
 }
 
-.outline-sidebar :is(.outline-header-button, .outline-fold-button, .outline-item):focus-visible {
+.outline-sidebar .outline-header-button:focus-visible,
+.outline-sidebar .outline-fold-button:focus-visible,
+.outline-sidebar .outline-item:focus-visible {
   outline: 1px solid var(--meo-outline-focus, var(--meo-ui-focus));
   outline-offset: -1px;
 }
@@ -7424,7 +7479,7 @@ html[data-editor-appearance='dark'] body.vscode-dark
   min-width: 0;
 }
 
-.cm-editor :is(.meo-md-html-table-cell-preview, .meo-md-html-table-cell-reading-preview) {
+.cm-editor .meo-md-html-table-cell-preview, .cm-editor .meo-md-html-table-cell-reading-preview {
   display: block;
   box-sizing: border-box;
   min-height: 1lh;
@@ -7496,7 +7551,8 @@ html[data-editor-appearance='dark'] body.vscode-dark
 }
 
 /* Child lists and quote bars start in the parent task's text column. */
-.cm-editor .meo-md-html-table-cell-task > :is(.meo-md-html-table-cell-list, .meo-md-html-table-cell-quote) {
+.cm-editor .meo-md-html-table-cell-task > .meo-md-html-table-cell-list,
+.cm-editor .meo-md-html-table-cell-task > .meo-md-html-table-cell-quote {
   margin-inline-start: var(--meo-content-task-inset);
 }
 
@@ -7955,7 +8011,7 @@ html[data-meo-ui-contrast='high'] .cm-editor :is(.meo-md-html-table-context-trig
   box-shadow: none;
 }
 
-.cm-editor :is(.meo-md-html-table-context-trigger, .meo-md-html-table-context-btn):disabled {
+.cm-editor .meo-md-html-table-context-trigger:disabled, .cm-editor .meo-md-html-table-context-btn:disabled {
   color: var(--meo-ui-text-disabled, var(--meo-ui-text-muted));
   cursor: default;
   background: transparent;
@@ -8526,7 +8582,8 @@ html[data-meo-ui-contrast='high'] .cm-editor :is(.meo-md-html-table-context-trig
   width: calc(100% - var(--meo-live-block-indent));
 }
 
-.cm-editor .meo-rendered-block-preview.meo-live-quoted-block > :is(.meo-mermaid-block, .meo-md-math-fenced-display) {
+.cm-editor .meo-rendered-block-preview.meo-live-quoted-block > .meo-mermaid-block,
+.cm-editor .meo-rendered-block-preview.meo-live-quoted-block > .meo-md-math-fenced-display {
   border-radius: inherit;
 }
 
@@ -8692,7 +8749,8 @@ html[data-meo-ui-contrast='high'] .cm-editor :is(.meo-md-html-table-context-trig
 .settings-item[data-setting] { transition: background-color 180ms ease; }
 .settings-item.is-revealed { background-color: var(--meo-ui-surface-selected); }
 .settings-item-dependent { padding-left: 24px; }
-.settings-item-dependent.is-disabled :is(.settings-item-title, .settings-description) { color: var(--meo-ui-text-disabled); }
+.settings-item-dependent.is-disabled .settings-item-title,
+.settings-item-dependent.is-disabled .settings-description { color: var(--meo-ui-text-disabled); }
 .more-tools-width-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; box-sizing: border-box; min-height: 30px; padding: 1px 8px 3px 46px; }
 .more-tools-width-row::before { content: ''; position: absolute; top: 3px; left: 32px; box-sizing: border-box; width: 11px; height: 11px; border-left: 1px solid var(--meo-ui-text); border-bottom: 1px solid var(--meo-ui-text); border-bottom-left-radius: 5px; pointer-events: none; }
 .more-tools-width-row[hidden] { display: none; }
@@ -8821,7 +8879,10 @@ html[data-meo-ui-contrast='high'] .appearance-color-field:not(:focus-within):not
 .settings-shortcut-then { align-self: center; color: var(--meo-ui-text-muted); font-size: 11px; }
 .settings-shortcut-icon:focus-visible { outline: 1px solid var(--meo-ui-focus); outline-offset: 1px; }
 .settings-shortcut-icon:disabled { opacity: .45; cursor: default; background: transparent; }
-.settings-window[data-page='shortcut-editor'] > :is(.settings-titlebar, .settings-top, .settings-status, .settings-layout) { display: none; }
+.settings-window[data-page='shortcut-editor'] > .settings-titlebar,
+.settings-window[data-page='shortcut-editor'] > .settings-top,
+.settings-window[data-page='shortcut-editor'] > .settings-status,
+.settings-window[data-page='shortcut-editor'] > .settings-layout { display: none; }
 .settings-shortcut-page:not([hidden]), .settings-custom-shortcut-form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .settings-shortcut-page-header {
   display: flex; align-items: center; gap: 10px; flex: 0 0 auto;
@@ -8896,7 +8957,8 @@ textarea.settings-shortcut-field-input { resize: vertical; font-family: var(--me
 }
 .settings-shortcut-picker-results { max-height: min(216px, 40vh); overscroll-behavior: contain; }
 .settings-shortcut-picker .preview-dropdown-option { gap: 10px; }
-.settings-shortcut-picker :is(.settings-shortcut-picker-name, .settings-shortcut-picker-restriction) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-shortcut-picker .settings-shortcut-picker-name,
+.settings-shortcut-picker .settings-shortcut-picker-restriction { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-shortcut-picker-restriction { margin-inline-start: auto; color: var(--meo-ui-text-muted); font-size: 11px; text-align: end; }
 .settings-shortcut-picker [aria-disabled='true'] > .settings-shortcut-picker-restriction { color: inherit; }
 .settings-shortcut-picker .preview-dropdown-option[aria-disabled='true'] { color: var(--meo-ui-text-disabled); cursor: default; }
@@ -9027,7 +9089,9 @@ textarea.settings-shortcut-field-input { resize: vertical; font-family: var(--me
 @container settings-pane (max-width: 480px) {
   .settings-item:has(> :is(.settings-choice, .appearance-mode-control, .appearance-color-controls, .content-width-field)) > .settings-item-text,
   .settings-preset-row[data-preset-action] > .settings-item-text { flex-basis: 100%; }
-  .settings-item > :is(.settings-choice, .appearance-mode-control, .appearance-color-controls) { margin-inline-start: 0; justify-content: flex-start; }
+  .settings-item > .settings-choice,
+  .settings-item > .appearance-mode-control,
+  .settings-item > .appearance-color-controls { margin-inline-start: 0; justify-content: flex-start; }
   .settings-preset-row[data-preset-action] { flex-wrap: wrap; }
 }
 @container settings-pane (max-width: 320px) {
@@ -9040,7 +9104,9 @@ textarea.settings-shortcut-field-input { resize: vertical; font-family: var(--me
 @container settings-pane (max-width: 224px) {
   .appearance-typography-controls > .settings-segmented { flex-basis: 100%; }
 }
-html[data-editor-appearance='dark'] :is(.settings-warning, .settings-shortcut-conflict, .settings-status) { color: var(--meo-ui-danger, #f48771); }
+html[data-editor-appearance='dark'] .settings-warning,
+html[data-editor-appearance='dark'] .settings-shortcut-conflict,
+html[data-editor-appearance='dark'] .settings-status { color: var(--meo-ui-danger, #f48771); }
 
 /* #endregion */
 
@@ -9224,7 +9290,8 @@ html[data-editor-appearance='dark'] .meo-input-suggestions {
 .meo-input-suggestion[aria-selected='true'] .meo-suggestion-marker { visibility: visible; }
 .meo-suggestion-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: inherit; }
 html[data-meo-ui-contrast='normal'] .meo-input-suggestions:not(.meo-narrow-suggestions) .meo-suggestion-label { color: var(--meo-ui-text-strong, var(--meo-ui-text)); }
-html[data-meo-ui-contrast='normal'] .meo-input-suggestions:not(.meo-narrow-suggestions) :is(.meo-input-suggestion-detail, .meo-suggestion-parameters) { color: color-mix(in oklab, var(--meo-ui-text-muted) 70%, var(--meo-ui-surface)); }
+html[data-meo-ui-contrast='normal'] .meo-input-suggestions:not(.meo-narrow-suggestions) .meo-input-suggestion-detail,
+html[data-meo-ui-contrast='normal'] .meo-input-suggestions:not(.meo-narrow-suggestions) .meo-suggestion-parameters { color: color-mix(in oklab, var(--meo-ui-text-muted) 70%, var(--meo-ui-surface)); }
 html[data-meo-ui-contrast='normal'] .meo-input-suggestions:not(.meo-narrow-suggestions) .meo-input-suggestion-detail .meo-suggestion-match { color: color-mix(in oklab, var(--meo-suggestion-match-color) 70%, var(--meo-ui-surface)); }
 .meo-suggestion-trigger, .meo-suggestion-slash, .meo-suggestion-match { color: var(--meo-suggestion-match-color); }
 .meo-suggestion-parameters { color: var(--meo-ui-text-muted); }
@@ -9366,7 +9433,9 @@ html[data-meo-ui-contrast='normal'] .meo-input-suggestions:not(.meo-narrow-sugge
   margin-left: 12px;
   margin-top: 2px;
 }
-.cm-editor .meo-block-sticky-header > :is(.meo-code-block-actions, .meo-mermaid-toolbar, .meo-latex-math-toolbar) {
+.cm-editor .meo-block-sticky-header > .meo-code-block-actions,
+.cm-editor .meo-block-sticky-header > .meo-mermaid-toolbar,
+.cm-editor .meo-block-sticky-header > .meo-latex-math-toolbar {
   position: static;
   flex: none;
   opacity: 1;
@@ -9379,7 +9448,18 @@ html[data-meo-ui-contrast='normal'] .meo-input-suggestions:not(.meo-narrow-sugge
 /* #region Shared UI role overrides */
 /* Peripheral UI roles are separate from the retained document palette. */
 .mode-toolbar { background: var(--meo-ui-surface); color: var(--meo-ui-text); }
-:is(.more-tools-panel, .heading-dropdown, .table-dropdown, .preview-export-menu, .toolbar-overflow-panel, .selection-inline-menu, .find-panel, .preview-dropdown-panel, .settings-window, .settings-reset-popover, .changes-review-panel, .source-preview-more-panel) {
+.more-tools-panel,
+.heading-dropdown,
+.table-dropdown,
+.preview-export-menu,
+.toolbar-overflow-panel,
+.selection-inline-menu,
+.find-panel,
+.preview-dropdown-panel,
+.settings-window,
+.settings-reset-popover,
+.changes-review-panel,
+.source-preview-more-panel {
   color: var(--meo-ui-text);
   background: var(--meo-ui-surface-raised);
   border-color: var(--meo-ui-border-float);
@@ -9391,8 +9471,9 @@ html[data-meo-ui-contrast='normal'] .meo-input-suggestions:not(.meo-narrow-sugge
   outline: 1px solid var(--meo-ui-selection-border);
   outline-offset: -1px;
 }
-:is(.more-tools-option, .heading-dropdown-option, .preview-export-menu-action):disabled { color: var(--meo-ui-text-disabled); background: transparent; }
-.more-tools-option:is(:hover, :focus-visible) :is(.more-tools-option-label, .more-tools-option-icon) { color: inherit; }
+.more-tools-option:disabled, .heading-dropdown-option:disabled, .preview-export-menu-action:disabled { color: var(--meo-ui-text-disabled); background: transparent; }
+.more-tools-option:is(:hover, :focus-visible) .more-tools-option-label,
+.more-tools-option:is(:hover, :focus-visible) .more-tools-option-icon { color: inherit; }
 .mode-toolbar .format-separator, .more-tools-separator, .more-tools-section-label::before { background: var(--meo-ui-separator); }
 .more-tools-option-info { color: var(--meo-ui-text-muted); }
 .find-input, .line-jump-input {
@@ -9449,11 +9530,16 @@ html[data-meo-ui-contrast='high'] :is(.preview-dropdown-option, .meo-input-sugge
   box-shadow: var(--meo-ui-shadow);
 }
 .meo-input-suggestion, .meo-suggestion-marker { color: var(--meo-ui-text); }
-html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'], html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :is(.meo-suggestion-marker, .meo-input-suggestion-detail, .meo-suggestion-parameters) { color: var(--meo-ui-text-selected); }
-html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :is(.meo-suggestion-trigger, .meo-suggestion-slash, .meo-suggestion-match) { color: var(--meo-ui-text-selected); }
+html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'],
+html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .meo-suggestion-marker,
+html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .meo-input-suggestion-detail,
+html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .meo-suggestion-parameters { color: var(--meo-ui-text-selected); }
+html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .meo-suggestion-trigger,
+html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .meo-suggestion-slash,
+html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .meo-suggestion-match { color: var(--meo-ui-text-selected); }
 .meo-suggestion-match { font-weight: 600; }
 .meo-input-suggestion:hover:not([aria-selected='true']) { background: var(--meo-ui-surface-hover); color: var(--meo-ui-text); }
-:is(.settings-content, .preview-dropdown-panel) { scrollbar-color: var(--meo-ui-scrollbar) transparent; }
+.settings-content, .preview-dropdown-panel { scrollbar-color: var(--meo-ui-scrollbar) transparent; }
 .meo-input-suggestions:hover .meo-suggestion-list::-webkit-scrollbar-thumb { background-color: var(--meo-ui-scrollbar); }
 .meo-input-suggestions:hover .meo-suggestion-list::-webkit-scrollbar-thumb:hover { background-color: var(--meo-ui-scrollbar-hover); }
 .outline-sidebar, .outline-header-label, .outline-item { color: var(--meo-outline-foreground); }
@@ -9468,7 +9554,10 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :i
   --meo-scrollbar-thumb-hover: var(--meo-ui-scrollbar-hover);
   --meo-scrollbar-thumb-active: var(--meo-ui-scrollbar-active);
 }
-.cm-editor.meo-mode-source, .cm-editor.meo-mode-source :is(.cm-scroller, .cm-content, .cm-line) { color: var(--meo-source-foreground); }
+.cm-editor.meo-mode-source,
+.cm-editor.meo-mode-source .cm-scroller,
+.cm-editor.meo-mode-source .cm-content,
+.cm-editor.meo-mode-source .cm-line { color: var(--meo-source-foreground); }
 html[data-meo-ui-contrast='high'] .cm-editor {
   --meo-selection-bg: var(--meo-high-contrast-selection);
   --meo-source-active-line-shadow: inset 0 0 0 1px var(--meo-source-line-border);
@@ -9499,8 +9588,14 @@ html[data-meo-ui-contrast='high'] :is(.more-tools-option, .changes-review-option
 [aria-checked='true'] > .menu-switch::after { background: #fff; }
 [aria-checked='true'] > .menu-switch, html[data-editor-appearance='dark'] [aria-checked='true'] > .menu-switch { background: var(--meo-ui-accent); box-shadow: none; }
 .settings-section-title { color: var(--meo-ui-text); }
-.settings-window :is(.settings-search-input, .settings-recorder, .image-location-input, .image-location-path) { color: var(--meo-ui-text); background: var(--meo-ui-surface-field); border-color: var(--meo-ui-border-control); }
-.settings-window :is(.settings-search-input, .settings-recorder, .image-location-input):focus, .settings-window .image-location-path:focus-within { border-color: var(--meo-ui-focus); }
+.settings-window .settings-search-input,
+.settings-window .settings-recorder,
+.settings-window .image-location-input,
+.settings-window .image-location-path { color: var(--meo-ui-text); background: var(--meo-ui-surface-field); border-color: var(--meo-ui-border-control); }
+.settings-window .settings-search-input:focus,
+.settings-window .settings-recorder:focus,
+.settings-window .image-location-input:focus,
+.settings-window .image-location-path:focus-within { border-color: var(--meo-ui-focus); }
 .meo-hex-color-adjustment-actions .meo-hex-color-adjustment-apply { color: var(--meo-ui-on-accent); background: var(--meo-ui-accent); border-color: var(--meo-ui-accent); }
 .meo-hex-color-adjustment-actions .meo-hex-color-adjustment-apply:hover { color: var(--meo-ui-on-accent); background: var(--meo-ui-accent-hover); }
 .editor-notice { border-color: var(--meo-ui-border-float); box-shadow: var(--meo-ui-shadow); }
@@ -9516,14 +9611,45 @@ html[data-meo-ui-contrast='high'] .cm-editor .meo-secondary-selection * {
 }
 
 /* Shared foreground hierarchy for peripheral controls and their icons. */
-:is(.mode-toolbar, .more-tools-panel, .heading-dropdown, .table-dropdown, .preview-export-menu, .toolbar-overflow-panel, .selection-inline-menu, .find-panel, .preview-dropdown-panel, .settings-window, .changes-review-panel),
-:is(.format-button, .heading-dropdown-option, .more-tools-option, .more-tools-control-label, .more-tools-preferences-label, .changes-review-trigger, .changes-review-option, .changes-review-snapshot-select, .changes-review-snapshot-action, .settings-section-title, .preview-toolbar-dropdown, .preview-toolbar-action, .editor-font-size-stepper-button, .editor-font-size-value),
-:is(.find-input, .line-jump-input, .settings-searchbox, .meo-hex-color-adjustment-value),
-.settings-window :is(.settings-search-input, .settings-recorder, .image-location-input, .image-location-path),
-.cm-editor :is(.meo-md-html-table-context-trigger, .meo-md-html-table-context-menu),
+.mode-toolbar,
+.more-tools-panel,
+.heading-dropdown,
+.table-dropdown,
+.preview-export-menu,
+.toolbar-overflow-panel,
+.selection-inline-menu,
+.find-panel,
+.preview-dropdown-panel,
+.settings-window,
+.changes-review-panel,
+.format-button,
+.heading-dropdown-option,
+.more-tools-option,
+.more-tools-control-label,
+.more-tools-preferences-label,
+.changes-review-trigger,
+.changes-review-option,
+.changes-review-snapshot-select,
+.changes-review-snapshot-action,
+.settings-section-title,
+.preview-toolbar-dropdown,
+.preview-toolbar-action,
+.editor-font-size-stepper-button,
+.editor-font-size-value,
+.find-input,
+.line-jump-input,
+.settings-searchbox,
+.meo-hex-color-adjustment-value,
+.settings-window .settings-search-input,
+.settings-window .settings-recorder,
+.settings-window .image-location-input,
+.settings-window .image-location-path,
+.cm-editor .meo-md-html-table-context-trigger,
+.cm-editor .meo-md-html-table-context-menu,
 body .cm-tooltip.meo-hex-color-adjustment,
 .meo-hex-color-adjustment-row > :is(span, output),
-.meo-input-suggestion, .meo-suggestion-marker { color: var(--meo-ui-text); }
+.meo-input-suggestion,
+.meo-suggestion-marker { color: var(--meo-ui-text); }
 .preview-preset-dropdown > svg,
 .preview-toolbar-action:is(:hover, :focus-visible) { color: var(--meo-ui-text); }
 .preview-select-control .preview-select-label,
@@ -9531,8 +9657,24 @@ body .cm-tooltip.meo-hex-color-adjustment,
 .preview-toolbar-dropdown-chevron { color: var(--meo-ui-text-muted); }
 .changes-review-option-icon,
 .changes-review-check:not(.is-warning) { color: inherit; }
-:is(.more-tools-section-label, .more-tools-option-info, .preview-export-note, .find-status, .settings-description, .settings-jump, .settings-native, .settings-unassigned, .settings-context, .settings-empty, .settings-reset-description, .settings-tab-badge, .settings-subtle, .meo-input-suggestion-detail, .meo-suggestion-parameters),
-.changes-review-empty, .changes-review-header, .changes-review-section-label,
+.more-tools-section-label,
+.more-tools-option-info,
+.preview-export-note,
+.find-status,
+.settings-description,
+.settings-jump,
+.settings-native,
+.settings-unassigned,
+.settings-context,
+.settings-empty,
+.settings-reset-description,
+.settings-tab-badge,
+.settings-subtle,
+.meo-input-suggestion-detail,
+.meo-suggestion-parameters,
+.changes-review-empty,
+.changes-review-header,
+.changes-review-section-label,
 .settings-paste-contexts dd,
 .settings-searchbox > svg,
 .settings-search-clear { color: var(--meo-ui-text-muted); }
@@ -9557,10 +9699,18 @@ html[data-editor-appearance='light'] .segmented-control-button:not(.is-active):i
 .preview-dropdown-panel .preview-dropdown-option:is(:hover, :focus-visible, .is-selected) { color: var(--meo-ui-text-selected); }
 :is(.more-tools-option, .heading-dropdown-option, .preview-export-menu-action, .changes-review-option, .changes-review-snapshot-select):is(:hover, :focus-visible, .is-selected):not(:disabled) { color: var(--meo-ui-text); }
 html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'],
-html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :is(.meo-suggestion-marker, .meo-input-suggestion-detail, .meo-suggestion-parameters) { color: var(--meo-ui-text-selected); }
+html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .meo-suggestion-marker,
+html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .meo-input-suggestion-detail,
+html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .meo-suggestion-parameters { color: var(--meo-ui-text-selected); }
 .meo-input-suggestion:hover:not([aria-selected='true']) { color: var(--meo-ui-text); }
 :is(.changes-review-option, .changes-review-snapshot-select)[role='menuitemradio'][aria-checked='true']:not(:disabled) { color: var(--meo-ui-text-selected); background: var(--meo-ui-surface-selected); outline: none; outline-offset: -1px; }
-:is(.more-tools-option, .heading-dropdown-option, .preview-export-menu-action, .settings-button, .changes-review-option, .changes-review-snapshot-select, .changes-review-snapshot-action):disabled { color: var(--meo-ui-text-disabled); }
+.more-tools-option:disabled,
+.heading-dropdown-option:disabled,
+.preview-export-menu-action:disabled,
+.settings-button:disabled,
+.changes-review-option:disabled,
+.changes-review-snapshot-select:disabled,
+.changes-review-snapshot-action:disabled { color: var(--meo-ui-text-disabled); }
 /* These actions retain their semantic foregrounds and paired button fills. */
 .find-status.is-error { color: var(--meo-ui-danger); }
 .preview-preset-info.has-error:not(:disabled) { color: var(--meo-ui-danger); }
@@ -9685,7 +9835,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :i
 
 /* #region Responsive toolbar and settings */
 /* Preserve the native toolbar band as the viewport changes. */
-.mode-toolbar :is(.format-button, .preview-toolbar-action, .preview-toolbar-dropdown) { border-radius: 6px; }
+.mode-toolbar .format-button, .mode-toolbar .preview-toolbar-action, .mode-toolbar .preview-toolbar-dropdown { border-radius: 6px; }
 .mode-toolbar .format-button > svg { stroke-width: 1.75; }
 .mode-toolbar .format-separator { height: 16px; margin-inline: 3px; }
 .mode-toolbar .toolbar-overflow-indicator { color: var(--meo-ui-text); }
@@ -9725,7 +9875,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :i
 @media (max-width: 378px) {
   .mode-toolbar { padding-inline: 4px; }
   .toolbar-right { right: 4px; }
-  .mode-toolbar :is(.format-group, .right-group) { gap: 0; }
+  .mode-toolbar .format-group, .mode-toolbar .right-group { gap: 0; }
   .line-jump-control { width: 22px; }
   html[lang='zh-CN'] .mode-group { max-width: 102px; }
   .mode-group { max-width: 120px; }
@@ -9738,14 +9888,21 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :i
   html[lang='en'] .mode-group { max-width: 110px; }
   html[lang='en'] .mode-group .mode-button { font-size: 10px; }
 }
-:is(.more-tools-panel, .heading-dropdown, .table-dropdown, .preview-export-menu,
-    .toolbar-overflow-panel, .find-panel, .preview-dropdown-panel, .changes-review-panel,
-    .meo-input-suggestions, .source-preview-more-panel) {
+.more-tools-panel,
+.heading-dropdown,
+.table-dropdown,
+.preview-export-menu,
+.toolbar-overflow-panel,
+.find-panel,
+.preview-dropdown-panel,
+.changes-review-panel,
+.meo-input-suggestions,
+.source-preview-more-panel {
   border-radius: 10px;
   background-color: var(--meo-ui-surface-raised);
   box-shadow: var(--meo-ui-shadow);
 }
-:is(.more-tools-option, .preview-export-menu-action, .changes-review-option, .settings-jump, .meo-input-suggestion) { border-radius: 6px; }
+.more-tools-option, .preview-export-menu-action, .changes-review-option, .settings-jump, .meo-input-suggestion { border-radius: 6px; }
 :is(.mode-toolbar, .settings-window, .find-panel, .meo-actions) button:focus-visible {
   outline: 2px solid var(--meo-ui-focus); outline-offset: -2px;
 }
@@ -9756,7 +9913,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :i
 .settings-section-title { font-size: 15px; letter-spacing: 0.01em; }
 .settings-window .settings-searchbox { border-radius: 7px; }
 .settings-window .settings-section + .settings-section { margin-top: 24px; padding-top: 20px; }
-:is(.find-input, .line-jump-input) { border-radius: 6px; font: 12px/18px var(--vscode-font-family, system-ui); }
+.find-input, .line-jump-input { border-radius: 6px; font: 12px/18px var(--vscode-font-family, system-ui); }
 .line-jump-input { padding-block: 0; }
 /* #endregion */
 
@@ -9774,7 +9931,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :i
   gap: 1px;
   padding: 5px;
 }
-.is-insert-menu :is(.heading-dropdown-option, .format-button) {
+.is-insert-menu .heading-dropdown-option, .is-insert-menu .format-button {
   display: flex;
   box-sizing: border-box;
   align-items: center;
@@ -9804,7 +9961,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :i
 .is-insert-menu .format-button[aria-expanded='true'] {
   background: var(--meo-ui-surface-hover);
 }
-.is-insert-menu :is(.heading-dropdown-wrapper, .table-dropdown-wrapper) {
+.is-insert-menu .heading-dropdown-wrapper, .is-insert-menu .table-dropdown-wrapper {
   position: fixed;
   left: var(--submenu-left, 0px);
   top: var(--submenu-top, 0px);
@@ -9827,7 +9984,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :i
   width: var(--submenu-reach, 0px);
   clip-path: polygon(0 var(--submenu-tip, 0px), 100% 0, 100% 100%);
 }
-.is-insert-menu :is(.heading-dropdown, .table-dropdown) {
+.is-insert-menu .heading-dropdown, .is-insert-menu .table-dropdown {
   box-sizing: border-box;
   width: 142px;
   max-height: calc(100dvh - 12px);
@@ -9971,7 +10128,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] :i
 .meo-check-line { font: inherit; font-size: 11px; color: var(--meo-ui-text-muted); font-variant-numeric: tabular-nums; }
 .meo-check-issue:hover, .meo-check-suggestions:hover { background: var(--meo-ui-surface-hover); }
 .meo-check-issue[aria-current='true'] { background: var(--meo-ui-surface-selected); color: var(--meo-ui-text-selected); }
-.meo-check-issue[aria-current='true'] :is(.meo-check-line, .meo-check-detail) { color: inherit; }
+.meo-check-issue[aria-current='true'] .meo-check-line, .meo-check-issue[aria-current='true'] .meo-check-detail { color: inherit; }
 .meo-check-issue[aria-current='true']::before {
   position: absolute; inset: 9px auto 9px 0; width: 2px; border-radius: 2px;
   content: ''; background: var(--meo-ui-accent);
