@@ -307,6 +307,7 @@
           },
           "additionalProperties": false,
           "properties": {
+            "toolbarLayout": { "type": "string", "enum": ["full", "compact"] },
             "customShortcuts": {
               "type": "array",
               "items": {
@@ -336,6 +337,7 @@
                           "properties": {
                             "type": { "const": "command" },
                             "command": { "enum": [
+                              "quickActions", "navigateBack", "navigateForward", "lastEdit", "checkDocument",
                               "save", "saveAs", "undo", "redo", "find", "replace", "all", "plain",
                               "bold", "italic", "inlineCode", "strike", "highlight", "underline", "kbd", "link", "wikiLink", "image", "inlineMath", "blockMath", "formatHtml",
                               "heading1", "heading2", "heading3", "heading4", "heading5", "heading6", "headingUp", "headingDown",
@@ -463,6 +465,11 @@
               },
               "propertyNames": {
                 "enum": [
+                  "quickActions",
+                  "navigateBack",
+                  "navigateForward",
+                  "lastEdit",
+                  "checkDocument",
                   "save",
                   "saveAs",
                   "undo",

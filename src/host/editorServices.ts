@@ -1,10 +1,10 @@
-import MarkdownIt from 'markdown-it';
-import { markdownHeadingCandidates } from '../application/markdownHeadingCandidates';
-import { blankMarkdownFrontmatter } from '../foundation/markdownFrontmatter';
+import { checkDocument, type DocumentScanner } from '../application/documentCheck';
+import { documentCheckTimeoutMs } from '../foundation/documentIssues';
+import { currentMarkdownHeadings } from '../application/markdownHeadings';
 import { candidateTextMatch } from '../foundation/candidateText';
 import * as vscode from 'vscode';
 import * as os from 'node:os';
-import type { EditorServiceRequest, EditorServiceResponse, EditorServiceValue, LinkCandidate } from '../protocol/editorServices';
+import type { EditorServiceMessage, EditorServiceRequest, EditorServiceResponse, EditorServiceValue, LinkCandidate } from '../protocol/editorServices';
 import { markdownPathTarget, resolveMarkdownReference } from './markdownPathTargets';
 import { resolveWikiResource, wikiLinkCandidates, wikiPathDirectory } from './wikiResources';
 
@@ -33,21 +33,56 @@ async function headingCandidates(target: string, query: string, document: vscode
   if (!open && (await vscode.workspace.fs.stat(uri)).size > 2_000_000) return [];
   const text = open?.getText() ?? Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
   if (Buffer.byteLength(text) > 2_000_000) return [];
-  const tokens = new MarkdownIt({ html: true }).parse(blankMarkdownFrontmatter(text), {});
-  const headings = tokens.flatMap((token, index) => {
-    if (token.type !== 'heading_open') return [];
-    const inline = tokens[index + 1];
-    const label = (inline.children ?? []).map(child => ['text', 'code_inline', 'image'].includes(child.type) ? child.content : ['softbreak', 'hardbreak'].includes(child.type) ? ' ' : '').join('').replace(/\s+/g, ' ').trim();
-    return [{ text: label, source: inline.content, line: (token.map?.[0] ?? 0) + 1 }];
-  });
-  return markdownHeadingCandidates(headings).filter(heading => heading.text.length <= 1000 && heading.anchor.length <= 1000 && candidateTextMatch(heading.text, query))
+  return currentMarkdownHeadings(text).filter(heading => heading.text.length <= 1000 && heading.anchor.length <= 1000 && candidateTextMatch(heading.text, query))
     .slice(0, 50).map(heading => ({ label: heading.text, insert: heading.anchor, anchor: heading.anchor, detail: vscode.workspace.asRelativePath(uri, false).slice(0, 1000) }));
 }
 
-export async function runEditorService(request: EditorServiceRequest, documentUri: vscode.Uri): Promise<EditorServiceResponse> {
+/** Each Webview page owns its outstanding checks. A late cancellation must not affect the next page. */
+export function createEditorServiceSession(documentUri: vscode.Uri, scan?: DocumentScanner) {
+  const checks = new Map<string, AbortController>();
+  return {
+    async handle(request: EditorServiceMessage, imageExists: (target: string) => Promise<boolean>) {
+      const id = request.requestId;
+      if (request.action === 'cancelDocumentCheck') {
+        checks.get(id)?.abort();
+        checks.delete(id);
+        return null;
+      }
+      if (request.action !== 'checkDocument') return runEditorService(request, documentUri);
+      checks.get(id)?.abort();
+      const check = new AbortController();
+      checks.set(id, check);
+      const timer = setTimeout(() => check.abort(), documentCheckTimeoutMs);
+      try {
+        const result = await runEditorService(request, documentUri, imageExists, { scan, signal: check.signal });
+        return check.signal.aborted ? null : result;
+      } finally {
+        clearTimeout(timer);
+        if (checks.get(id) === check) checks.delete(id);
+      }
+    },
+    close() {
+      for (const check of checks.values()) check.abort();
+      checks.clear();
+    }
+  };
+}
+
+export async function runEditorService(request: EditorServiceRequest, documentUri: vscode.Uri,
+  imageExists?: (target: string) => Promise<boolean>,
+  options?: { scan?: DocumentScanner; signal?: AbortSignal }): Promise<EditorServiceResponse> {
   try {
     let value: EditorServiceValue;
-    if (request.action === 'readClipboard') {
+    if (request.action === 'checkDocument') {
+      value = { issues: await checkDocument(request.text, request.writing, async ref => {
+        let decoded = ref.target;
+        try { decoded = decodeURIComponent(decoded); } catch { /* Treat unescaped percent as literal. */ }
+        if (/^(?:file:\/\/[^/]|[\\/]{2})/i.test(decoded)) return undefined;
+        if (ref.syntax === 'wiki') return !!(await resolveWikiResource(ref.target, documentUri)).uri;
+        if (ref.image && imageExists) return imageExists(ref.target);
+        return !!await resolveMarkdownReference(ref.target, documentUri);
+      }, options) };
+    } else if (request.action === 'readClipboard') {
       const text = await vscode.env.clipboard.readText();
       if (text.length > 5_000_000) throw new Error('Clipboard text is too large');
       value = { text };

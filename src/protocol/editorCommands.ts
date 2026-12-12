@@ -45,7 +45,7 @@ export type EditorCommand =
   | { readonly type: 'reloadDocumentFromDisk'; readonly topLine: number; readonly topLineOffset?: number }
   | {
       readonly type: 'exportDocument';
-      readonly format: 'html' | 'pdf' | 'docx';
+      readonly format: 'html' | 'pdf' | 'docx' | 'zip';
       readonly includeTableOfContents: boolean;
     }
   | { readonly type: 'setPreviewAppearance'; readonly appearance: EditorAppearance }
@@ -132,7 +132,7 @@ export function decodeEditorCommand(value: unknown): EditorCommand | null {
     case 'openImageExternally':
       return typeof value.url === 'string' && value.url.length > 0 ? value as EditorCommand : null;
     case 'exportDocument':
-      return (value.format === 'html' || value.format === 'pdf' || value.format === 'docx')
+      return (value.format === 'html' || value.format === 'pdf' || value.format === 'docx' || value.format === 'zip' && value.includeTableOfContents === false)
         && typeof value.includeTableOfContents === 'boolean'
         && value.appearance === undefined
         ? value as EditorCommand

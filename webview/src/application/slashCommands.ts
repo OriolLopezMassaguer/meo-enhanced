@@ -6,6 +6,7 @@ export type SlashCommand = {
   readonly icon: string; readonly zh: string; readonly en: string;
   readonly scope: 'inline' | 'block' | 'heading'; readonly insert: string; readonly caret: number;
   readonly fields?: readonly (readonly [number, number])[];
+  readonly customId?: string;
   readonly parameters?: string; readonly disabled?: boolean;
 };
 const inline = (id: string, label: string, icon: string, zh: string, marker: string, aliases: readonly string[] = []): SlashCommand => ({ id, command: id.toLowerCase(), label, aliases, group: 'text', icon, zh, en: label, scope: 'inline', insert: marker + marker, caret: marker.length, fields: [[marker.length, marker.length]] });
@@ -47,13 +48,13 @@ const languages: readonly [string, string, readonly string[]][] = [
 ];
 /** Pinyin separators affect filtering only; replacement still uses the original input length. */
 export function readSlashQuery(value: string): string | null {
-  if (value.length > 1001 || !/^\/(?:[a-z0-9×*]+(?:'[a-z0-9×*]*)*)?$/i.test(value)) return null;
+  if (value.length > 1001 || !/^\/(?:[a-z0-9×*\p{Script=Han}]+(?:'[a-z0-9×*\p{Script=Han}]*)*)?$/iu.test(value)) return null;
   const query = value.slice(1).replace(/'/g, '');
   // Asterisk is a dimension separator only, not punctuation in ordinary commands.
-  return !query.includes('*') || /^(?:table)?[0-9]+\*[0-9]*$/i.test(query) ? query : null;
+  return !query.includes('*') || /^(?:table|表格)?[0-9]+\*[0-9]*$/i.test(query) ? query : null;
 }
 export function slashCommandSuggestions(query: string, context: 'block' | 'inline' | 'heading', canInsertBlock: () => boolean): readonly SlashCommand[] {
-  const q = query.toLowerCase();
+  const q = query.toLowerCase().replace(/^表格(?=\d)/, 'table');
   const dimensions = /^(?:table)?([0-9]+)(?:[x×*]([0-9]*))?$/i.exec(q);
   if (dimensions) {
     if (!canInsertBlock()) return [];
@@ -70,10 +71,10 @@ export function slashCommandSuggestions(query: string, context: 'block' | 'inlin
   if (/^(?:table)?[0-9]/.test(q) || /^(?:table)?[x×*]/.test(q)) return [];
   const language = languages.find(([id, , aliases]) => [id, ...aliases].includes(q));
   if (language && canInsertBlock()) return [{ ...block('code-' + language[0], language[1] + ' Code', 'code', '{}', language[1] + ' 代码块', '```' + language[0] + '\n\n```', language[0].length + 4), command: language[0] }];
-  const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9\p{Script=Han}]/gu, '');
   const rank = (item: SlashCommand) => item.aliases.includes(q) || normalize(item.label) === q ? 0 : normalize(item.label).startsWith(q) ? 1 : 2;
-  return commands.filter(item => [item.id, item.label, ...item.aliases].some(value => normalize(value).includes(q)))
+  return commands.filter(item => [item.id, item.label, item.zh, ...item.aliases].some(value => normalize(value).includes(q)))
     .filter(item => item.scope === 'inline' || item.scope === 'heading' && context === 'heading'
-      || item.scope === 'block' && (context === 'block' || q !== '' && [item.command, ...item.aliases].some(name => name.startsWith(q))) && canInsertBlock())
+      || item.scope === 'block' && (context === 'block' || q !== '' && [item.command, item.zh, ...item.aliases].some(name => normalize(name).startsWith(q))) && canInsertBlock())
     .sort((a, b) => ['text', 'structure', 'list', 'media', 'code', 'data'].indexOf(a.group) - ['text', 'structure', 'list', 'media', 'code', 'data'].indexOf(b.group) || rank(a) - rank(b));
 }

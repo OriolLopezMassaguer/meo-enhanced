@@ -13,7 +13,8 @@ import { sourceLinePositionAtTarget } from './editor/domSourceLine';
 import { currentHeadingSuggestions } from './editor/headingSuggestions';
 import { blockInsertionLocation, insertedTableLineCount, markdownSyntaxContext, planMarkdownBlockInsertion,
   planMarkdownBlockWrap, protectedMarkdownEdit, type MarkdownInputContext } from './editor/blockInsertion';
-import { createInputSuggestions, refreshInputSuggestions } from './editor/inputSuggestions';
+import { DocumentNavigation, type NavigationAction } from './application/documentNavigation';
+import { createInputSuggestions, refreshInputSuggestions, type SlashActions } from './editor/inputSuggestions';
 import { insertShortcutSnippet, insertSourceCellSnippet } from './editor/shortcutSnippet';
 import type { LinkCandidate } from '../../src/protocol/editorServices';
 import { sourceTableAt, createSourceTableCommandTarget, tableShortcutCommands, type SourceTable } from './editor/sourceTableCommands';
@@ -252,7 +253,7 @@ type CreateEditorOptions = {
   initialScrollBeyondLastLine?: boolean;
   parent: HTMLElement;
   text: string | Text;
-  onApplyTransaction: (edit: DocumentTextEdit) => void;
+  onApplyTransaction: (edit: DocumentTextEdit, transaction: { before: Text; changes: ChangeDesc }) => void;
   /** A recovery-only projection of uncommitted native table cells. */
   onRecoveryDraftChanged?: (source: DocumentText, edit: DocumentTextEdit) => void;
   onStatisticsChange?: () => void;
@@ -274,6 +275,7 @@ type CreateEditorOptions = {
   initialLatexDelimiters?: boolean;
   initialInputAssistance?: InputAssistance;
   openInputSuggestionSettings?: (setting: InputSuggestionSetting) => void;
+  slashActions?: SlashActions;
   requestLinkCandidates?: (input: { kind: 'documents' | 'paths' | 'headings'; query: string; target: string; wiki?: boolean }) => Promise<readonly LinkCandidate[]>;
   initialDiagnostics?: readonly EditorDiagnostic[];
   initialImageIntrinsicSizes?: readonly import('../../src/foundation/imageDimensions').ImageIntrinsicSize[];
@@ -332,6 +334,7 @@ export function createEditor({
   initialLatexDelimiters = false,
   initialInputAssistance = defaultInputAssistance,
   openInputSuggestionSettings,
+  slashActions,
   requestLinkCandidates,
   initialDiagnostics = [],
   initialImageIntrinsicSizes = [],
@@ -377,6 +380,12 @@ export function createEditor({
   let gitGutterVisible = initialGitGutter !== false;
   let currentDiagnostics: EditorDiagnostic[] = Array.isArray(initialDiagnostics) ? initialDiagnostics : [];
   let applyingExternal = false;
+  const navigation = new DocumentNavigation();
+  const pendingImageDrops = new Set<{ position: number }>();
+  const navigationOrigin = () => {
+    const head = view.state.selection.main.head;
+    return isPositionVisible(head) ? head : view.state.doc.line(computeTopVisiblePosition().lineNumber).from;
+  };
   let imeCompositionActive = false;
   let imeCompositionChanged = false;
   let imeCompositionBaseText: Text | null = null;
@@ -416,6 +425,7 @@ export function createEditor({
     finally { sourcePaging = false; }
   };
   let lastSearchStateSignature = '';
+  let lastRegexRanges: SearchMatchRange[] | undefined;
   let lastGitDiffSummarySignature = '';
   let tableInteractionActive = false;
   let tableInteractionOwner: HTMLElement | null = null;
@@ -431,7 +441,7 @@ export function createEditor({
   let onWindowBlur: (() => void) | null = null;
   let onDocumentSelectionChange: (() => void) | null = null;
   let onGitDiffSelectionPointerDown: ((event: PointerEvent) => void) | null = null;
-  let suppressSelectionMenuForNativeHtml = false;
+  let suppressSelectionMenuUntilNextSelection = false;
   let onBlockActionPointerMove: ((event: PointerEvent) => void) | null = null;
   let onBlockActionPointerLeave: (() => void) | null = null;
   let onSourcePositionPointerDown: ((event: PointerEvent) => void) | null = null;
@@ -536,7 +546,7 @@ export function createEditor({
     const pending = unpublishedChanges;
     unpublishedChanges = null;
     if (pending) {
-      onApplyTransaction(documentEdit(pending.changes, pending.before, view.state.doc));
+      onApplyTransaction(documentEdit(pending.changes, pending.before, view.state.doc), pending);
       if (pendingTableRecovery) {
         publishPendingTableRecovery(view.state.doc, { before: pending.before, changes: pending.changes });
       }
@@ -710,6 +720,7 @@ export function createEditor({
         const targetPosition = findDocumentFragmentPosition(editorView.state, href);
         if (targetPosition === null) return true;
         const isRevealCurrent = viewportController.beginNavigationReveal();
+        navigation.jump(navigationOrigin(), targetPosition);
         editorView.dispatch({ selection: { anchor: targetPosition } });
         viewportController.revealPosition(targetPosition, { y: 'start' }, isRevealCurrent);
       }
@@ -1135,13 +1146,15 @@ export function createEditor({
       selectionFrom: active?.start ?? Math.min(selection.from, selection.to),
       selectionTo: active?.end ?? Math.max(selection.from, selection.to)
     };
-    (view.dom as any).__meoSearchState = detail;
+    const regexRanges = searchQuery.regex ? editorSearch.matches(view.state) : undefined;
+    (view.dom as any).__meoSearchState = { ...detail, regexRanges };
     const signature = JSON.stringify(detail);
-    if (signature === lastSearchStateSignature) {
+    if (signature === lastSearchStateSignature && lastRegexRanges === regexRanges) {
       return;
     }
     lastSearchStateSignature = signature;
-    view.dom.dispatchEvent(new CustomEvent(tableSearchStateEventName, { detail }));
+    lastRegexRanges = regexRanges;
+    view.dom.dispatchEvent(new CustomEvent(tableSearchStateEventName, { detail: { ...detail, regexRanges } }));
   };
 
   const getActiveTableInput = () => {
@@ -1770,7 +1783,7 @@ export function createEditor({
       return;
     }
 
-    if (selectionMenuPointerId !== null || suppressSelectionMenuForNativeHtml) {
+    if (selectionMenuPointerId !== null || suppressSelectionMenuUntilNextSelection) {
       onSelectionChange({ visible: false });
       return;
     }
@@ -1941,6 +1954,7 @@ export function createEditor({
 
   const selectSearchMatch = (from: number, to: number, { focusEditor = true }: { focusEditor?: boolean } = {}) => {
     endTableCellEditing(view);
+    navigation.jump(navigationOrigin(), to);
     const htmlBlock = currentMode === 'live'
       ? collectRenderableHtmlBlocks(view.state).find((block) => from < block.to && to > block.from)
       : null;
@@ -1948,6 +1962,7 @@ export function createEditor({
       selection: { anchor: from, head: to },
       annotations: Transaction.userEvent.of('select.search'),
       effects: [
+        ...(from === to ? [editorSearch.anchorEffect({ start: from, end: to })] : []),
         setMermaidSearchRevealEffect.of({ from, to }),
         setLatexMathSearchRevealEffect.of({ from, to }),
         ...(htmlBlock ? [setHtmlEditingRangeEffect.of({ from: htmlBlock.from, to: htmlBlock.to })] : []),
@@ -2212,11 +2227,12 @@ export function createEditor({
   } | null = null;
   const getSearchMatches = (query: string, options: SearchOptions = {}): SearchMatchRange[] => {
     if (!query) return [];
+    if (options.regex) return options.regex.key === view.state.doc ? options.regex.matches : [];
     const wholeWord = options.wholeWord === true;
     const caseSensitive = options.caseSensitive === true;
     const activeQuery = editorSearch.query(view.state);
     if (
-      activeQuery.text === query &&
+      !activeQuery.regex && activeQuery.text === query &&
       activeQuery.wholeWord === wholeWord &&
       activeQuery.caseSensitive === caseSensitive &&
       !isLiveInputDerivedWorkPending(view.state)
@@ -2241,7 +2257,7 @@ export function createEditor({
     // document-change viewport owner and form one independent undo step.
     viewportController.runDocumentChange(() => {
       view.dispatch({
-        changes: matches.map(match => ({ from: match.start, to: match.end, insert: replacement })),
+        changes: matches.map(match => ({ from: match.start, to: match.end, insert: match.insert ?? replacement })),
         annotations: isolateHistory.of('full')
       });
     });
@@ -2280,7 +2296,7 @@ export function createEditor({
       }
     } else {
       for (let index = 0; index < matches.length; index += 1) {
-        if (matches[index].start >= to) {
+        if (matches[index].start >= to && !(from === to && matches[index].start === to && matches[index].end === to && active)) {
           matchIndex = index;
           break;
         }
@@ -2314,6 +2330,13 @@ export function createEditor({
       return { replaced: false, ...findMatch(query, false, options) };
     }
 
+    if (options.regex) {
+      const insert = matches[matchIndex]!.insert ?? replacement;
+      viewportController.runDocumentChange(() => view.dispatch({
+        changes: { from, to, insert }, selection: { anchor: from + insert.length }, annotations: isolateHistory.of('full')
+      }));
+      return { replaced: true, found: false, current: 0, total: 0 };
+    }
     const replacementEnd = from + replacement.length;
     const nextText = view.state.doc.sliceString(0, from) + replacement + view.state.doc.sliceString(to);
     const remainingMatches = editorSearch.findMatches(nextText, query, options);
@@ -2487,7 +2510,7 @@ export function createEditor({
         () => viewportController.captureUserScrollCurrentness(),
         hrefFromSourceLinkNode
       )),
-      Prec.highest(createInputSuggestions({ inputContext, protectedBlockRange, mathContext: getMathCompletionBody, requestLinks: requestLinkCandidates, currentHeadings: () => currentHeadingSuggestions(readDocumentTextProjection(view.state.doc)),
+      Prec.highest(createInputSuggestions({ slashActions, inputContext, protectedBlockRange, mathContext: getMathCompletionBody, requestLinks: requestLinkCandidates, currentHeadings: () => currentHeadingSuggestions(readDocumentTextProjection(view.state.doc)),
         openSettings: openInputSuggestionSettings,
         renderMathPreview: source => renderLatexMathToHtml(source, 'inline'),
         cellCoords: measureTextareaSelectionStart,
@@ -2797,6 +2820,15 @@ export function createEditor({
       createEditorScrollOwnership(),
       EditorView.updateListener.of((update) => {
         if (update.docChanged || update.selectionSet) onStatisticsChange?.();
+        if (update.docChanged) {
+          navigation.change(pos => update.changes.mapPos(pos, 1), applyingExternal ? undefined : update.state.selection.main.head);
+          if (pendingImageDrops.size) {
+            if (applyingExternal) pendingImageDrops.clear();
+            else for (const drop of pendingImageDrops) drop.position = update.changes.mapPos(drop.position, 1);
+          }
+        } else if (update.transactions.some(transaction => transaction.isUserEvent('select.footnote'))) {
+          navigation.jump(update.startState.selection.main.head, update.state.selection.main.head);
+        }
         if (update.docChanged && outlineCache) {
           outlineChanges = outlineChanges?.composeDesc(update.changes) ?? update.changes.desc;
         }
@@ -2864,7 +2896,7 @@ export function createEditor({
           });
         }
         if (update.selectionSet) {
-          suppressSelectionMenuForNativeHtml = false;
+          suppressSelectionMenuUntilNextSelection = false;
           syncSelectionClass();
           emitSelectionChange();
           // Caret navigation can reveal a marker. Page commands already
@@ -3573,7 +3605,7 @@ export function createEditor({
       emitHistoryAvailability();
     },
     onNativeHtmlPointerDown() {
-      suppressSelectionMenuForNativeHtml = true;
+      suppressSelectionMenuUntilNextSelection = true;
       onSelectionChange?.({ visible: false });
     }
   });
@@ -3643,7 +3675,7 @@ export function createEditor({
     if (!selectionNodeInsideHtml(selection.anchorNode) && !selectionNodeInsideHtml(selection.focusNode)) {
       return;
     }
-    suppressSelectionMenuForNativeHtml = true;
+    suppressSelectionMenuUntilNextSelection = true;
     onSelectionChange?.({ visible: false });
   };
   document.addEventListener('selectionchange', onDocumentSelectionChange);
@@ -3959,6 +3991,10 @@ export function createEditor({
     getHistoryDepth() {
       return { undo: undoDepth(view.state), redo: redoDepth(view.state) };
     },
+    getSearchSnapshot() {
+      const { doc, selection } = view.state;
+      return { key: doc, selection, length: doc.length, read: () => readDocumentTextProjection(doc) };
+    },
     isSearchReady() {
       const host = view.dom.closest<HTMLElement>('.editor-host');
       return !editorDestroyed && !host?.hidden && !host?.inert;
@@ -4026,6 +4062,7 @@ export function createEditor({
             line: firstLine.number,
             before: (from > firstLine.from ? '…' : '') + doc.sliceString(from, start),
             matched,
+            replacement: options.regex ? matches[index]!.insert : undefined,
             after: doc.sliceString(end, to) + (to < lastLine.to ? '…' : '')
           };
         },
@@ -4045,9 +4082,12 @@ export function createEditor({
       return getSearchMatches(query, options).length;
     },
     setSearchQuery(query: string, options: SearchOptions = {}) {
+      if (options.regex && options.regex.key !== view.state.doc) return;
       const nextQuery = editorSearch.normalizeQuery(query, options);
       const currentQuery = editorSearch.query(view.state);
       if (
+        currentQuery.regex === nextQuery.regex &&
+        (!options.regex || options.regex.matches === editorSearch.matches(view.state)) &&
         currentQuery.text === nextQuery.text &&
         currentQuery.wholeWord === nextQuery.wholeWord &&
         currentQuery.caseSensitive === nextQuery.caseSensitive
@@ -4058,6 +4098,7 @@ export function createEditor({
         annotations: Transaction.userEvent.of('select.search.clear'),
         effects: [
           editorSearch.queryEffect(nextQuery),
+          ...(options.regex ? [editorSearch.calculatedMatchesEffect(nextQuery, options.regex.matches)] : []),
           setMermaidSearchRevealEffect.of(null),
           setLatexMathSearchRevealEffect.of(null),
           preserveLiveDecorationsForSearchEffect.of(true)
@@ -4175,6 +4216,7 @@ export function createEditor({
     },
     destroy() {
       editorDestroyed = true;
+      pendingImageDrops.clear();
       pendingNativeCaretHit = null;
       if (onWindowMouseUp) {
         window.removeEventListener('mouseup', onWindowMouseUp);
@@ -4264,6 +4306,8 @@ export function createEditor({
     },
     setText(textValue: string, resetHistory = false,
       { preservePendingNativeHistory = false }: { preservePendingNativeHistory?: boolean } = {}) {
+      if (resetHistory) navigation.reset();
+      pendingImageDrops.clear();
       viewportController.runDocumentPresentation(() => {
         if (preservePendingNativeHistory && !resetHistory && pendingTableRecovery) {
           // The session has already rebased or protected this confirmed input.
@@ -4622,10 +4666,11 @@ export function createEditor({
       return runEditorCommand(view, command, protectedBlockRange);
     },
     canInsertSnippet(template: string, documentId: string) { return prepareShortcutSnippet(template, documentId) !== null; },
-    insertSnippet(template: string, documentId: string) {
+    insertSnippet(template: string, documentId: string, triggerFrom?: number) {
       const plan = prepareShortcutSnippet(template, documentId);
       if (!plan) return false;
-      if (plan.kind === 'document') return insertShortcutSnippet(view, template, documentId);
+      if (plan.kind === 'document') return insertShortcutSnippet(view, template, documentId, triggerFrom);
+      if (triggerFrom !== undefined) return false;
       if (plan.kind === 'sourceCell') insertSourceCellSnippet(view, plan);
       else {
         commitPendingTableEdits(view);
@@ -4637,9 +4682,21 @@ export function createEditor({
       return true;
     },
     pastePlainText(text: string) { return insertPlainClipboardText(view, text, (view, text) => mermaidPasteText(view, text) ?? displayMathPasteText(view, text)); },
-    insertClipboardImage(position: number, markdown: string) {
+    trackImageDrop(position: number) {
+      const drop = { position };
+      pendingImageDrops.add(drop);
+      return {
+        current: () => pendingImageDrops.has(drop) ? drop.position : null,
+        dispose: () => pendingImageDrops.delete(drop)
+      };
+    },
+    insertClipboardImage(position: number, markdown: string, keepSelection = false) {
+      if (keepSelection) {
+        view.dispatch({ changes: { from: position, insert: markdown }, annotations: isolateHistory.of('full') });
+        return;
+      }
       const insert = (acceptLayout: () => void) => {
-        view.dispatch({ changes: { from: position, insert: markdown }, selection: { anchor: position + markdown.length } });
+        view.dispatch({ changes: { from: position, insert: markdown }, selection: { anchor: position + markdown.length }, annotations: isolateHistory.of('full') });
         acceptLayout();
         this.focus();
         return true;
@@ -4756,8 +4813,25 @@ export function createEditor({
     getScrollElement() {
       return view.scrollDOM;
     },
+    canNavigate(action: NavigationAction, line?: number) {
+      const position = line ? view.state.doc.line(Math.min(line, view.state.doc.lines)).from : navigationOrigin();
+      return navigation.can(action, position);
+    },
+    rememberLineJump(from: number, to: number) {
+      const doc = view.state.doc;
+      if (from >= 1 && from <= doc.lines && to >= 1 && to <= doc.lines) navigation.jump(doc.line(from).from, doc.line(to).from);
+    },
+    navigate(action: NavigationAction, previewLine?: number) {
+      if (view.compositionStarted) return null;
+      if (!previewLine) commitActiveTableInput();
+      const target = navigation.take(action, previewLine ? view.state.doc.line(Math.min(previewLine, view.state.doc.lines)).from : navigationOrigin());
+      if (target === null) return null;
+      if (!previewLine) applyRevealSelection(target, target, { align: 'center' }, true);
+      return view.state.doc.lineAt(target).number;
+    },
     scrollToLine(lineNumber: number, align: RevealOptions['align'] = 'center') {
       const line = view.state.doc.line(Math.min(lineNumber, view.state.doc.lines));
+      navigation.jump(navigationOrigin(), line.from);
       if (align === 'upper' && revealRenderedTableLine(line.number)) {
         return;
       }
@@ -4927,6 +5001,29 @@ export function createEditor({
       const anchor = viewportController.captureDocumentAnchor();
       viewportController.preservePositionWhileMutation(anchor.position, mutate, 'immediate');
     },
+    get boundedEditorWork() { return boundedEditorWork; },
+    knownIssues() {
+      const findings = (view.state.field(diagnosticDataField, false) ?? []).slice(0, 201).map(item => ({
+        from: item.from, to: item.to, severity: item.severity, message: item.message
+      }));
+      for (const marker of view.dom.querySelectorAll<HTMLElement>('.meo-mermaid-error-badge, .meo-latex-math-preview-error, .katex-error')) {
+        const block = marker.closest<HTMLElement>('[data-meo-rendered-block-start-line], [data-meo-latex-math-anchor]');
+        if (!block) continue;
+        const line = Number(block.dataset.meoRenderedBlockStartLine);
+        const from = line >= 1 && line <= view.state.doc.lines ? view.state.doc.line(line).from : Number(block.dataset.meoLatexMathAnchor);
+        if (Number.isFinite(from) && from >= 0 && from <= view.state.doc.length) findings.push({ from, to: from, severity: 0,
+          message: (marker.title || marker.textContent || 'Rendering failed').slice(0, 200) });
+      }
+      return findings;
+    },
+    revealIssue(from: number, to: number) {
+      navigation.jump(navigationOrigin(), to);
+      applyRevealSelection(from, to, { align: 'center' }, true);
+      // This selection is a navigation target. A later viewport update must not
+      // show formatting controls over the surrounding text.
+      suppressSelectionMenuUntilNextSelection = true;
+      onSelectionChange?.({ visible: false });
+    },
     setDiagnostics(diagnostics: EditorDiagnostic[]) {
       currentDiagnostics = Array.isArray(diagnostics) ? diagnostics : [];
       const previous = view.state.field(diagnosticDataField);
@@ -4937,8 +5034,9 @@ export function createEditor({
         return diagnostic.from === next.from && diagnostic.to === next.to
           && diagnostic.severity === next.severity && diagnostic.message === next.message
           && diagnostic.source === next.source && diagnostic.code === next.code;
-      })) return;
+      })) return false;
       view.dispatch({ effects: setDiagnosticsEffect.of(currentDiagnostics) });
+      return true;
     },
     refreshLayout() {
       view.requestMeasure();

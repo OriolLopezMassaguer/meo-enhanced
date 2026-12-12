@@ -1,15 +1,17 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { UiLanguage } from '../foundation/uiLanguage';
+import type { ExportFileFormat } from '../protocol/exportSnapshot';
 import { openWindowsFile } from './windowsFileOpen';
 
-export type VscodeExportFormat = 'html' | 'pdf' | 'docx';
+export type VscodeExportFormat = ExportFileFormat;
 export type VscodeExportProgressStage =
   | 'selectingDestination'
   | 'preparingExport'
   | 'writingHtml'
   | 'renderingPdf'
-  | 'writingDocx';
+  | 'writingDocx'
+  | 'writingZip';
 
 type VscodeExportStrings = {
   readonly title: string;
@@ -37,14 +39,17 @@ type VscodeExportAttemptResult =
   | { readonly outcome: 'cancelled' | 'failed' }
   | { readonly outcome: 'completed'; readonly targetUri: vscode.Uri; readonly warning?: string };
 
-type ActiveExportPhase = 'idle' | 'selectingDestination' | 'exporting';
+type ActiveExportPhase = 'idle' | 'checking' | 'selectingDestination' | 'exporting';
+
+type ExportFeedbackOptions = {
+  readonly sourceDocumentUri: vscode.Uri;
+  readonly format: VscodeExportFormat;
+  readonly uiLanguage: UiLanguage;
+  readonly prepare?: () => Promise<boolean>;
+};
 
 type PendingExportRequest = {
-  readonly options: {
-    readonly sourceDocumentUri: vscode.Uri;
-    readonly format: VscodeExportFormat;
-    readonly uiLanguage: UiLanguage;
-  };
+  readonly options: ExportFeedbackOptions;
   readonly task: VscodeExportTask;
   readonly resolve: (outcome: VscodeExportOutcome) => void;
 };
@@ -57,11 +62,7 @@ let activeExportPhase: ActiveExportPhase = 'idle';
 let activeExportProgress: vscode.Progress<{ message?: string; increment?: number }> | null = null;
 
 export function runVscodeExportWithFeedback(
-  options: {
-    readonly sourceDocumentUri: vscode.Uri;
-    readonly format: VscodeExportFormat;
-    readonly uiLanguage: UiLanguage;
-  },
+  options: ExportFeedbackOptions,
   task: VscodeExportTask
 ): Promise<VscodeExportOutcome> {
   return new Promise<VscodeExportOutcome>((resolve) => {
@@ -120,18 +121,17 @@ async function drainExportRequests(initialRequest: PendingExportRequest): Promis
 }
 
 async function performVscodeExportWithFeedback(
-  options: {
-    readonly sourceDocumentUri: vscode.Uri;
-    readonly format: VscodeExportFormat;
-    readonly uiLanguage: UiLanguage;
-  },
+  options: ExportFeedbackOptions,
   task: VscodeExportTask
 ): Promise<VscodeExportAttemptResult> {
   const strings = getStrings(options.uiLanguage, options.format);
   let completion: { targetUri: vscode.Uri; warning?: string } | undefined;
-  activeExportPhase = 'selectingDestination';
-
   try {
+    if (options.prepare) {
+      activeExportPhase = 'checking';
+      if (!await options.prepare()) return { outcome: 'cancelled' };
+    }
+    activeExportPhase = 'selectingDestination';
     let resolveDestination!: (uri: vscode.Uri | undefined) => void;
     let rejectDestination!: (error: unknown) => void;
     const destination = new Promise<vscode.Uri | undefined>((resolve, reject) => {
@@ -155,7 +155,7 @@ async function performVscodeExportWithFeedback(
               ? { HTML: ['html', 'htm'] }
               : options.format === 'pdf'
                 ? { PDF: ['pdf'] }
-                : { Word: ['docx'] },
+                : options.format === 'zip' ? { ZIP: ['zip'] } : { Word: ['docx'] },
             saveLabel: strings.saveLabel
           });
           resolveDestination(selectedUri);
@@ -250,6 +250,7 @@ function getStrings(uiLanguage: UiLanguage, format: VscodeExportFormat): VscodeE
         preparingExport: `正在准备 ${label} 导出…`,
         writingHtml: '正在写入 HTML…',
         renderingPdf: '正在生成 PDF…',
+        writingZip: '正在整理文档和本地附件…',
         writingDocx: '正在生成 Word 文档…'
       }
     };
@@ -270,6 +271,7 @@ function getStrings(uiLanguage: UiLanguage, format: VscodeExportFormat): VscodeE
       preparingExport: `Preparing ${label} export…`,
       writingHtml: 'Writing HTML…',
       renderingPdf: 'Rendering PDF…',
+      writingZip: 'Packaging Markdown and local attachments…',
       writingDocx: 'Writing Word document…'
     }
   };

@@ -1,4 +1,5 @@
 import { readMarkdownListItems } from '../shared/markdownListItems';
+import { scanDocument } from '../application/documentCheck';
 import { parentPort } from 'node:worker_threads';
 import { renderPreviewDocument } from './runtime';
 import { renderDocumentContent } from './documentContent';
@@ -11,7 +12,12 @@ const documentKey = (owner: string, id: string) => `${owner.length}:${owner}${id
 parentPort.on('message', async (request: PreviewWorkerRequest) => {
   let response: PreviewWorkerResponse;
   try {
-    if (request.kind === 'lists') response = { id: request.id, value: readMarkdownListItems(request.text) };
+    if (request.kind === 'check') {
+      const value = scanDocument(request.text, request.writing, () => {
+        if (Atomics.load(request.cancelled, 0)) throw new Error('Document check cancelled');
+      });
+      response = { id: request.id, value };
+    } else if (request.kind === 'lists') response = { id: request.id, value: readMarkdownListItems(request.text) };
     else if (request.kind === 'content') response = { id: request.id, value: renderDocumentContent(request.text) };
     else if (request.kind === 'render') response = { id: request.id, value: renderPreviewDocument(request.options) };
     else if (request.kind === 'release') {

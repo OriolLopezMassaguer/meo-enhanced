@@ -1,4 +1,5 @@
 import type { MarkdownListItem } from '../foundation/workspaceDocument';
+import type { DocumentScan } from '../application/documentCheck';
 import { Worker } from 'node:worker_threads';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -24,6 +25,7 @@ export type BackgroundPreviewOptions = Readonly<{
 }>;
 
 type PreviewWorkerOperation =
+  | { readonly kind: 'check'; readonly text: string; readonly writing: boolean; readonly cancelled: Int32Array }
   | { readonly kind: 'lists'; readonly text: string }
   | { readonly kind: 'content'; readonly text: string }
   | { readonly kind: 'render'; readonly options: BackgroundPreviewOptions }
@@ -32,7 +34,7 @@ type PreviewWorkerOperation =
   | { readonly kind: 'document'; readonly owner: string; readonly documentId: string; readonly operation: PreviewDocumentOperation }
   | { readonly kind: 'release'; readonly owner: string };
 export type PreviewWorkerRequest = Readonly<{ id: number }> & PreviewWorkerOperation;
-type PreviewWorkerValue = PreviewRenderValue | PreviewDocumentResult | DocumentContentValue | readonly MarkdownListItem[] | null;
+type PreviewWorkerValue = PreviewRenderValue | PreviewDocumentResult | DocumentContentValue | DocumentScan | readonly MarkdownListItem[] | null;
 export type PreviewWorkerResponse = Readonly<{ id: number }> & (
   | { value: PreviewWorkerValue; error?: never }
   | { error: string; value?: never }
@@ -106,6 +108,16 @@ export function createBackgroundPreviewRenderer(workerPath: string) {
   };
   return {
     // Stateless content shares the bounded worker; no retained document or new lease.
+    scanDocument: async (text: string, writing: boolean, signal?: AbortSignal) => {
+      signal?.throwIfAborted();
+      // A queued message cannot interrupt synchronous Markdown parsing. Check a shared flag
+      // between phases without terminating the worker used by other open documents.
+      const cancelled = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+      const cancel = () => { Atomics.store(cancelled, 0, 1); };
+      signal?.addEventListener('abort', cancel, { once: true });
+      try { return await request<DocumentScan>({ kind: 'check', text, writing, cancelled }); }
+      finally { signal?.removeEventListener('abort', cancel); }
+    },
     readLists: (text: string) => request<readonly MarkdownListItem[]>({ kind: 'lists', text }),
     renderContent: (text: string) => request<DocumentContentValue>({ kind: 'content', text }),
     render: async (owner: string, options: BackgroundPreviewOptions) => {

@@ -125,6 +125,14 @@ try {
       assert.equal(sizedTable.cells.length, 7, mode + ': six data rows plus header');
       assert.ok(sizedTable.cells.every((row: string[]) => row.length === 6), mode + ': six columns');
     }
+    for (const query of ['表格3×4', '表格3*4']) {
+      await prepare(mode); await page.keyboard.type('/'); await page.keyboard.sendCharacter(query); await open();
+      await page.waitForSelector('[data-command=table][aria-disabled=false]');
+      await page.keyboard.press('Enter'); await waitText(emptyMarkdownTable(4, 3)!);
+    }
+    await prepare(mode); await page.keyboard.type('/'); await page.keyboard.sendCharacter('引用'); await open();
+    await page.waitForSelector('[data-command=quote][aria-selected=true]');
+    await page.keyboard.press('Enter'); await waitText('> ');
     for (const language of ['en', 'zh-CN']) {
       await prepare(mode); await page.evaluate(language => (window as any).editor.setUiLanguage(language), language);
       await page.keyboard.type('/'); await open();

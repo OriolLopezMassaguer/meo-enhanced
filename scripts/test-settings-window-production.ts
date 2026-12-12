@@ -10,6 +10,7 @@ import { defaultInputAssistance, editorCommandIds, insertCurrentTimeExampleId, i
 import { createEditingPreferencesHost } from '../src/host/editingPreferences';
 import { assessLargeDocument } from '../src/foundation/largeDocument';
 import { version as productVersion } from '../package.json';
+import { checkDocument } from '../src/application/documentCheck';
 import { renderPreviewDocument } from '../src/export/runtime';
 import type { PreviewPresetId } from '../src/foundation/previewPresets';
 import { darkDefaultLiveStrongForeground } from '../src/shared/markdownContentStyles';
@@ -81,6 +82,7 @@ try {
   const chord = async (key: string) => { await page.keyboard.down('Control'); await page.keyboard.press(key); await page.keyboard.up('Control'); };
   const openFixture = async (text = 'hello\n\n# Heading\n\ntext', mode: 'source' | 'live' = 'source', stubMermaid = false, outline: 'left' | 'right' | 'hidden' = 'hidden', legacyStrongColoring = false, largeDocumentOptimizationEnabled = false) => {
     if (!imagePages.has(page)) {
+      await page.exposeFunction('__checkDocumentHost', (text: string, writing: boolean) => checkDocument(text, writing, async () => false));
       await page.exposeFunction('__imageLocationHost', (request: ImageLocationRequest) => imageHost.handle(request, 'settings-document'));
       await page.exposeFunction('__imageSaveHost', async (request: {requestId: string; imageData: string; extension: string}) => {
         try {
@@ -152,7 +154,11 @@ try {
           if(window.__holdNextUpdate) { window.__holdNextUpdate=false; window.__flushUpdate=apply; } else apply();
         }
         if(message.type==='saveImageFromClipboard') {
-          window.__imageSaveHost(message).then(response => window.dispatchEvent(new MessageEvent('message', {data: response})));
+          window.__imageSaveHost(message).then(response => {
+            const reply = () => window.dispatchEvent(new MessageEvent('message', {data: response}));
+            if (window.__holdNextImageReply) { window.__holdNextImageReply = false; window.__imageSaved = reply; }
+            else reply();
+          });
         }
         if(message.type==='resolveImageSrc') {
           window.__imageResolutionHost(message).then(response => window.dispatchEvent(new MessageEvent('message', {data: response})));
@@ -169,6 +175,13 @@ try {
             window.__failNextEnvironment=window.__failNextClipboardWrite=false;
             queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:false,error:{code:'operation-failed',message:'fixture failure'}}}}))); return;
           }
+          if (message.action==='checkDocument') {
+            const reply=()=>window.__checkDocumentHost(message.text,message.writing).then(issues=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value:{issues}}}})));
+            if (window.__holdCheck) { window.__holdCheck=false; window.__finishCheck=reply; }
+            else reply();
+            return;
+          }
+          if (message.action==='cancelDocumentCheck') return;
           const value=message.action==='environment'?{environment:window.__environment??{appName:'Visual Studio Code',appVersion:'1.140.0',system:'Windows 11 (10.0.26200)',architecture:'x64',remoteName:''}}:message.action==='links'?{candidates:window.__linkCandidates??[]}:{text:message.action==='readClipboard'?window.__clipboard:''};
           if(message.action==='writeClipboard') window.__clipboard=message.text;
           const reply=()=>queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value}}})));
@@ -190,6 +203,459 @@ try {
       window.dispatchEvent(new MessageEvent('message', { data: global.__initMessage }));
     }, { text, mode, outline, legacyStrongColoring, largeDocumentOptimizationEnabled });
   };
+  if (process.argv.includes('--writing-tools-only') || process.argv.length === 2) {
+    const source = '# 轻量编辑器\n\n写作时只保留常用的操作，菜单会根据当前位置调整。\n\n## 发布计划\n\n- [x] 完成界面设计\n- [ ] 检查链接和附件\n\n## 发布计划\n\n文档中的第二个同名章节。';
+    await openFixture(source, 'live');
+    await page.waitForSelector('.editor-host > .cm-editor.meo-mode-live .cm-line');
+    await page.waitForFunction(() => !document.querySelector('.editor-host')?.hasAttribute('inert'));
+    const capture = async (name: string) => {
+      if (!process.argv.includes('--capture-writing-ui')) return;
+      await fs.mkdir('.local/writing-ui', { recursive: true });
+      await page.screenshot({ path: '.local/writing-ui/' + name + '.png' });
+    };
+    const editor = () => page.evaluate(() => {
+      const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
+      return { text: view.state.doc.toString(), position: view.state.selection.main.head, focus: view.hasFocus };
+    });
+    const action = async (query: string) => {
+      await page.locator('[data-action="quickActions"]').setTimeout(3500).click();
+      await page.waitForSelector('.meo-actions[open]', {timeout: 3000});
+      await page.keyboard.sendCharacter(query);
+      await page.waitForSelector('.meo-actions [aria-selected=true]');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.meo-quick-actions[open]', { hidden: true, timeout: 3000 });
+    };
+    const requestExport = (format: string, requestId: string) => page.evaluate(({ format, requestId }) => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'requestExportSnapshot', format, requestId } }));
+    }, { format, requestId });
+    const waitExportReply = (requestId: string, state: 'pending' | 'cancelled' | 'ready') =>
+      page.waitForFunction(({ requestId, state }) => (window as any).__messages.some((m: any) => m.requestId === requestId &&
+        (state === 'ready' ? m.type === 'exportSnapshotResult' && m.result.ok : m.type === 'exportSnapshotReview' && m.state === state)),
+        { timeout: 4500 }, { requestId, state });
+    const checkRequests = () => page.evaluate(() => (window as any).__messages.filter((m: any) =>
+      m.type === 'editorService' && m.action === 'checkDocument').length);
+    await requestExport('html', 'clean');
+    await waitExportReply('clean', 'ready');
+    assert.equal(await checkRequests(), 1);
+    assert.equal(await page.$('.meo-export-review[open]'), null);
+    await capture('full');
+    await page.hover('.cm-line.meo-md-h1');
+    assert.equal(await page.$('.meo-section-link'), null);
+    await page.locator('[data-action="quickActions"]').click();
+    await capture('commands');
+    assert.ok(await page.$eval('.meo-quick-actions', el => {
+      const rect = el.getBoundingClientRect();
+      return el.matches(':modal') && Math.abs(rect.left + rect.right - innerWidth) < 2 && rect.top > 40;
+    }), 'Quick actions are a centered modal dialog');
+    assert.equal(await page.$('[data-command=copyHeadingLink]'), null);
+    assert.ok(await page.$('.meo-quick-actions [role=option] > svg'));
+    assert.ok(await page.$('.meo-quick-actions [role=option] kbd'));
+    assert.equal(await page.$eval('.meo-quick-actions', el => el.textContent!.includes('专注写作')), false);
+    await page.keyboard.type('biaoge');
+    await page.waitForSelector('.meo-actions [aria-selected=true]');
+    assert.match(await page.$eval('.meo-actions [aria-selected=true]', el => el.textContent), /表格/);
+    await capture('actions');
+    await page.keyboard.press('Escape');
+    const assertQuietLineInput = async () => {
+      assert.ok(await page.$eval('.line-jump-input', el => el.getAttribute('aria-label') &&
+        !el.closest('[data-tooltip], [title]') && !el.getAttribute('aria-describedby')));
+      assert.equal(await page.$('.line-jump-hint'), null);
+    };
+    await assertQuietLineInput();
+    await action('精简工具栏');
+    await page.waitForSelector('.toolbar-overflow-indicator.is-insert:not([hidden])');
+    assert.ok(await page.$eval('.line-jump-control', el => el.getBoundingClientRect().width <= 60));
+    assert.ok(await page.evaluate(() => {
+      const style = (selector: string) => {
+        const css = getComputedStyle(document.querySelector(selector)!);
+        return [css.height, css.fontWeight, css.fontSize, css.paddingInline, css.gap, css.borderRadius].join('/');
+      };
+      return style('.toolbar-overflow-indicator.is-insert') === style('.changes-review-trigger');
+    }), 'Insert and Compare share the same toolbar geometry');
+    await page.click('.toolbar-overflow-indicator');
+    await page.waitForSelector('.toolbar-overflow-panel:not([hidden]) [data-action="heading"]');
+    await page.hover('.is-insert-menu [data-action=heading]');
+    await page.waitForSelector('.heading-dropdown-wrapper.is-open', { visible: true });
+    const assertFlyout = async (selector: string, count: number) => {
+      const result = await page.evaluate(selector => {
+        const panel = document.querySelector('.is-insert-menu')!;
+        const rows = Array.from(panel.querySelectorAll('.format-button')).map(el => el.getBoundingClientRect());
+        const menu = panel.getBoundingClientRect();
+        const sub = panel.querySelector('.is-open > div')!.getBoundingClientRect();
+        const options = Array.from(panel.querySelectorAll(selector));
+        const pitch = rows[1].top - rows[0].top;
+        return { singleColumn: rows.every((row, i) => !i || (row.left === rows[0].left && row.top >= rows[i - 1].bottom &&
+            Math.abs(row.top - rows[i - 1].top - pitch) < 1)),
+          toRight: sub.left >= menu.right && sub.right <= innerWidth && sub.bottom <= innerHeight,
+          labels: options.filter(el => el.matches('.table-grid-cell') ? el.hasAttribute('aria-label') :
+            el.querySelector('svg') && el.querySelector('span')?.textContent && !!(el.querySelector('span') as HTMLElement).offsetWidth).length };
+      }, selector);
+      assert.deepEqual(result, { singleColumn: true, toRight: true, labels: count });
+    };
+    await assertFlyout('.heading-dropdown-option', 6);
+    await page.hover('.is-insert-menu [data-action=task]');
+    assert.equal(await page.$('.heading-dropdown-wrapper.is-open'), null, 'no close delay when moving to another row');
+    await page.hover('.is-insert-menu [data-action=heading]');
+    assert.ok(await page.$('.heading-dropdown-wrapper.is-open'), 'no open delay');
+    await capture('compact');
+    const moveDiagonally = async (selector: string) => {
+      const { x, y } = await page.$eval(selector, el => {
+        const rect = el.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      });
+      await page.mouse.move(x, y, { steps: 8 });
+      assert.ok(await page.$eval(selector, el => el.matches(':hover')), 'The submenu must stay open along a diagonal pointer path');
+    };
+    await moveDiagonally('.heading-dropdown-option[data-level="6"]');
+    await page.click('.heading-dropdown-option[data-level="6"]');
+    assert.match((await editor()).text, /^###### 轻量编辑器/);
+    await chord('z');
+    assert.equal((await editor()).text, source);
+    await page.click('.toolbar-overflow-indicator');
+    await page.hover('.is-insert-menu [data-action=table]');
+    await page.waitForSelector('.table-dropdown-wrapper.is-open', { visible: true });
+    await assertFlyout('.table-grid-cell', 25);
+    assert.equal(await page.$('.table-size-preset'), null);
+    await moveDiagonally('.table-grid-cell[data-row="5"][data-col="5"]');
+    await page.click('.table-grid-cell[data-row="3"][data-col="3"]');
+    assert.match((await editor()).text, /\|.*\|.*\|.*\|/);
+    await chord('z');
+    assert.equal((await editor()).text, source);
+    await page.focus('.toolbar-overflow-indicator');
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowRight');
+    assert.ok(await page.$('.heading-dropdown-option:focus'));
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowLeft');
+    assert.ok(await page.$('[data-action=heading]:focus'));
+    await page.focus('.is-insert-menu [data-action=table]');
+    await page.keyboard.press('ArrowRight');
+    assert.ok(await page.$('.table-grid-cell[data-row="1"][data-col="1"]:focus'));
+    await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowDown');
+    assert.ok(await page.$('.table-grid-cell[data-row="2"][data-col="2"]:focus'));
+    await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft');
+    assert.ok(await page.$('[data-action=table]:focus'));
+    await page.keyboard.press('Escape');
+    const origin = (await editor()).position;
+    await page.hover('.line-jump-input');
+    await assertQuietLineInput();
+    await page.click('.line-jump-input');
+    await page.keyboard.type('99');
+    await assertQuietLineInput();
+    await page.keyboard.press('Escape');
+    await assertQuietLineInput();
+    assert.equal((await editor()).position, origin);
+    await page.click('.line-jump-input'); await page.keyboard.type('10');
+    await page.keyboard.press('Enter');
+    const destination = source.indexOf('## 发布计划', source.indexOf('## 发布计划') + 1);
+    assert.equal((await editor()).position, destination);
+    await page.click('[data-action=quickActions]');
+    await page.keyboard.press('Escape');
+    assert.equal((await editor()).position, destination, 'closing the command dialog must restore the actual editor range');
+    await action('文档内后退');
+    assert.equal((await editor()).position, origin);
+    await action('Go forward');
+    assert.equal((await editor()).position, destination);
+    await page.click('.more-tools-wrapper > .format-button');
+    await page.waitForSelector('.more-tools-settings-button', { visible: true });
+    assert.equal(await page.$('[data-action=focusWriting]'), null);
+    await page.click('.more-tools-settings-button');
+    await page.waitForSelector('.settings-window[open] [data-setting=toolbarLayout]');
+    assert.equal(await page.$('[data-setting=writingStyle]'), null);
+    assert.ok(await page.$eval('.settings-navigation', el => {
+      const color = getComputedStyle(el).backgroundColor;
+      return color === 'rgba(0, 0, 0, 0)' || color === getComputedStyle(el.closest('.settings-window')!).backgroundColor;
+    }), 'Settings navigation should share the window background');
+    await page.evaluate(async () => { await new Promise(requestAnimationFrame); await Promise.allSettled(document.querySelector('.settings-window')!.getAnimations({subtree: true}).filter(a => a.effect?.getTiming().iterations === 1).map(a => a.finished)); });
+    await capture('settings');
+    await page.click('.settings-close');
+    const assertToolbarAccess = async (width: number, mode: 'live' | 'source') => {
+      await page.setViewport({ width, height: 600 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
+      const missed = await page.evaluate(mode => {
+        const selectors = ['.format-group [data-action=outline-left]', '.line-jump-input', '[data-action=discard]', '.changes-review-trigger', '[data-action=find]',
+          '[data-action=outline-right]', '[data-action=settings]', 'button[data-mode=live]', 'button[data-mode=source]', 'button[data-mode=preview]'];
+        const overflow = document.querySelector<HTMLElement>('.toolbar-overflow-indicator')!;
+        if (!overflow.hidden) {
+          selectors.push('.toolbar-overflow-indicator');
+          if (overflow.getBoundingClientRect().right > document.querySelector('.toolbar-right')!.getBoundingClientRect().left + 0.5) return ['overlapping controls'];
+        }
+        if (mode === 'source') selectors.push('.source-preview-button');
+        return selectors.filter(selector => {
+          const button = document.querySelector<HTMLElement>(selector);
+          if (!button) return true;
+          const rect = button.getBoundingClientRect();
+          return !button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+        });
+      }, mode);
+      assert.deepEqual(missed, [], mode + ' toolbar must keep frequent actions clickable at ' + width + 'px');
+    };
+    for (const width of [660, 501, 420, 380, 320]) {
+      await assertToolbarAccess(width, 'live');
+      await capture('width-' + width);
+    }
+    assert.equal((await editor()).text, source);
+    await page.setViewport({ width: 1060, height: 630 });
+    const setQuery = (query: string, replacement = '') => page.evaluate(({ query, replacement }) => {
+      const inputs = document.querySelectorAll<HTMLInputElement>('.find-input');
+      inputs[0].value = query; inputs[1].value = replacement;
+      inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
+    }, { query, replacement });
+    const waitStatus = (expected: string) => page.waitForFunction(text =>
+      document.querySelector('.find-status')!.textContent!.includes(text), { timeout: 3800 }, expected);
+    await page.click('[data-action="find"]');
+    await page.click('.find-regex');
+    await page.evaluate(() => {
+      const input = document.querySelector<HTMLInputElement>('.find-input')!;
+      input.focus();
+      input.value = '发布计[划]';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+      view.focus();
+    });
+    await waitStatus('2');
+    assert.equal((await editor()).position, source.length, 'finishing a background search cannot undo a newer caret move');
+    await setQuery('(?<first>发布)(计划)', '$2 · $<first>');
+    await waitStatus('2');
+    assert.equal(await page.$eval('.find-input', input => {
+      input.focus();
+      return input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));
+    }), true, 'IME confirmation must stay with the query input');
+    assert.equal((await editor()).position, source.length);
+    await page.keyboard.press('Enter');
+    assert.equal((await editor()).position, source.indexOf('发布计划') + '发布计划'.length);
+    await capture('regex');
+    await page.click('.find-review-replacements');
+    await page.waitForSelector('.replace-review-dialog[open] mark', { timeout: 2800 });
+    assert.match(await page.$eval('.replace-review-dialog mark', el => el.textContent), /发布计划 → 计划 · 发布/);
+    await capture('review');
+    await page.click('.replace-review-dialog .settings-primary');
+    await page.waitForFunction(() => !document.querySelector('.replace-review-dialog[open]'));
+    assert.equal((await editor()).text, source.replaceAll('发布计划', '计划 · 发布'));
+    await page.click('.find-close-button');
+    await chord('z');
+    assert.equal((await editor()).text, source, 'regex review is one undo step');
+    await page.click('[data-action="find"]');
+    await setQuery('(');
+    await waitStatus('无效');
+    await page.click('.find-replace-row > button:nth-of-type(2)');
+    assert.equal((await editor()).text, source, 'invalid pattern cannot apply');
+    await setQuery('^## ', '### ');
+    await waitStatus('2');
+    await page.click('.find-row:first-child > button:last-child');
+    await page.click('.find-replace-row > button:first-of-type');
+    await waitStatus('1');
+    assert.equal((await editor()).text.match(/^### /gm)?.length, 1);
+    await page.click('.find-close-button');
+    await chord('z');
+    assert.equal((await editor()).text, source);
+    await page.click('[data-action="find"]');
+    await setQuery('(?=发布计划)', '新');
+    await waitStatus('2');
+    await page.click('.find-replace-row > button:nth-of-type(2)');
+    assert.equal((await editor()).text, source.replaceAll('发布计划', '新发布计划'));
+    await page.click('.find-close-button');
+    await chord('z');
+    assert.equal((await editor()).text, source, 'empty matches advance safely');
+    const appendText = async (value: string) => page.evaluate(value => {
+      const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
+      const end = view.state.doc.length;
+      view.dispatch({ changes: { from: end, insert: value }, selection: { anchor: end + value.length } });
+      view.focus();
+    }, value);
+    await appendText('\n\n' + 'a'.repeat(160) + '!\n\n> #### 待确认\n\n[缺少的章节](#missing) 和脚注[^注释]\n\nTODO 中文ABC\n\n');
+    await page.click('[data-action="find"]');
+    await setQuery('(a+)+$');
+    await page.waitForFunction(() => document.querySelector('.find-status')!.textContent!.includes('查找中'), { timeout: 1000 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    await waitStatus('超时');
+    await setQuery('a{160}!');
+    await waitStatus('1');
+    await setQuery('a{160}!', '发布说明：检查引用和排版。');
+    await page.click('.find-replace-row > button:nth-of-type(2)');
+    assert.ok((await editor()).text.includes('发布说明'));
+    await page.click('.find-close-button');
+    await action('检查文档');
+    await page.waitForSelector('.meo-check-issue', { timeout: 3000 });
+    assert.equal(await page.$$eval('.meo-check-issue', rows => rows.length), 3);
+    const dockPosition = () => page.evaluate(() => {
+      const panel = document.querySelector('aside.meo-check')!.getBoundingClientRect();
+      const body = document.querySelector('.editor-wrapper')!.getBoundingClientRect();
+      if (!panel.width || !panel.height || !body.width || !body.height) return 'hidden';
+      return body.right <= panel.left + 1 ? 'right' : body.bottom <= panel.top + 1 ? 'bottom' : 'overlap';
+    });
+    assert.equal(await dockPosition(), 'right');
+    const holdCheck = async () => {
+      await page.evaluate(() => { (window as any).__holdCheck = true; (window as any).__finishCheck = null; });
+      await page.click('.meo-check-retry');
+      await page.waitForFunction(() => !!(window as any).__finishCheck);
+    };
+    await holdCheck();
+    const requests = await checkRequests();
+    await requestExport('pdf', 'shared-check');
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.evaluate(() => (window as any).__finishCheck());
+    await waitExportReply('shared-check', 'pending');
+    assert.equal(await checkRequests(), requests, 'export reuses an in-flight inspection of exactly the same draft');
+    await page.keyboard.press('Escape');
+    await waitExportReply('shared-check', 'cancelled');
+    await page.waitForSelector('.meo-check[aria-busy=false]:not([hidden])');
+    await page.click('.meo-check-suggestions');
+    await page.waitForFunction(() => document.querySelectorAll('.meo-check-issue').length >= 5, { timeout: 3000 });
+    const total = await page.$$eval('.meo-check-issue', rows => rows.length);
+    assert.ok(await page.$('.meo-check-issue[data-kind=spacing] mark'));
+    assert.equal(await page.$eval('.meo-check-count', el => el.textContent), total + ' 项结果');
+    await capture('check');
+    await holdCheck();
+    await page.click('.meo-check-close');
+    assert.ok(await page.evaluate(() => {
+      const sent = (window as any).__messages.filter((m: any) => m.type === 'editorService');
+      return sent.at(-1).action === 'cancelDocumentCheck' && sent.at(-1).requestId === sent.at(-2).requestId;
+    }), 'closing the dock cancels the matching host request');
+    await page.evaluate(() => (window as any).__finishCheck());
+    assert.ok(await page.$('.meo-check[hidden]'), 'late replies do not reopen the dock');
+    await page.click('[data-action=quickActions]');
+    assert.equal(await page.$eval('.meo-quick-actions', el => el.matches(':modal')), true);
+    assert.equal(await page.$('[data-action=quickActions][data-issues], .meo-actions-findings'), null);
+    await page.click('[data-command=checkDocument]');
+    await page.waitForSelector('.meo-check[aria-busy=false]:not([hidden])');
+    const selectedText = () => page.evaluate(() => {
+      const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
+      const range = view.state.selection.main;
+      return view.state.sliceDoc(range.from, range.to);
+    });
+    await page.click('.meo-check-issue[data-kind=headingLevel]');
+    assert.equal(await selectedText(), '####');
+    assert.ok((await editor()).focus, 'jump puts the caret in the document, ready for typing');
+    await page.keyboard.sendCharacter('###');
+    assert.ok((await editor()).text.includes('> ### 待确认'), 'fixing a heading keeps the quote marker');
+    await page.evaluate(() => {
+      const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
+      view.dispatch({ changes: { from: 0, insert: '前言\n' } });
+    });
+    await page.click('.meo-check-issue[data-kind=fragment]');
+    assert.equal(await selectedText(), '#missing', 'a second click follows the edited document before the rescan');
+    assert.equal(await dockPosition(), 'right');
+    await page.keyboard.sendCharacter('#轻量编辑器');
+    await page.waitForFunction(expected => document.querySelector('.meo-check[aria-busy=false]') &&
+      document.querySelectorAll('.meo-check-issue').length === expected &&
+      document.querySelector('.meo-check-count')?.textContent === expected + ' 项结果',
+      { timeout: 4200 }, total - 2);
+    assert.equal(await page.$('.meo-check-issue[data-kind=fragment], .meo-check-issue[data-kind=headingLevel]'), null);
+    await page.setViewport({ width: 390, height: 600 });
+    assert.equal(await dockPosition(), 'bottom');
+    await page.click('.meo-check-issue[data-kind=footnote]');
+    assert.match(await selectedText(), /注释/);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.$('.selection-inline-menu.is-visible'), null, 'checking a range does not request formatting');
+    assert.ok((await editor()).focus);
+    await page.setViewport({ width: 1060, height: 630 });
+    await page.click('.meo-check-close');
+    assert.equal(await page.$('[data-action=quickActions][data-issues]'), null);
+    await appendText('\n');
+    await page.evaluate(() => {
+      const scope = window as any;
+      scope.__preferences = { ...scope.__preferences, customShortcuts: [
+        { id: 'sample-signature', name: '签名', scope: 'editor', strokes: ['Ctrl + Alt + S'], actions: [{ type: 'snippet', template: '文末署名' }] }
+      ] };
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'editingPreferencesChanged', preferences: scope.__preferences, revision: ++scope.__revision } }));
+    });
+    await page.keyboard.type('/');
+    await page.keyboard.sendCharacter('签名');
+    await page.waitForFunction(() => document.querySelector('.meo-input-suggestions:not([hidden])')?.textContent?.includes('签名'), { timeout: 3000 });
+    await page.keyboard.press('Enter');
+    assert.ok((await editor()).text.endsWith('\n文末署名'), 'custom slash removes the typed trigger');
+    await chord('z');
+    assert.ok((await editor()).text.endsWith('/签名'), 'one undo restores the typed slash query');
+    await chord('y');
+    assert.ok((await editor()).text.endsWith('\n文末署名'), 'redo restores the inserted snippet');
+    await page.click('.line-jump-input'); await page.keyboard.type('3'); await page.keyboard.press('Enter');
+    await action('返回最后编辑位置');
+    assert.equal((await editor()).position, (await editor()).text.length);
+    const oldImages = imageContext;
+    await fs.mkdir('.local', {recursive: true});
+    imagePasteRoot = await fs.mkdtemp(path.join(process.cwd(), '.local', 'image-drop-test-'));
+    imageContext = { documentFsPath: path.join(imagePasteRoot, 'draft.md'), workspaceFsPath: imagePasteRoot,
+      imageStorage: {mode: 'default', folder: '插图', rule: ''} };
+    const dropImage = (shiftKey: boolean, uri: string) => page.evaluate(({shiftKey, uri}) => {
+      const target = document.querySelector<HTMLElement>('.editor-host .cm-line')!;
+      const rect = target.getBoundingClientRect(), dataTransfer = new DataTransfer();
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwaPj/HwAFggK/465+UQAAAABJRU5ErkJggg==';
+      dataTransfer.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], 'example.png', { type: 'image/png' }));
+      if (uri) dataTransfer.setData('text/uri-list', uri);
+      return target.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, clientX: rect.left + 12, clientY: rect.top + 8, dataTransfer, shiftKey}));
+    }, {shiftKey, uri});
+    await page.evaluate(() => { document.querySelector('.editor-host .cm-scroller')!.scrollTop = 0; });
+    await page.waitForSelector('.editor-host .cm-line');
+    assert.equal(await dropImage(true, 'file:///D:/example%20(1).png'), false);
+    assert.match((await editor()).text, /file:\/\/\/D:\/example%20%281%29.png/);
+    assert.deepEqual(await fs.readdir(imagePasteRoot), []);
+    await page.evaluate(() => { (window as any).__holdNextImageReply = true; });
+    assert.equal(await dropImage(false, ''), false);
+    await page.waitForFunction(() => !!(window as any).__imageSaved, { timeout: 4000 });
+    await appendText('\n继续输入');
+    const beforeDrop = await editor();
+    await page.evaluate(() => (window as any).__imageSaved());
+    await page.waitForFunction(() => {
+      const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
+      return view.state.doc.toString().includes('draft-1.png');
+    }, { timeout: 4000 });
+    assert.deepEqual(await fs.readdir(path.join(imagePasteRoot, '插图')), ['draft-1.png']);
+    const savedDrop = await editor();
+    assert.ok(savedDrop.text.indexOf('draft-1.png') < savedDrop.text.indexOf('发布计划'));
+    assert.ok(savedDrop.text.endsWith('继续输入') && savedDrop.position === savedDrop.text.length, 'late image save must not hijack typing');
+    await chord('z');
+    assert.equal((await editor()).text, beforeDrop.text, 'undo image insertion preserves later input');
+    await chord('y');
+    assert.equal((await editor()).text, savedDrop.text);
+    await fs.rm(imagePasteRoot, {recursive: true, force: true}); imagePasteRoot = null;
+    imageContext = oldImages;
+    await page.click('button[data-mode=source]');
+    await page.waitForSelector('.editor-host .meo-mode-source .cm-line', { visible: true });
+    for (const language of ['zh-CN', 'en']) {
+      await page.evaluate(language => window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'uiLanguageChanged', uiLanguagePreference: language, uiLanguage: language, automaticUiLanguage: language }
+      })), language);
+      for (const width of [681, 651, 568, 486, 426, 416, 386, 370, 320]) await assertToolbarAccess(width, 'source');
+      await page.click('[data-action=settings]');
+      await page.click('.more-tools-panel [data-action=quickActions]');
+      await page.waitForSelector('.meo-actions[open] input', { visible: true, timeout: 2500 });
+      assert.equal(await page.$eval('.more-tools-panel', el => (el as HTMLElement).hidden), true);
+      await page.keyboard.press('Escape');
+      await page.setViewport({ width: 1060, height: 630 });
+      await page.waitForSelector('.right-group > [data-action=quickActions]', { visible: true, timeout: 2500 });
+    }
+    const beforeChecks = await checkRequests();
+    for (const format of ['zip', 'html', 'pdf', 'docx']) {
+      const request = 'check-' + format;
+      await requestExport(format, request);
+      await waitExportReply(request, 'pending');
+      assert.ok(await page.$eval('.meo-export-review', (el, format) => el.matches(':modal') &&
+        el.textContent!.includes(format.toUpperCase()) && el.querySelectorAll('.meo-export-review-row').length > 0, format));
+      if (format === 'zip') {
+        await page.keyboard.press('Escape');
+        await waitExportReply(request, 'cancelled');
+      } else if (format === 'docx') {
+        await page.click('.meo-export-edit');
+        await waitExportReply(request, 'cancelled');
+        await page.waitForSelector('.meo-mode-live .cm-line', { visible: true });
+        await page.waitForSelector('.meo-check:not([hidden]) .meo-check-issue:first-child[aria-current=true]');
+        assert.ok((await selectedText()).includes('draft-1.png'));
+        assert.ok((await editor()).focus);
+      } else {
+        await page.click('.meo-export-continue');
+        await waitExportReply(request, 'ready');
+      }
+      assert.equal(await page.$('.meo-export-review[open]'), null);
+    }
+    assert.equal(await checkRequests(), beforeChecks + 4, 'each export checks once, including the edit path');
+    assert.equal(await page.evaluate(() => (window as any).__messages.some((m: any) =>
+      m.type === 'exportSnapshotResult' && ['check-zip', 'check-docx'].includes(m.requestId))), false);
+    assert.deepEqual(errors, []);
+    console.log('Writing tools passed: toolbar, inserts, actions, navigation, regex and undo, checks, export review, custom slash, image drop');
+    if (process.argv.includes('--writing-tools-only')) { await closeTestBrowser(browser); process.exit(0); }
+    await page.close(); page = await browser.newPage();
+  }
   if (process.argv.includes('--list-numbering-only') || process.argv.length === 2) {
     const source = '1. First\n9. Second';
     await openFixture(source);
@@ -1707,7 +2173,7 @@ try {
         } })), { preference, language });
         await page.waitForFunction(({ preference, language }) => {
           const input = document.querySelector<HTMLInputElement>('.line-jump-input');
-          return document.documentElement.lang === language && input?.placeholder === (language === 'en' ? 'Lines' : '行号')
+          return document.documentElement.lang === language && input?.placeholder === (language === 'en' ? 'Line' : '行号')
             && input.getAttribute('aria-label') === (language === 'en' ? 'Go to line' : '跳转到行')
             && document.querySelector(`[data-ui-language="${preference}"]`)?.classList.contains('is-active');
         }, { timeout: 3000 }, { preference, language });
@@ -1778,7 +2244,8 @@ try {
         'a legacy enabled init preference cannot restore retired bold coloring');
       assert.equal(await page.$('[data-action="liveStrongColoring"]'), null);
       await page.click('.more-tools-wrapper > .format-button');
-      assert.deepEqual(await page.$$eval('.more-tools-panel [role="menuitemcheckbox"]', nodes => nodes.map(node => (node as HTMLElement).dataset.action)),
+      assert.deepEqual(await page.$$eval('.more-tools-panel [role="menuitemcheckbox"]', nodes => nodes
+        .filter(node => node.getClientRects().length).map(node => (node as HTMLElement).dataset.action)),
         ['sourceLineNumbers', 'longCodeBlockFolding', 'contentMaxWidth', 'latexDelimiters']);
       assert.equal(await page.$eval('.more-tools-section-label', node => node.textContent), '快速设置');
       assert.equal(await page.$eval(quickSwitchSelector, node => node.getAttribute('aria-checked')), 'false');
@@ -2070,8 +2537,9 @@ try {
   await page.waitForSelector('.cm-editor.meo-mode-source');
   await page.click('.more-tools-wrapper > .format-button');
   assert.equal(await page.$eval('.more-tools-panel', element => element.getBoundingClientRect().width), 288);
-  assert.equal(await page.$$eval('.more-tools-panel .more-tools-option', elements => elements.length), 7);
-  assert.deepEqual(await page.$$eval('.more-tools-panel [role="menuitemcheckbox"]', elements => elements.map(element => (element as HTMLElement).dataset.action)), ['sourceLineNumbers', 'longCodeBlockFolding', 'contentMaxWidth', 'latexDelimiters']);
+  assert.equal(await page.$$eval('.more-tools-panel .more-tools-option', elements => elements.filter(e => e.getClientRects().length).length), 7);
+  assert.deepEqual(await page.$$eval('.more-tools-panel [role="menuitemcheckbox"]', elements => elements
+    .filter(e => e.getClientRects().length).map(e => (e as HTMLElement).dataset.action)), ['sourceLineNumbers', 'longCodeBlockFolding', 'contentMaxWidth', 'latexDelimiters']);
   assert.deepEqual(await page.$$eval('.more-tools-panel .more-tools-section-label', elements => elements.map(element => element.textContent)), ['快速设置', '全部设置', '反馈与支持']);
   assert.equal(await page.$eval('.more-tools-sponsor-button', element => element.previousElementSibling?.classList.contains('more-tools-feedback-link')), true);
   await page.evaluate(() => { (window as any).__failNextEnvironment = true; });
@@ -2136,7 +2604,9 @@ try {
   assert.equal(await page.$eval('.settings-about-copy', element => element.getAttribute('aria-label')), '复制版本信息', 'Reopening retires prior clipboard feedback');
   await page.click('.settings-tab[data-tab="general"]');
   assert.equal(await page.$eval('.settings-window', element => (element as HTMLDialogElement).open), true);
-  assert.equal(await page.$$eval('.settings-item', elements => elements.length), 10);
+  const generalSettingIds = ['toolbarLayout', 'language', 'lineNumbers', 'foldCode', 'width', 'widthValue',
+    'boldHeadings', 'stickyHeader', 'restorePosition', 'largeDocument', 'latexDelimiters'];
+  assert.deepEqual(await page.$$eval('.settings-item', elements => elements.map(el => el.getAttribute('data-setting'))), generalSettingIds);
   for (const [setting, type] of [['boldHeadings', 'setBoldHeadings'], ['stickyHeader', 'setTableStickyHeader']]) {
     const toggle = `[data-setting="${setting}"] .settings-switch`;
     assert.equal(await page.$eval(toggle, element => element.getAttribute('aria-checked')), 'true');
@@ -2775,7 +3245,7 @@ try {
         query: element.querySelector('.settings-item-title')!.textContent!,
         values: [...element.querySelectorAll('.settings-key, .image-location-mode-title, .image-naming-title, .image-location-field-label, .image-location-picker, .image-location-token')].map(control => control.getAttribute('aria-label') ?? control.textContent!)
       })));
-      assert.equal(items.length, tab === 'general' ? 10 : tab === 'appearance' ? 14 : tab === 'typing' ? typingSettingCount : editorCommandIds.length, 'search inventory includes every setting and command');
+      assert.equal(items.length, tab === 'general' ? generalSettingIds.length : tab === 'appearance' ? 14 : tab === 'typing' ? typingSettingCount : editorCommandIds.length, 'search inventory includes every setting and command');
       searchCases.push(...items.flatMap(item => [item.query, ...item.values].map(query => ({tab, id: item.id, query}))));
     }
     await page.click('.settings-close');

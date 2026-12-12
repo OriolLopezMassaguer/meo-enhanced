@@ -511,7 +511,7 @@ export function bindTooltips(root: HTMLElement, options: {
   const conflicts = new WeakSet<HTMLElement>();
   let pointer: { x: number; y: number } | undefined;
   let linkModifier = false;
-  const ignored = '.find-clear-button, .find-close-button, .outline-close-button, .editor-notice-close, .meo-hex-color-adjustment-close, .settings-about-platform';
+  const ignored = '.find-clear-button, .find-close-button, .line-jump-input:focus, .outline-close-button, .editor-notice-close, .meo-hex-color-adjustment-close, .settings-about-platform';
 
   function prepare(element: HTMLElement) {
     // Normalize authored titles before hover: a title on an outer wrapper can
@@ -534,7 +534,7 @@ export function bindTooltips(root: HTMLElement, options: {
   }
 
   function contentFor(element: HTMLElement, editableHref?: string): TooltipContent | null {
-    if (element.matches(ignored) || element.closest('[inert]')) return null;
+    if (element.matches(ignored) || element.closest('[inert], .is-insert-menu')) return null;
     const live = element.closest('.cm-editor.meo-mode-live');
     const linkButton = element.hasAttribute('data-tooltip-link-href');
     // An authored title on an image or formatted label must retain its owning

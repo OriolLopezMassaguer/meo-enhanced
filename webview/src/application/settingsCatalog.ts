@@ -39,6 +39,8 @@ export const previewPresetSearchKeywords = {
   import: ['预览 预设 导入 更新 文件夹 Preview presets import update folder'],
   guide: ['预览 预设 制作 指南 帮助 示例 GitHub Preview presets creation guide help authoring examples']
 } as const;
+export const checkCountLabel = (count: number, language: UiLanguage) => language === 'zh-CN'
+  ? count + ' 项结果' : count + (count === 1 ? ' finding' : ' findings');
 export const settingsText = (language: UiLanguage, chinese: string, english: string) => language === 'zh-CN' ? chinese : english;
 export function customShortcutTitle(shortcut: Pick<CustomShortcut, 'id' | 'name' | 'useDefaultName'>, language: UiLanguage): string {
   return shortcut.id === insertCurrentTimeExampleId && shortcut.useDefaultName
@@ -124,9 +126,12 @@ export const shortcutSections: Readonly<Record<string, readonly EditorCommandId[
   table: ['insertTable', 'tableNav', 'cellBreak', 'rowAbove', 'rowBelow', 'rowDelete', 'columnBefore', 'columnAfter', 'columnDelete', 'moveRowUp', 'moveRowDown', 'moveColumnLeft', 'moveColumnRight', 'alignLeft', 'alignCenter', 'alignRight', 'copyMarkdown', 'copyCsv', 'convert'],
   selection: ['selection', 'home', 'expandSelection', 'shrinkSelection', 'nextOccurrence', 'skipOccurrence', 'addCursor', 'splitCursors'],
   lines: ['lineComment', 'selectionComment', 'moveUp', 'moveDown', 'copyUp', 'copyDown', 'deleteLine', 'blankAbove', 'blankBelow'],
-  navigation: ['mode', 'preview', 'openFileTree', 'resetWindowZoom', 'enter', 'tab', 'escape', 'delete']
+  navigation: ['quickActions', 'navigateBack', 'navigateForward', 'lastEdit', 'checkDocument', 'mode', 'preview', 'openFileTree', 'resetWindowZoom', 'enter', 'tab', 'escape', 'delete']
 };
 export const commandTitles: Record<EditorCommandId, readonly [string, string]> = {
+  quickActions: ['快捷操作', 'Quick actions'],
+  navigateBack: ['文档内后退', 'Go back in document'], navigateForward: ['文档内前进', 'Go forward in document'],
+  lastEdit: ['返回最后编辑位置', 'Go to last edit'], checkDocument: ['检查文档', 'Check document'],
   openFileTree: ['打开文件树', 'Open file tree'],
   resetWindowZoom: ['恢复窗口实际大小', 'Reset window zoom'],
   formatHtml: ['格式化当前块', 'Format current block'],
@@ -144,6 +149,7 @@ type SearchKeywords = readonly [string, string];
 /** Search aliases belong to the setting, and are indexed in both languages. */
 export const generalSearchKeywords = {
   latexDelimiters: ['公式 数学 LaTeX 定界符 分隔符 括号 反斜杠 ChatGPT', 'math formula LaTeX delimiters brackets backslash ChatGPT'],
+  toolbarLayout: ['工具栏 完整 精简 插入', 'toolbar full compact insert'],
   lineNumbers: ['行号 行数 行编号 边栏', 'line numbers numbering gutter'],
   foldCode: ['代码折叠 收起代码 展开代码 长代码', 'code folding collapse expand long code'],
   width: ['内容宽度 文档宽度 限制文档宽度 最大文档宽度 页面宽度 最大宽度 限宽 版心 阅读宽度', 'content width limit document width page width max width reading width wrap'],
@@ -264,6 +270,9 @@ export const shortcutSearchKeywords: Readonly<Record<EditorCommandId, SearchKeyw
   blankBelow: ['下面空行 后面空行', 'blank empty line after below'],
   mode: ['实时模式 源码模式 编辑模式', 'live source edit mode WYSIWYG'],
   preview: ['阅读模式 预览模式 查看渲染', 'reading preview rendered view mode'],
+  quickActions: ['命令面板 操作 搜索', 'command palette actions'],
+  navigateBack: ['上一个位置 后退', 'previous position history'], navigateForward: ['下一个位置 前进', 'next position history'],
+  lastEdit: ['上次修改', 'previous change'], checkDocument: ['文档健康 检查 诊断', 'health diagnostic issues'],
   openFileTree: ['文件树 资源管理器 工作区 侧栏', 'file tree explorer workspace sidebar'],
   resetWindowZoom: ['实际大小 窗口缩放 重置 缩放比例', 'actual size reset window zoom scale'],
   enter: ['回车 新行 继续列表', 'return enter new line continue list'],

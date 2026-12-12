@@ -4,6 +4,7 @@ import { materializeContributedBlocks } from './contributedBlocks';
 import { renderDocumentContent } from './documentContent';
 import { buildExportHtmlDocument as buildStandaloneExportHtmlDocument } from './exportHtmlTemplate';
 import { buildExportStyles, type ExportStyleEnvironment } from './exportStyles';
+import { writeMarkdownArchive } from './markdownArchive';
 import { writeHtmlExport } from './htmlExport';
 import { renderPdfFromHtmlExport } from './pdfRenderer';
 import { buildPdfExportStyles } from './pdfStyles';
@@ -262,6 +263,7 @@ const exportRuntime = {
   renderDocumentContent,
   renderExportHtmlDocument,
   renderPreviewDocument,
+  writeMarkdownArchive,
   writeHtmlExport,
   renderPdfFromHtmlExport,
   writeDocxExport

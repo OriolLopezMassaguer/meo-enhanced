@@ -68,8 +68,10 @@ try {
   const luminance = (color: string) => channels(color).map(value => {
     const channel = value / 255; return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
   }).reduce((total, value, index) => total + value * [0.2126, 0.7152, 0.0722][index]!, 0);
-  const checkPlaceholders = async (label: string, minimum = 4.5) => {
-    const fields = await page.$$eval('.find-input, .line-jump-input, .settings-search, .appearance-color-hex', elements => elements.map(field => {
+  const checkPlaceholders = async (label: string, minimum = 4.5, quickActions = false) => {
+    const selector = quickActions ? '.meo-quick-actions[open] input[placeholder]'
+      : '.find-input, .line-jump-input, .settings-search, .appearance-color-hex';
+    const fields = await page.$$eval(selector, elements => elements.map(field => {
       const style = getComputedStyle(field);
       const placeholder = getComputedStyle(field, '::placeholder');
       let background = style.backgroundColor;
@@ -78,7 +80,8 @@ try {
       }
       return { name: field.getAttribute('placeholder'), background, ink: style.color, hint: placeholder.color, opacity: placeholder.opacity };
     }));
-    assert.ok(fields.length > 4, `${label}: settings, search, and line jump fields are mounted`);
+    if (quickActions) assert.equal(fields.length, 1, `${label}: quick action search is open`);
+    else assert.ok(fields.length > 4, `${label}: settings, search, and line jump fields are mounted`);
     const placeholderColor = await role('text-placeholder');
     for (const { name, background, ink, hint, opacity } of fields) {
       const surface = luminance(background);
@@ -197,6 +200,9 @@ try {
   }
   console.log('Live and Source 1 CSS px caret passed at seven scales, with light/dark paint and stationary density changes');
   await page.click('[data-mode="source"]');
+  await page.click('[data-action="quickActions"]');
+  await checkPlaceholders('quick actions', 4.5, true);
+  await page.keyboard.press('Escape');
   await openSettings();
   await page.click('[data-appearance-mode="auto"]');
   assert.equal(await page.$eval(input('surface'), element => element.getAttribute('title')), null,

@@ -123,6 +123,7 @@ type FindOptionsState = {
 };
 
 type ExportRuntimeModule = {
+  writeMarkdownArchive: typeof import('./export/markdownArchive').writeMarkdownArchive;
   materializeContributedBlocks: typeof import('./export/contributedBlocks').materializeContributedBlocks;
   renderExportHtmlDocument: (options: {
     wikiResources?: ResolvedWikiResources;
@@ -132,7 +133,7 @@ type ExportRuntimeModule = {
     imageSearchRoots: readonly string[];
     workspaceRootPath?: string;
     outputFilePath: string;
-    target: ExportFormat;
+    target: Exclude<ExportFormat, 'zip'>;
     mermaidRuntimeSrc: string;
     mermaidRuntimeDirectory?: string;
     katexStylesHref: string;
@@ -782,6 +783,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
       saveDocument: async () => document.save(),
       onExportDocument: (session, options) => this.exportSessionDocument(session, options),
       renderDocumentContent: text => this.previewRenderer.renderContent(text),
+      scanDocument: this.previewRenderer.scanDocument,
       renderPreview: async (options) => {
         const definition = options.preset?.startsWith('user:') ? this.customPreviewPresets.get(options.preset) : getPreviewPreset(options.preset);
         if (!definition || definition.custom && definition.custom.revision !== options.presetRevision) throw new Error('Preview preset was removed or updated; select it again.');
@@ -970,13 +972,33 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
       return;
     }
 
+    let snapshot: ReadingSnapshot;
+    const presetsAtStart = this.customPreviewPresets.list();
     await runVscodeExportWithFeedback({
       sourceDocumentUri: session.documentUri,
       format,
-      uiLanguage: this.getUiLanguage()
+      uiLanguage: this.getUiLanguage(),
+      prepare: async () => {
+        const checked = await session.requestExportSnapshot(format);
+        if (!checked) return false;
+        snapshot = checked;
+        return true;
+      }
     }, async ({ targetUri, report }) => {
-      const presetsAtStart = this.customPreviewPresets.list();
-      const snapshot = await session.requestExportSnapshot();
+      if (format === 'zip') {
+        report('writingZip');
+        const runtime = await loadExportRuntimeModule(this.context.extensionUri);
+        const { skipped } = await runtime.writeMarkdownArchive({
+          documentPath: session.documentUri.fsPath, outputPath: targetUri.fsPath, text: snapshot.text,
+          workspaceRoot: vscode.workspace.getWorkspaceFolder(session.documentUri)?.uri.fsPath,
+          imageRoots: await resolveImageSearchRoots(session.documentUri),
+          wikiResources: await resolveDocumentWikiResources(snapshot.text, session.documentUri)
+        });
+        if (skipped) return { warning: snapshot.uiLanguage === 'zh-CN'
+          ? 'ZIP 已导出。' + skipped + ' 个本地引用因文件缺失、路径范围、类型或大小限制保留了原链接。'
+          : 'ZIP exported. ' + skipped + ' local references kept their original links due to missing files, path, type or size limits.' };
+        return;
+      }
       const definition = format === 'docx' ? getPreviewPreset('default') : snapshot.preset?.startsWith('user:')
         ? presetsAtStart.find(preset => preset.id === snapshot.preset && preset.custom?.revision === snapshot.presetRevision) : getPreviewPreset(snapshot.preset);
       if (!definition) throw new Error(this.getUiLanguage() === 'zh-CN' ? '预设刚刚发生变化，请等待预览更新后重新导出。' : 'The preset changed; wait for Preview to update and export again.');
@@ -1052,7 +1074,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
       presetDefinition?: PreviewPresetDefinition;
       sourceDocumentUri: vscode.Uri;
       outputFileUri: vscode.Uri;
-      target: ExportFormat;
+      target: Exclude<ExportFormat, 'zip'>;
       includeTableOfContents: boolean;
     }
   ): Promise<ExportRuntimeHtmlResult> {

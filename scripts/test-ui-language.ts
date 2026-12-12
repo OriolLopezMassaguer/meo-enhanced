@@ -65,8 +65,10 @@ assert.deepEqual(
 );
 assert.deepEqual([english.supportHeading, english.feedbackPrompt, english.reportIssue], ['Feedback & support', 'Having trouble or ideas?', 'Feedback']);
 assert.deepEqual([chinese.supportHeading, chinese.feedbackPrompt, chinese.reportIssue], ['反馈与支持', '遇到问题或有建议？', '去反馈']);
-assert.equal(english.line, 'Lines');
-assert.equal(chinese.line, '行号');
+assert.equal(english.goToLine, 'Go to line');
+assert.equal(chinese.goToLine, '跳转到行');
+assert.equal(english.lineNumber, 'Line');
+assert.equal(chinese.lineNumber, '行号');
 assert.equal(chinese.exportHtml, '导出为 HTML');
 assert.deepEqual([english.deleteTable, english.sortTableAscending, english.sortTableDescending], ['Delete table', 'Sort ascending', 'Sort descending']);
 assert.deepEqual([chinese.deleteTable, chinese.sortTableAscending, chinese.sortTableDescending], ['删除表格', '升序排列', '降序排列']);

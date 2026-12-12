@@ -669,6 +669,8 @@ assert.deepEqual(decodeExportSnapshotRequest({ type: 'requestExportSnapshot', re
   type: 'requestExportSnapshot', requestId: 'export-1'
 });
 assert.equal(decodeExportSnapshotRequest({ type: 'requestExportSnapshot', requestId: '' }), null);
+assert.equal(decodeExportSnapshotRequest({ type: 'requestExportSnapshot', requestId: 'x', format: 'unknown' }), null);
+assert.equal(decodeWebviewToHostMessage({ type: 'exportSnapshotReview', requestId: 'x', state: 'approve' }), null);
 const protocolReadingSnapshot = {
   snapshotId: 'export-1',
   text: '# Export',
@@ -769,6 +771,24 @@ const unavailableExportTransport = createExportSnapshotTransport(async () => fal
 assert.deepEqual(await unavailableExportTransport.request(), {
   ok: false, error: { code: 'operation-failed', message: 'The editor webview is not ready to export.' }
 });
+const reviewing = exportTransport.request('pdf');
+const reviewingId = (postedExportRequest as { requestId: string }).requestId;
+assert.deepEqual(decodeExportSnapshotRequest(postedExportRequest), {
+  type: 'requestExportSnapshot', requestId: reviewingId, format: 'pdf'
+});
+const waitingMessage = { type: 'exportSnapshotReview', requestId: reviewingId, state: 'pending' } as const;
+assert.deepEqual(decodeWebviewToHostMessage(waitingMessage), waitingMessage);
+assert.equal(exportTransport.accept(waitingMessage), true);
+assert.equal(exportTransport.accept(waitingMessage), false);
+(scheduledExportTimeout as (() => void) | null)?.();
+assert.equal(exportTransport.accept({ ...waitingMessage, state: 'cancelled' }), true);
+const reviewCancelled = await reviewing;
+assert.ok(!reviewCancelled.ok && reviewCancelled.error.code === 'cancelled');
+assert.equal(exportTransport.accept({ ...waitingMessage, state: 'cancelled' }), false);
+const reloaded = exportTransport.request('zip');
+assert.ok(exportTransport.accept({ ...waitingMessage, requestId: (postedExportRequest as { requestId: string }).requestId }));
+exportTransport.close('reloaded');
+assert.deepEqual(await reloaded, { ok: false, error: { code: 'operation-failed', message: 'reloaded' } });
 let postedExportResponse: unknown;
 createExportSnapshotResponder((message) => { postedExportResponse = message; }).respond('export-response-1', {
   ok: true,

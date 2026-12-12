@@ -312,7 +312,9 @@ try {
       const beforeOverflowUndo = await read();
       await page.click('[data-action="undo"]');
       await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('[data-action="redo"]')!.disabled);
-      await page.setViewport({ width: 540, height: 760 });
+      // Use a narrow split where even the compact button sizes force Redo into More.
+      const overflowWidth = 320;
+      await page.setViewport({ width: overflowWidth, height: 760 });
       await page.waitForSelector('#toolbar-overflow-panel [data-action="redo"]');
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       await page.click('.toolbar-overflow-indicator');
@@ -321,8 +323,9 @@ try {
       await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('[data-action="undo"]')!.disabled);
       assert.equal(await read(), beforeOverflowUndo, 'the moved overflow button must replay the same document history');
       await page.keyboard.press('Escape');
-      await page.screenshot({ path: `${directory}/${theme}-${language}-narrow.png`, clip: { x: 0, y: 0, width: 540, height: 80 } });
+      await page.screenshot({ path: `${directory}/${theme}-${language}-narrow.png`, clip: { x: 0, y: 0, width: overflowWidth, height: 80 } });
       await page.setViewport({ width: 1200, height: 760 });
+      await page.waitForSelector('.format-group > [data-action="redo"]', { visible: true });
       await page.click('[data-mode="preview"]');
       await page.waitForFunction(() => document.querySelector<HTMLElement>('.editor-root')?.dataset.mode === 'preview');
       assert.equal(await page.$eval('[data-action="undo"]', button => (button as HTMLButtonElement).disabled), true);

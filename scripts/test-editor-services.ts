@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkDocument, scanDocument } from '../src/application/documentCheck';
 import { mock } from 'bun:test';
 import { URI, Utils } from 'vscode-uri';
 import * as os from 'node:os';
@@ -23,9 +24,69 @@ mock.module('vscode', () => ({ version: '1.140.0', CancellationTokenSource, File
       stats.push(uri.path); if (!uris.some(value => value.toString() === uri.toString())) throw new Error('not found'); return { type: 1, size: file.length };
     }, readDirectory: async () => uris.map(uri => [uri.path.split('/').at(-1), 1]) },
     asRelativePath: (uri: URI) => uri.path } }));
-const { runEditorService } = await import('../src/host/editorServices');
+const { createEditorServiceSession, runEditorService } = await import('../src/host/editorServices');
 const doc = URI.file('D:/workspace/main.md') as any;
 const request = (change: object) => ({ type: 'editorService', requestId: 'request', ...change } as any);
+const checkText = ['---', 'title: TODO', '---', '# Title', '', '### Sub', '', '[ok](#title) [broken](#gone) [^yes] [^missing]',
+  '', '[^yes]: present', '', '![one](x.png) ![two](x.png) ![web](https://example.invalid/x.png)',
+  '', 'TODO 中文A 甲,乙', '', '`TODO 中文A` $中文A$ https://example.invalid/中文A', '', '~~~', '![ignored](z.png)', 'TODO', '~~~'].join('\n');
+const checkRequest = request({ action: 'checkDocument', text: checkText, writing: false });
+assert.deepEqual(decodeEditorServiceRequest(checkRequest), checkRequest);
+assert.equal(decodeEditorServiceRequest({ ...checkRequest, writing: 1 }), null);
+assert.equal(decodeEditorServiceRequest({ ...checkRequest, text: 'x'.repeat(2_000_001) }), null);
+const probes: string[] = [];
+const checked = await runEditorService(checkRequest, doc, async target => { probes.push(target); return false; });
+assert.ok(decodeEditorServiceResponse(checked));
+if (!checked.result.ok || !('issues' in checked.result.value)) throw new Error('Expected document issues');
+assert.deepEqual(probes, ['x.png'], 'local probes are deduplicated and remote, example and code references are skipped');
+assert.deepEqual(checked.result.value.issues.map(item => item.kind).sort(), ['footnote', 'fragment', 'headingLevel', 'missingImage', 'missingImage']);
+for (const prefix of ['  ', '> ', '- ', '  > 1. ']) {
+  const sample = '# Top\r\n\r\n' + prefix + '#### Sub';
+  const [issue] = await checkDocument(sample, false, async () => true);
+  assert.equal(issue.kind, 'headingLevel');
+  assert.equal(sample.slice(issue.from, issue.to), '####', 'editing the marker must preserve ' + prefix);
+}
+const htmlAnchors = ['[code](#one) [pre](#two) [kbd](#three) [text](#four) [escaped](#a&b)', '',
+  '<code id="one">[example](#ignore)</code>', '', '<pre id="two"><img src="ignored.png"></pre>', '',
+  '<kbd id="three">Key</kbd>', '', '<textarea id="four">text</textarea>', '', '<a id="a&amp;b"></a>'].join('\n');
+assert.deepEqual(await checkDocument(htmlAnchors, false, async () => false), []);
+const withWriting = await checkDocument(checkText, true, async () => true);
+assert.deepEqual(withWriting.filter(item => ['todo', 'spacing', 'punctuation'].includes(item.kind))
+  .map(item => checkText.slice(item.from, item.to)), ['TODO', '文A', ',']);
+const prose = '1𠀀 𠀀A 待确认 \\[ TODO 公式A \\] \\( FIXME \\) 甲,乙';
+assert.deepEqual((await checkDocument(prose, true, async () => true)).map(({ kind, from, to }) =>
+  [kind, prose.slice(from, to)]), [['spacing', '1𠀀'], ['spacing', '𠀀A'], ['todo', '待确认'], ['punctuation', ',']]);
+assert.deepEqual((await checkDocument('![a](x.png)', false, async () => undefined)).map(item => item.kind), ['partial']);
+const tooMany = await checkDocument('[a](#missing) '.repeat(250), false, async () => true);
+assert.equal(tooMany.length, 200);
+assert.equal(tooMany.at(-1)?.kind, 'partial');
+const repeated = '![image](a.png) '.repeat(400);
+assert.equal((await checkDocument(repeated, false, async () => false)).at(-1)?.kind, 'partial');
+assert.deepEqual(await checkDocument(repeated, false, async () => true), []);
+for (const stop of ['cancel', 'close']) {
+  let suspend!: () => void, resume!: () => void;
+  const started = new Promise<void>(resolve => { suspend = resolve; });
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  let reads = 0, scans = 0;
+  const session = createEditorServiceSession(doc, async (text, writing) => {
+    scans++; return scanDocument(text, writing);
+  });
+  const text = Array.from({ length: 28 }, (_, index) => '![file](' + index + '.png)').join(' ');
+  const pending = session.handle(request({ action: 'checkDocument', text, writing: false }), async () => {
+    if (++reads === 8) suspend();
+    await gate; return true;
+  });
+  await started;
+  if (stop === 'close') session.close();
+  else await session.handle(request({ action: 'cancelDocumentCheck' }), async () => false);
+  resume();
+  assert.equal(await pending, null, 'a retired document check cannot post a late report');
+  assert.deepEqual([scans, reads], [1, 8], 'a retired check starts no further file queries');
+}
+for (const issues of [[{kind: 'bad', from: 0, to: 1, detail: ''}], [{kind: 'todo', from: 9, to: 3, detail: ''}], [...tooMany, tooMany[0]]]) {
+  assert.equal(decodeEditorServiceResponse({ ...checked, result: {ok: true, value: { issues }} }), null);
+}
+console.log('Document check passed: bounded local probes, anchors, heading levels, footnotes, writing suggestions and partial results');
 assert.equal(decodeEditorServiceRequest(request({ action: 'environment' }))?.action, 'environment');
 const environmentResponse = await runEditorService(request({ action: 'environment' }), doc);
 assert.ok(decodeEditorServiceResponse(environmentResponse));
@@ -78,6 +139,13 @@ assert.deepEqual(await pending, { text: 'fresh' });
 const environmentPending = transport.request({ action: 'environment' });
 assert.equal(transport.accept({ ...environmentResponse, requestId: posted.at(-1).requestId }), true);
 assert.deepEqual(await environmentPending, { environment });
+const stopCheck = new AbortController();
+const inFlight = transport.request({ action: 'checkDocument', text: 'draft', writing: false }, stopCheck.signal);
+const activeId = posted.at(-1).requestId;
+stopCheck.abort();
+assert.equal(await inFlight, null);
+assert.deepEqual(decodeEditorServiceRequest(posted.at(-1)), { type: 'editorService', action: 'cancelDocumentCheck', requestId: activeId });
+assert.equal(transport.accept({ ...checked, requestId: activeId }), false, 'ignore a response delivered after cancellation');
 const cancelled = transport.request({ action: 'links', kind: 'documents', query: '', target: '' }); transport.dispose(); assert.equal(await cancelled, null);
 assert.equal(await transport.request({ action: 'readClipboard' }), null);
 const failing = createEditorServicesTransport(() => { throw new Error('offline'); }); assert.equal(await failing.request({ action: 'readClipboard' }), null); failing.dispose();
@@ -88,6 +156,9 @@ let expire: (() => void) | undefined;
 try {
   globalThis.setTimeout = ((callback: () => void) => { expire = callback; return 1; }) as any;
   globalThis.clearTimeout = (() => {}) as any;
-  const timed = createEditorServicesTransport(() => {});
+  const timed = createEditorServicesTransport(message => posted.push(message));
+  const timedCheck = timed.request({ action: 'checkDocument', text: '', writing: false });
+  expire!(); assert.equal(await timedCheck, null);
+  assert.equal(posted.at(-1).action, 'cancelDocumentCheck');
   const expired = timed.request({ action: 'readClipboard' }); expire!(); assert.equal(await expired, null); timed.dispose();
 } finally { globalThis.setTimeout = originalSet; globalThis.clearTimeout = originalClear; }

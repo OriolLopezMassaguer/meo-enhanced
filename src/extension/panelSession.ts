@@ -1,7 +1,8 @@
 import type { createVscodeDocumentStatistics } from '../host/vscodeDocumentStatistics';
 import type { createVscodeSidebarOutline } from '../host/vscodeSidebarOutline';
 import { DEFAULT_EDITOR_LINE_HEIGHT } from '../foundation/editorLineHeight';
-import { runEditorService } from '../host/editorServices';
+import { createEditorServiceSession } from '../host/editorServices';
+import type { DocumentScanner } from '../application/documentCheck';
 import { resolveDocumentHtmlStyles } from '../shared/documentLinks';
 import type { createImageDimensionCatalog } from '../host/imageDimensions';
 import { onDidChangeWikiResources } from '../host/wikiResources';
@@ -65,6 +66,8 @@ import { selectInitialEditorMode } from '../application/largeDocumentPolicy';
 import {
   openImageExternally,
   openLink,
+  resolveImageSearchRoots,
+  resolveLocalImageTargetUri,
   resolveLocalLinkTargets,
   resolveWebviewImageSrc,
   resolveWikiLinkTargets
@@ -97,7 +100,7 @@ import type { SaveImageFromClipboardRequest, SavedImagePathResponse } from '../p
 import type { PreviewRenderResponse } from '../protocol/previewRender';
 import type { PreviewDocumentResponse } from '../protocol/previewDocument';
 import type { PreviewDocumentOperation, PreviewDocumentResult } from '../foundation/previewDocument';
-import type { ReadingSnapshot } from '../protocol/exportSnapshot';
+import type { ExportFileFormat, ReadingSnapshot } from '../protocol/exportSnapshot';
 import type { SourceSelection, SourceSelectionRequest } from '../protocol/sourceSelection';
 import { createBlockExportTransport } from '../host/blockExportTransport';
 import type { BlockExportPayload, BlockExportResult } from '../protocol/blockExport';
@@ -120,7 +123,7 @@ import { normalizeUiLanguagePreference, resolveUiLanguage } from '../foundation/
 import { defaultInputAssistance } from '../foundation/editingPreferences';
 import type { createEditingPreferencesHost } from '../host/editingPreferences';
 export type EditorMode = 'live' | 'source' | 'preview';
-export type ExportFormat = 'html' | 'pdf' | 'docx';
+export type ExportFormat = ExportFileFormat;
 export type ExportOptions = Readonly<{
   format: ExportFormat;
   includeTableOfContents: boolean;
@@ -185,6 +188,7 @@ type PanelSessionControllerParams = {
     window?: { documentId: string; anchorLine: number };
   }) => Promise<PreviewRenderResult>;
   renderDocumentContent?: (text: string) => Promise<{ html: string }>;
+  scanDocument?: DocumentScanner;
   operatePreviewDocument?: (documentId: string, operation: PreviewDocumentOperation) => Promise<PreviewDocumentResult>;
   getFindOptions: () => FindOptions;
   getUiLanguage: () => InitMessage['uiLanguage'];
@@ -226,7 +230,7 @@ export type PanelSession = {
   documentUri: vscode.Uri;
   gitDocumentState: GitDocumentState;
   ensureInitDelivered: () => Promise<void>;
-  requestExportSnapshot: () => Promise<ReadingSnapshot>;
+  requestExportSnapshot: (format: ExportFormat) => Promise<ReadingSnapshot | null>;
   ownsWebviewPage: (pageId: string) => boolean;
   requestSourceSelection: (requestId: string) => Promise<SourceSelection | null>;
   withNativeSelectionHandoff: (operation: () => Promise<boolean>) => Promise<boolean>;
@@ -777,6 +781,8 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     if (switchingPage) {
       if (pendingSourceSelection) settleSourceSelection(pendingSourceSelection.requestId, null);
       if (activePageId !== null) {
+        editorServices.close();
+        exportSnapshotTransport.close('The editor was reloaded before export completed.');
         retiredPageIds.push(activePageId);
         if (retiredPageIds.length > 16) retiredPageIds.shift();
       }
@@ -806,13 +812,14 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     return activation.promise;
   };
 
-  const requestExportSnapshot = async (): Promise<ReadingSnapshot> => {
+  const requestExportSnapshot = async (format: ExportFormat): Promise<ReadingSnapshot | null> => {
     await ensureInitDelivered();
     if (disposed) {
       throw new Error('The editor was closed before export completed.');
     }
-    const result = await exportSnapshotTransport.request();
+    const result = await exportSnapshotTransport.request(format);
     if (result.ok === false) {
+      if (result.error.code === 'cancelled') return null;
       throw new Error(result.error.message);
     }
     return result.value;
@@ -836,6 +843,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   };
 
   const exportSnapshotTransport = createExportSnapshotTransport(postToWebview);
+  const editorServices = createEditorServiceSession(params.documentUri, params.scanDocument);
   const blockExportTransport = createBlockExportTransport(postToWebview);
 
   const postFocusEditor = async (): Promise<void> => {
@@ -912,9 +920,15 @@ export function createPanelSessionController(params: PanelSessionControllerParam
           result: { ok: false, error: { code: 'operation-failed', message: 'Image storage owner is unavailable' } }
         });
         return;
-      case 'editorService':
-        await postToWebview(await runEditorService(raw, params.documentUri));
+      case 'editorService': {
+        let roots: Promise<string[]> | undefined;
+        const result = await editorServices.handle(raw, async target => {
+          roots ??= resolveImageSearchRoots(params.documentUri);
+          return !!await resolveLocalImageTargetUri(target, params.documentUri, await roots);
+        });
+        if (result) await postToWebview(result);
         return;
+      }
       case 'updateEditingPreferences': {
         const response = params.editingPreferences ? await params.editingPreferences.update(raw) : {
           type: 'updatedEditingPreferences' as const, requestId: raw.requestId, revision: 0,
@@ -1230,6 +1244,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       case 'blockExportResult':
         blockExportTransport.accept(raw);
         return;
+      case 'exportSnapshotReview':
       case 'exportSnapshotResult':
         exportSnapshotTransport.accept(raw);
         return;
@@ -1556,6 +1571,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       return;
     }
     disposed = true;
+    editorServices.close();
     if (pendingSourceSelection) settleSourceSelection(pendingSourceSelection.requestId, null);
     documentStatistics?.dispose();
     sidebarOutline?.dispose();

@@ -80,11 +80,11 @@ export const wikiImageMarkdownExtension: MarkdownConfig = {
 const wikiParser = parser.configure(wikiImageMarkdownExtension);
 
 /** Parser-owned ranges exclude code and escapes; paired HTML code is also literal. */
-export function collectWikiReferences(text: string): WikiReference[] {
+export function collectWikiReferences(text: string, parsed?: ReturnType<typeof wikiParser.parse>): WikiReference[] {
   if (!text.includes('[[')) return [];
   const references: WikiReference[] = [];
   const seen = new Set<number>();
-  const tree = wikiParser.parse(text);
+  const tree = parsed ?? wikiParser.parse(text);
   const htmlStack: Array<{ name: string; from: number }> = [];
   const literalRanges: Array<{ from: number; to: number }> = [];
   tree.iterate({ enter(node) {

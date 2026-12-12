@@ -501,7 +501,7 @@ async function main() {
     });
     if (
       JSON.stringify(toolbarLayout.left.slice(0, 8)) !== JSON.stringify(['outline-left', 'line-jump', 'save', 'saveAs', 'undo', 'redo', 'discard', 'separator']) ||
-      JSON.stringify(toolbarLayout.right) !== JSON.stringify(['split-preview', 'changes', 'separator', 'find', 'outline-right', 'more']) ||
+      JSON.stringify(toolbarLayout.right) !== JSON.stringify(['split-preview', 'changes', 'separator', 'quickActions', 'find', 'outline-right', 'more']) ||
       JSON.stringify(toolbarLayout.changes) !== JSON.stringify(['changes-review-trigger', 'changes-review-panel'])
     ) {
       throw new Error(`Unexpected toolbar layout: ${JSON.stringify(toolbarLayout)}`);
@@ -955,7 +955,7 @@ async function main() {
     }
     const measureToolbarStart = () => page.evaluate(() => {
       const toolbar = document.querySelector<HTMLElement>('.mode-toolbar')!;
-      const firstButton = document.querySelector<HTMLElement>('.format-group > .format-button')!;
+      const firstControl = document.querySelector<HTMLElement>('.format-group > [data-action=outline-left]')!;
       const modeControl = document.querySelector<HTMLElement>('.mode-group')!;
       const activeModeButton = modeControl.querySelector<HTMLElement>('.is-active')!;
       const modeButtons = Array.from(modeControl.querySelectorAll<HTMLElement>('.segmented-control-button'));
@@ -966,7 +966,7 @@ async function main() {
       const activeModeLabelBounds = activeModeLabel.getBoundingClientRect();
       return {
         paddingLeft: Number.parseFloat(getComputedStyle(toolbar).paddingLeft),
-        firstButtonOffset: firstButton.getBoundingClientRect().left - toolbar.getBoundingClientRect().left,
+        firstControlOffset: firstControl.getBoundingClientRect().left - toolbar.getBoundingClientRect().left,
         toolbarHeight: toolbar.getBoundingClientRect().height,
         modeControlHeight: modeControl.getBoundingClientRect().height,
         modeControlRadius: Number.parseFloat(getComputedStyle(modeControl).borderRadius),
@@ -1011,7 +1011,7 @@ async function main() {
     });
     if (
       initialToolbarStart.paddingLeft !== 10 ||
-      Math.abs(initialToolbarStart.firstButtonOffset - 10) > 0.5 ||
+      Math.abs(initialToolbarStart.firstControlOffset - 10) > 0.5 ||
       initialToolbarStart.toolbarHeight !== 40 ||
       initialToolbarStart.modeControlHeight !== 28 ||
       initialToolbarStart.modeControlRadius !== 8 ||
@@ -1023,7 +1023,7 @@ async function main() {
       !initialToolbarStart.modeUsesSharedComponent ||
       inactiveModeHoverBackground !== 'rgba(0, 0, 0, 0)' ||
       toggledToolbarStart.paddingLeft !== 10 ||
-      Math.abs(toggledToolbarStart.firstButtonOffset - 10) > 0.5 ||
+      Math.abs(toggledToolbarStart.firstControlOffset - 10) > 0.5 ||
       !constrainedWidthState.active ||
       constrainedWidthState.checked !== 'true' ||
       constrainedWidthState.widthOverride !== '800px' ||
@@ -1755,7 +1755,7 @@ async function main() {
       Math.abs(previewToolbarLayout.toolbarHeight - initialToolbarStart.toolbarHeight) > 0.5 ||
       previewToolbarLayout.selectCount !== 1 ||
       previewToolbarLayout.selectHeights.some((height) => height !== 26) ||
-      previewToolbarLayout.selectRadii.some((radius) => radius !== 8) ||
+      previewToolbarLayout.selectRadii.some((radius) => radius !== 6) ||
       previewToolbarLayout.segmentedCount !== 1 ||
       previewToolbarLayout.segmentedHeights.some((height) => height !== 26) ||
       JSON.stringify(previewToolbarLayout.labels) !== JSON.stringify(['预览预设', '预览主题']) ||
@@ -1831,7 +1831,7 @@ async function main() {
         .map((message) => ({ enabled: message.enabled }))
     }));
     const exportOptions = [
-      ['html', false], ['html', true], ['pdf', false], ['pdf', true], ['docx', false], ['docx', true]
+      ['zip', false], ['html', false], ['html', true], ['pdf', false], ['pdf', true], ['docx', false], ['docx', true]
     ] as const;
     await page.hover('.preview-export-trigger');
     await page.waitForFunction(() => getComputedStyle(document.querySelector<HTMLElement>('.preview-export-menu')!).visibility === 'visible');
@@ -1886,7 +1886,7 @@ async function main() {
       ]) ||
       JSON.stringify(exportMenuState) !== JSON.stringify({
         expanded: 'true', visible: true, belowTrigger: true, leftAligned: true,
-        itemCount: 6, surfaceMatchesToolbarMenu: true
+        itemCount: 7, surfaceMatchesToolbarMenu: true
       }) ||
       JSON.stringify(previewExportRequests) !== JSON.stringify(
         exportOptions.map(([format, includeTableOfContents]) => ({ format, includeTableOfContents }))
@@ -2354,31 +2354,32 @@ async function main() {
       return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     });
     await page.mouse.move(previewBox.x, previewBox.y);
-    await page.mouse.wheel({ deltaY: 180 });
-    await waitForFrames(page, 2);
-    const resizeWheelState = await page.evaluate(({ x, y }) => {
-      const frame = document.querySelector<HTMLIFrameElement>('.preview-frame')!;
-      return {
-        scrollTop: frame.contentDocument!.scrollingElement!.scrollTop,
-        pointerTarget: document.elementFromPoint(x, y)?.className ?? null,
-        parentActive: document.activeElement?.className ?? null,
-        frameActive: frame.contentDocument!.activeElement?.tagName ?? null
-      };
-    }, previewBox);
-    if (resizeWheelState.scrollTop <= scrollBeforeResizeWheel) {
-      throw new Error(`Preview scrolling remained stuck after resizing the outline: ${JSON.stringify(resizeWheelState)}`);
-    }
-    // Real input must also work in reverse after the outline's pointer capture.
-    // A synthetic WheelEvent has no browser default and must not be used to
-    // require a manual scrollTop fallback for ordinary native gestures.
-    await page.mouse.wheel({ deltaY: -60 });
-    await waitForFrames(page, 2);
-    const reverseWheelAfter = await page.evaluate(() => (
-      document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!.scrollTop
-    ));
-    if (reverseWheelAfter >= resizeWheelState.scrollTop) {
-      throw new Error(`Preview native reverse scrolling failed after outline resize: ${JSON.stringify({ resizeWheelState, reverseWheelAfter })}`);
-    }
+    // The compositor can publish the iframe's scroll after the parent frame.
+    // Require native motion in each direction after releasing pointer capture.
+    const wheelAfterResize = async (before: number, deltaY: number) => {
+      await page.mouse.wheel({ deltaY });
+      try {
+        const moved = await page.waitForFunction(({ before, deltaY }) => {
+          const frame = document.querySelector<HTMLIFrameElement>('.preview-frame')!;
+          const top = frame.contentDocument!.scrollingElement!.scrollTop;
+          return (top - before) * deltaY > 0 ? top : 0;
+        }, { polling: 'raf', timeout: 1000 }, { before, deltaY });
+        return moved.jsonValue();
+      } catch (cause) {
+        const state = await page.evaluate(({ x, y }) => {
+          const frame = document.querySelector<HTMLIFrameElement>('.preview-frame')!;
+          return {
+            scrollTop: frame.contentDocument!.scrollingElement!.scrollTop,
+            pointerTarget: document.elementFromPoint(x, y)?.className ?? null,
+            parentActive: document.activeElement?.className ?? null,
+            frameActive: frame.contentDocument!.activeElement?.tagName ?? null
+          };
+        }, previewBox);
+        throw new Error(`Preview wheel failed after outline resize: ${JSON.stringify({ before, deltaY, state })}`, { cause });
+      }
+    };
+    const afterDown = await wheelAfterResize(scrollBeforeResizeWheel, 180);
+    await wheelAfterResize(afterDown, -60);
     await page.click('.outline-item[data-tooltip="Tall Mermaid"]');
     await waitForFrames(page, 2);
     const outlineScrollTop = await page.evaluate(() => (

@@ -12,6 +12,17 @@
 
 ## 编辑、阅读与内容操作
 
+### 写作工具与交付
+
+| 功能 | 关键行为 | 验证 |
+| --- | --- | --- |
+| 工具栏、快捷操作与文档导航 | 完整与精简共用按钮，窄屏仍可跳行、重新加载和切换模式。快速与完整设置共用偏好。中英文、拼音搜索、前进后退和返回编辑位置保持正文历史。左右目录、行号跳转、等距单列插入和右侧选格网支持窄窗与键盘操作。文档检查在右侧或底部停靠，编辑后连续定位并自动复查。导出前检查确认、取消、切回实时模式定位和无问题直接通过 | [真实设置与写作工具](../scripts/test-settings-window-production.ts) 的 `--writing-tools-only` 场景、[工具栏稳定性](../scripts/test-toolbar-viewport-stability.ts)、[跨语言切换](../scripts/test-live-ui-language-switch.ts)、[偏好持久化](../scripts/test-editing-preferences.ts) |
+| 中文斜杠命令与自定义动作 | 中文关键词与表格尺寸别名复用候选列表，单个正文片段替换输入的命令，撤销和重做保持内容 | [斜杠命令](../scripts/test-slash-commands-production.ts)、[正文与表格自定义动作](../scripts/test-settings-window-production.ts) |
+| 按需检查和正则替换 | 检查不扫描远程地址，识别标题、锚点、脚注、缺图及可选写作提示。文档更新清除旧计数。正则验证错误、超时恢复、空匹配、分组预览、逐个与批量应用及撤销 | [编辑器服务](../scripts/test-editor-services.ts)、[写作工具](../scripts/test-settings-window-production.ts)、[搜索模式连续性](../scripts/test-search-mode-continuity.ts)、[查找面板](../scripts/test-webview-search-controls.ts) |
+| 拖入图片与带附件 ZIP | 复制使用既有图片规则，Shift 仅引用，等待保存时不劫持连续输入。导出使用当前正文，归并重复引用、分配同名文件、保留外部引用和原件。ZIP 排在首位，保留六个原有导出操作，窄屏仍可直接选择 | [图片拖入](../scripts/test-settings-window-production.ts)、[ZIP 读回](../scripts/test-export-links.ts)、[预览导出菜单](../scripts/test-webview-viewport.ts)、[导出反馈](../scripts/test-vscode-export-feedback.ts)。真实系统拖拽路径、输入法和鼠标侧键需另验 |
+
+### 编辑与预览
+
 正文 `<kbd>` 保留透明底、原有按键外形和行高，仅适度增强深色线色；Live、默认预览和导出共享文档配色，独立预设保持自身样式。[按键外观专项](../scripts/test-kbd-appearance.ts)覆盖中英文字体、字号、列表/引用/表格/HTML、基线及预览导出；[正式窗口](../scripts/test-settings-window-production.ts)的 `--keycaps-only` 场景保留实际 Live 截图并验证 UI 配色不会串入正文。
 
 | 功能 | 必须检查的结果 | 门禁证据与边界 |
