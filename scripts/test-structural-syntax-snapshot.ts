@@ -157,6 +157,7 @@ for (const sample of [
 }
 const projectionSource = [
   '# Heading', '', 'Editable intro.', '', '**Formatted** word with a [link](https://example.invalid).', '', '> Quoted body.', '', '- List body.', '',
+  'Mixed **editable** H~2~O, $x+1$ with a [link](file.md) and $y$.', '',
   'Note[^n] and `literal`.', '', '[^n]: Definition', '', '    continuation', '',
   '    - Nested item.', '', '      > Nested quote.', '', '      Continuation body.', '',
   '    ```math', '    x^2', '    ```', '', '```javascript', 'const sample = 1;', '```', '',
@@ -173,6 +174,7 @@ const facts = ({ footnotes, code, blocks }: MarkdownSourceContext) => ({ footnot
 for (const tabSize of [2, 4, 8]) {
   const previous = sourceContext(projectionSource, tabSize), original = structuredClone(facts(previous));
   for (const text of ['Editable intro.', '**Formatted** word with a [link](https://example.invalid).', 'Quoted body.', 'List body.',
+    'Mixed **editable** H~2~O, $x+1$ with a [link](file.md) and $y$.',
     'Definition', 'continuation', 'Nested item.', 'Nested quote.', 'Continuation body.', 'Inside details.', 'Tail prose.']) {
     for (const edit of [{ from: projectionSource.indexOf(text), insert: 'New ' },
       { from: projectionSource.indexOf(text) + text.length, insert: '中文，。!? ' },
@@ -194,6 +196,8 @@ for (const tabSize of [2, 4, 8]) {
   for (const edit of [{ from: projectionSource.indexOf('Editable') + 2, insert: '*' },
     { from: projectionSource.indexOf('Editable') + 2, insert: '\n' },
     { from: projectionSource.indexOf('[^n]:') + 2, insert: 'x' },
+    { from: projectionSource.indexOf('$x+1$') + 2, insert: 'x' },
+    { from: projectionSource.indexOf('$x+1$') + 5, insert: '2' },
     { from: projectionSource.indexOf('literal') + 2, insert: 'x' },
     { from: projectionSource.indexOf('sample') + 2, insert: 'x' },
     { from: projectionSource.indexOf('Plain display body.') + 2, insert: 'x' },
@@ -226,6 +230,9 @@ for (const sample of [
   '[display][target]\n\n[target]: https://example.invalid\n',
   '[display][targe]\n\n[target]: https://example.invalid\n',
   '$x^2$ and normal text.\n\n$$\n\nplain formula body\n\n$$',
+  'Before $x$ next $y$ after $z$.', 'Price $5 then $word word$ and $q$.', 'One $x$ next \\$z$ end.',
+  'Text $$value$$ words.', 'Text $x$ and $y$1.', 'Text $x$ and `$y$` and $z$.',
+  'A line $x$\nNext line $y$.\n\n$$\n\nA $x$ paragraph.\n\n$$',
   '<code>\n\nplain literal body\n\n</code>',
   '<details>\n<summary>Title</summary>\n\nplain body\n\n</details>',
   'Reference[^n].\n\n[^n]: body\n\n  legacy continuation\n',

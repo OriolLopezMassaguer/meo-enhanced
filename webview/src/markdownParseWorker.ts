@@ -4,7 +4,7 @@ import { TreeFragment, type Tree } from '@lezer/common';
 import { markdownLanguage } from '@codemirror/lang-markdown';
 import type { MarkdownParser } from '@lezer/markdown';
 import { getInlineMarkdownExtensions } from './helpers/inlineMarkdownParser';
-import { createMarkdownTreeEncoder } from './editor/markdownTreeTransfer';
+import { createMarkdownTreeEncoder, reuseMarkdownTreeGroups } from './editor/markdownTreeTransfer';
 import type { MarkdownParseRequest, MarkdownParseResponse } from './editor/markdownParseProtocol';
 import { prepareMarkdownDocumentContext } from './markdownDocumentContext';
 import { projectMarkdownDocumentContext } from './markdownContextProjection';
@@ -55,7 +55,7 @@ self.onmessage = ({ data: request }: MessageEvent<MarkdownParseRequest>) => {
       // still has a time budget; yielding here only adds nested timer delays.
       // Disposal and timeout terminate it externally; the owner still validates
       // the exact revision before publication and queues intervening edits.
-      completed = markdownStructureGrammar.parse(new DocInput(doc), fragments);
+      completed = reuseMarkdownTreeGroups(markdownStructureGrammar.parse(new DocInput(doc), fragments), sourceContext?.tree);
     }
     const tree = completed;
     if (tree.length !== doc.length || tree.type.name !== 'Document') throw new Error('Markdown parser produced incomplete structure');

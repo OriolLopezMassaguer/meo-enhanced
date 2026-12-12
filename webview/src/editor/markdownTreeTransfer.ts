@@ -8,6 +8,28 @@ type BufferRecord = { readonly id: number; readonly length: number; readonly buf
 export type MarkdownTreeTransfer = { readonly root: number; readonly count: number;
   readonly records: Float64Array; readonly buffers: Uint16Array };
 
+/** Lezer reuses Markdown blocks but can allocate all their anonymous balancing
+ * parents again. Rejoin only groups whose exact child identities, relative
+ * positions and per-node properties survived. Named blocks remain parser-owned. */
+export function reuseMarkdownTreeGroups(tree: Tree, previous?: Tree): Tree {
+  if (!previous || tree === previous || tree.type !== previous.type || tree.children.length !== previous.children.length) return tree;
+  let unchanged = tree.type.isAnonymous && tree.length === previous.length;
+  let children: SyntaxObject[] | undefined;
+  for (let index = 0; index < tree.children.length; index++) {
+    const child = tree.children[index]!, prior = previous.children[index]!;
+    const shared = child !== prior && child instanceof Tree && child.type.isAnonymous && prior instanceof Tree
+      ? reuseMarkdownTreeGroups(child, prior) : child;
+    if (shared !== child) (children ??= tree.children.slice())[index] = shared;
+    if (shared !== prior || tree.positions[index] !== previous.positions[index]) unchanged = false;
+  }
+  if (unchanged) {
+    const props = tree.propValues, oldProps = previous.propValues;
+    if (props.length === oldProps.length && props.every(([id, value], index) =>
+      oldProps[index]![0] === id && oldProps[index]![1] === value)) return previous;
+  }
+  return children ? new Tree(tree.type, children, tree.positions, tree.length, tree.propValues) : tree;
+}
+
 /** Tree records: id, length, type, child count, context hash, look-ahead, then
  * child-id/position pairs. Buffer records: id, length, -1, offset, unit count.
  * Doubles preserve safe IDs and signed hashes without per-record wire objects. */

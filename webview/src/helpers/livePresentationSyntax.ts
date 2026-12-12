@@ -27,7 +27,8 @@ export function hasSameLiveMarkdownSyntax(left: Tree, right: Tree): boolean {
 export function hasSameLiveMarkdownOutsideBlock(left: Tree, right: Tree, changes: ChangeDesc,
   before: { from: number; to: number }, after: { from: number; to: number }): boolean {
   if (changes.newLength !== right.length || changes.length !== left.length) return false;
-  const first = left.cursor(IterMode.IgnoreMounts), second = right.cursor(IterMode.IgnoreMounts);
+  const mode = IterMode.IgnoreMounts | IterMode.IncludeAnonymous;
+  const first = left.cursor(mode), second = right.cursor(mode);
   const advance = (cursor: typeof first, scope: { from: number; to: number }, enter: boolean) => {
     while (cursor.next(enter)) {
       if (cursor.from >= scope.from && cursor.to <= scope.to) { enter = false; continue; }
@@ -37,7 +38,15 @@ export function hasSameLiveMarkdownOutsideBlock(left: Tree, right: Tree, changes
   };
   let enter = true;
   for (let nodes = 0; nodes < 131_072; nodes++) {
-    const moreFirst = advance(first, before, enter), moreSecond = advance(second, after, enter);
+    let moreFirst = advance(first, before, enter), moreSecond = advance(second, after, enter);
+    // Shared balancing groups prove whole runs of unchanged blocks. When
+    // grouping differs, compare the original named nodes in document order.
+    while (moreFirst || moreSecond) {
+      const groupA = moreFirst && first.type.isAnonymous, groupB = moreSecond && second.type.isAnonymous;
+      if (!groupA && !groupB || groupA && groupB && first.tree && first.tree === second.tree) break;
+      if (groupA) moreFirst = advance(first, before, true);
+      if (groupB) moreSecond = advance(second, after, true);
+    }
     if (!moreFirst || !moreSecond) return moreFirst === moreSecond;
     // An enclosing list/quote owns text inserted at the paragraph's boundary.
     // Unrelated siblings instead keep their outside-edge association.

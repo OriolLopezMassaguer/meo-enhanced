@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { markdownLanguage } from '@codemirror/lang-markdown';
 import { ChangeSet, Text } from '@codemirror/state';
 import { DocInput } from '@codemirror/language';
-import { NodeProp, Tree, TreeFragment } from '@lezer/common';
+import { NodeProp, NodeType, Tree, TreeFragment } from '@lezer/common';
 import { inlineMarkdownExtensions } from '../webview/src/helpers/inlineMarkdownParser';
-import { createMarkdownTreeEncoder, createMarkdownTreeReceiver } from '../webview/src/editor/markdownTreeTransfer';
+import { createMarkdownTreeEncoder, createMarkdownTreeReceiver, reuseMarkdownTreeGroups } from '../webview/src/editor/markdownTreeTransfer';
 
 const parser = markdownLanguage.parser.configure([...inlineMarkdownExtensions, { remove: ['Emoji'] }]);
 const encoder = createMarkdownTreeEncoder(), receiver = createMarkdownTreeReceiver(parser.nodeSet);
@@ -42,6 +42,43 @@ assert.equal(receivedInitial.toString(), tree.toString(), 'retained branches own
 const count = encoder.retainedNodes;
 assert.equal(count, receiver.retainedNodes);
 assert.equal(encoder.encode(tree).value.count, 0, 'identical revisions send no syntax objects');
+// The parser rebalances its anonymous groups even when just one paragraph
+// changed. The receiver must not need a document-sized structural patch.
+for (const size of [128, 9_000]) {
+  const encode = createMarkdownTreeEncoder(), decode = createMarkdownTreeReceiver(parser.nodeSet);
+  let source = Text.of('A small paragraph for editing.\n\n'.repeat(size).split('\n'));
+  let previous = parser.parse(new DocInput(source));
+  decode.receive(encode.encode(previous).value);
+  for (const row of [1, size - 1, 2 * size - 1]) {
+    const from = source.line(row).from + 3;
+    const edit = ChangeSet.of({ from, insert: '字' }, source.length);
+    const parts = TreeFragment.applyChanges(TreeFragment.addTree(previous), [{ fromA: from, toA: from, fromB: from, toB: from + 1 }]);
+    source = edit.apply(source);
+    const parsed = parser.parse(new DocInput(source), parts);
+    const current = reuseMarkdownTreeGroups(parsed, previous);
+    const patch = encode.encode(current);
+    assert.ok(patch.value.count < 32, `one paragraph should only replace its balancing path, got ${patch.value.count} nodes for ${size} paragraphs`);
+    const received = decode.receive(structuredClone(patch.value, { transfer: patch.transfers }));
+    const offsets = (root: Tree) => {
+      const result: number[] = [];
+      root.iterate({ enter(node) { result.push(node.type.id, node.from, node.to); } });
+      return result;
+    };
+    assert.deepEqual(offsets(received), offsets(parsed), 'all mapped node offsets match the actual parser result');
+    assert.equal(encode.retainedNodes, decode.retainedNodes);
+    previous = current;
+  }
+}
+{
+  const child = parser.parse('child');
+  const group = (at: number, hash: number, ahead: number) => new Tree(NodeType.none, [child], [at], child.length + 1,
+    [[NodeProp.contextHash, hash], [NodeProp.lookAhead, ahead]]);
+  const original = group(0, 3, 5);
+  assert.equal(reuseMarkdownTreeGroups(group(0, 3, 5), original), original);
+  for (const distinct of [group(1, 3, 5), group(0, 4, 5), group(0, 3, 6)]) {
+    assert.equal(reuseMarkdownTreeGroups(distinct, original), distinct, 'changed child placement or parser metadata forbids reuse');
+  }
+}
 // Receiving every revision includes stale presentations; graph ownership stays
 // synchronized even when a caller only presents the last one.
 let maxPatch = 0;
@@ -50,7 +87,7 @@ for (let index = 0; index < 40; index++) {
   const ranges: Array<{ fromA: number; toA: number; fromB: number; toB: number }> = [];
   changes.iterChangedRanges((fromA, toA, fromB, toB) => ranges.push({ fromA, toA, fromB, toB }));
   fragments = TreeFragment.applyChanges(fragments, ranges);
-  doc = changes.apply(doc); tree = parser.parse(new DocInput(doc), fragments);
+  doc = changes.apply(doc); tree = reuseMarkdownTreeGroups(parser.parse(new DocInput(doc), fragments), tree);
   fragments = TreeFragment.addTree(tree, fragments);
   const patch = encoder.encode(tree); maxPatch = Math.max(maxPatch, patch.value.count);
   const received = receiver.receive(structuredClone(patch.value, { transfer: patch.transfers }));

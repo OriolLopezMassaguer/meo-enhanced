@@ -156,6 +156,7 @@ try {
         this.addEventListener('message', event => {
           if (['syntax', 'blocks'].includes(event.data.kind)) (scope.__workerContextReceipts ??= []).push({ id: event.data.id,
             kind: event.data.kind, prepares: event.data.__contextPreparations, projectedFrom: event.data.projectedFrom,
+            syntaxNodes: event.data.tree?.count,
             hasPayload: event.data.footnotes !== undefined || event.data.code !== undefined || event.data.value !== undefined,
             contextBytes: JSON.stringify([event.data.footnotes, event.data.code, event.data.value]).length });
           if (scope.__corruptProjection === event.data.kind && typeof event.data.projectedFrom === 'number') {
@@ -197,6 +198,7 @@ try {
   await page.evaluate(() => {
     const scope = window as any;
     const text = 'EDIT\n\n```javascript\nconst nearValue = "near";\n```\n\nNear note[^global] and literal `[^fake]`.\n\n'
+      + '**Paragraph** with *formatting* next to $x+1$ and $y$.\n\n'
       + '**Paragraph** with *formatting* and ordinary words.\n\n'.repeat(9_000)
       + '```javascript\nconst distantValue = "distant";\n```\n\n'
       + '[^global]: formatted **definition**\n\n    continuation\n\n    - Nested item.\n\n      > Nested quote.\n\n      Nested tail.\n\n    ```\n    literal[^fake]\n    ```\n\n[^fake]: Unused\n\n[^other]: A later global definition\n\n'
@@ -221,6 +223,8 @@ try {
       assert.equal(receipt.projectedFrom, wire.request.base, 'projection must name the exact worker base revision');
       assert.equal(receipt.hasPayload, false, 'unchanged source facts must not be cloned across the worker boundary again');
       assert.ok(receipt.contextBytes < 32, 'projection receipt has no full fact arrays or formula strings');
+      if (receipt.kind === 'syntax') assert.ok(receipt.syntaxNodes < 64,
+        `a word edit cannot retransmit the full balancing tree (${receipt.syntaxNodes} nodes)`);
     }
   };
   stage = 'initial structure'; await ready();
@@ -289,7 +293,7 @@ try {
   await ready();
   await page.waitForFunction(() => !(window as any).__liveHistory.pending((window as any).__editor));
   assert.equal(await page.evaluate(() => (window as any).__workerContextReceipts.at(-1).prepares), formatted,
-    'words inside inline formatting retain the worker source indexes');
+    'words inside inline formatting next to formulas retain the worker source indexes');
   await projectedReceipt();
   await page.evaluate(async () => { await (window as any).__editor.undo(); });
   await ready();
