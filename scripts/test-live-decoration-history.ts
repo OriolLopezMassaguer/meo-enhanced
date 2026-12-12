@@ -73,7 +73,7 @@ const build = await Bun.build({ entrypoints: [path.join(root, 'scripts/test-live
     });
     builder.onLoad({ filter: /webview[\\/]src[\\/]editor[\\/]backgroundMarkdownStructure\.ts$/ }, async ({ path }) => {
       const source = await Bun.file(path).text();
-      const boundary = 'return ensureSyntaxTree(state, upto, timeout) ?? syntaxTree(state);';
+      const boundary = 'return ensureSyntaxTree(state, upto, timeout);';
       assert.equal(source.split(boundary).length, 2);
       return { loader: 'ts', contents: source.replace(boundary,
         `const stack = new Error().stack ?? ''; if (stack.includes('buildDecorationRanges')) { ((globalThis as any).__localParseRequests ??= 0); (globalThis as any).__localParseRequests++; } if (stack.includes('projectLiveLocalInput') && stack.includes('parseFootnotes')) { ((globalThis as any).__projectedFootnoteParseRequests ??= 0); (globalThis as any).__projectedFootnoteParseRequests++; } ${boundary}`) };
@@ -564,11 +564,15 @@ try {
   assert.equal(nestedParseBudget.parseRequests, 0, 'a proven local Markdown block must reuse its syntax snapshot instead of repeatedly extending embedded parsers');
   assert.equal(nestedParseBudget.footnoteParseRequests, 0, 'a certified footnote projection must not restart full embedded parsing on each following key');
   await page.waitForFunction(() => !(window as any).__liveHistory.pending((window as any).__nestedBudgetEditor));
-  const projectedNested = await page.evaluate(() => (window as any).__liveHistory.positionSnapshot((window as any).__nestedBudgetEditor));
-  assert.deepEqual(await page.evaluate(() => {
-    const scope = window as any; scope.__nestedBudgetEditor.refreshDecorations();
-    return scope.__liveHistory.positionSnapshot(scope.__nestedBudgetEditor);
-  }), projectedNested, 'the bounded nested block must match a fresh authoritative presentation');
+  // Compare the same reading band. Between two browser tasks an idle frame
+  // can legitimately extend it and add more, unrelated paragraph marks.
+  const { projectedNested, rebuiltNested } = await page.evaluate(() => {
+    const scope = window as any, editor = scope.__nestedBudgetEditor;
+    const projectedNested = scope.__liveHistory.positionSnapshot(editor);
+    editor.refreshDecorations();
+    return { projectedNested, rebuiltNested: scope.__liveHistory.positionSnapshot(editor) };
+  });
+  assert.deepEqual(rebuiltNested, projectedNested, 'the bounded nested block must match a fresh authoritative presentation');
   // Keep the outer tree partial past the quiet-time refresh. A fast host can
   // otherwise finish parsing first and conceal a redundant whole-document build.
   const nestedParseClient = await page.createCDPSession();
