@@ -21,7 +21,8 @@ import { automaticSymbolPairs, symbolOriginEpoch, replaceAutomaticSymbolPairArea
 import { markdownTableFromCells, serializeDelimitedTable } from '../application/delimitedTable';
 import { defaultInputAssistance, type EditorCommandId } from '../../../src/foundation/editingPreferences';
 import { countColumn, findClusterBreak, ChangeSet, EditorState, Facet, RangeSet, RangeValue, StateEffect, StateField, Transaction, Text as CodeMirrorText, type ChangeDesc, type ChangeSpec, type Range } from '@codemirror/state';
-import { ensureSyntaxTree, indentUnit, syntaxTree } from '@codemirror/language';
+import { indentUnit, syntaxTree } from '@codemirror/language';
+import { ensureMarkdownStructureAt } from '../editor/backgroundMarkdownStructure';
 import { deleteMarkupBackward, markdownLanguage } from '@codemirror/lang-markdown';
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { formatSourceLineNumber, sourceLineNumberModeFacet } from '../editor/sourceLineNumbers';
@@ -2778,7 +2779,7 @@ function parseTableLine(lineNo: number, from: number, to: number, text: string):
 /** Undefined leaves insertion in the document editor; null denotes an unsafe table target. */
 function sourceTableSnippetTarget(state: EditorState): { header: boolean } | null | undefined {
   const { main, ranges } = state.selection;
-  const tree = ensureSyntaxTree(state, state.doc.lineAt(ranges.at(-1)!.to).to, 8);
+  const tree = ensureMarkdownStructureAt(state, state.doc.lineAt(ranges.at(-1)!.to).to, 8);
   if (!tree) return null;
   const tableAt = (position: number, side: -1 | 1) => {
     let node: SyntaxNode | null = tree.resolveInner(position, side);

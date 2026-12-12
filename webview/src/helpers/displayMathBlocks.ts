@@ -1,7 +1,6 @@
 import { readDocumentTextProjection } from '../application/documentTextProjection';
 import { EditorState } from '@codemirror/state';
 import type { Tree } from '@lezer/common';
-import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { parseFrontmatterCandidate } from './frontmatter';
 import { isSuggestionAddress } from '../application/inputSuggestions';
 import type { MathCompletionBody } from '../editor/mathCompletion';
@@ -9,7 +8,7 @@ import { isMathFenceLanguage, mathFenceBodyRange, mathFenceContent } from '../..
 import { getCodeBlockSourceLines, parseBlockLinePrefix } from './blockIndent';
 import { collectLatexMathRanges, findFencedDisplayMathEnd } from './math';
 import { collectMarkdownLiteralRanges } from './markdownLiteralRanges';
-import { getFencedCodeInfo, resolvedSyntaxTree, parseOwnedMarkdownSpan } from './markdownSyntax';
+import { getFencedCodeInfo, resolvedSyntaxTree, resolvedSyntaxTreeAt, parseOwnedMarkdownSpan } from './markdownSyntax';
 import { markdownStructureIdentity } from '../editor/markdownStructure';
 import type { MarkdownMathRange } from '../../../src/foundation/markdownDocumentContext';
 import { indexSourceRanges } from './sourceRangeIndex';
@@ -212,7 +211,7 @@ export function getDisplayMathCopySource(state: EditorState, range: DocumentMath
 /** Editable source bounds may include unfinished math. They are input context,
  * never a replacement for complete ranges used by rendering or export. */
 export function getMathCompletionBody(state: EditorState, position: number,
-  tree: Tree = ensureSyntaxTree(state, position, 10) ?? syntaxTree(state)): MathCompletionBody | null {
+  tree: Tree = resolvedSyntaxTreeAt(state, position, 10)): MathCompletionBody | null {
   const frontmatter = parseFrontmatterCandidate(state);
   if (frontmatter && position >= frontmatter.from && position <= frontmatter.to) return null;
   let node = tree.resolveInner(position, -1);

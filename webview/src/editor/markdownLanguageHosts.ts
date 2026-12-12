@@ -1,4 +1,5 @@
 import { TreeBuffer, type Tree } from '@lezer/common';
+import type { MarkdownLanguageViewport } from './markdownStructure';
 
 const hostNames = new Set(['FencedCode', 'CodeBlock', 'HTMLBlock', 'HTMLTag', 'CommentBlock']);
 const hostRanges = new WeakMap<Tree | TreeBuffer, readonly { from: number; to: number }[]>();
@@ -24,6 +25,33 @@ export function markdownLanguageHostRanges(tree: Tree | TreeBuffer): readonly { 
   }
   hostRanges.set(tree, ranges);
   return ranges;
+}
+
+type LanguageHosts = Readonly<Float64Array> | readonly MarkdownLanguageViewport[];
+function isPacked(hosts: LanguageHosts): hosts is Readonly<Float64Array> {
+  return hosts instanceof Float64Array;
+}
+
+/** The outermost hosts are sorted and disjoint. Only a host straddling a
+ * viewport edge can expand it. Touching an endpoint leaves that edge alone. */
+export function expandMarkdownLanguageViewport(
+  hosts: LanguageHosts,
+  viewport: MarkdownLanguageViewport
+): MarkdownLanguageViewport {
+  const packed = isPacked(hosts);
+  function edge(position: number, right: boolean): number {
+    let low = 0, high = packed ? hosts.length / 2 : hosts.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const from = packed ? hosts[mid * 2]! : hosts[mid]!.from;
+      if (from >= position) { high = mid; continue; }
+      const to = packed ? hosts[mid * 2 + 1]! : hosts[mid]!.to;
+      if (to <= position) low = mid + 1;
+      else return right ? to : from;
+    }
+    return position;
+  }
+  return { from: edge(viewport.from, false), to: edge(viewport.to, true) };
 }
 
 /** One small transferable index keeps global discovery off the editing thread. */

@@ -69,8 +69,11 @@ const build = await Bun.build({ entrypoints: ['scripts/test-live-decoration-hist
     builder.onLoad({ filter: /node_modules[\\/]@lezer[\\/]lr[\\/]dist[\\/]index\.js$/ }, async ({ path }) => {
       const source = await Bun.file(path).text(), marker = '    advanceStack(stack, stacks, split) {';
       assert.equal(source.split(marker).length, 2);
+      const start = '    createParse(input, fragments, ranges) {';
+      assert.equal(source.split(start).length, 2);
       return { loader: 'js', contents: source.replace(marker,
-        marker + '\nif(this.stream.input.length>100000)globalThis.__largeCodeSteps=(globalThis.__largeCodeSteps??0)+1;') };
+        marker + '\nif(this.stream.input.length>100000)globalThis.__largeCodeSteps=(globalThis.__largeCodeSteps??0)+1;')
+        .replace(start, start + '\nif(input.length>100000)globalThis.__hostStarts?.push(ranges[0].from);') };
     });
     builder.onLoad({ filter: /webview[\\/]src[\\/]editor[\\/]backgroundMarkdownStructure\.ts$/ }, async ({ path }) => {
       const source = await Bun.file(path).text();
@@ -435,6 +438,58 @@ try {
     `following jobs transfer composed edits only: ${JSON.stringify(requests)}`);
   await page.evaluate(() => (window as any).__editor.destroy());
   assert.equal(await page.evaluate(() => (window as any).__workerStops), 1, 'destroy retires the owned parser worker');
+
+  stage = 'mixed languages stay inside the reading viewport';
+  await page.evaluate(() => {
+    const scope = window as any;
+    const text = 'A paragraph for ordinary editing.\n\n~~~js\nconst answer = 42;\n~~~\n\n'.repeat(2_500)
+      + '~~~js\nconst searchTarget = 99;\n~~~\n';
+    scope.__hostStarts = [];
+    scope.__denseEditor = scope.__liveHistory.create({ parent: document.getElementById('editor'), text, initialMode: 'source' });
+  });
+  await page.waitForFunction(() => (window as any).__liveHistory.markdownReady((window as any).__denseEditor));
+  const demand = await page.evaluate(async () => {
+    const scope = window as any, editor = scope.__denseEditor;
+    const observe = async () => {
+      for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+      const starts = scope.__hostStarts.splice(0) as number[];
+      return { total: starts.length, distant: starts.filter(from => from > 10_000).length };
+    };
+    const initial = await observe();
+    await editor.prepareLiveSyntax(() => true);
+    editor.setMode('live');
+    const live = await observe();
+    scope.__liveHistory.input(editor, 6, '字');
+    await editor.prepareLiveSyntax(() => true);
+    await editor.whenVisiblePresentationReady(1500);
+    const edited = await observe();
+    const exact = editor.getText().startsWith('A para字graph');
+    const found = editor.findNext('searchTarget').found;
+    await editor.whenVisiblePresentationReady(1500);
+    return { initial, live, edited, exact, found };
+  });
+  await page.waitForFunction(() => {
+    const scope = window as any, editor = scope.__denseEditor;
+    return scope.__liveHistory.syntaxPath(editor, editor.view.state.selection.main.from + 1).includes('Script');
+  });
+  const search = await page.evaluate(() => {
+    const scope = window as any, editor = scope.__denseEditor;
+    const end = editor.view.state.doc.length;
+    const searchStarts = scope.__hostStarts as number[];
+    const search = { visible: editor.view.viewport.to > end - 1000,
+      middle: searchStarts.filter(from => from > 10_000 && from < end - 10_000).length,
+      tail: searchStarts.filter(from => from > end - 10_000).length };
+    editor.destroy();
+    delete scope.__hostStarts;
+    return search;
+  });
+  assert.ok(demand.initial.total > 0 && demand.exact, 'visible code must parse and the edit must reach the document');
+  assert.equal(demand.initial.distant + demand.live.distant + demand.edited.distant, 0,
+    'publishing complete Markdown must not start distant embedded languages: ' + JSON.stringify(demand));
+
+  assert.ok(demand.found && search.visible && search.tail > 0,
+    'a search reveal must load the newly visible language at the end of the document: ' + JSON.stringify(search));
+  assert.equal(search.middle, 0, 'search reveal must not parse all embedded languages before its target');
 
   stage = 'large code incremental parsing';
   await page.evaluate(() => {

@@ -272,13 +272,19 @@ export function completedBackgroundMarkdownStructure(state: EditorState): Tree |
 
 /** Structural input guards need only the caret's block on synchronous documents. */
 export function resolveMarkdownStructureAt(state: EditorState, upto: number, timeout: number): Tree {
+  return ensureMarkdownStructureAt(state, upto, timeout) ?? syntaxTree(state);
+}
+
+/** Callers that must reject unresolved syntax (such as snippet insertion)
+ * can use a certified outer tree without reopening earlier mixed languages. */
+export function ensureMarkdownStructureAt(state: EditorState, upto: number, timeout: number): Tree | null {
   const published = syntaxTree(state);
   if (isCompleteMarkdownStructure(published, state.doc.length)) return published;
   const completed = completedBackgroundMarkdownStructure(state);
   if (completed) return completed;
   // Extending a synchronous parse cannot make a pending worker reply arrive.
-  if (isBackgroundMarkdownPreparationPending(state)) return published;
-  return ensureSyntaxTree(state, upto, timeout) ?? syntaxTree(state);
+  if (isBackgroundMarkdownPreparationPending(state)) return null;
+  return ensureSyntaxTree(state, upto, timeout);
 }
 
 export function usesBackgroundMarkdownStructure(state: EditorState): boolean {

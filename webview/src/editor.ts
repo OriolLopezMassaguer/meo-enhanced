@@ -1894,7 +1894,10 @@ export function createEditor({
     requestLiveInputDerivedWorkOnFrame(view, liveSearchDecorationDerivedConsumer, () => {
       if (editorDestroyed || currentMode !== 'live') return;
       if (typeof targetPosition === 'number' && Number.isFinite(targetPosition)) {
-        forceParsing(view, Math.min(view.state.doc.length, Math.max(0, targetPosition) + 2_000), 100);
+        // The search reveal owns the destination viewport. Asking for the
+        // entire prefix would reopen every skipped language before the hit.
+        if (boundedEditorWork) refreshLiveSyntax(view, true);
+        else forceParsing(view, Math.min(view.state.doc.length, Math.max(0, targetPosition) + 2_000), 100);
       }
       view.dispatch({ effects: refreshLiveDecorationsAfterSearchEffect.of(true) });
     });

@@ -3,7 +3,7 @@ import { parseMixed, TreeFragment, type PartialParse, type Parser, type ParseWra
 import { clipMarkdownMixedFragments, isCompleteMarkdownStructure, markdownLanguageViewport,
   skipOffscreenMarkdownLanguage, type MarkdownLanguageViewport } from './markdownStructure';
 import { backgroundMarkdownLanguageHosts, markdownMixedFragments, rememberMarkdownMixedTree } from './backgroundMarkdownStructure';
-import { markdownLanguageHostRanges } from './markdownLanguageHosts';
+import { expandMarkdownLanguageViewport, markdownLanguageHostRanges } from './markdownLanguageHosts';
 
 /** Match Lezer Markdown's public parseCode semantics, declining offscreen hosts
  * before parseMixed materializes packed nodes and allocates inner parser jobs. */
@@ -51,17 +51,8 @@ export function markdownMixedLanguages(options: {
             if (viewport) {
               // Inner-language fragments refer to their complete host. Clipping
               // inside a giant code/HTML block would discard its LR reuse.
-              const visible = viewport;
-              let from = viewport.from, to = viewport.to;
-              const includeHost = (hostFrom: number, hostTo: number) => {
-                if (hostTo > visible.from && hostFrom < visible.to) {
-                  from = Math.min(from, hostFrom); to = Math.max(to, hostTo);
-                }
-              };
-              const packed = backgroundMarkdownLanguageHosts(state, outer);
-              if (packed) for (let index = 0; index < packed.length; index += 2) includeHost(packed[index]!, packed[index + 1]!);
-              else for (const host of markdownLanguageHostRanges(outer)) includeHost(host.from, host.to);
-              viewport = { from, to };
+              const hosts = backgroundMarkdownLanguageHosts(state, outer) ?? markdownLanguageHostRanges(outer);
+              viewport = expandMarkdownLanguageViewport(hosts, viewport);
               reusable = clipMarkdownMixedFragments(reusable, viewport);
               // parseMixed's public fragment contract skips identical subtrees.
               // Outside this viewport only the outer Markdown is required; mark
