@@ -38,16 +38,28 @@ export function collectInlineMathExcludedRanges(parser: MarkdownParser, text: st
 
 export function createMathLiteralSyntaxExtension(parser: MarkdownParser, latexDelimiters = false): MarkdownConfig {
   const excludedByContext = new WeakMap<InlineContext, { from: number; to: number }[]>();
+  function matchAt(context: InlineContext, index: number) {
+    let excluded = excludedByContext.get(context);
+    if (!excluded) {
+      // A literal can hide a closer only if it starts after the opener.
+      // For a complete, simple dollar span this avoids a second parse of
+      // the whole paragraph. Code, links, GFM autolinks and HTML need it.
+      if (context.text[index] === '$' && context.text[index + 1] !== '$') {
+        const simple = scanMathInInlineContext(context.text, index, [], latexDelimiters);
+        if (simple && !/[`<\[\]@:'"()\r\n]|www\./i.test(simple.math.raw)) return simple;
+      }
+      excluded = collectInlineMathExcludedRanges(parser, context.text);
+      excludedByContext.set(context, excluded);
+    }
+    return scanMathInInlineContext(context.text, index, excluded, latexDelimiters);
+  }
   return { defineNodes: ['InlineMath', 'InlineMathExcluded'], parseInline: [{
     name: 'MathLiteral', before: 'Escape',
     parse(context, next, pos) {
-      if (next !== 36 && !(latexDelimiters && next === 92)) return -1;
-      let excluded = excludedByContext.get(context);
-      if (!excluded) {
-        excluded = collectInlineMathExcludedRanges(parser, context.text);
-        excludedByContext.set(context, excluded);
-      }
-      const match = scanMathInInlineContext(context.text, pos - context.offset, excluded, latexDelimiters);
+      const index = pos - context.offset;
+      if (next !== 36 && !(latexDelimiters && next === 92
+        && (context.text[index + 1] === '(' || context.text[index + 1] === '['))) return -1;
+      const match = matchAt(context, index);
       if (!match) return -1;
       return context.addElement(context.elt('InlineMath', pos, match.math.to + context.offset, match.children.map(range =>
         context.elt('InlineMathExcluded', context.offset + range.from, context.offset + range.to))));

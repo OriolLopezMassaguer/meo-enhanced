@@ -7,6 +7,7 @@ import { mathFenceBodyRange } from '../src/shared/mathFence';
 import { renderMarkdownToHtml } from '../src/export/renderMarkdown';
 import exportRuntime, { preparePreviewDocument } from '../src/export/runtime';
 import { getInlineMarkdownExtensions } from '../webview/src/helpers/inlineMarkdownParser';
+import { createMathLiteralSyntaxExtension } from '../webview/src/helpers/markdownLiteralSyntax';
 import { collectDocumentMathRanges, readFencedDisplayMathRanges, readMathRangesBetween, getMathCompletionBody } from '../webview/src/helpers/displayMathBlocks';
 import { latexDelimitersFacet } from '../webview/src/editor/mathSyntaxPreference';
 import { prepareMarkdownDocumentContext } from '../webview/src/markdownDocumentContext';
@@ -16,6 +17,23 @@ import darkPlus from '@shikijs/themes/dark-plus';
 import { activateShikiCodeHighlighting, setShikiTheme, requestShikiTokens, getShikiTokens } from '../webview/src/helpers/shikiHighlighter';
 import { latexMarkdownSyntaxLanguage } from '../webview/src/adapters/markdownSyntaxGrammar';
 import { getPreviewPreset, previewPresets } from '../src/foundation/previewPresets';
+
+{
+  const literal: MarkdownParser = Object.create(markdownLanguage.parser);
+  let passes = 0;
+  literal.parse = (...args) => { passes++; return markdownLanguage.parser.parse(...args); };
+  const grammar = (markdownLanguage.parser as MarkdownParser).configure(createMathLiteralSyntaxExtension(literal, true));
+  const source = 'Ordinary $x+1$ and $y^2$ with [link](file.md) and `code`. '.repeat(500);
+  let formulas = 0;
+  grammar.parse(source).iterate({ enter(node) { if (node.name === 'InlineMath') formulas++; } });
+  assert.equal(formulas, 1000);
+  assert.equal(passes, 0, 'simple formulas should not reparse the entire mixed paragraph for exclusions');
+  const nested = grammar.parse('$x [a](u$) + 1$ and $a [b](url) + c$');
+  assert.equal(passes, 1, 'possible nested literals still use the shared full context once');
+  assert.equal(nested.topNode.firstChild?.getChildren('InlineMath').length, 2);
+  assert.equal(nested.topNode.firstChild?.firstChild?.getChildren('InlineMathExcluded').length, 2,
+    'the dollar in the URL cannot close its surrounding math');
+}
 
 const enabled = { latexDelimiters: true };
 const render = (text: string, latexDelimiters = false, contentOnly = false) => renderMarkdownToHtml({
