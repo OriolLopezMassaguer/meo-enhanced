@@ -7,6 +7,10 @@ import { checkTestInventory } from './check-test-inventory';
 type Source = { path: string; text: string };
 type Edge = { from: string; to: string; specifier: string };
 
+const typeScriptPath = /\.(?:tsx?|[mc]ts)$/i;
+const isProductText = (path: string) => /^(?:src|webview\/src)\//.test(path)
+  && (typeScriptPath.test(path) || /\.(?:css|json|md|html)$/i.test(path));
+
 // Each call owns fresh rule state; fixture tests need no process per example.
 export function inspectArchitecture(repoRoot: string, staged = false): { ok: boolean; output: string } {
   const configPath = join(repoRoot, 'scripts', 'architecture-baseline.json');
@@ -22,7 +26,7 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
       /^(?:bun\.lockb?|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/i.test(path) ||
       /^README(?:\.[^/]+)?\.md$/i.test(path) ||
       /^docs\/.*\.md$/i.test(path) ||
-      /^(?:src|webview\/src)\/.*\.(?:ts|tsx|css|json|md|html)$/i.test(path);
+      isProductText(path);
   }
 
   function readIndexTextFiles(paths: readonly string[]): Map<string, string> {
@@ -89,7 +93,7 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
       for (const entry of readdirSync(dir)) {
         const full = join(dir, entry);
         if (statSync(full).isDirectory()) visit(full);
-        else if (/\.(ts|tsx)$/.test(entry)) result.push(relative(repoRoot, full));
+        else if (typeScriptPath.test(entry)) result.push(relative(repoRoot, full));
       }
     };
     for (const root of ['src', 'webview/src']) visit(join(repoRoot, root));
@@ -98,14 +102,12 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
 
   function sourceFilesInIndex(): string[] {
     return cachedIndexPaths
-      .filter((file) => /^(src|webview[\\/]src)[\\/].*\.(ts|tsx)$/.test(file));
+      .filter((file) => /^(?:src|webview\/src)\//.test(file) && typeScriptPath.test(file));
   }
 
   function readSource(file: string): Source {
     const path = file.replaceAll('\\', '/');
-    const text = staged ? stagedTextFiles.get(path) : readFileSync(join(repoRoot, file), 'utf8');
-    if (text === undefined) throw new Error(`无法读取架构源码: ${path}`);
-    return { path, text };
+    return { path, text: readTrackedProjectFile(path) };
   }
 
   function projectFilesForCapabilityGuard(): string[] {
@@ -132,8 +134,12 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
     return result;
   }
 
+  // All capability checks observe the same snapshot within an invocation.
+  const capabilityFiles = projectFilesForCapabilityGuard();
+  const textFiles = staged ? stagedTextFiles : new Map<string, string>();
   function readTrackedProjectFile(path: string): string {
-    const text = staged ? stagedTextFiles.get(path) : readFileSync(join(repoRoot, path), 'utf8');
+    if (!staged && !textFiles.has(path)) textFiles.set(path, readFileSync(join(repoRoot, path), 'utf8'));
+    const text = textFiles.get(path);
     if (text === undefined) throw new Error(`无法读取产品入口: ${path}`);
     return text;
   }
@@ -141,8 +147,18 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
   function resolveImport(from: string, specifier: string, files: Set<string>): string | null {
     if (!specifier.startsWith('.')) return null;
     const base = normalize(join(dirname(from), specifier)).replaceAll('\\', '/');
-    for (const candidate of [`${base}.ts`, `${base}.tsx`, `${base}.d.ts`, `${base}/index.ts`, `${base}/index.tsx`]) {
-      if (files.has(candidate)) return candidate;
+    if (files.has(base)) return base;
+    const emitted = /\.([mc]?)js$/.exec(base);
+    if (emitted) {
+      const stem = base.slice(0, -emitted[0].length);
+      const suffix = emitted[1] + 'ts';
+      return [stem + '.' + suffix, ...(emitted[1] ? [] : [stem + '.tsx']), stem + '.d.' + suffix]
+        .find(candidate => files.has(candidate)) ?? null;
+    }
+    for (const stem of [base, base + '/index']) {
+      for (const suffix of ['.ts', '.tsx', '.d.ts', '.mts', '.cts', '.d.mts', '.d.cts']) {
+        if (files.has(stem + suffix)) return stem + suffix;
+      }
     }
     return null;
   }
@@ -659,11 +675,11 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
 
   // Sorting uses the retained Table Command boundary's two immediate directions.
   // The former persistent sort state/settings and Preview sorting UI remain retired.
-  const tableSortingScope = projectFilesForCapabilityGuard().filter((path) => (
+  const tableSortingScope = capabilityFiles.filter((path) => (
     path === 'package.json' ||
     /^README(?:\.[^/]+)?\.md$/i.test(path) ||
     /^docs\/.*\.md$/i.test(path) ||
-    /^(?:src|webview\/src)\/.*\.(?:ts|tsx|css|json|md|html)$/i.test(path)
+    isProductText(path)
   ));
   const removedTableSortingTokens = [
     /preview[-_. ]?sort/i,
@@ -691,11 +707,11 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
 
   // Product deletion guard: Git Blame and its line-author/navigation aliases must stay absent.
   // Git diff, Git HEAD baselines and ordinary document-link navigation remain supported.
-  const gitBlameScope = projectFilesForCapabilityGuard().filter((path) => (
+  const gitBlameScope = capabilityFiles.filter((path) => (
     path === 'package.json' ||
     /^README(?:\.[^/]+)?\.md$/i.test(path) ||
     /^docs\/.*\.md$/i.test(path) ||
-    /^(?:src|webview\/src)\/.*\.(?:ts|tsx|css|json|md|html)$/i.test(path)
+    isProductText(path)
   ));
   const normalizeCapabilityWords = (text: string): string[] => text
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
@@ -761,11 +777,11 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
 
   // Product deletion guard: MEO-owned spell checking and diagnostic suggestions must stay absent.
   // VS Code/compiler diagnostics display and ordinary selection formatting commands remain supported.
-  const spellDiagnosticScope = projectFilesForCapabilityGuard().filter((path) => (
+  const spellDiagnosticScope = capabilityFiles.filter((path) => (
     path === 'package.json' ||
     /^README(?:\.[^/]+)?\.md$/i.test(path) ||
     /^docs\/.*\.md$/i.test(path) ||
-    /^(?:src|webview\/src)\/.*\.(?:ts|tsx|css|json|md|html)$/i.test(path)
+    isProductText(path)
   ));
   type NativeSpellcheckRange = { readonly start: number; readonly end: number };
 
@@ -834,7 +850,7 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
   };
 
   const nativeDomSpellcheckRanges = (text: string, path: string): NativeSpellcheckRange[] => {
-    if (!/\.tsx?$/i.test(path)) return [];
+    if (!typeScriptPath.test(path)) return [];
     const sourceFile = sourceFileFor({ path, text });
     const ranges: NativeSpellcheckRange[] = [];
     const domTypes = new Set(['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLElement']);
@@ -1776,12 +1792,12 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
 
   // Product deletion guard: embedded Vim/Vi mode and editor-integration capabilities must stay absent.
   // Historical changelogs and ordinary references to using Vim remain valid documentation.
-  const vimCapabilityScope = projectFilesForCapabilityGuard().filter((path) => (
+  const vimCapabilityScope = capabilityFiles.filter((path) => (
     path === 'package.json' ||
     /^(?:bun\.lockb?|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/i.test(path) ||
     /^README(?:\.[^/]+)?\.md$/i.test(path) ||
     /^docs\/.*\.md$/i.test(path) ||
-    /^(?:src|webview\/src)\/.*\.(?:ts|tsx|css|json|md|html)$/i.test(path)
+    isProductText(path)
   ));
   const removedVimIntegrationTokens = [
     /(?:@replit\/)?codemirror[-_. /]?vim/i,
@@ -1840,12 +1856,12 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
 
   // Product deletion guard: Emoji shortcode conversion and product-owned selectors must stay absent.
   // Unicode emoji, ordinary text mentioning emoji and transitive emoji-regex dependencies remain supported.
-  const emojiShortcodeCapabilityScope = projectFilesForCapabilityGuard().filter((path) => (
+  const emojiShortcodeCapabilityScope = capabilityFiles.filter((path) => (
     path === 'package.json' ||
     /^(?:bun\.lockb?|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/i.test(path) ||
     /^README(?:\.[^/]+)?\.md$/i.test(path) ||
     /^docs\/.*\.md$/i.test(path) ||
-    /^(?:src|webview\/src)\/.*\.(?:ts|tsx|css|json|md|html)$/i.test(path)
+    isProductText(path)
   ));
   const removedEmojiShortcodeTokens = [
     /markdown-it-emoji/i,
@@ -1900,11 +1916,11 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
 
   // Product deletion guard: Mermaid is supported only through standard fenced code blocks.
   // Ordinary colon text and standard Mermaid language/rendering owners remain valid.
-  const mermaidColonCapabilityScope = projectFilesForCapabilityGuard().filter((path) => (
+  const mermaidColonCapabilityScope = capabilityFiles.filter((path) => (
     path === 'package.json' ||
     /^README(?:\.[^/]+)?\.md$/i.test(path) ||
     /^docs\/.*\.md$/i.test(path) ||
-    /^(?:src|webview\/src)\/.*\.(?:ts|tsx|css|json|md|html)$/i.test(path)
+    isProductText(path)
   ));
   const removedMermaidColonTokens = [
     /:::mermaid\b/i,
@@ -1969,11 +1985,11 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
 
   // Product deletion guard: Markdown heading folding and outline-driven section reordering stay absent.
   // HTML details, long code block folding, outline tree expansion/collapse and unrelated drag interactions remain valid.
-  const headingFoldAndOutlineReorderScope = projectFilesForCapabilityGuard().filter((path) => (
+  const headingFoldAndOutlineReorderScope = capabilityFiles.filter((path) => (
     path === 'package.json' ||
     /^README(?:\.[^/]+)?\.md$/i.test(path) ||
     /^docs\/.*\.md$/i.test(path) ||
-    /^(?:src|webview\/src)\/.*\.(?:ts|tsx|css|json|md|html)$/i.test(path)
+    isProductText(path)
   ));
   const removedHeadingFoldAndOutlineReorderTokens = [
     /\b(?:heading(?:Fold|Collapse|Expand)|(?:fold|collapse|expand)Heading)(?:\b|[A-Z0-9_])|\bheading(?:Folded|Collapsed|Expanded)(?:State|Effect|Gutter|Toggle|Controller|Button)(?:\b|[A-Z0-9_])/,
@@ -2052,11 +2068,11 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
 
   // Product deletion guard: MEO-owned custom theme configuration, storage and transport must stay absent.
   // Editor/Preview appearance, VS Code theme discovery, fixed built-in visual baselines and final code palettes remain.
-  const customThemeCapabilityScope = projectFilesForCapabilityGuard().filter((path) => (
+  const customThemeCapabilityScope = capabilityFiles.filter((path) => (
     path === 'package.json' ||
     /^README(?:\.[^/]+)?\.md$/i.test(path) ||
     /^docs\/.*\.md$/i.test(path) ||
-    /^(?:src|webview\/src)\/.*\.(?:ts|tsx|css|json|md|html)$/i.test(path)
+    isProductText(path)
   ));
   const removedCustomThemeTokens = [
     /meoEnhanced\.(?:resetThemeToDefault|selectTheme|importTheme|exportTheme|deleteImportedTheme)\b/,
@@ -2151,11 +2167,11 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
   // swatch input is allowed, without restoring generic document picker owners.
   // Non-HEX decorators and generic picker/chooser/palette owners remain retired.
   // Ordinary CSS color text and current theme/code palettes remain.
-  const removedColorCapabilityScope = projectFilesForCapabilityGuard().filter((path) => (
+  const removedColorCapabilityScope = capabilityFiles.filter((path) => (
     path === 'package.json' ||
     /^README(?:\.[^/]+)?\.md$/i.test(path) ||
     /^docs\/.*\.md$/i.test(path) ||
-    /^(?:src|webview\/src)\/.*\.(?:ts|tsx|css|json|md|html)$/i.test(path)
+    isProductText(path)
   ));
   const removedColorCapabilityTokens = [
     /\bFUNCTION_COLOR_REGEX\b/,
@@ -2262,11 +2278,11 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
   // payload must not return. Cross-session reading-position restoration now uses a
   // new bounded contract. The global line-number toggle and user-selectable export
   // image/browser paths remain deleted.
-  const removedStage10Scope = projectFilesForCapabilityGuard().filter((path) => (
+  const removedStage10Scope = capabilityFiles.filter((path) => (
     path === 'package.json' ||
     /^README(?:\.[^/]+)?\.md$/i.test(path) ||
     /^docs\/.*\.md$/i.test(path) ||
-    /^(?:src|webview\/src)\/.*\.(?:ts|tsx|css|json|md|html)$/i.test(path)
+    isProductText(path)
   ));
   const removedStage10Aliases = [
     'meoenhancedrememberpositionlines', 'rememberpositionlines', 'rememberpositionlinessettingkey', 'getrememberpositionlines',
@@ -2283,25 +2299,24 @@ export function inspectArchitecture(repoRoot: string, staged = false): { ok: boo
     'state', 'store', 'setting', 'settings', 'owner', 'controller', 'manager',
     'config', 'configuration', 'adapter', 'service', 'provider', 'module', 'interface', 'runtime'
   ] as const;
-  const hasRemovedStage10Alias = (value: string): boolean => {
-    const candidates = new Set<string>();
-    for (const token of value.match(/[a-z][a-z0-9_$]*(?:[-_.][a-z0-9_$]+)*/gi) ?? []) {
-      const parts = token.split(/[-_.]+/);
-      candidates.add(parts.join('').toLowerCase());
-      if (/^(?:ts|tsx|css|json|md|html)$/i.test(parts.at(-1) ?? '')) {
-        candidates.add(parts.slice(0, -1).join('').toLowerCase());
-      }
-      for (const part of parts) {
-        candidates.add(part.toLowerCase());
-      }
+  // Expand the finite vocabulary once. Checking every possible pair of
+  // suffixes against every source line dominated the complete project scan.
+  const retiredNames = new Set<string>(removedStage10Aliases);
+  for (const alias of removedStage10Aliases) {
+    for (const suffix of removedStage10OwnerSuffixes) {
+      const name = alias + suffix;
+      retiredNames.add(name);
+      for (const second of removedStage10OwnerSuffixes) retiredNames.add(name + second);
     }
-    return removedStage10Aliases.some((alias) => (
-      candidates.has(alias)
-      || removedStage10OwnerSuffixes.some((suffix) => (
-        candidates.has(`${alias}${suffix}`)
-        || removedStage10OwnerSuffixes.some((secondSuffix) => candidates.has(`${alias}${suffix}${secondSuffix}`))
-      ))
-    ));
+  }
+  const hasRemovedStage10Alias = (value: string): boolean => {
+    for (const token of value.match(/[a-z][a-z0-9_$]*(?:[-_.][a-z0-9_$]+)*/gi) ?? []) {
+      const parts = token.toLowerCase().split(/[-_.]+/);
+      if (retiredNames.has(parts.join('')) || parts.some(part => retiredNames.has(part))) return true;
+      if (/^(?:tsx?|[mc]ts|css|json|md|html)$/.test(parts.at(-1) ?? '')
+        && retiredNames.has(parts.slice(0, -1).join(''))) return true;
+    }
+    return false;
   };
   const stage10HistoricalMarkers = [
     'removed', 'historical', 'former', 'previously', 'deprecated', 'usedto',
