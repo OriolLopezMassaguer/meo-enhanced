@@ -32,7 +32,9 @@ and the new Development Host window for checking the result. Saving
 `webview/src/styles.css` updates its open MEO editors immediately, without a
 rebuild or window reload. The development extension watches that source file and
 sends the new stylesheet to each open editor; the normal installed extension
-uses the built CSS instead.
+uses the built CSS instead. Fold the named `#region` sections to navigate
+components and modes. Keep shared UI role overrides at the end so development,
+standalone browser fixtures and the packaged editor all use the same cascade.
 
 This live path covers CSS only. After changing Webview TypeScript, run
 `bun run build:webview` or choose **Tasks → Run Task → build:webview** in VS Code.
