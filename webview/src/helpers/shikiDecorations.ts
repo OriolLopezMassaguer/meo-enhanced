@@ -4,6 +4,7 @@ import {
   RangeSetBuilder,
   StateEffect,
   Prec,
+  type ChangeDesc,
   type EditorState,
   type Extension,
   type Transaction
@@ -21,7 +22,8 @@ import {
   subscribeShikiRefresh,
   getShikiThemeMeta,
   getShikiThemeVersion,
-  type ShikiToken
+  type ShikiToken,
+  type ShikiTokenLines
 } from './shikiHighlighter';
 import {
   isLiveInputDerivedWorkRefresh,
@@ -164,6 +166,80 @@ function tokenStyle(token: ShikiToken): string {
   return style;
 }
 
+// Shiki keeps full grammar context. Project only the lines CodeMirror can
+// display, including disjoint ranges on either side of a folded section.
+type FencePalette = {
+  doc: EditorState['doc']; first: number; from: number; tokens: ShikiTokenLines;
+  language: string; theme: number; changes?: ChangeDesc;
+};
+type FencePalettes = Map<number, FencePalette>;
+type FenceRows = { view: EditorView; first: number; last: number; palette?: FencePalette };
+
+// Keep the last accepted colors for a visible fence while a new revision is
+// pending. Changes refer to the original document, just like Source syntax.
+function mapFencePalettes(palettes: FencePalettes, changes: ChangeDesc): void {
+  if (!palettes.size) return;
+  const entries = [...palettes];
+  palettes.clear();
+  for (const [anchor, palette] of entries) {
+    palette.changes = palette.changes?.composeDesc(changes) ?? changes;
+    palettes.set(changes.mapPos(anchor, 1), palette);
+  }
+}
+
+function* visibleFenceRows({ view, first, last }: FenceRows, count: number) {
+  const doc = view.state.doc;
+  let next = first;
+  for (const range of view.visibleRanges) {
+    const start = Math.max(next, doc.lineAt(range.from).number);
+    const end = Math.min(last, first + count - 1, doc.lineAt(range.to).number);
+    for (let line = start; line <= end; line++) yield line - first;
+    next = Math.max(next, end + 1);
+  }
+}
+
+function bracketStep(ch: string): number {
+  return ch === '(' || ch === '[' || ch === '{' ? 1 : ch === ')' || ch === ']' || ch === '}' ? -1 : 0;
+}
+
+// The accepted token array is immutable. A new theme, edit or completed
+// prefix gets its own depth index, which expires with the cached tokens.
+const bracketDepths = new WeakMap<ShikiTokenLines, number[]>();
+function depthBeforeLine(tokens: ShikiTokenLines, line: number): number {
+  let depths = bracketDepths.get(tokens);
+  if (!depths) { depths = [0]; bracketDepths.set(tokens, depths); }
+  while (depths.length <= line) {
+    let depth = depths[depths.length - 1];
+    for (const token of tokens[depths.length - 1]) {
+      if (token.isStringComment) continue;
+      for (let i = 0; i < token.content.length; i++) depth = Math.max(0, depth + bracketStep(token.content[i]));
+    }
+    depths.push(depth);
+  }
+  return depths[line];
+}
+
+function retainTokenMarks(
+  builder: RangeSetBuilder<Decoration>, previous: DecorationSet, lang: string, contentFrom: number, contentTo: number
+) {
+  let preservedPresentation = false;
+  let hadPresentation = false;
+  previous.between(contentFrom, contentTo, (from, to, decoration) => {
+    if (decoration.spec.shikiLanguage) hadPresentation = true;
+    if (decoration.spec.shikiLanguage !== lang || decoration.spec.shikiThemeVersion !== getShikiThemeVersion()) return;
+    const start = Math.max(contentFrom, from);
+    const end = Math.min(contentTo, to);
+    if (start < end) {
+      preservedPresentation = true;
+      // Retained colors still await this revision's result. They must also
+      // keep a visible/preceding block out of scrolling-time projection.
+      builder.add(start, end, decoration.spec.shikiPending ? decoration
+        : Decoration.mark({ ...decoration.spec, shikiPending: true }));
+    }
+  });
+  return { preservedPresentation, hadPresentation };
+}
+
 function addTokenDecorations(
   builder: RangeSetBuilder<Decoration>,
   markCache: Map<string, Decoration>,
@@ -174,31 +250,26 @@ function addTokenDecorations(
   previous: DecorationSet = Decoration.none,
   allowUnseen: () => boolean = () => true,
   isNeeded: TokenNeeded = () => true,
-  sourceLines?: readonly { from: number; to: number }[]
+  sourceLines?: readonly { from: number; to: number }[],
+  fence?: FenceRows
 ): void {
   const requestIsNeeded = () => isNeeded(lang, code);
-  const tokens = getShikiTokens(lang, code, 'editor', 1);
+  const current = getShikiTokens(lang, code, 'editor', 1);
+  const retained = !current && fence?.palette?.changes && fence.palette.language === lang
+    && fence.palette.theme === getShikiThemeVersion() ? fence.palette : undefined;
+  const tokens = current ?? retained?.tokens;
+  if (fence) {
+    fence.palette = current && current.length === fence.last - fence.first + 1
+      ? { doc: fence.view.state.doc, first: fence.first, from: contentFrom, tokens: current, language: lang, theme: getShikiThemeVersion() }
+      : retained;
+  }
   // A prefix still belongs to pending work. Register this visible surface even
   // when another preparation caller requested the first batch and later retires.
   if (tokens && requestIsNeeded()) requestShikiTokens(lang, code, 'editor', requestIsNeeded);
   if (!tokens) {
     // Keep the mapped presentation until this revision's tokens are ready.
     // Only matching language/theme identities may enter the rebuilt result.
-    let preservedPresentation = false;
-    let hadPresentation = false;
-    previous.between(contentFrom, contentTo, (from, to, decoration) => {
-      if (decoration.spec.shikiLanguage) hadPresentation = true;
-      if (decoration.spec.shikiLanguage !== lang || decoration.spec.shikiThemeVersion !== getShikiThemeVersion()) return;
-      const start = Math.max(contentFrom, from);
-      const end = Math.min(contentTo, to);
-      if (start < end) {
-        preservedPresentation = true;
-        // Retained colors still await this revision's result. They must also
-        // keep a visible/preceding block out of scrolling-time projection.
-        builder.add(start, end, decoration.spec.shikiPending ? decoration
-          : Decoration.mark({ ...decoration.spec, shikiPending: true }));
-      }
-    });
+    const { hadPresentation, preservedPresentation } = retainTokenMarks(builder, previous, lang, contentFrom, contentTo);
     // A hidden editor's mapped viewport may cover the whole replacement document.
     // Maintain known blocks and a bounded preparation of newly introduced code.
     if (!hadPresentation && !allowUnseen()) return;
@@ -209,6 +280,12 @@ function addTokenDecorations(
     // different semantic palette.
     if (!preservedPresentation) {
       const pending = pendingDocumentTokenDecoration(lang);
+      if (fence) {
+        // A contiguous body has no Markdown prefixes to protect. One mark
+        // covers the cold document just as it covers a pending batch tail.
+        builder.add(contentFrom, contentTo, pending);
+        return;
+      }
       let offset = 0;
       for (const [index, line] of code.split('\n').entries()) {
         if (line.length > 0) {
@@ -234,26 +311,46 @@ function addTokenDecorations(
       style = ('font-style:normal;font-weight:var(--meo-font-source-weight);text-decoration:none;' + style)
         .split(';').map(rule => rule + ' !important').join(';') + ';-webkit-text-fill-color:currentColor !important';
     }
-    const key = `${lang}:${style}`;
+    const key = `${retained ? 'pending:' : ''}${lang}:${style}`;
     let deco = markCache.get(key);
     if (!deco) {
-      deco = Decoration.mark({ class: lang === 'meo-math' ? 'meo-math-token' : '', attributes: { style }, shikiLanguage: lang, shikiThemeVersion: getShikiThemeVersion() });
+      deco = Decoration.mark({ class: lang === 'meo-math' ? 'meo-math-token' : '', attributes: { style }, shikiLanguage: lang, shikiThemeVersion: getShikiThemeVersion(), shikiPending: !!retained });
       markCache.set(key, deco);
     }
     builder.add(from, to, deco);
   };
 
-  let depth = 0;
-
+  let depth = 0, nextRow = 0;
   let lineOffset = 0;
   const codeLines = sourceLines ? code.split('\n') : [];
-  for (const [index, line] of tokens.entries()) {
-    for (const token of line) {
+  const inverse = retained?.changes?.invertedDesc;
+  const rows = fence ? visibleFenceRows(fence, retained ? fence.last - fence.first + 1 : tokens.length) : tokens.keys();
+  for (let index of rows) {
+    let origin = contentFrom;
+    if (retained && inverse && fence) {
+      const line = fence.view.state.doc.line(fence.first + index);
+      const before = inverse.mapPos(line.from, 1);
+      const original = retained.doc.lineAt(before);
+      index = original.number - retained.first;
+      if (index < 0 || index >= tokens.length || before !== original.from
+        || inverse.mapPos(line.to, -1) !== original.to || line.text !== original.text) {
+        // Edited rows already have the input owner's mapped colors, including
+        // characters inheriting their neighbour's style.
+        if (line.length && !retainTokenMarks(builder, previous, lang, line.from, line.to).preservedPresentation) {
+          builder.add(line.from, line.to, pendingDocumentTokenDecoration(lang));
+        }
+        continue;
+      }
+      origin = retained.from + line.from - original.from;
+    }
+    if (index !== nextRow && numBracketColors) depth = depthBeforeLine(tokens, index);
+    nextRow = index + 1;
+    for (const token of tokens[index]) {
       const content = token.content;
       if (!content) {
         continue;
       }
-      const tokenFrom = sourceLines ? sourceLines[index]!.from + token.offset - lineOffset : contentFrom + token.offset;
+      const tokenFrom = sourceLines ? sourceLines[index]!.from + token.offset - lineOffset : origin + token.offset;
       if (tokenFrom < contentFrom || tokenFrom + content.length > contentTo) {
         continue;
       }
@@ -269,17 +366,15 @@ function addTokenDecorations(
 
       let spanStart = 0;
       for (let i = 0; i < content.length; i += 1) {
-        const ch = content[i];
-        const isOpen = ch === '(' || ch === '[' || ch === '{';
-        const isClose = ch === ')' || ch === ']' || ch === '}';
-        if (!isOpen && !isClose) {
+        const step = bracketStep(content[i]);
+        if (!step) {
           continue;
         }
         if (i > spanStart && content.slice(spanStart, i).trim()) {
           addMark(tokenFrom + spanStart, tokenFrom + i, baseStyle);
         }
         let bracketColor: string;
-        if (isOpen) {
+        if (step > 0) {
           bracketColor = bracketColors[depth % numBracketColors];
           depth += 1;
         } else if (depth === 0) {
@@ -300,6 +395,15 @@ function addTokenDecorations(
   // A first batch colors the beginning of a slow fence while its unchanged
   // remainder keeps the same neutral pending palette. It is never a complete
   // cache entry, and only completion replaces this tail with final tokens.
+  if (retained) return;
+  if (fence) {
+    const firstPending = fence.first + tokens.length;
+    if (firstPending <= fence.last) {
+      const from = fence.view.state.doc.line(firstPending).from;
+      if (from < contentTo) builder.add(from, contentTo, pendingDocumentTokenDecoration(lang));
+    }
+    return;
+  }
   const lastToken = tokens.at(-1)?.at(-1);
   if (lastToken && lastToken.offset + lastToken.content.length >= code.length) return;
   let pendingOffset = 0;
@@ -355,7 +459,9 @@ function addBlockDecorations(
   markCache: Map<string, Decoration>,
   previous: DecorationSet,
   allowUnseen: () => boolean,
-  isNeeded: TokenNeeded
+  isNeeded: TokenNeeded,
+  palettes: FencePalettes,
+  previousPalette: FencePalette | undefined
 ): void {
   const { state } = view;
   if (node.name === 'CodeBlock') {
@@ -374,6 +480,7 @@ function addBlockDecorations(
   }
 
   const lang = resolveShikiLang(info);
+  const fence: FenceRows = { view, first: state.doc.lineAt(contentFrom).number, last: state.doc.lineAt(contentTo).number, palette: previousPalette };
   if (!lang) {
     const style = 'color:var(--meo-token-foreground-color,var(--vscode-editor-foreground))';
     let deco = markCache.get(style);
@@ -381,8 +488,8 @@ function addBlockDecorations(
       deco = Decoration.mark({ attributes: { style } });
       markCache.set(style, deco);
     }
-    for (let lineNumber = state.doc.lineAt(contentFrom).number; lineNumber <= state.doc.lineAt(contentTo).number; lineNumber += 1) {
-      const line = state.doc.line(lineNumber);
+    for (const index of visibleFenceRows(fence, fence.last - fence.first + 1)) {
+      const line = state.doc.line(fence.first + index);
       if (line.from < line.to) builder.add(line.from, line.to, deco);
     }
     return;
@@ -396,15 +503,19 @@ function addBlockDecorations(
     return;
   }
   const code = state.doc.sliceString(contentFrom, contentTo);
-  addTokenDecorations(builder, markCache, lang, code, contentFrom, contentTo, previous, allowUnseen, isNeeded);
+  addTokenDecorations(builder, markCache, lang, code, contentFrom, contentTo, previous, allowUnseen, isNeeded, undefined, fence);
+  if (fence.palette) palettes.set(node.from, fence.palette);
 }
 
 function buildDecorations(
   view: EditorView,
   previous: DecorationSet,
   allowUnseen: () => boolean,
-  canPrepare: TokenNeeded
+  canPrepare: TokenNeeded,
+  palettes: FencePalettes
 ): DecorationSet {
+  const previousPalettes = new Map(palettes);
+  palettes.clear();
   if (!isShikiThemeReady()) {
     return Decoration.none;
   }
@@ -448,7 +559,8 @@ function buildDecorations(
       }
     }
     for (const entry of entries.sort((left, right) => left.from - right.from)) {
-      if (entry.node) addBlockDecorations(view, entry.node, builder, markCache, previous, allowUnseen, isNeeded);
+      if (entry.node) addBlockDecorations(view, entry.node, builder, markCache, previous, allowUnseen, isNeeded,
+        palettes, previousPalettes.get(entry.node.from));
       else addMathTokenDecorations(view, builder, markCache, entry.from, entry.to, entry.prefix ?? '', previous, allowUnseen, isNeeded);
     }
   } catch {
@@ -520,6 +632,7 @@ const shikiPlugin = ViewPlugin.fromClass(
       });
       this.canHighlight();
     }
+    private readonly palettes: FencePalettes = new Map();
     private prepareUnseen = true;
     private readonly allowUnseen: () => boolean;
     private readonly unsubscribe: () => void;
@@ -534,7 +647,7 @@ const shikiPlugin = ViewPlugin.fromClass(
         return allowed;
       };
       this.releaseHighlighting = activateShikiCodeHighlighting();
-      this.decorations = buildDecorations(view, Decoration.none, this.allowUnseen, this.canPrepare);
+      this.decorations = buildDecorations(view, Decoration.none, this.allowUnseen, this.canPrepare, this.palettes);
       this.unsubscribe = subscribeShikiRefresh(() => {
         if (this.destroyed) return;
         const version = getShikiThemeVersion(), paletteChanged = version !== this.themeVersion;
@@ -555,6 +668,7 @@ const shikiPlugin = ViewPlugin.fromClass(
       if (update.docChanged) this.prepareUnseen = true;
       for (const transaction of update.transactions) {
         if (transaction.docChanged) {
+          mapFencePalettes(this.palettes, transaction.changes.desc);
           this.decorations = addPendingTokenDecorations(
             mapLiveInputDerivedDecorations(this.decorations, transaction), transaction
           );
@@ -569,7 +683,7 @@ const shikiPlugin = ViewPlugin.fromClass(
           || syntaxTreeChanged(transaction)
       );
       if (update.docChanged || update.selectionSet || update.viewportChanged || refreshed || becameVisible) {
-        this.decorations = buildDecorations(update.view, this.decorations, this.allowUnseen, this.canPrepare);
+        this.decorations = buildDecorations(update.view, this.decorations, this.allowUnseen, this.canPrepare, this.palettes);
       }
     }
 
