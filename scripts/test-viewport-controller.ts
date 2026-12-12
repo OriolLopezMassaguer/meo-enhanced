@@ -11,6 +11,9 @@ function checkViewport(condition: boolean, message: string): void {
 // used to accept a newly mounted viewport; unavailable DOM coordinates are null.
 function createTestViewportController(view: ConstructorParameters<typeof ViewportController>[0], options?: ConstructorParameters<typeof ViewportController>[1]) {
   view.coordsAtPos ??= () => null;
+  // These geometry-only fixtures model a fully mounted document. Real
+  // unmounted destinations are covered in the browser scroll geometry test.
+  if (!view.viewport) Object.defineProperty(view, 'viewport', { get: () => ({ from: 0, to: view.state.doc.length }) });
   if (!('scaleY' in view)) Object.defineProperty(view, 'scaleY', { value: 1 });
   if (!('documentPadding' in view)) Object.defineProperty(view, 'documentPadding', { value: { top: 0, bottom: 0 } });
   return new ViewportController(view, options);
@@ -1290,13 +1293,17 @@ const revealScrollDOM = Object.assign(new FakeEventTarget(), {
   clientWidth: 900,
   getBoundingClientRect: () => ({ top: 0, bottom: 500, left: 0, right: 900 })
 });
+let distantMounts = 0;
 const revealController = createTestViewportController({
   dom: new FakeEventTarget(),
   scrollDOM: revealScrollDOM,
   state: { doc: { length: 1999 } },
+  get viewport() { return { from: 0, to: distantMounts ? 1999 : 1000 }; },
+  dispatch() { distantMounts++; },
+  // Mounting the distant destination changes its projected Y by 200px.
   coordsAtPos: (position: number) => ({
-    top: position - revealScrollDOM.scrollTop,
-    bottom: position - revealScrollDOM.scrollTop + 20
+    top: position - revealScrollDOM.scrollTop - 200 * distantMounts,
+    bottom: position - revealScrollDOM.scrollTop - 200 * distantMounts + 20
   }),
   lineBlockAt: (position: number) => ({ top: position, bottom: position + 20, height: 20 }),
   requestMeasure: ({ read, write }: { read: () => unknown; write: (value: unknown) => void }) => write(read())
@@ -1452,6 +1459,13 @@ revealController.markInteraction();
 await Promise.resolve();
 await flushFrames(wheelFrames);
 checkViewport(revealScrollDOM.scrollTop === 420, `A stale reveal moved the viewport to ${revealScrollDOM.scrollTop}`);
+checkViewport(distantMounts === 0, 'Visible and superseded destinations must not trigger a distant mount');
+const distantReveal = revealController.beginNavigationReveal();
+revealController.revealPosition(1500, { y: 'center-if-outside' }, distantReveal);
+await Promise.resolve();
+await flushFrames(wheelFrames);
+checkViewport(distantMounts === 1 && revealScrollDOM.scrollTop === 1060,
+  `A distant reveal must use the mounted position once: ${distantMounts} mounts, top ${revealScrollDOM.scrollTop}`);
 
 type GeometryShiftInterruption = 'none' | 'stale-frame' | 'destroy' | 'late-measure' | 'editor-update-overwrite' | 'editor-update-layout' | 'read-write-layout' | 'font-read-write-layout' | 'layout-preservation' | 'overlap-layout-preservation';
 

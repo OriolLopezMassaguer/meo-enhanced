@@ -232,6 +232,7 @@ function targetedCommands(
         script('scripts/test-live-reading-paint-production.ts'),
         script('scripts/test-live-code-reading-production.ts'),
         script('scripts/test-long-document-scroll.ts'),
+        script('scripts/test-large-document-scroll-geometry.ts'),
         packageScript('test:reading-position'),
         script('scripts/test-font-size-viewport.ts'),
         script('scripts/test-embedded-source-font-size.ts'),

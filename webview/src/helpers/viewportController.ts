@@ -207,6 +207,7 @@ interface NavigationRevealState {
 }
 
 interface NavigationRevealOptions {
+  readonly destination?: { position: number; y: 'nearest' | 'center' | 'start'; yMargin: number };
   readonly schedule?: 'immediate' | 'next-frame';
   readonly settle?: boolean;
   readonly measuredLayout?: boolean;
@@ -2574,6 +2575,14 @@ export class ViewportController {
       state.ownerGeneration === this.generation &&
       state.isCurrent()
     );
+    const adopt = (): void => {
+      this.markNavigationScrollStart();
+      state.ownerGeneration = ++this.generation;
+      this.activeScrollTarget = null;
+      this.activeLayoutAnchor = null;
+      this.anchorStabilizationGeneration = null;
+      state.phase = 'adopted';
+    };
     const finish = (retain = false): void => {
       if (retain && state.remeasureAfterLayout && isRevealCurrent()) {
         state.phase = 'idle';
@@ -2644,6 +2653,21 @@ export class ViewportController {
               finish();
               return;
             }
+            const destination = options.destination;
+            if (destination && state.phase === 'measured'
+              && (destination.position < this.view.viewport.from || destination.position > this.view.viewport.to)) {
+              // A distant selection can have a cursor tile without its surrounding
+              // lines. Mount them before adopting a pixel target: a compressed gap
+              // changes coordinates as soon as the destination is measured.
+              adopt();
+              const { position, y, yMargin } = destination;
+              this.view.dispatch({ effects: editorScrollIntoView(position, { y, yMargin }) });
+              this.view.coordsAtPos(position);
+              if (!isRevealCurrent()) {
+                finish();
+                return;
+              }
+            }
             let measurement: NavigationRevealMeasurement;
             try {
               measurement = readMeasurement();
@@ -2680,8 +2704,9 @@ export class ViewportController {
                 finish();
                 return;
               }
-              this.markNavigationScrollStart();
-              state.ownerGeneration = ++this.generation;
+              adopt();
+            }
+            if (state.phase === 'adopted') {
               this.activeScrollTarget = {
                 changedSinceFrame: false,
                 frameScheduled: false,
@@ -2691,9 +2716,6 @@ export class ViewportController {
                 remainingFrames: MAX_SETTLE_FRAMES,
                 stableFrames: 0
               };
-              this.activeLayoutAnchor = null;
-              this.anchorStabilizationGeneration = null;
-              state.phase = 'adopted';
             }
             if (!isRevealCurrent()) {
               finish();
@@ -3212,7 +3234,10 @@ export class ViewportController {
       return Math.abs(current.top - evaluationTop) <= POSITION_EPSILON
         ? { kind: 'stable' }
         : { kind: 'target', target: { top: evaluationTop } };
-    }, { schedule, settle, retainOnLayout }, isCurrent);
+    }, {
+      schedule, settle, retainOnLayout,
+      destination: { position: targetPosition, y: y === 'center-if-outside' ? 'center' : y, yMargin }
+    }, isCurrent);
   }
 
   /** Capture background document presentation without superseding native reading. */
