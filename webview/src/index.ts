@@ -1640,6 +1640,18 @@ const insertMenu = bindInsertMenu(toolbarOverflowSection, [
   { trigger: headingBtn, popup: headingDropdownWrapper },
   { trigger: tableBtn, popup: tableDropdownWrapper }
 ]);
+const fullToolbarSeparator = document.createElement('div');
+fullToolbarSeparator.className = 'more-tools-separator is-toolbar-overflow-item';
+fullToolbarSeparator.setAttribute('role', 'separator');
+const fullToolbarButton = document.createElement('button');
+fullToolbarButton.type = 'button';
+fullToolbarButton.className = 'format-button is-toolbar-overflow-item';
+fullToolbarButton.dataset.action = 'showFullToolbar';
+fullToolbarButton.append(createElement(PanelTop, { width: 16, height: 16, 'aria-hidden': 'true' }));
+fullToolbarButton.addEventListener('click', () => {
+  editor?.focus();
+  void changeDisplayPreference({ type: 'toolbarLayout', value: 'full' });
+});
 const setToolbarOverflowVisible = (visible: boolean): void => {
   if (!visible) insertMenu.close();
   toolbarOverflowSection.hidden = !visible;
@@ -1727,6 +1739,8 @@ const toolbarOverflowHomes = new Map<HTMLElement, Comment>();
 let toolbarOverflowLayoutKey = '';
 
 const restoreToolbarOverflowItems = (): void => {
+  fullToolbarSeparator.remove();
+  fullToolbarButton.remove();
   for (const [item, home] of toolbarOverflowHomes) {
     home.replaceWith(item);
     item.classList.remove('is-toolbar-overflow-item');
@@ -1821,6 +1835,12 @@ const syncToolbarOverflow = () => {
   }
 
   leftItems.slice(visibleCount).filter(item => item !== discardBtn).forEach(moveToolbarItemToOverflow);
+  if (compact) {
+    const title = settingsText(activeUiLanguage, '显示完整菜单栏', 'Full toolbar');
+    fullToolbarButton.dataset.tooltip = title;
+    fullToolbarButton.setAttribute('aria-label', title);
+    toolbarOverflowSection.append(fullToolbarSeparator, fullToolbarButton);
+  }
 
   const leftGroupBounds = visibleLeftGroup.getBoundingClientRect();
   const lastVisible = editing && visibleCount <= reloadIndex ? discardBtn : leftItems[visibleCount - 1];

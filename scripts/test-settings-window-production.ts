@@ -277,12 +277,22 @@ try {
     }), 'Insert and Compare share the same toolbar geometry');
     await page.click('.toolbar-overflow-indicator');
     await page.waitForSelector('.toolbar-overflow-panel:not([hidden]) [data-action="heading"]');
+    const fullToolbar = '.is-insert-menu [data-action=showFullToolbar]';
+    assert.ok(await page.$(fullToolbar + '[aria-label="显示完整菜单栏"]:last-child'), 'the compact menu ends with the full toolbar action');
+    assert.ok(await page.$eval(fullToolbar, button => {
+      const separator = button.previousElementSibling!;
+      const line = separator.getBoundingClientRect();
+      const previous = separator.previousElementSibling!.getBoundingClientRect();
+      const row = button.getBoundingClientRect();
+      return separator.matches('[role=separator]') && line.height === 1 && line.width > 0 &&
+        previous.bottom < line.top && line.bottom < row.top && row.left === previous.left && row.height === previous.height;
+    }), 'a horizontal separator divides the last insert command from the layout action');
     await page.hover('.is-insert-menu [data-action=heading]');
     await page.waitForSelector('.heading-dropdown-wrapper.is-open', { visible: true });
     const assertFlyout = async (selector: string, count: number) => {
       const result = await page.evaluate(selector => {
         const panel = document.querySelector('.is-insert-menu')!;
-        const rows = Array.from(panel.querySelectorAll('.format-button')).map(el => el.getBoundingClientRect());
+        const rows = Array.from(panel.querySelectorAll('.format-button:not([data-action=showFullToolbar])')).map(el => el.getBoundingClientRect());
         const menu = panel.getBoundingClientRect();
         const sub = panel.querySelector('.is-open > div')!.getBoundingClientRect();
         const options = Array.from(panel.querySelectorAll(selector));
@@ -337,6 +347,22 @@ try {
     await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft');
     assert.ok(await page.$('[data-action=table]:focus'));
     await page.keyboard.press('Escape');
+    const assertFullToolbar = async () => {
+      await page.waitForSelector('[data-toolbar-layout=full] .toolbar-overflow-panel[hidden]');
+      await page.waitForFunction(() => !document.querySelector('[data-action=showFullToolbar]'));
+      assert.equal(await page.evaluate(() => (window as any).__preferences.toolbarLayout), 'full');
+      assert.equal(await page.$('.toolbar-overflow-panel .more-tools-separator'), null);
+      assert.ok((await editor()).focus, 'the layout command returns focus to the document');
+    };
+    const beforeLayout = await editor();
+    await page.click('.toolbar-overflow-indicator');
+    await page.click(fullToolbar);
+    await assertFullToolbar();
+    assert.ok(await page.$('.format-group [data-action=heading]'));
+    assert.equal((await editor()).position, beforeLayout.position);
+    assert.equal((await editor()).text, source);
+    await action('精简工具栏');
+    await page.waitForSelector('.toolbar-overflow-indicator.is-insert:not([hidden])');
     const origin = (await editor()).position;
     await page.hover('.line-jump-input');
     await assertQuietLineInput();
@@ -656,6 +682,30 @@ try {
     assert.equal(await checkRequests(), beforeChecks + 4, 'each export checks once, including the edit path');
     assert.equal(await page.evaluate(() => (window as any).__messages.some((m: any) =>
       m.type === 'exportSnapshotResult' && ['check-zip', 'check-docx'].includes(m.requestId))), false);
+    const largeSource = 'Toolbar layout and selection.\n\n'.repeat(9000);
+    assert.equal(assessLargeDocument(largeSource).boundedEditorWork, true);
+    await page.close(); page = await browser.newPage(); page.on('pageerror', error => errors.push(String(error)));
+    await openFixture(largeSource, 'source', false, 'hidden', false, true);
+    await page.waitForSelector('.editor-host .meo-mode-source .cm-line');
+    await page.waitForFunction(() => !document.querySelector('.editor-host')?.hasAttribute('inert'));
+    assert.ok(await page.evaluate(() => {
+      const h = (window as any).EditingSettingsHarness;
+      return h.usesLargeDocumentDerivedWorkBudget(h.EditorView.findFromDOM(document.querySelector('.cm-editor')).state);
+    }));
+    await action('精简工具栏');
+    await page.waitForSelector('.toolbar-overflow-indicator.is-insert:not([hidden])');
+    await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {
+      data: { type: 'uiLanguageChanged', uiLanguagePreference: 'en', uiLanguage: 'en', automaticUiLanguage: 'en' }
+    })));
+    await assertToolbarAccess(320, 'source');
+    await page.focus('.toolbar-overflow-indicator:not(.is-insert)');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowUp');
+    assert.ok(await page.$(fullToolbar + '[aria-label="Full toolbar"]:focus'));
+    await capture('compact-narrow');
+    await page.keyboard.press('Enter');
+    await assertFullToolbar();
+    assert.equal((await editor()).text, largeSource);
     assert.deepEqual(errors, []);
     console.log('Writing tools passed: toolbar, inserts, actions, navigation, regex and undo, checks, export review, custom slash, image drop');
     if (process.argv.includes('--writing-tools-only')) { await closeTestBrowser(browser); process.exit(0); }
