@@ -56,6 +56,7 @@ export const htmlExportContentsCss = `
   ${contentsToggle} svg {
     width: ${contentsToggleSize}px;
     height: ${contentsToggleSize}px;
+    stroke-width: 1.5;
   }
   .meo-export-page[data-meo-contents='open'] .meo-export-contents-open-icon,
   .meo-export-page[data-meo-contents='closed'] .meo-export-contents-close-icon { display: none; }
@@ -250,10 +251,10 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'meo-export-contents-toggle';
-  button.innerHTML = '<svg class="meo-export-contents-close-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+  button.innerHTML = '<svg class="meo-export-contents-close-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">'
     + '<path d="m11 17-5-5 5-5"></path><path d="m18 17-5-5 5-5"></path></svg>'
-    + '<svg class="meo-export-contents-open-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
-    + '<path d="M6 7h12M6 12h10M6 17h8"></path></svg>';
+    + '<svg class="meo-export-contents-open-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">'
+    + '<path d="M5 7h14M5 12h14M5 17h9"></path></svg>';
   button.setAttribute('aria-controls', navId);
   const grip = document.createElement('div');
   grip.className = 'meo-export-contents-resizer';

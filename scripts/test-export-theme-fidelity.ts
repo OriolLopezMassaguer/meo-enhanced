@@ -392,15 +392,16 @@ try {
   const assertScrollTopPosition = async (readingPage: Page) => {
     const position = await readingPage.$eval(scrollTop, button => {
       const bounds = button.getBoundingClientRect();
-      const docRight = document.getElementById('meo-export-root')!.getBoundingClientRect().right;
+      const icon = button.querySelector('svg')!.getBoundingClientRect();
       return {
-        right: bounds.right,
-        expectedRight: Math.min(docRight + 12 + bounds.width, document.documentElement.clientWidth - 16),
+        right: document.documentElement.clientWidth - bounds.right,
+        size: [bounds.width, bounds.height],
+        icon: [icon.width, icon.height],
         bottom: window.innerHeight - bounds.bottom
       };
     });
-    assert.ok(Math.abs(position.right - position.expectedRight) <= 1, `scroll button follows the document edge: ${JSON.stringify(position)}`);
-    assert.equal(position.bottom, 18);
+    assert.deepEqual(position, { right: 16, bottom: 18, size: [40, 40], icon: [20, 20] },
+      'the back-to-top button stays at the viewport edge independently of the article and directory widths');
   };
   const targetLink = `.meo-export-toc-link[href="#${encodeURIComponent('目标标题')}"]`;
   const readingLayout = () => page.evaluate(() => {
@@ -426,6 +427,7 @@ try {
     const hiddenIcon = node.querySelector('.meo-export-contents-open-icon')!.getBoundingClientRect();
     return [button.width, button.height, icon.width, icon.height, hiddenIcon.width];
   }), [24, 24, 24, 24, 0]);
+  const collapseStroke = await page.$eval(`${toggle} .meo-export-contents-close-icon path`, path => getComputedStyle(path).strokeWidth);
   const start = await assertFirstLine(page);
   const travel = start.button - 15;
   assert.ok(travel > 20);
@@ -518,6 +520,8 @@ try {
   assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-expanded')), 'false');
   assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-label')), '展开目录');
   assert.equal(await page.$eval(`${toggle} .meo-export-contents-open-icon`, node => node.getBoundingClientRect().width), 24);
+  assert.equal(await page.$eval(`${toggle} .meo-export-contents-open-icon path`, path => getComputedStyle(path).strokeWidth),
+    collapseStroke, 'both directory toggle states use the same stroke width');
   assert.equal(await page.$eval(`${toggle} .meo-export-contents-close-icon`, node => node.getBoundingClientRect().width), 0);
   const closedLayout = await readingLayout();
   assert.equal(closedLayout.width, wideLayout.width);
