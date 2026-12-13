@@ -9143,7 +9143,7 @@ html[data-editor-appearance='dark'] .meo-input-suggestions {
 }
 .meo-suggestion-list {
   min-height: 0;
-  clip-path: inset(0 round 9px);
+  /* The popup clips its outer corners. Keep the edge next to the guidance bar square. */
   overflow-x: hidden;
   overflow-y: scroll;
   scrollbar-gutter: stable;

@@ -164,6 +164,14 @@ try {
       assert.equal(slashPreferAbove ? order.at(-1) : order[0], 'bold', label + ': first-ranked command is at the preferred edge');
       assert.equal(await selectedCommand(), 'bold', label + ': first-ranked command is initially selected');
       assert.ok(slashPreferAbove ? initial.menu.bottom <= initial.anchor.top - 3 : initial.menu.top >= initial.anchor.bottom + 3, label + ': prefers the configured side');
+      const corners = await page.$eval('.meo-slash-list', list => {
+        const rect = list.getBoundingClientRect();
+        const above = list.parentElement!.dataset.placement === 'above';
+        const hitsList = (y: number) => list.contains(document.elementFromPoint(rect.right - 2, y));
+        return { seam: hitsList(above ? rect.top + 2 : rect.bottom - 2),
+          outer: hitsList(above ? rect.bottom - 2 : rect.top + 2) };
+      });
+      assert.deepEqual(corners, { seam: true, outer: false }, label + ': only the outer scrollbar corner is rounded');
       await placeAnchor(slashPreferAbove ? 22 : 675);
       const fallback = await geometry();
       assert.ok(slashPreferAbove ? fallback.menu.top >= fallback.anchor.bottom + 3 : fallback.menu.bottom <= fallback.anchor.top - 3, label + ': falls back at the viewport boundary');
