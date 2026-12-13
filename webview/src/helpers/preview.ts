@@ -1,3 +1,5 @@
+import { previewScrollbarStyles } from '../scrollbarStyles';
+import { previewScrollbarColors } from './uiTheme';
 import { compactReadingTableStyles } from '../../../src/shared/readingTableStyles';
 import { previewReconciliation, type PreviewCodeBlockUpdate } from './previewReconciliation';
 import { createLoadingPresentation } from '../adapters/loadingPresentation';
@@ -182,7 +184,7 @@ const previewCodeCopyStyles = `
 @media print { .meo-preview-code-actions { display: none; } }
 `;
 
-const previewScrollbarStyles = `
+const previewLayoutStyles = `
 html[data-meo-preview-large-document="true"]:not([data-meo-preview-windowed="true"]),
 html[data-meo-preview-large-document="true"]:not([data-meo-preview-windowed="true"]) body {
   overflow-anchor: auto;
@@ -205,8 +207,6 @@ html[data-meo-preview-source-coloring="false"] .meo-export-code-line-source > sp
 html,
 body {
   overflow-anchor: none;
-  scrollbar-color: color-mix(in srgb, var(--meo-fg) 38%, transparent) var(--meo-bg);
-  scrollbar-width: thin;
 }
 
 html {
@@ -251,56 +251,9 @@ body {
   word-break: normal;
 }
 
-html::-webkit-scrollbar,
-body::-webkit-scrollbar {
-  -webkit-appearance: none;
-  width: 10px !important;
-  height: 0 !important;
-}
-
-html::-webkit-scrollbar-track,
-body::-webkit-scrollbar-track {
-  -webkit-appearance: none;
-  background: var(--meo-bg) !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-html::-webkit-scrollbar-thumb,
-body::-webkit-scrollbar-thumb {
-  -webkit-appearance: none;
-  background: color-mix(in srgb, var(--meo-fg) 38%, transparent) !important;
-  background-clip: border-box !important;
-  border: 0 !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-html::-webkit-scrollbar-thumb:hover,
-body::-webkit-scrollbar-thumb:hover {
-  -webkit-appearance: none;
-  background: color-mix(in srgb, var(--meo-fg) 50%, transparent) !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-html::-webkit-scrollbar-thumb:active,
-body::-webkit-scrollbar-thumb:active {
-  -webkit-appearance: none;
-  background: color-mix(in srgb, var(--meo-fg) 62%, transparent) !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-html::-webkit-scrollbar-corner,
-body::-webkit-scrollbar-corner {
-  background: var(--meo-bg) !important;
-}
-
 .meo-export-html-block {
   max-width: 100%;
   overflow-x: auto;
-  scrollbar-width: thin;
 }
 
 .meo-table-scroll,
@@ -1887,8 +1840,8 @@ export function createPreviewController({
   };
 
   const syncDocumentBackground = (frameDocument: Document): void => {
-    frameDocument.documentElement.toggleAttribute('data-meo-preview-high-contrast',
-      document.documentElement.dataset.meoUiContrast === 'high');
+    const highContrast = document.documentElement.dataset.meoUiContrast === 'high';
+    frameDocument.documentElement.toggleAttribute('data-meo-preview-high-contrast', highContrast);
     // Default follows the document carrier; independent presets and an opposite
     // preview appearance retain their own paired colors. No render is needed.
     const followsCarrier = presetPreference === 'default' && appearance === getEditorAppearance();
@@ -1909,6 +1862,10 @@ export function createPreviewController({
     if (content && frameWindow) {
       const foreground = frameWindow.getComputedStyle(content).color;
       const background = frameWindow.getComputedStyle(frameDocument.body).backgroundColor;
+      const bar = previewScrollbarColors(background, highContrast);
+      setPreviewStyle(frameDocument.documentElement, '--meo-scrollbar-thumb', bar.rest);
+      setPreviewStyle(frameDocument.documentElement, '--meo-scrollbar-thumb-hover', bar.hover);
+      setPreviewStyle(frameDocument.documentElement, '--meo-scrollbar-thumb-active', bar.active);
       host.style.setProperty('--meo-preview-foreground', foreground);
       host.style.setProperty('--meo-preview-background', background);
       optionsMenu?.style.setProperty('--meo-preview-foreground', foreground);
@@ -2428,7 +2385,7 @@ export function createPreviewController({
     previewTableLayout = null;
     loadingFrameText = renderedText;
     const large = assessment.windowedPreview;
-    const header = `<!DOCTYPE html><html lang="${uiLanguage}" data-meo-preview-large-document="${large}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">${katexStylesTag}<style data-meo-preview-styles>${styles}</style><style>${previewScrollbarStyles}${previewCodeCopyStyles}${previewImageActionStyles}${previewLatexMathViewportStyles}${previewSourcePositionMarkerStyles}.meo-export-doc a[data-meo-preview-href]{cursor:pointer}${previewSearchStyles}</style></head><body><div class="meo-export-page"><main class="meo-export-doc markdown-body">`;
+    const header = `<!DOCTYPE html><html lang="${uiLanguage}" data-meo-preview-large-document="${large}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">${katexStylesTag}<style data-meo-preview-styles>${styles}</style><style>${previewLayoutStyles}${previewScrollbarStyles}${previewCodeCopyStyles}${previewImageActionStyles}${previewLatexMathViewportStyles}${previewSourcePositionMarkerStyles}.meo-export-doc a[data-meo-preview-href]{cursor:pointer}${previewSearchStyles}</style></head><body><div class="meo-export-page"><main class="meo-export-doc markdown-body">`;
     const footer = '</main></div></body></html>';
     frame.onload = null;
     if (large && payload.html.length > 65_536) {

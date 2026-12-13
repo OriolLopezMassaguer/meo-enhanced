@@ -8,7 +8,7 @@ const build = await Bun.build({
   target: 'browser', format: 'iife'
 });
 if (!build.success) throw new Error(build.logs.map(String).join('\n'));
-const browser = await launchTestBrowser();
+const browser = await launchTestBrowser(undefined, undefined, true);
 let primaryError: unknown;
 try {
   const page = await browser.newPage();
@@ -102,10 +102,14 @@ try {
         const marks = Array.from(doc.querySelectorAll<HTMLElement>('.meo-preview-search-match'));
         const markers = Array.from(ruler.children) as HTMLElement[];
         return { count: marks.length, markers: markers.map(marker => Number.parseFloat(marker.style.top)),
+          gutter: doc.defaultView!.innerWidth - scroll.clientWidth,
+          markerGap: scroll.clientWidth - ruler.getBoundingClientRect().right,
           expected: [...new Set(marks.map(mark => Math.min(ruler.clientHeight - 3,
             Math.max(0, Math.round((mark.getBoundingClientRect().top + scroll.scrollTop) / scroll.scrollHeight * ruler.clientHeight)))))] };
       });
       assert.equal(geometry.count, 6);
+      assert.equal(geometry.gutter, 18, 'Preview reserves the document scrollbar hit area');
+      assert.ok(geometry.markerGap > 0, 'Preview search markers clear the native scrollbar');
       assert.deepEqual(geometry.markers, geometry.expected, 'Preview markers must follow rendered positions');
     }
   }

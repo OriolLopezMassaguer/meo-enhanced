@@ -1,3 +1,4 @@
+import { nativeScrollbarStyles } from './scrollbarStyles';
 import { mountSvgDocumentBlock } from './helpers/svgDocumentBlock';
 import { mountGraphCanvasPointer } from './helpers/graphCanvasPointer';
 import type { DocumentBlockContext, DocumentViewInstance, DocumentViewModule } from '../../src/documentViews';
@@ -90,7 +91,7 @@ export function createDocumentBlocks(host: Host) {
     let input = initial, key = memoryKey(input, view.id), revision = 0;
     const element = doc.createElement('div'); element.className = 'meo-contributed-block';
     const shadow = element.attachShadow({ mode: 'open' });
-    const sheet = doc.createElement('style'); sheet.textContent = styles + documentContentStyles;
+    const sheet = doc.createElement('style'); sheet.textContent = styles + documentContentStyles + nativeScrollbarStyles;
     const canvas = doc.createElement('div'); canvas.className = 'meo-contributed-canvas';
     const content = doc.createElement('div'); content.className = 'meo-contributed-content';
     if (mode === 'fullscreen') { element.style.cssText = 'height:100%;width:100%'; canvas.style.height = '100%'; }

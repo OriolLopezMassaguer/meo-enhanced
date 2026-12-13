@@ -1,6 +1,8 @@
 /* #region Shared colors, typography and base elements */
 :root {
   color-scheme: light dark;
+  --meo-document-bar-width: 18px;
+  --meo-document-edge: calc(var(--meo-document-bar-width) + 10px);
   --meo-background: var(--vscode-editor-background);
   --meo-inset-background: color-mix(
     in srgb,
@@ -15,9 +17,9 @@
   --meo-outline-background: var(--meo-background);
   --meo-outline-hover-background: color-mix(in srgb, var(--meo-foreground) 8%, transparent);
   --meo-outline-active-background: color-mix(in srgb, var(--meo-foreground) 14%, transparent);
-  --meo-scrollbar-thumb: var(--meo-semantic-scrollbarThumb, color-mix(in srgb, var(--meo-foreground) 38%, transparent));
-  --meo-scrollbar-thumb-hover: var(--meo-semantic-scrollbarThumbHover, color-mix(in srgb, var(--meo-foreground) 50%, transparent));
-  --meo-scrollbar-thumb-active: var(--meo-semantic-scrollbarThumbActive, color-mix(in srgb, var(--meo-foreground) 62%, transparent));
+  --meo-scrollbar-thumb: var(--meo-document-scrollbar-thumb, var(--meo-semantic-scrollbarThumb));
+  --meo-scrollbar-thumb-hover: var(--meo-document-scrollbar-thumb-hover, var(--meo-semantic-scrollbarThumbHover));
+  --meo-scrollbar-thumb-active: var(--meo-document-scrollbar-thumb-active, var(--meo-semantic-scrollbarThumbActive));
   --meo-surface-background: var(--meo-content-sideBar-background);
   --meo-active-line-bg: color-mix(in srgb, var(--meo-content-editor-selectionBackground) 20%, transparent 80%);
   --meo-selection-bg: color-mix(
@@ -248,7 +250,7 @@ body {
   --meo-scroll-top-foreground: var(--meo-foreground);
   --meo-scroll-top-focus: var(--meo-document-focus, var(--meo-ui-focus));
   position: absolute;
-  right: 16px;
+  right: var(--meo-document-edge);
   bottom: 18px;
   z-index: var(--meo-layer-document-floating);
   display: inline-flex;
@@ -312,7 +314,7 @@ html[data-meo-ui-contrast='high'] .document-scroll-top {
 .editor-root.outline-visible
   .editor-wrapper[data-outline-mode='floating'][data-outline-position='right']
   .document-scroll-top {
-  right: calc(var(--meo-outline-width, 260px) + 32px);
+  right: calc(var(--meo-outline-width, 260px) + var(--meo-document-edge) + 16px);
 }
 
 /* #endregion */
@@ -1199,25 +1201,7 @@ html[data-editor-appearance='light'] .segmented-control-button:not(.is-active):i
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  scrollbar-width: auto;
-  scrollbar-color: auto;
 }
-
-.preview-font-results::-webkit-scrollbar, .settings-shortcut-picker-results::-webkit-scrollbar { width: 6px; }
-.preview-font-results::-webkit-scrollbar-track,
-.settings-shortcut-picker-results::-webkit-scrollbar-track,
-.preview-font-results::-webkit-scrollbar-track-piece,
-.settings-shortcut-picker-results::-webkit-scrollbar-track-piece,
-.preview-font-results::-webkit-scrollbar-corner,
-.settings-shortcut-picker-results::-webkit-scrollbar-corner { background: transparent; border: 0; box-shadow: none; }
-.preview-font-results::-webkit-scrollbar-thumb, .settings-shortcut-picker-results::-webkit-scrollbar-thumb { min-height: 24px; border: 1px solid transparent; border-radius: 999px; background: transparent; background-clip: padding-box; }
-:is(.preview-font-picker, .settings-shortcut-picker):is(:hover, :focus-within) .preview-font-results::-webkit-scrollbar-thumb,
-:is(.preview-font-picker, .settings-shortcut-picker):is(:hover, :focus-within) .settings-shortcut-picker-results::-webkit-scrollbar-thumb { background-color: var(--meo-ui-scrollbar); }
-:is(.preview-font-picker, .settings-shortcut-picker) .preview-font-results::-webkit-scrollbar-thumb:hover,
-:is(.preview-font-picker, .settings-shortcut-picker) .settings-shortcut-picker-results::-webkit-scrollbar-thumb:hover { background-color: var(--meo-ui-scrollbar-hover); }
-:is(.preview-font-picker, .settings-shortcut-picker) .preview-font-results::-webkit-scrollbar-thumb:active,
-:is(.preview-font-picker, .settings-shortcut-picker) .settings-shortcut-picker-results::-webkit-scrollbar-thumb:active { background-color: var(--meo-ui-scrollbar-active); }
-.preview-font-results::-webkit-scrollbar-button, .settings-shortcut-picker-results::-webkit-scrollbar-button { display: none; }
 
 :is(.preview-dropdown-panel.preview-font-picker, .settings-shortcut-picker) .preview-dropdown-option {
   display: flex;
@@ -2635,12 +2619,6 @@ html[data-editor-appearance='dark'] .cm-editor.meo-mode-live {
   box-sizing: border-box;
 }
 
-/* Optional document views share the editor's native scrollbar skin. */
-:is(.cm-editor .cm-scroller, .mm-view-canvas, .mm-view-canvas *) {
-  scrollbar-color: var(--meo-scrollbar-thumb) transparent;
-  scrollbar-width: thin;
-}
-
 .meo-content-max-width-enabled .editor-host > .cm-editor > .cm-scroller {
   /* Keep the native scrollbar and overview rulers at the full-width edge.
      Shared padding narrows the space for gutters and content together. */
@@ -2656,46 +2634,6 @@ html[data-editor-appearance='dark'] .cm-editor.meo-mode-live {
   /* CodeMirror aligns the gutter with document padding. The scrollport still
      starts at the top edge for sticky controls and native reveals. */
   padding-top: 16px;
-}
-
-:is(.cm-editor .cm-scroller, .mm-view-canvas, .mm-view-canvas *)::-webkit-scrollbar {
-  -webkit-appearance: none;
-  width: 10px !important;
-  height: 10px !important;
-}
-
-:is(.cm-editor .cm-scroller, .mm-view-canvas, .mm-view-canvas *)::-webkit-scrollbar-track {
-  -webkit-appearance: none;
-  background: transparent !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-:is(.cm-editor .cm-scroller, .mm-view-canvas, .mm-view-canvas *)::-webkit-scrollbar-thumb {
-  -webkit-appearance: none;
-  background: var(--meo-scrollbar-thumb) !important;
-  background-clip: border-box !important;
-  border: 0 !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-:is(.cm-editor .cm-scroller, .mm-view-canvas, .mm-view-canvas *)::-webkit-scrollbar-thumb:hover {
-  -webkit-appearance: none;
-  background: var(--meo-scrollbar-thumb-hover) !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-:is(.cm-editor .cm-scroller, .mm-view-canvas, .mm-view-canvas *)::-webkit-scrollbar-thumb:active {
-  -webkit-appearance: none;
-  background: var(--meo-scrollbar-thumb-active) !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-:is(.cm-editor .cm-scroller, .mm-view-canvas, .mm-view-canvas *)::-webkit-scrollbar-corner {
-  background: transparent !important;
 }
 
 .cm-editor .cm-gutters {
@@ -5946,7 +5884,7 @@ html[data-editor-appearance='light'] .meo-visual-control-btn {
 }
 
 .editor-wrapper[data-outline-mode='floating'][data-outline-position='right'] .outline-sidebar {
-  right: 16px;
+  right: var(--meo-document-edge);
 }
 
 .outline-header {
@@ -6005,8 +5943,6 @@ html[data-editor-appearance='light'] .meo-visual-control-btn {
   min-height: 0;
   padding: 4px 4px 30px;
   scrollbar-gutter: stable;
-  scrollbar-color: transparent transparent;
-  scrollbar-width: thin;
 }
 
 .outline-visible-range {
@@ -6019,62 +5955,11 @@ html[data-editor-appearance='light'] .meo-visual-control-btn {
   pointer-events: none;
 }
 
-.outline-sidebar:hover .outline-content {
-  scrollbar-color: var(
-    --meo-outline-scrollbar-thumb,
-    var(--meo-scrollbar-thumb, color-mix(in srgb, var(--meo-ui-text) 22%, transparent))
-  ) transparent;
-}
-
-.outline-content::-webkit-scrollbar {
-  -webkit-appearance: none;
-  width: 10px !important;
-  height: 10px !important;
-}
-
-.outline-content::-webkit-scrollbar-track {
-  -webkit-appearance: none;
-  background: transparent !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-.outline-content::-webkit-scrollbar-thumb {
-  -webkit-appearance: none;
-  background: var(--meo-outline-scrollbar-thumb, var(--meo-scrollbar-thumb)) !important;
-  background-clip: border-box !important;
-  border: 0 !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-.outline-content::-webkit-scrollbar-thumb:hover {
-  -webkit-appearance: none;
-  background: var(--meo-outline-scrollbar-thumb-hover, var(--meo-scrollbar-thumb-hover)) !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-.outline-content::-webkit-scrollbar-thumb:active {
-  -webkit-appearance: none;
-  background: var(--meo-outline-scrollbar-thumb-active, var(--meo-scrollbar-thumb-active)) !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-.outline-content::-webkit-scrollbar-corner {
-  background: transparent !important;
-}
-
 .outline-empty {
   padding: 12px 14px;
   font-size: 12px;
   color: var(--meo-outline-muted-foreground, var(--meo-ui-text-muted));
   font-style: italic;
-}
-
-.outline-sidebar:not(:hover) .outline-content::-webkit-scrollbar-thumb {
-  background: transparent !important;
 }
 
 .outline-tree {
@@ -6223,6 +6108,11 @@ html[data-editor-appearance='light'] .meo-visual-control-btn {
   transition: background-color 120ms ease;
 }
 
+/* Keep the inner half of the resize handle clear of the native scrollbar. */
+.editor-wrapper[data-outline-position='left'] .outline-content {
+  margin-right: 6px;
+}
+
 .editor-wrapper[data-outline-position='left'] .outline-resizer {
   right: -6px;
 }
@@ -6245,14 +6135,6 @@ html[data-editor-appearance='light'] .meo-visual-control-btn {
 .outline-resizer:hover::before,
 body.outline-resizing .outline-resizer::before {
   background: #316dca;
-}
-
-.outline-sidebar:has(.outline-resizer:hover) .outline-content {
-  scrollbar-color: transparent transparent;
-}
-
-.outline-sidebar:has(.outline-resizer:hover) .outline-content::-webkit-scrollbar-thumb {
-  background: transparent !important;
 }
 
 body.outline-resizing {
@@ -6572,10 +6454,12 @@ body.outline-resizing .preview-frame {
   background-color: var(--meo-selection-bg) !important;
 }
 
+/* Git occupies the clear inner edge of the gutter. Search sits in the
+   scroller's right padding, outside even the expanded thumb and track. */
 .cm-editor .meo-git-overview-ruler {
   position: absolute;
   top: 0;
-  right: 10px;
+  right: calc(var(--meo-document-bar-width) - 2px);
   bottom: 0;
   width: 3px;
   border-left: 1px solid transparent;
@@ -6620,7 +6504,7 @@ body.outline-resizing .preview-frame {
 .cm-editor .meo-search-overview-ruler {
   position: absolute;
   top: 0;
-  right: 3px;
+  right: calc(var(--meo-document-bar-width) + 2px);
   bottom: 0;
   width: 6px;
   pointer-events: none;
@@ -6963,48 +6847,6 @@ body.outline-resizing .preview-frame {
   overflow-x: clip;
   overflow-y: visible;
   overflow-clip-margin: 1px;
-  scrollbar-color: var(--meo-scrollbar-thumb) transparent;
-  scrollbar-width: thin;
-}
-
-.cm-editor .meo-md-html-table-wrap::-webkit-scrollbar {
-  -webkit-appearance: none;
-  width: 10px !important;
-  height: 10px !important;
-}
-
-.cm-editor .meo-md-html-table-wrap::-webkit-scrollbar-track {
-  -webkit-appearance: none;
-  background: transparent !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-.cm-editor .meo-md-html-table-wrap::-webkit-scrollbar-thumb {
-  -webkit-appearance: none;
-  background: var(--meo-scrollbar-thumb) !important;
-  background-clip: border-box !important;
-  border: 0 !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-.cm-editor .meo-md-html-table-wrap::-webkit-scrollbar-thumb:hover {
-  -webkit-appearance: none;
-  background: var(--meo-scrollbar-thumb-hover) !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-.cm-editor .meo-md-html-table-wrap::-webkit-scrollbar-thumb:active {
-  -webkit-appearance: none;
-  background: var(--meo-scrollbar-thumb-active) !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-
-.cm-editor .meo-md-html-table-wrap::-webkit-scrollbar-corner {
-  background: transparent !important;
 }
 
 .cm-editor .meo-md-html-table {
@@ -7957,7 +7799,6 @@ html .cm-editor .meo-md-html-table-context-menu {
   opacity: 1;
   backdrop-filter: none;
   box-shadow: var(--meo-ui-shadow);
-  scrollbar-width: thin;
 }
 
 .cm-editor .meo-md-html-table-context-menu[hidden] {
@@ -9132,7 +8973,7 @@ textarea.settings-shortcut-field-input { resize: vertical; font-family: var(--me
   .settings-title { margin: 0; font-size: 16px; }
   .settings-tabs {
     grid-column: 1 / -1; flex-flow: row wrap; margin: 0 -4px; max-height: min(132px, 26dvh);
-    overflow-x: hidden; scrollbar-width: thin;
+    overflow-x: hidden;
   }
   .settings-tab { min-height: 30px; font-size: 13px; padding: 4px 7px; gap: 5px; }
   .settings-tab > svg { display: none; }
@@ -9279,7 +9120,7 @@ html[data-editor-appearance='dark'] .settings-status { color: var(--meo-ui-dange
 .meo-html-suggestions[data-html-kind='property'] { --meo-suggestion-width: max(224px, 17.23em); }
 .meo-html-suggestions[data-html-kind='constant'] { --meo-suggestion-width: max(304px, 23.38em); }
 .meo-math-suggestions { --meo-suggestion-width: max(336px, 25.85em); }
-.meo-suggestion-guidance { position: relative; box-sizing: border-box; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 8px 6px; background: var(--meo-ui-surface-raised); color: var(--meo-ui-text-muted); font: 12px/18px var(--vscode-font-family, system-ui, sans-serif); white-space: nowrap; overflow-x: auto; scrollbar-width: thin; }
+.meo-suggestion-guidance { position: relative; box-sizing: border-box; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 8px 6px; background: var(--meo-ui-surface-raised); color: var(--meo-ui-text-muted); font: 12px/18px var(--vscode-font-family, system-ui, sans-serif); white-space: nowrap; overflow-x: auto; }
 .meo-suggestion-guidance::before { content: ''; position: absolute; left: 8px; right: 8px; top: 0; height: 1px; background: var(--meo-ui-separator); pointer-events: none; }
 .meo-input-suggestions[data-placement='above'] .meo-suggestion-guidance { order: -1; padding-block: 6px 7px; }
 .meo-input-suggestions[data-placement='above'] .meo-suggestion-guidance::before { top: auto; bottom: 0; }
@@ -9306,18 +9147,8 @@ html[data-editor-appearance='dark'] .meo-input-suggestions {
   overflow-x: hidden;
   overflow-y: scroll;
   scrollbar-gutter: stable;
-  scrollbar-width: auto;
-  /* Non-auto scrollbar-color suppresses the hover-only WebKit skin in Chromium. */
-  scrollbar-color: auto;
   background: transparent;
 }
-.meo-suggestion-list::-webkit-scrollbar { width: 6px; }
-.meo-suggestion-list::-webkit-scrollbar-track, .meo-suggestion-list::-webkit-scrollbar-track-piece { background: transparent; box-shadow: none; border: 0; }
-.meo-suggestion-list::-webkit-scrollbar-corner { background: transparent; }
-.meo-suggestion-list::-webkit-scrollbar-thumb { border: 1px solid transparent; border-radius: 999px; background: transparent; background-clip: padding-box; }
-.meo-input-suggestions:hover .meo-suggestion-list::-webkit-scrollbar-thumb { background-color: var(--meo-ui-scrollbar); }
-.meo-input-suggestions:hover .meo-suggestion-list::-webkit-scrollbar-thumb:hover { background-color: var(--meo-ui-scrollbar-hover); }
-.meo-suggestion-list::-webkit-scrollbar-button { display: none; }
 .meo-input-suggestion {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) fit-content(45%);
@@ -9606,9 +9437,6 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .meo-suggestion-match { color: var(--meo-ui-text-selected); }
 .meo-suggestion-match { font-weight: 600; }
 .meo-input-suggestion:hover:not([aria-selected='true']) { background: var(--meo-ui-surface-hover); color: var(--meo-ui-text); }
-.settings-content, .preview-dropdown-panel { scrollbar-color: var(--meo-ui-scrollbar) transparent; }
-.meo-input-suggestions:hover .meo-suggestion-list::-webkit-scrollbar-thumb { background-color: var(--meo-ui-scrollbar); }
-.meo-input-suggestions:hover .meo-suggestion-list::-webkit-scrollbar-thumb:hover { background-color: var(--meo-ui-scrollbar-hover); }
 .outline-sidebar, .outline-header-label, .outline-item { color: var(--meo-outline-foreground); }
 .outline-item:is(:hover, :focus-visible, .is-visible-first) { color: var(--meo-outline-emphasis, var(--meo-ui-text-emphasis-content, #79b8ff)); }
 /* Source owns native editor chrome and TextMate styling independently of Live. */
@@ -9617,9 +9445,6 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   --meo-selection-bg: var(--meo-source-selection);
   --meo-active-line-bg: var(--meo-source-line);
   --meo-line-number-foreground: var(--meo-source-line-number);
-  --meo-scrollbar-thumb: var(--meo-ui-scrollbar);
-  --meo-scrollbar-thumb-hover: var(--meo-ui-scrollbar-hover);
-  --meo-scrollbar-thumb-active: var(--meo-ui-scrollbar-active);
 }
 .cm-editor.meo-mode-source,
 .cm-editor.meo-mode-source .cm-scroller,
@@ -9862,7 +9687,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 }
 .meo-actions-search button { color: var(--meo-ui-text-muted); }
 .meo-actions-list {
-  padding: 5px 7px 7px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  padding: 5px 7px 7px; overflow: auto; overscroll-behavior: contain;
   scroll-padding-block: 5px;
 }
 .meo-actions-list p { color: var(--meo-ui-text-muted); text-align: center; padding: 18px 8px; }
@@ -9988,7 +9813,6 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   max-height: calc(100dvh - 46px);
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   gap: 1px;
   padding: 5px;
 }
@@ -10232,7 +10056,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 .meo-check[aria-busy='true'] .meo-check-status:not(.is-empty) { display: none; }
 .meo-check-list {
   min-height: 0; flex: 1; overflow: auto; padding: 0 6px 6px; overscroll-behavior: contain;
-  scrollbar-width: thin; scroll-padding-block: 5px;
+  scroll-padding-block: 5px;
 }
 .meo-check-issue {
   position: relative;

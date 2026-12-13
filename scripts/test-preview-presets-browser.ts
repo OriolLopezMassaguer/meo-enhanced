@@ -204,7 +204,7 @@ try {
         })(),
         diagramPadding: style('.meo-export-mermaid').paddingTop,
         nodeFill: style('.meo-export-mermaid-svg .node rect').fill,
-        scrollbar: win.getComputedStyle(scroller).scrollbarColor,
+        scrollbar: win.getComputedStyle(scroller, '::-webkit-scrollbar').width,
         track: win.getComputedStyle(scroller, '::-webkit-scrollbar-track').backgroundColor,
         canScroll: scroller.scrollHeight > scroller.clientHeight,
         overflow: scroller.scrollWidth > scroller.clientWidth
@@ -229,8 +229,8 @@ try {
     assert.deepEqual(actual.diagramSize, [440, 152]);
     assert.equal(actual.diagramPadding, '0px');
     if (appearance === 'light') assert.equal(actual.nodeFill, 'rgb(236, 236, 255)');
-    assert.ok(actual.scrollbar.endsWith(background), 'The scrollbar track must not expose the differently themed host');
-    assert.equal(actual.track, background, 'The WebKit scrollbar fallback also has an opaque track');
+    assert.equal(actual.scrollbar, '18px', 'Presets share the vertical document scrollbar hit area');
+    assert.equal(actual.track, background, 'The opaque scrollbar track must cover the differently themed host');
     assert.ok(actual.canScroll && !actual.overflow);
     const labelGeometry = await page.evaluate(() => {
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
@@ -274,10 +274,16 @@ try {
   });
   await waitFor(() => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('.meo-export-mermaid.is-rendered svg'));
   const defaultDiagram = await readDiagram();
-  const defaultScrollbar = await page.evaluate(() => {
+  // Compare the complete palette. The pointer can still be over a dropdown
+  // option when the iframe reappears, so the current thumb may be hovered.
+  const readScrollbar = () => page.evaluate(() => {
     const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-    return doc.defaultView!.getComputedStyle(doc.scrollingElement!).scrollbarColor;
+    const style = doc.defaultView!.getComputedStyle(doc.scrollingElement!);
+    return ['rest', 'hover', 'active'].map(state => style.getPropertyValue('--meo-bar-' + state).trim());
   });
+  const defaultScrollbar = await readScrollbar();
+  assert.equal(new Set(defaultScrollbar).size, 3);
+  assert.ok(defaultScrollbar.every(Boolean));
   assert.ok((await read()).comments && (await read()).font.includes('Georgia'));
   assert.equal((await read()).highlighted, false);
   await choose('preset', 'github-readme');
@@ -353,10 +359,7 @@ try {
   assert.deepEqual(restored.hidden, [false, false, false, false]);
   assert.equal(await page.$eval('.preview-font-family-dropdown', button => (button as HTMLButtonElement).disabled), false);
   assert.equal(await page.$eval('.preview-width-dropdown', button => (button as HTMLButtonElement).disabled), true);
-  assert.equal(await page.evaluate(() => {
-    const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-    return doc.defaultView!.getComputedStyle(doc.scrollingElement!).scrollbarColor;
-  }), defaultScrollbar, 'Switching back leaves the original Default scrollbar styling intact');
+  assert.deepEqual(await readScrollbar(), defaultScrollbar, 'Switching back restores all three Default scrollbar colors');
   assert.ok(await page.evaluate(() => {
     const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
     const rect = doc.querySelector('#section-20')!.getBoundingClientRect();

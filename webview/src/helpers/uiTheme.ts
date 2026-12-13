@@ -1,3 +1,4 @@
+import { installEditorScrollbars, scrollbarColors } from '../scrollbarStyles';
 import { darkCssVariableOverrides } from '../themes/editorDarkTheme';
 import { lightCssVariableOverrides } from '../themes/editorLightTheme';
 import { defaultUiColors } from '../themes/defaultUiColors';
@@ -154,6 +155,7 @@ function createColorTools(appearance: 'light' | 'dark') {
 }
 
 export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean, overrides: UiColorOverrides = {}): void {
+  installEditorScrollbars();
   const style = document.documentElement.style;
   const fallback = appearance === 'light' ? lightCssVariableOverrides : darkCssVariableOverrides;
   const defaults = defaultUiColors[appearance];
@@ -332,9 +334,10 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       roles['link-background'] = footnoteBackground;
       roles.shadow = appearance === 'light' ? '0 4px 12px rgb(0 0 0 / 14%)' : '0 4px 14px rgb(0 0 0 / 38%)';
       roles.scrim = appearance === 'light' ? 'rgb(0 0 0 / 28%)' : 'rgb(0 0 0 / 45%)';
-      roles.scrollbar = `color-mix(in srgb, ${rgb(text)} 32%, transparent)`;
-      roles['scrollbar-hover'] = `color-mix(in srgb, ${rgb(text)} 48%, transparent)`;
-      roles['scrollbar-active'] = `color-mix(in srgb, ${rgb(text)} 62%, transparent)`;
+      const uiBar = scrollbarColors(neutral(surface)[0], highContrast);
+      roles.scrollbar = uiBar.rest;
+      roles['scrollbar-hover'] = uiBar.hover;
+      roles['scrollbar-active'] = uiBar.active;
       const documentSurfaces = [contentSurface, inlineSurface, blockSurface, tableSurface];
       const documentLine = nativeBorder ?? fit(mix(contentSurface, documentTint, 0.06), [contentSurface, blockSurface, tableSurface], 1.4);
       const blockBorder = nativeBorder ?? fit(documentLine, [blockSurface, contentSurface], documentDark ? 1.75 : 1.65);
@@ -358,6 +361,11 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
         'action-text': actionMuted, 'action-hover-text': actionHover,
         'active-line': highContrast ? contentSurface : mix(contentSurface, documentTint, documentDark ? 0.06 : 0.025)
       }).map(([role, value]) => [role, rgb(value)]));
+      // Source and Live can sit on a document background opposite to the UI.
+      const bar = scrollbarColors(neutral(contentSurface)[0], highContrast);
+      documentRoles['scrollbar-thumb'] = bar.rest;
+      documentRoles['scrollbar-thumb-hover'] = bar.hover;
+      documentRoles['scrollbar-thumb-active'] = bar.active;
       paletteCache = { key, roles, documentRoles };
     }
     for (const [role, value] of Object.entries(paletteCache.roles)) style.setProperty('--meo-ui-' + role, value);
@@ -425,6 +433,19 @@ export function applyToastPalette(card: HTMLElement, background: string, icon: '
   }
 }
 
+export function previewScrollbarColors(background: string, highContrast: boolean) {
+  const opaque = opaqueRgbPattern.exec(background);
+  if (opaque) {
+    return scrollbarColors(neutral([Number(opaque[1]), Number(opaque[2]), Number(opaque[3])])[0], highContrast);
+  }
+  const { sample, dispose } = createColorTools('dark');
+  try {
+    return scrollbarColors(neutral(sample(background))[0], highContrast);
+  } finally {
+    dispose();
+  }
+}
+
 export interface DocumentSurfacePaletteInput {
   background: string;
   foreground: string;
@@ -473,9 +494,10 @@ function applyDocumentSurfacePalette(sidebar: HTMLElement, input: DocumentSurfac
       danger: fit(sample(inputs.danger || rgb(text), background), surfaces, 4.55)
     };
     for (const [role, value] of Object.entries(roles)) sidebar.style.setProperty(prefix + role, rgb(value));
-    for (const [role, amount] of [['scrollbar-thumb', 38], ['scrollbar-thumb-hover', 50], ['scrollbar-thumb-active', 62]] as const) {
-      sidebar.style.setProperty(prefix + role, `color-mix(in srgb, ${rgb(text)} ${amount}%, transparent)`);
-    }
+    const bar = scrollbarColors(neutral(background)[0], highContrast);
+    sidebar.style.setProperty(prefix + 'scrollbar-thumb', bar.rest);
+    sidebar.style.setProperty(prefix + 'scrollbar-thumb-hover', bar.hover);
+    sidebar.style.setProperty(prefix + 'scrollbar-thumb-active', bar.active);
     sidebar.style.setProperty(prefix + 'shadow', `0 8px 28px rgb(0 0 0 / ${dark ? 45 : 16}%)`);
     sidebar.style.colorScheme = dark ? 'dark' : 'light';
     outlinePaletteKeys.set(sidebar, key);

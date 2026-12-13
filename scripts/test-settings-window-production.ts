@@ -1457,7 +1457,7 @@ try {
         radius: getComputedStyle(option).borderRadius,
       };
     });
-    assert.deepEqual(menu, { scrollable: true, scrollbarWidth: '6px', radius: '3px' });
+    assert.deepEqual(menu, { scrollable: true, scrollbarWidth: '10px', radius: '3px' });
     assert.equal(await page.$eval(codeBlock + ' .settings-shortcut-picker-name', option => option.textContent), '代码块');
     assert.ok(await page.$eval(pickerResults, list => Array.from(list.children).every(option => option.matches('button[data-shortcut-choice]'))),
       'The step menu is one continuous list of options');

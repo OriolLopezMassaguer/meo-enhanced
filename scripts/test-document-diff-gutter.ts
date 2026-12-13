@@ -210,11 +210,16 @@ async function assertConstrainedContentMatchesWindow(page: Page): Promise<void> 
             if (Math.abs(scroller.right - window.innerWidth) > 1) {
               throw new Error(`Scrollbar moved away from the window edge: ${scroller.right} vs ${window.innerWidth}`);
             }
-            for (const [selector, inset] of [['.meo-git-overview-ruler', 10], ['.meo-search-overview-ruler', 3]] as const) {
+            for (const [selector, inset] of [['.meo-git-overview-ruler', 16], ['.meo-search-overview-ruler', 20]] as const) {
               const ruler = document.querySelector(selector)!;
               if (!ruler.children.length || Math.abs(window.innerWidth - ruler.getBoundingClientRect().right - inset) > 1) {
                 throw new Error(`${selector} did not keep its markers at the window edge`);
               }
+            }
+            const search = document.querySelector('.meo-search-overview-ruler')!.getBoundingClientRect();
+            const git = document.querySelector('.meo-git-overview-ruler')!.getBoundingClientRect();
+            if (search.right > git.left || git.right >= scroller.right - 15) {
+              throw new Error('Search, Git and expanded scrollbar must occupy separate lanes');
             }
             const selectors = ['.cm-gutters', '.cm-content', '.cm-line',
               '.cm-lineNumbers .cm-gutterElement', '.meo-git-gutter-stripe',

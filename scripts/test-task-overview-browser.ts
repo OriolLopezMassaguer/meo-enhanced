@@ -176,9 +176,10 @@ try {
   await checkFileMenu('light');
   await checkListScroll('light', 1200); await page.setViewport({ width: 1200, height: 800 });
   assert(await page.evaluate(() => {
-    const editor = getComputedStyle(document.querySelector('.cm-scroller')!);
-    const list = getComputedStyle(document.querySelector('.task-list')!);
-    return list.scrollbarWidth === editor.scrollbarWidth && list.scrollbarColor !== 'auto';
+    const editor = document.querySelector('.cm-scroller')!;
+    const list = document.querySelector('.task-list')!;
+    return [editor, list].every(element => getComputedStyle(element, '::-webkit-scrollbar').width === '18px'
+      && getComputedStyle(element, '::-webkit-scrollbar-thumb').backgroundColor !== 'rgba(0, 0, 0, 0)');
   }), 'Task lists use the shared editor scrollbar skin');
   const target = `input[data-task-key^="${b}:"]`;
   await page.click(target);

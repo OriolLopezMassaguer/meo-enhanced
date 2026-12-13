@@ -524,7 +524,7 @@ try {
       assert.equal(layout.twoLines, documents, kind + ': only Wiki document candidates use two aligned lines');
       assert.equal(layout.uniformHeight, true, kind + ': row geometry remains stable for viewport clipping and scrolling');
       if (documents) { assert.equal(layout.fallback, candidates[23].insert); assert.equal(layout.repeatedDetail, candidates[24].detail); }
-      assert.equal(layout.scrollbar, '6px'); assert.equal(layout.track, 'rgba(0, 0, 0, 0)');
+      assert.equal(layout.scrollbar, '10px'); assert.equal(layout.track, 'rgba(0, 0, 0, 0)');
       assert.equal(layout.match?.toLowerCase(), kind === 'headings' ? 'shared' : kind === 'emoji' ? 's' : 'note');
       if (kind === 'headings') assert.equal(layout.detail, '#shared-title', 'duplicate headings expose their canonical anchors');
       else if (kind === 'emoji') { assert.equal(layout.label, ':smile:'); assert.equal(layout.detail, '😄'); }
