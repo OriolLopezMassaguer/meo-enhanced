@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import * as os from 'node:os';
 import type { EditorServiceRequest, EditorServiceResponse, EditorServiceValue, LinkCandidate } from '../protocol/editorServices';
 import { markdownPathTarget, resolveMarkdownReference } from './markdownPathTargets';
+import { citationCandidates } from './citationCandidates';
 import { resolveWikiResource, wikiLinkCandidates, wikiPathDirectory } from './wikiResources';
 
 async function pathCandidates(query: string, document: vscode.Uri, wiki: boolean): Promise<LinkCandidate[]> {
@@ -59,6 +60,7 @@ export async function runEditorService(request: EditorServiceRequest, documentUr
         architecture: os.arch(), remoteName: vscode.env.remoteName ?? '' } };
     } else {
       const lookup = request.kind === 'documents' ? wikiLinkCandidates(request.query, documentUri)
+        : request.kind === 'citations' ? citationCandidates(request.query, documentUri)
         : request.kind === 'paths' ? pathCandidates(request.query, documentUri, request.wiki === true)
         : headingCandidates(request.target, request.query, documentUri, request.wiki === true);
       let timer: ReturnType<typeof setTimeout>;

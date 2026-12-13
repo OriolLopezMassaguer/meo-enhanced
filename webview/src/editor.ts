@@ -14,7 +14,7 @@ import { blockInsertionLocation, insertedTableLineCount, markdownSyntaxContext, 
   planMarkdownBlockWrap, protectedMarkdownEdit, type MarkdownInputContext } from './editor/blockInsertion';
 import { createInputSuggestions, refreshInputSuggestions } from './editor/inputSuggestions';
 import { insertShortcutSnippet, insertSourceCellSnippet } from './editor/shortcutSnippet';
-import type { LinkCandidate } from '../../src/protocol/editorServices';
+import type { LinkCandidate, LinkCandidateKind } from '../../src/protocol/editorServices';
 import { sourceTableAt, createSourceTableCommandTarget, tableShortcutCommands, type SourceTable } from './editor/sourceTableCommands';
 import type { TableCommand, TableCommandTarget } from './application/tableCommand';
 import { webviewShortcutPlatform } from './helpers/shortcuts';
@@ -272,7 +272,7 @@ type CreateEditorOptions = {
   initialLatexDelimiters?: boolean;
   initialInputAssistance?: InputAssistance;
   openInputSuggestionSettings?: (setting: InputSuggestionSetting) => void;
-  requestLinkCandidates?: (input: { kind: 'documents' | 'paths' | 'headings'; query: string; target: string; wiki?: boolean }) => Promise<readonly LinkCandidate[]>;
+  requestLinkCandidates?: (input: { kind: LinkCandidateKind; query: string; target: string; wiki?: boolean }) => Promise<readonly LinkCandidate[]>;
   initialDiagnostics?: readonly EditorDiagnostic[];
   initialImageIntrinsicSizes?: readonly import('../../src/foundation/imageDimensions').ImageIntrinsicSize[];
   mermaidDiagramPresentationFactory: MermaidDiagramPresentationFactory;

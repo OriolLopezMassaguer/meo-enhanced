@@ -1,10 +1,24 @@
 import type { InputAssistance, InputSuggestionSetting } from '../../../src/foundation/editingPreferences';
-export type SuggestionContext = { readonly type: 'slash' | 'emoji' | 'documents' | 'paths' | 'headings'; readonly query: string; readonly target: string; readonly length: number; readonly wiki: boolean };
+export type SuggestionContext = { readonly type: 'slash' | 'emoji' | 'documents' | 'paths' | 'headings' | 'citations'; readonly query: string; readonly target: string; readonly length: number; readonly wiki: boolean };
 export function inputSuggestionSetting(kind: SuggestionContext['type'] | 'math' | 'html'): InputSuggestionSetting {
-  return kind === 'documents' || kind === 'paths' || kind === 'headings' ? 'documentSuggestions' : kind;
+  return kind === 'documents' || kind === 'paths' || kind === 'headings' || kind === 'citations' ? 'documentSuggestions' : kind;
 }
 /** Address ownership is independent of whether suggestions are enabled or available. */
 export const isSuggestionAddress = (before: string) => /\]\([^)]*$|\]\[[^\]]*$|\[\[[^\]]*$|!\[[^\]]*$|<[^>]*$|(?:[a-z][a-z0-9+.-]*:\/+|www\.)[^\s]*$/i.test(before);
+/** A character that cannot continue a Pandoc citation key: completion replaces the key up to it. */
+export const citationKeyEnd = /[^\p{L}\p{N}_:.#$%&+?<>~\/-]/u;
+/**
+ * Pandoc citation being typed (`@key`, `[@key`, `[see @key, p. 3; -@key`): the key typed so far, or null.
+ * `@` after a letter or digit is an e-mail address; inside an open CriticMarkup comment it names the author.
+ */
+export function detectCitation(before: string): string | null {
+  const match = /(?:^|[^\p{L}\p{N}_@\\])@([\p{L}\p{N}_](?:[\p{L}\p{N}_:.#$%&+?<>~\/-]{0,200})?)?$/u.exec(before);
+  if (!match) return null;
+  const prefix = before.slice(0, match.index + 1);
+  // Like isSuggestionAddress, but CriticMarkup's `<<}` is not an open HTML tag or autolink.
+  if (/\{>>(?:(?!<<\}).)*$/.test(prefix) || /\]\([^)]*$|\]\[[^\]]*$|\[\[[^\]]*$|!\[[^\]]*$|<[^>\s]*$|(?:[a-z][a-z0-9+.-]*:\/+|www\.)[^\s]*$/i.test(prefix)) return null;
+  return match[1] ?? '';
+}
 /** Pinyin separators affect the current preedit segment only; lengths and directory prefixes remain literal. */
 export function detectSuggestionContext(before: string, preferences: InputAssistance, composing = false): SuggestionContext | null {
   if (before.length > 1000) return null;
@@ -12,6 +26,8 @@ export function detectSuggestionContext(before: string, preferences: InputAssist
   const emoji = preferences.emoji ? /(?:^|\s):([a-z0-9_+-][a-z0-9_+'-]*)$/i.exec(before) : null;
   if (emoji && (composing || !emoji[1].includes("'"))) return { type: 'emoji', query: query(emoji[1]), target: '', length: emoji[1].length + 1, wiki: false };
   if (!preferences.documentSuggestions) return null;
+  const citation = detectCitation(before);
+  if (citation !== null) return { type: 'citations', query: query(citation), target: '', length: citation.length, wiki: false };
   const wiki = /\[\[([^\]\n|]{0,500})$/.exec(before);
   const path = wiki ? null : /\[[^\]\n]*\]\(([^)\n]{0,500})$/.exec(before);
   const match = wiki ?? path;

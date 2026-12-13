@@ -326,6 +326,7 @@
       "scripts/test-causal-frame-settlement.ts",
       "scripts/test-changes-review.ts",
       "scripts/test-ci-workflow.ts",
+      "scripts/test-citation-candidates.ts",
       "scripts/test-clipboard-image-root.ts",
       "scripts/test-color-swatches.ts",
       "scripts/test-comment-visibility.ts",

@@ -25,6 +25,8 @@ const prepare = async (text: string, cursor: number, mode = 'source', appearance
           const rows = [{ label: longName, insert: 'project-plan|项目规划', detail: longPath }, { label: g.refreshed ? 'Short refreshed' : 'Short', insert: 'short', detail: 'short.md' }];
           return g.refreshed ? rows.reverse() : rows;
         }
+        if (request.kind === 'citations') return [{ label: 'lawvere1969', insert: 'lawvere1969', detail: 'Lawvere (1969) · Diagonal arguments and cartesian closed categories' }, { label: 'lawvereRosebrugh2003', insert: 'lawvereRosebrugh2003', detail: 'Lawvere, Rosebrugh (2003) · Sets for Mathematics' }]
+          .filter(item => item.insert.toLowerCase().includes(request.query.toLowerCase()));
         if (request.kind === 'headings') return [{ label: 'Overview', insert: 'overview', anchor: 'overview', detail: 'docs/guide.md' }];
         if (request.query.startsWith('/docs/') || request.query.startsWith("/docs'backup/")) return [{ label: longName, insert: longName, detail: longPath, kind: 'file' }, { label: 'Short.md', insert: 'Short.md', detail: 'docs/Short.md', kind: 'file' }];
         return [{ label: 'docs/', insert: 'docs/', detail: 'docs', kind: 'directory' }];
@@ -243,6 +245,25 @@ try {
     await page.keyboard.press('Tab'); await visible(); await tooltip();
     assert.equal(await menuWidth(), 300);
     await page.keyboard.press('Escape'); await closed();
+  }
+  for (const mode of ['source', 'live']) {
+    phase = 'citations/' + mode;
+    await prepare('Como muestra .', 13, mode, 'light', 'en');
+    await page.keyboard.type('[@law'); await visible();
+    assert.deepEqual(await page.$$eval('.meo-input-suggestions:not([hidden]) .meo-suggestion-label', rows => rows.map(row => row.textContent)), ['@lawvere1969', '@lawvereRosebrugh2003'], 'citation keys show their @');
+    assert.ok((await page.$eval('.meo-input-suggestions:not([hidden])', element => element.className)).includes('meo-link-suggestions'), 'citations show author and title under the key');
+    assert.equal((await page.evaluate(() => (window as any).requests.at(-1))).kind, 'citations');
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter'); await closed();
+    assert.equal(await text(), 'Como muestra [@lawvereRosebrugh2003].', 'the key replaces the query and the bracket closes after it');
+    await prepare('Véase [@lawv, p. 3].', 11, mode, 'light', 'en'); await visible();
+    await page.keyboard.press('Enter'); await closed();
+    assert.equal(await text(), 'Véase [@lawvere1969, p. 3].', 'completion keeps the locator');
+    await prepare('Escribe a me@law', 16, mode, 'light', 'en');
+    await page.keyboard.type('v'); await new Promise(resolve => setTimeout(resolve, 400));
+    assert.equal(await page.$('.meo-input-suggestions:not([hidden])'), null, 'e-mail addresses do not open citations');
+    await prepare('Texto [@law', 11, mode, 'light', 'en', false);
+    await page.keyboard.type('v'); await new Promise(resolve => setTimeout(resolve, 400));
+    assert.equal(await page.$('.meo-input-suggestions:not([hidden])'), null, 'document suggestions setting turns citations off');
   }
   await page.setViewport({ width: 220, height: 720 });
   await prepare('[File](/)', 8); await visible();

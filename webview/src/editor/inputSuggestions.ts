@@ -7,8 +7,8 @@ import { CompletionContext, type Completion } from '@codemirror/autocomplete';
 import { htmlCompletionSource, htmlLanguage } from '@codemirror/lang-html';
 import { parser } from '@lezer/markdown';
 import { isolateHistory } from '@codemirror/commands';
-import type { LinkCandidate } from '../../../src/protocol/editorServices';
-import { detectSuggestionContext, emojiSuggestions, inputSuggestionSetting, isSuggestionAddress, type SuggestionContext } from '../application/inputSuggestions';
+import type { LinkCandidate, LinkCandidateKind } from '../../../src/protocol/editorServices';
+import { citationKeyEnd, detectSuggestionContext, emojiSuggestions, inputSuggestionSetting, isSuggestionAddress, type SuggestionContext } from '../application/inputSuggestions';
 import type { InputSuggestionSetting } from '../../../src/foundation/editingPreferences';
 import { inputAssistanceFacet } from './typingAssistance';
 import { isCodeInput } from './pasteAssistance';
@@ -53,7 +53,7 @@ export function createInputSuggestions(options: {
   readonly protectedBlockRange: MarkdownBlockGuard;
   readonly mathContext: (state: EditorState, position: number) => MathCompletionBody | null;
   readonly renderMathPreview: (source: string) => string | null;
-  readonly requestLinks?: (context: { kind: 'documents' | 'paths' | 'headings'; query: string; target: string; wiki?: boolean }) => Promise<readonly LinkCandidate[]>;
+  readonly requestLinks?: (context: { kind: LinkCandidateKind; query: string; target: string; wiki?: boolean }) => Promise<readonly LinkCandidate[]>;
   readonly replaceCell?: (input: HTMLTextAreaElement, value: string, anchor: number, head?: number) => boolean;
   readonly insertSlash?: (from: number, to: number, insert: (acceptLayout: () => void) => boolean, target: 'caret' | 'cell') => boolean;
   readonly focusTable?: (acceptLayout: () => void) => void;
@@ -295,7 +295,7 @@ export function createInputSuggestions(options: {
       }
       this.clear(); if (!context) return;
       const generation = this.generation;
-      this.timer = setTimeout(() => { this.timer = null; void this.resolve(context, generation); }, context.type === 'documents' || context.type === 'paths' || context.type === 'headings' ? 160 : 40);
+      this.timer = setTimeout(() => { this.timer = null; void this.resolve(context, generation); }, context.type === 'documents' || context.type === 'paths' || context.type === 'headings' || context.type === 'citations' ? 160 : 40);
     }
     clear() {
       this.generation++; if (this.timer !== null) clearTimeout(this.timer); this.timer = null;
@@ -346,10 +346,10 @@ export function createInputSuggestions(options: {
       this.popup.lang = this.view.state.facet(uiLanguageFacet);
       this.popup.dataset.suggestionKind = this.context?.type;
       this.popup.dataset.htmlKind = this.context?.type === 'html' ? this.context.options[0]?.type ?? 'type' : '';
-      const slash = this.context?.type === 'slash', documents = this.context?.type === 'documents', paths = this.context?.type === 'paths';
+      const slash = this.context?.type === 'slash', documents = this.context?.type === 'documents', paths = this.context?.type === 'paths', citations = this.context?.type === 'citations';
       this.popup.classList.toggle('meo-slash-suggestions', slash || this.context?.type === 'math');
       this.popup.classList.toggle('meo-math-suggestions', this.context?.type === 'math');
-      this.popup.classList.toggle('meo-link-suggestions', documents);
+      this.popup.classList.toggle('meo-link-suggestions', documents || citations);
       this.popup.classList.toggle('meo-path-suggestions', paths);
       this.popup.classList.toggle('meo-html-suggestions', this.context?.type === 'html');
       this.popup.classList.toggle('meo-narrow-suggestions', this.context?.type === 'emoji');
@@ -407,6 +407,7 @@ export function createInputSuggestions(options: {
           appendMatched(label, item.label.slice(1), this.context.query);
         } else {
           const query = this.context?.query ?? '';
+          if (citations) { const prefix = document.createElement('span'); prefix.className = 'meo-suggestion-trigger'; prefix.textContent = '@'; label.append(prefix); }
           appendMatched(label, item.label, this.context?.type === 'paths' ? query.slice(Math.max(query.lastIndexOf('/'), query.lastIndexOf('\\')) + 1) : query);
           label.dataset.tooltip = item.label; label.dataset.tooltipKind = 'fulltext';
         }
@@ -648,7 +649,7 @@ export function createInputSuggestions(options: {
       let to = this.head;
       const text = this.cellInput?.value ?? this.view.state.doc.toString();
       if (context.type !== 'slash' && context.type !== 'emoji') {
-        const stop = context.wiki ? /[\r\n\]|#]/ : context.type === 'paths' ? /[\/\\)#?<>\s]/ : /[)#?<>\s]/;
+        const stop = context.type === 'citations' ? citationKeyEnd : context.wiki ? /[\r\n\]|#]/ : context.type === 'paths' ? /[\/\\)#?<>\s]/ : /[)#?<>\s]/;
         while (to < text.length && !stop.test(text[to]) && !(context.wiki && text[to] === '\\' && text[to + 1] === '|')) to++;
       }
       if (this.cellInput) {
