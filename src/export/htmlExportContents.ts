@@ -227,22 +227,6 @@ export const htmlExportContentsCss = `
 export function buildHtmlExportContentsScript(language: UiLanguage): string {
   const { showContents, hideContents, resizeContents } = getReadingUiStrings(language);
   return `
-/*
-  Chevrons Left from Lucide 1.25.0, https://github.com/lucide-icons/lucide
-  Copyright (c) 2026 Lucide Icons and Contributors
-
-  Permission to use, copy, modify, and/or distribute this software for any
-  purpose with or without fee is hereby granted, provided that the above
-  copyright notice and this permission notice appear in all copies.
-
-  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
-  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
-  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
-  ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
-  ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
-  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-*/
 (() => {
   if (!matchMedia('${scriptingEnabled}').matches) return;
   const main = document.getElementById('meo-export-root');
@@ -269,7 +253,7 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
   button.innerHTML = '<svg class="meo-export-contents-close-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
     + '<path d="m11 17-5-5 5-5"></path><path d="m18 17-5-5 5-5"></path></svg>'
     + '<svg class="meo-export-contents-open-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
-    + '<path d="M2 6h20M2 12h16M2 18h12"></path></svg>';
+    + '<path d="M6 7h12M6 12h10M6 17h8"></path></svg>';
   button.setAttribute('aria-controls', navId);
   const grip = document.createElement('div');
   grip.className = 'meo-export-contents-resizer';

@@ -4,7 +4,7 @@
 
 - Source: https://github.com/lucide-icons/lucide
 - License: ISC.
-- Usage: `media/outline.svg` reuses the ListTree paths used by the in-editor outline button. The HTML export table of contents uses Chevrons Left for its collapse button.
+- Usage: `media/outline.svg` reuses the ListTree paths used by the in-editor outline button. HTML exports use Arrow Up To Line for the back-to-top button and Chevrons Left for the table of contents collapse button.
 
 Copyright (c) 2026 Lucide Icons and Contributors
 
