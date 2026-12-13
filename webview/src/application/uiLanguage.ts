@@ -186,6 +186,13 @@ export type UiStrings = Readonly<{
   jumpToFootnote: (number: number) => string;
   jumpToFootnoteReference: (number: number) => string;
   indentedCodeBlockLabel: string;
+  moreBlockActions: string;
+  copyMarkdown: string;
+  exportSvg: string;
+  exportSvgFailed: string;
+  replaceImage: string;
+  replaceImageFailed: string;
+  copyImageAddress: string;
   copyCode: string;
   copyImage: string;
   copyingImage: string;
@@ -254,8 +261,7 @@ export type UiStrings = Readonly<{
   htmlUnsupportedStyle: (name: string) => string;
   htmlInvalidValue: (name: string) => string;
   htmlBlockedUrl: (name: string) => string;
-  formatHtml: string;
-  formatMath: string;
+  formatBlock: string;
   formattingMath: string;
   formattedMath: string;
   mathFormatUnchanged: string;
@@ -530,7 +536,10 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     jumpToFootnote: (number: number) => `Jump to footnote ${number}`,
     jumpToFootnoteReference: (number: number) => `Jump to footnote reference ${number}`,
     indentedCodeBlockLabel: 'Indented code block',
-    copyCode: 'Copy source', copyImage: 'Copy as image', copyingImage: 'Copying image…', copiedImage: 'Image copied', copyImageFailed: 'Could not copy image. Try again.', copied: 'copied', copy: 'copy', selectAllCode: 'Select all code', all: 'all',
+    moreBlockActions: 'More actions', copyMarkdown: 'Copy as Markdown',
+    exportSvg: 'Export SVG', exportSvgFailed: 'Could not export this diagram as SVG.',
+    replaceImage: 'Replace…', replaceImageFailed: 'Could not replace this image.', copyImageAddress: 'Copy image address',
+    copyCode: 'Copy source', copyImage: 'Copy as image', copyingImage: 'Copying image…', copiedImage: 'Image copied', copyImageFailed: 'Could not copy image. Try again.', copied: 'copied', copy: 'copy', selectAllCode: 'Select all', all: 'all',
     pasteOptions: 'Paste options', pasteKeepFormatting: 'Keep supported formatting', pasteKeepText: 'Keep text only',
     codeLines: (count: number) => `${count} lines`,
     showMoreCode: (count: number) => `Show ${count} more lines of code`,
@@ -553,7 +562,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     mermaidSideBySideAction: 'Switch to columns', mermaidStackedAction: 'Switch to rows',
     mermaidCurrentPreview: 'Current diagram', mermaidResizePreview: 'Resize source and preview',
     mermaidNarrowLayout: 'Stacked layout is used in a narrow editor',
-    openWithSystemApp: 'Open with system app', fullscreenImage: 'Fullscreen image', refreshImage: 'Refresh image', openImageInBrowser: 'Open image in browser', refreshImageFailed: 'Could not refresh image. Try again.',
+    openWithSystemApp: 'Open with system app', fullscreenImage: 'Fullscreen image', refreshImage: 'Refresh', openImageInBrowser: 'Open in browser', refreshImageFailed: 'Could not refresh image. Try again.',
     colorLabel: (value: string) => `Color ${value}`,
     adjustColor: (value: string) => `Adjust color ${value}`,
     colorControls: (value: string) => `Color controls for ${value}`,
@@ -567,8 +576,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     htmlUnsupportedStyle: (name: string) => `Unsupported style: ${name}`,
     htmlInvalidValue: (name: string) => `Invalid or unsupported value: ${name}`,
     htmlBlockedUrl: (name: string) => `Blocked link or image address: ${name}`,
-    formatHtml: 'Format this HTML fragment',
-    formatMath: 'Format this formula', formattingMath: 'Formatting formula…', formattedMath: 'Formula formatted',
+    formatBlock: 'Format', formattingMath: 'Formatting formula…', formattedMath: 'Formula formatted',
     mathFormatUnchanged: 'No layout changes needed',
     mathFormattedProtected: 'Formula formatted; text, comments and definitions retained',
     mathFormatBoundary: 'Cannot determine formula layout boundaries; source retained',
@@ -809,7 +817,10 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     jumpToFootnote: (number: number) => `跳转到脚注 ${number}`,
     jumpToFootnoteReference: (number: number) => `跳转到脚注引用 ${number}`,
     indentedCodeBlockLabel: '缩进代码块',
-    copyCode: '复制源码', copyImage: '复制为图片', copyingImage: '正在复制图片…', copiedImage: '已复制图片', copyImageFailed: '无法复制图片，请重试。', copied: '已复制', copy: '复制', selectAllCode: '全选代码', all: '全选',
+    moreBlockActions: '更多操作', copyMarkdown: '复制为 Markdown',
+    exportSvg: '导出 SVG', exportSvgFailed: '无法将此图表导出为 SVG。',
+    replaceImage: '替换…', replaceImageFailed: '无法替换此图片。', copyImageAddress: '复制图片地址',
+    copyCode: '复制源码', copyImage: '复制为图片', copyingImage: '正在复制图片…', copiedImage: '已复制图片', copyImageFailed: '无法复制图片，请重试。', copied: '已复制', copy: '复制', selectAllCode: '全选', all: '全选',
     pasteOptions: '粘贴选项', pasteKeepFormatting: '保留常用格式', pasteKeepText: '仅保留文字',
     codeLines: (count: number) => `${count} 行`,
     showMoreCode: (count: number) => `显示其余 ${count} 行代码`,
@@ -847,7 +858,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
       };
       return `Mermaid 错误：${runtimeMessages[message] ?? `暂时无法渲染图表。\n原始错误：${message}`}`;
     },
-    openWithSystemApp: '使用系统应用打开', fullscreenImage: '全屏查看图片', refreshImage: '刷新图片', openImageInBrowser: '在浏览器中打开图片', refreshImageFailed: '无法刷新图片，请重试。',
+    openWithSystemApp: '使用系统应用打开', fullscreenImage: '全屏查看图片', refreshImage: '刷新', openImageInBrowser: '用浏览器打开', refreshImageFailed: '无法刷新图片，请重试。',
     colorLabel: (value: string) => `颜色 ${value}`,
     adjustColor: (value: string) => `调整颜色 ${value}`,
     colorControls: (value: string) => `${value} 的颜色调整器`,
@@ -861,8 +872,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     htmlUnsupportedStyle: (name: string) => `不支持的样式：${name}`,
     htmlInvalidValue: (name: string) => `值无效或不受支持：${name}`,
     htmlBlockedUrl: (name: string) => `已拦截的链接或图片地址：${name}`,
-    formatHtml: '格式化当前 HTML 片段',
-    formatMath: '格式化当前公式', formattingMath: '正在格式化公式…', formattedMath: '公式已格式化',
+    formatBlock: '格式化', formattingMath: '正在格式化公式…', formattedMath: '公式已格式化',
     mathFormatUnchanged: '无需调整布局',
     mathFormattedProtected: '公式已格式化，文字、注释和宏定义已保留',
     mathFormatBoundary: '无法确定公式的布局边界，已保留原文',

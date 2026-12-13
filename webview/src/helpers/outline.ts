@@ -4,6 +4,7 @@ import { outlineHeadingKeys, visibleOutlineHeadingIndexes } from '../../../src/f
 import type { HeadingInlineSegment } from './markdownSyntax';
 import { getUiStrings, type UiLanguage } from '../application/uiLanguage';
 import { applyOutlinePalette, type OutlinePaletteInput } from './uiTheme';
+import { bindPanelResize } from '../adapters/panelResize';
 
 export interface OutlineHeading {
   text: string;
@@ -67,6 +68,7 @@ interface OutlineController {
   getPosition: () => OutlinePosition;
   setMode: (mode: OutlineMode) => void;
   setWidth: (width: number) => void;
+  bindCheckResizer: (handle: HTMLElement) => () => void;
   setUiLanguage: (language: UiLanguage) => void;
   isVisible: () => boolean;
 }
@@ -176,8 +178,6 @@ export function createOutlineController({
   visibleRangeHighlight.hidden = true;
   const outlineResizer = document.createElement('div');
   outlineResizer.className = 'outline-resizer';
-  outlineResizer.setAttribute('role', 'separator');
-  outlineResizer.setAttribute('aria-orientation', 'vertical');
   outlineResizer.setAttribute('aria-label', uiStrings.outlineResize);
   outlineSidebar.append(outlineHeader, outlineContent, outlineResizer);
 
@@ -219,7 +219,7 @@ export function createOutlineController({
   };
   const applyOutlineWidth = () => {
     outlineSidebar.style.width = `${width}px`;
-    editorWrapper.style.setProperty('--meo-outline-width', `${width}px`);
+    root.style.setProperty('--meo-outline-width', `${width}px`);
   };
   const refreshAppearance = () => {
     if (visible && getPalette && outlineSidebar.isConnected) applyOutlinePalette(outlineSidebar, getPalette(position));
@@ -863,40 +863,21 @@ export function createOutlineController({
     requestVisible(false);
   }, true);
 
-  outlineResizer.addEventListener('pointerdown', (event) => {
-    const startX = event.clientX;
-    const startWidth = width;
-    const pointerId = event.pointerId;
-    document.body.classList.add('outline-resizing');
-    outlineResizer.setPointerCapture(pointerId);
-    const onMove = (moveEvent: PointerEvent) => {
-      const direction = position === 'left' ? 1 : -1;
-      const nextWidth = normalizeOutlineWidth(startWidth + (moveEvent.clientX - startX) * direction);
-      if (nextWidth === width) return;
-      width = nextWidth;
-      applyOutlineWidth();
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      if (outlineResizer.hasPointerCapture(pointerId)) {
-        outlineResizer.releasePointerCapture(pointerId);
-      }
-      document.body.classList.remove('outline-resizing');
+  const bindWidthResizer = (handle: HTMLElement, panel: HTMLElement, side: () => OutlinePosition, bodyClass: string) =>
+    bindPanelResize(handle, 'x', bodyClass, () => {
+      const startWidth = panel.getBoundingClientRect().width;
+      const direction = side() === 'left' ? 1 : -1;
+      return delta => {
+        const nextWidth = normalizeOutlineWidth(startWidth + delta * direction);
+        if (nextWidth === width) return;
+        width = nextWidth;
+        applyOutlineWidth();
+      };
+    }, () => {
       onResizeEnd?.();
       notifyUiState();
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    event.preventDefault();
-  });
-
-  outlineResizer.addEventListener('wheel', (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-  }, { passive: false });
+    });
+  bindWidthResizer(outlineResizer, outlineSidebar, () => position, 'outline-resizing');
 
   updateOutlineUI();
 
@@ -911,6 +892,7 @@ export function createOutlineController({
     getPosition: () => position,
     setMode,
     setWidth,
+    bindCheckResizer: handle => bindWidthResizer(handle, handle.parentElement!, () => 'right', 'check-width-resizing'),
     setUiLanguage: (language) => {
       uiStrings = getUiStrings(language);
       outlineSidebar.setAttribute('aria-label', uiStrings.documentOutline);

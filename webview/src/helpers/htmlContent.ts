@@ -1,3 +1,4 @@
+import { createCopyCodeButton, createSelectAllCodeButton } from './codeBlockControls';
 import { documentLines } from './documentLines';
 import { mapLiveWidgetPositions, refreshLiveWidgetPreview, liveWidgetEditingPreview } from '../editor/liveWidgetPositions';
 import { EditorState, Prec, StateEffect, StateField, type ChangeDesc } from '@codemirror/state';
@@ -52,6 +53,7 @@ import { mountProjectedLineNumbers } from '../editor/projectedLineNumbers';
 import { RenderedBlockPreviewHeight } from './renderedBlockPreview';
 import { createPreviewTableLayoutController, type PreviewTableLayoutController } from './previewTableLayout';
 import { formatHtmlFragment } from '../editor/htmlFormatting';
+import { addBlockMenu } from './blockActions';
 import { createSourceFormatButton, type SourceFormatOutcome } from '../editor/sourceFormatButton';
 import { isLivePointerSelectionActive, setLivePointerSelectionActiveEffect, sourcePresentationSelection } from '../editor/livePointerSelection';
 import { blockReadingFocusAt, enterBlockSource, focusBlockReading } from '../editor/blockInteraction';
@@ -575,15 +577,24 @@ class HtmlSourceActionsWidget extends UiLanguageSensitiveWidget {
     warning.append(createElement(AlertTriangle, { width: 14, height: 14, 'aria-hidden': 'true' }));
     const control = createSourceFormatButton(view, `html:${getHtmlEditingRange(view.state)?.from}`, () => view.state.doc, root.ownerDocument, () => {
       const strings = getUiStrings(view.state.facet(uiLanguageFacet));
-      return { idle: strings.formatHtml, busy: strings.formattingHtml,
+      return { idle: strings.formatBlock, busy: strings.formattingHtml,
         formatted: strings.formattedHtml, 'formatted-protected': strings.htmlFormattedProtected, unchanged: strings.htmlFormatUnchanged,
         boundary: strings.htmlFormatBoundary, unsafe: strings.htmlFormatUnsafe, unsupported: strings.htmlFormatInvalid, invalid: strings.htmlFormatInvalid,
         changed: strings.htmlFormatChanged, unavailable: strings.htmlFormatUnavailable };
     }, current => formatActiveHtmlSource(view, current));
     root.formatControl = control;
     control.button.classList.add('meo-format-html-btn');
-    root.append(warning, control.button);
-    root.addEventListener('mousedown', event => { event.preventDefault(); event.stopPropagation(); });
+    const language = view.state.facet(uiLanguageFacet);
+    const copy = createCopyCodeButton(() => {
+      const range = getHtmlEditingRange(view.state);
+      return range ? view.state.doc.sliceString(range.from, range.to) : null;
+    }, language);
+    const select = createSelectAllCodeButton(() => {
+      const block = getHtmlEditingRange(view.state);
+      if (block && !view.state.readOnly) enterHtmlSource(view, block, 'all', root.getBoundingClientRect().top);
+    }, language);
+    root.append(warning, copy);
+    addBlockMenu(root, language, [select, control.button]);
     this.refresh(root, view);
     return root;
   }
@@ -739,7 +750,11 @@ function enhanceImages(
   root: ParentNode, view: EditorView, sourceFrom: number, sourceStartLine: number, source: string
 ): void {
   const resolveSourceFrom = () => currentHtmlBlock(view, source, sourceStartLine)?.from ?? null;
-  for (const image of Array.from(root.querySelectorAll<HTMLImageElement>('img[src]'))) {
+  const images = Array.from(root.querySelectorAll<HTMLImageElement>('img'));
+  if (!images.length) return;
+  const imageTags = scanHtmlTags(source).filter(tag => tag.name === 'img' && !tag.closing);
+  for (const [index, image] of images.entries()) {
+    if (!image.hasAttribute('src')) continue;
     if (image.closest('picture') || image.hasAttribute('srcset')) continue;
     const rawSrc = image.getAttribute('src')?.trim() ?? '';
     if (!isSafeHtmlUrl(rawSrc, 'src')) continue;
@@ -751,13 +766,19 @@ function enhanceImages(
         const value = image.style.getPropertyValue(name);
         return value ? [`${name}: ${value}`] : [];
       }).join('; ');
+    // Match whole attributes so text such as src="..." inside alt never becomes the edit target.
+    const tag = imageTags.length === images.length ? imageTags[index] : undefined;
+    const attributes = tag && source.slice(tag.from, tag.to).matchAll(/\s([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g);
+    const attribute = attributes && Array.from(attributes).find(match => match[1].toLowerCase() === 'src');
+    const imageUrlOffset = tag && attribute && (attribute[2] ?? attribute[3] ?? attribute[4]) === rawSrc
+      ? tag.from + attribute.index + attribute[0].lastIndexOf(rawSrc) : undefined;
     const widget = new ImageWidget(
       rawSrc,
       image.getAttribute('alt') ?? '',
       isSafeHtmlUrl(linkUrl, 'href') ? linkUrl : '',
       sourceFrom,
       getImagePresentationFactory(view.state),
-      { uiLanguage: view.state.facet(uiLanguageFacet), sourceFromResolver: resolveSourceFrom, displayImageStyle }
+      { uiLanguage: view.state.facet(uiLanguageFacet), sourceFromResolver: resolveSourceFrom, imageUrlOffset, displayImageStyle }
     );
     const container = widget.toDOM(view);
     container.classList.add('meo-md-html-image');
@@ -866,9 +887,10 @@ function preserveHtmlPosition(view: EditorView, from: number, mutate: () => void
   else mutate();
 }
 
-export function enterHtmlSource(view: EditorView, block: HtmlEditingRange, anchor?: number, viewportTop?: number): void {
+export function enterHtmlSource(view: EditorView, block: HtmlEditingRange, anchor?: number | 'all', viewportTop?: number): void {
   const currentSelection = view.state.selection;
-  const selection = anchor === undefined && currentSelection.ranges.every((range) => (
+  const selection = anchor === 'all' ? { anchor: block.to, head: block.from }
+    : anchor === undefined && currentSelection.ranges.every((range) => (
     range.from >= block.from && range.to <= block.to
   )) ? currentSelection : { anchor: anchor ?? block.from };
   enterBlockSource(view, { kind: 'html', ...block }, viewportTop === undefined

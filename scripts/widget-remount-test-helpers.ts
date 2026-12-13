@@ -78,7 +78,7 @@ export function createWidgetRemountProbe(kind: 'mermaid' | 'image' | 'group' | '
     openImageFullscreen() {
       const button = currentDOM.querySelector<HTMLButtonElement>('button[aria-label="Fullscreen image"]');
       if (!button) throw new Error('Replacement image controls are missing');
-      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      button.click();
     },
     retireOldAgain() { widget!.destroy(oldDOM); },
     snapshot() {

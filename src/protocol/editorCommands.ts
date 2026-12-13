@@ -1,3 +1,4 @@
+import { isBlockExportArtifact, isStaticDiagramSvg, type ExportBlockArtifact } from './blockExport';
 import { normalizePreviewFontFamily } from './editorStyleEnvironment';
 import { isEditorContentWidth } from '../foundation/editorContentWidth';
 import { normalizeEditorLineHeight } from '../foundation/editorLineHeight';
@@ -41,6 +42,7 @@ export type EditorCommand =
       readonly findOptions?: { readonly wholeWord?: boolean; readonly caseSensitive?: boolean };
     }
   | { readonly type: 'openLink'; readonly href: string; readonly source?: 'preview' }
+  | { readonly type: 'saveDiagramSvg'; readonly artifact: ExportBlockArtifact }
   | { readonly type: 'openImageExternally'; readonly url: string }
   | { readonly type: 'reloadDocumentFromDisk'; readonly topLine: number; readonly topLineOffset?: number }
   | {
@@ -129,6 +131,10 @@ export function decodeEditorCommand(value: unknown): EditorCommand | null {
     case 'openLink':
       return typeof value.href === 'string' && value.href.length > 0
         && (value.source === undefined || value.source === 'preview') ? value as EditorCommand : null;
+    case 'saveDiagramSvg':
+      return isBlockExportArtifact(value.artifact) && value.artifact.kind === 'svg'
+        && isStaticDiagramSvg(value.artifact.data)
+        ? value as EditorCommand : null;
     case 'openImageExternally':
       return typeof value.url === 'string' && value.url.length > 0 ? value as EditorCommand : null;
     case 'exportDocument':

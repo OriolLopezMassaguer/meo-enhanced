@@ -9,6 +9,7 @@ import { askBeforeExport } from './exportReview';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import { checkCountLabel, settingsText } from '../application/settingsCatalog';
 import { createMenuSwitch } from './menuSwitch';
+import { bindPanelResize } from './panelResize';
 
 const labels: Record<DocumentIssue['kind'], [string, string]> = {
   missingImage: ['未找到图片', 'Image not found'], missingLink: ['本地链接失效', 'Local link not found'],
@@ -38,6 +39,7 @@ export function createDocumentCheck(options: {
   inspect(text: string, writing: boolean, signal: AbortSignal): Promise<readonly DocumentIssue[] | null>;
   reveal(from: number, to: number): void;
   layout(mutate: () => void): void;
+  bindWidthResizer(handle: HTMLElement): () => void;
   focusEditor(): void;
 }) {
   const t = (zh: string, en: string) => settingsText(options.language(), zh, en);
@@ -59,8 +61,20 @@ export function createDocumentCheck(options: {
   suggestions.setAttribute('aria-checked', 'false');
   const label = document.createElement('span');
   suggestions.append(createElement(Lightbulb, { width: 15, height: 15 }), label, createMenuSwitch());
-  panel.append(header, status, list, suggestions);
+  const sideHandle = document.createElement('div'), bottomHandle = document.createElement('div');
+  sideHandle.className = 'meo-check-resizer meo-check-width';
+  bottomHandle.className = 'meo-check-resizer meo-check-height';
+  panel.append(header, status, list, suggestions, sideHandle, bottomHandle);
   options.root.append(panel);
+  const finishWidth = options.bindWidthResizer(sideHandle);
+  const finishHeight = bindPanelResize(bottomHandle, 'y', 'check-height-resizing', () => {
+    const startHeight = panel.getBoundingClientRect().height;
+    const maxHeight = options.root.clientHeight - 100;
+    return delta => {
+      const height = Math.max(126, Math.min(maxHeight, startHeight - delta));
+      options.root.style.setProperty('--check-preferred-height', `${height}px`);
+    };
+  }, options.focusEditor);
 
   const lifecycle = new AbortController();
   let generation = 0;
@@ -98,6 +112,8 @@ export function createDocumentCheck(options: {
   }
   function localize() {
     title.textContent = t('文档检查', 'Document check');
+    sideHandle.setAttribute('aria-label', t('拖动调整检查栏宽度', 'Drag to resize document check width'));
+    bottomHandle.setAttribute('aria-label', t('拖动调整检查栏高度', 'Drag to resize document check height'));
     setLabel(retry, t('重新检查', 'Check again'));
     setLabel(dismiss, t('关闭文档检查', 'Close document check'));
     label.textContent = t('写作建议', 'Writing suggestions');
@@ -361,6 +377,8 @@ export function createDocumentCheck(options: {
   function close() {
     cancelPending();
     if (panel.hidden) return;
+    finishWidth();
+    finishHeight();
     clear();
     options.layout(() => {
       panel.hidden = true;
@@ -390,6 +408,6 @@ export function createDocumentCheck(options: {
   return {
     open() { showPanel(); void refresh(); },
     reviewExport, edited, localize, reset: close, invalidate,
-    dispose() { lifecycle.abort(); cancelPending(); clear(); panel.hidden = true; panel.remove(); }
+    dispose() { lifecycle.abort(); finishWidth(); finishHeight(); cancelPending(); clear(); panel.hidden = true; panel.remove(); }
   };
 }

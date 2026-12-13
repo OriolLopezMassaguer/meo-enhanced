@@ -130,10 +130,10 @@ async function main(): Promise<void> {
         await page.waitForFunction((toolbarSelector) => (
           getComputedStyle(document.querySelector(toolbarSelector)!).opacity === '1'
         ), {}, selector);
-        const buttons = await page.$$(`${selector} :is(button, [role="button"]):not([hidden])`);
-        assert.equal(buttons.length, selector === '.meo-mermaid-toolbar' ? 3 : selector === '.meo-mermaid-preview-controls' ? 4 : 2);
+        const buttons = await page.$$(`${selector} > :is(button, [role="button"]):not([hidden])`);
+        assert.equal(buttons.length, selector === '.meo-mermaid-preview-controls' ? 4 : 2);
         const gaps = await page.evaluate((toolbarSelector) => {
-          const rects = Array.from(document.querySelectorAll(`${toolbarSelector} :is(button, [role="button"]):not([hidden])`),
+          const rects = Array.from(document.querySelectorAll(`${toolbarSelector} > :is(button, [role="button"]):not([hidden])`),
             (button) => button.getBoundingClientRect());
           return rects.slice(0, -1).map((rect, index) => ({
             x: (rect.right + rects[index + 1].left) / 2, y: rect.top + rect.height / 2
@@ -190,11 +190,11 @@ async function main(): Promise<void> {
       }
     }
     for (const selector of toolbarSelectors.filter(selector => selector === '.meo-mermaid-toolbar')) {
-      const layout = await page.$$eval(`${selector} button:not([hidden]), ${selector} [role="button"]:not([hidden])`, (buttons) => (
+      const layout = await page.$$eval(`${selector} > :is(button,[role="button"]):not([hidden])`, (buttons) => (
         buttons.map(button => ({ label: button.getAttribute('aria-label'), y: button.getBoundingClientRect().top }))
       ));
       assert.deepEqual(layout.map(button => button.label), [
-        'Edit', 'Copy as image', 'Copy source'
+        'Edit', 'More actions'
       ]);
       assert.equal(new Set(layout.map(button => button.y)).size, 1, `${selector} preview controls stayed on a second row`);
       const previewSelector = selector === '.meo-mermaid-toolbar' ? '.meo-mermaid-block' : '.meo-latex-math-viewport';
@@ -265,6 +265,7 @@ async function main(): Promise<void> {
       await page.waitForFunction((toolbarSelector) => (
         getComputedStyle(document.querySelector(toolbarSelector)!).opacity === '1'
       ), {}, selector);
+      if (selector === '.meo-mermaid-toolbar') await page.click(selector + ' .meo-block-more');
       await page.click(`${selector} .meo-copy-code-btn`);
       await page.waitForFunction((toolbarSelector) => (
         document.querySelector(`${toolbarSelector} .meo-copy-code-btn`)?.classList.contains('copied') === true
@@ -297,16 +298,13 @@ async function main(): Promise<void> {
     for (const selector of toolbarSelectors.filter(selector => selector !== '.meo-mermaid-preview-controls')) {
       await page.evaluate((toolbarSelector) => {
         const toolbar = document.querySelector<HTMLElement>(toolbarSelector)!;
-        // Move to Copy with a real Tab event instead of inheriting the focus
-        // modality of whichever control the earlier pointer checks left behind.
-        (toolbar.querySelector<HTMLElement>('.meo-copy-image-btn')
-          ?? toolbar.querySelector<HTMLElement>('.meo-select-all-code-btn'))!.focus();
+        toolbar.querySelector<HTMLElement>(':scope > :is(.meo-copy-code-btn,.meo-mermaid-mode-btn)')!.focus();
       }, selector);
       await page.keyboard.press('Tab');
       await new Promise((resolve) => setTimeout(resolve, 150));
       const keyboardState = await page.evaluate((toolbarSelector) => {
         const toolbar = document.querySelector<HTMLElement>(toolbarSelector)!;
-        const copy = toolbar.querySelector<HTMLElement>('.meo-copy-code-btn')!;
+        const copy = toolbar.querySelector<HTMLElement>('.meo-block-more')!;
         return {
           copyFocused: document.activeElement === copy,
           focusVisible: copy.matches(':focus-visible'),
@@ -315,7 +313,7 @@ async function main(): Promise<void> {
         };
       }, selector);
       assert.equal(keyboardState.hovered, false, `${selector} keyboard check unexpectedly retained pointer hover`);
-      assert.equal(keyboardState.copyFocused, true, `${selector} Tab did not reach Copy`);
+      assert.equal(keyboardState.copyFocused, true, `${selector} Tab did not reach More`);
       assert.equal(keyboardState.focusVisible, true, `${selector} did not expose keyboard-visible focus`);
       assert.equal(keyboardState.opacity, '1', `${selector} hid its keyboard-focused controls`);
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());

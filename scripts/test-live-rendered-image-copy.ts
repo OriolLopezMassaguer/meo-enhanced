@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { decodeEditorCommand } from '../src/protocol/editorCommands';
 import fs from 'node:fs';
 import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
 
@@ -54,6 +55,7 @@ try {
   const copy = async (actions: string, keyboard = false) => {
     await page.mouse.move(1, 1);
     await page.hover(actions);
+    await page.click(actions + ' .meo-block-more');
     await page.hover(actions + ' .meo-copy-image-btn');
     assert.equal(await page.$eval(actions + ' .meo-copy-image-btn', node => node.getAttribute('aria-disabled')), 'false',
       JSON.stringify({ actions, state: await snapshot(), blocks: await page.$$eval('.meo-md-math-fenced-display, .meo-mermaid-block', nodes => nodes.map(node => ({ data: { ...(node as HTMLElement).dataset }, text: node.textContent?.slice(0, 150) }))) }));
@@ -81,10 +83,12 @@ try {
   };
   const order = async (actions: string, language: string) => {
     const labels = await page.$$eval(actions + ' > [role="button"], ' + actions + ' > button', nodes => nodes.map(node => node.getAttribute('aria-label')));
-    assert.deepEqual(labels.slice(-2), language === 'en' ? ['Copy as image', 'Copy source'] : ['复制为图片', '复制源码']);
+    assert.equal(labels.at(-1), language === 'en' ? 'More actions' : '更多操作');
+    assert.equal(await page.$eval(actions + ' .meo-block-menu .meo-copy-image-btn', node => node.getAttribute('aria-label')),
+      language === 'en' ? 'Copy as image' : '复制为图片');
     const bounds = await page.$eval(actions, node => {
-      const image = node.querySelector('.meo-copy-image-btn')!.getBoundingClientRect();
-      const source = node.querySelector('.meo-copy-code-btn')!.getBoundingClientRect();
+      const image = node.querySelector(':scope > :is(.meo-copy-code-btn,.meo-mermaid-mode-btn)')!.getBoundingClientRect();
+      const source = node.querySelector('.meo-block-more')!.getBoundingClientRect();
       return { right: image.right, left: source.left, width: image.width, height: image.height };
     });
     assert.ok(bounds.right <= bounds.left + 1, JSON.stringify(bounds));
@@ -101,6 +105,28 @@ try {
     });
     await page.click('.meo-mermaid-mode-btn'); await settle();
   };
+  const html = '<section>\n  <strong>示例</strong>\n</section>';
+  await create('Before\n\n' + html + '\n\nAfter', 'zh-CN');
+  await page.hover('.meo-md-html-block');
+  assert.equal(await page.$('.meo-md-html-block :is(.meo-block-more,.meo-copy-code-btn,.meo-source-format-btn,.meo-select-all-code-btn)'), null);
+  await page.click('.meo-md-html-block strong');
+  await settle();
+  await page.click('.meo-md-html-source-actions .meo-block-more');
+  assert.deepEqual(await page.$$eval('.meo-md-html-source-actions .meo-block-menu:popover-open > *',
+    nodes => nodes.map(node => node.getAttribute('aria-label'))), ['全选', '格式化']);
+  if (process.env.MEO_TEST_SCREENSHOTS) await page.screenshot({ path: process.env.MEO_TEST_SCREENSHOTS + '/html-actions.png' });
+  await page.click('.meo-md-html-source-actions .meo-select-all-code-btn');
+  await settle();
+  assert.deepEqual(await page.evaluate(() => {
+    const view = (window as any).imageEditor.view;
+    const { from, to } = view.state.selection.main;
+    return [view.hasFocus, view.state.sliceDoc(from, to)];
+  }), [true, html]);
+  assert.equal(await page.$('.meo-md-html-source-actions .meo-copy-markdown-btn'), null);
+  await page.focus('.meo-md-html-source-actions .meo-copy-code-btn');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, '\n')), html);
+  assert.equal(await page.$('.meo-block-menu:popover-open'), null);
   fs.mkdirSync('.local/probes/live-image-copy', { recursive: true });
   for (const appearance of ['dark', 'light']) for (const language of ['en', 'zh-CN']) {
     await create(`Before\n\n$$\n${formula}\n$$\n\nAfter with inline $x^2$.`, language, appearance);
@@ -124,15 +150,37 @@ try {
     });
     await settle();
     await page.mouse.move(1, 1);
+    await page.click('.meo-math-source-actions .meo-block-more');
     await page.hover('.meo-math-source-actions .meo-copy-image-btn');
     assert.equal(await page.$eval('.meo-math-source-actions .meo-copy-image-btn', node => node.getAttribute('aria-disabled')), 'true',
       'An incomplete formula must not copy the retained old result');
+    await page.keyboard.press('Escape');
     await page.keyboard.type('a}{b}'); await settle();
     await copy('.meo-math-source-actions');
 
     await create(`Before\n\n\`\`\`mermaid\n${diagram}\n\`\`\`\n\nAfter`, language, appearance);
     await page.waitForSelector('.meo-mermaid-block svg');
     await order('.meo-mermaid-toolbar', language);
+    await page.evaluate(() => {
+      const scope = window as any;
+      scope.savedDiagram = null;
+      scope.MermaidEditingHarness.initializeDiagramExport((artifact: unknown) => { scope.savedDiagram = artifact; });
+    });
+    await page.hover('.meo-mermaid-block');
+    await page.click('.meo-mermaid-toolbar .meo-block-more');
+    assert.equal(await page.$eval('.meo-block-menu:popover-open', menu => {
+      const ctx = document.createElement('canvas').getContext('2d')!;
+      ctx.fillStyle = getComputedStyle(menu).backgroundColor;
+      ctx.fillRect(0, 0, 1, 1);
+      return ctx.getImageData(0, 0, 1, 1).data[3];
+    }), 255, 'The menu must completely cover the diagram');
+    if (process.env.MEO_TEST_SCREENSHOTS && language === 'zh-CN') {
+      await page.screenshot({ path: process.env.MEO_TEST_SCREENSHOTS + '/diagram-actions-' + appearance + '.png' });
+    }
+    await page.click('.meo-block-menu:popover-open .meo-export-svg-btn');
+    const artifact = await page.evaluate(() => (window as any).savedDiagram);
+    assert.ok(decodeEditorCommand({ type: 'saveDiagramSvg', artifact }), 'A rendered diagram must pass the host SVG decoder');
+    assert.ok(artifact.data.includes('Complete diagram') && !artifact.data.includes('meo-block-more'));
     const png = await copy('.meo-mermaid-toolbar');
     fs.writeFileSync(`.local/probes/live-image-copy/${appearance}-${language}-mermaid.png`, Buffer.from(png.data, 'base64'));
     await page.evaluate(language => (window as any).imageEditor.setUiLanguage(language), language === 'en' ? 'zh-CN' : 'en');
@@ -159,6 +207,7 @@ try {
     view.dispatch({ changes: { from, to: view.state.doc.lineAt(from).to, insert: 'A[unfinished' } });
   });
   await page.waitForSelector('.meo-mermaid-error-badge');
+  await page.click('.meo-mermaid-toolbar .meo-block-more');
   await page.focus('.meo-mermaid-toolbar .meo-copy-image-btn');
   assert.equal(await page.$eval('.meo-copy-image-btn', node => node.getAttribute('aria-disabled')), 'true',
     'A Mermaid error must not copy the retained old diagram');
@@ -182,7 +231,8 @@ try {
   await create('Before\n\n$$\nx^2\n$$\n\nAfter');
   await page.evaluate(() => Object.defineProperty(navigator.clipboard, 'write', { configurable: true,
     value: async () => { throw new Error('Clipboard denied'); } }));
-  await page.hover('.meo-math-copy-actions'); await page.click('.meo-math-copy-actions .meo-copy-image-btn');
+  await page.hover('.meo-math-copy-actions'); await page.click('.meo-math-copy-actions .meo-block-more');
+  await page.click('.meo-math-copy-actions .meo-copy-image-btn');
   await page.waitForFunction(() => document.querySelector('.meo-preview-action-status')?.textContent?.includes('Could not copy image'));
   assert.equal(await page.$eval('.meo-copy-image-btn', node => node.classList.contains('copied')), false);
   await page.evaluate(() => (window as any).imageEditor.destroy());

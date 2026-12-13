@@ -31,7 +31,8 @@ try {
       queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{
         type:'previewRenderResult',requestId:message.requestId,
         result:{ok:true,value:{
-          html:'<p><a href="https://example.com" title="Link explanation">Reference</a></p><p><a id="fragment-link" href="#%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E">安装说明</a></p><p><a id="plain-link" href="https://example.com/docs?section=setup#install">Documentation</a></p><h2 id="安装说明">安装说明</h2>',
+          html:'<p><a href="https://example.com" title="Link explanation">Reference</a></p><p><a id="fragment-link" href="#%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E">安装说明</a></p><p><a id="plain-link" href="https://example.com/docs?section=setup#install">Documentation</a></p><h2 id="安装说明">安装说明</h2>'
+            + '<div class="meo-export-math-display" data-source-b64="eA=="><span class="katex-display">x</span></div>',
           hasMermaid:false,styles:{light:'body{font:18px serif}',dark:'body{font:18px serif}'}
         }}
       }})));
@@ -463,9 +464,21 @@ try {
   assert.equal(await page.$(formulaSelect), null, 'Reading formulas hide source selection actions');
   await page.click('.meo-md-math-fenced-display .katex');
   await page.waitForSelector('.meo-math-source-actions');
-  await page.focus(formulaSelect);
-  await page.waitForFunction(() => !!document.querySelector('.meo-tooltip.is-visible'));
-  assert.equal(await page.$eval(formulaSelect, element => document.getElementById(element.getAttribute('aria-describedby')!)?.querySelector('.meo-tooltip-label')?.textContent), 'Select formula source');
+  const formulaMore = '.meo-math-source-actions .meo-block-more';
+  assert.equal((await show(formulaMore)).text, 'More actions');
+  await page.focus(formulaMore);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('meo-copy-image-btn')), true);
+  // Copy feedback and language changes can write the label again after mounting.
+  await page.$eval('.meo-block-menu:popover-open .meo-copy-image-btn', node => {
+    (node as HTMLElement).dataset.tooltip = node.getAttribute('aria-label')!;
+  });
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.$eval(formulaSelect, element => element === document.activeElement && element.getAttribute('aria-label')), 'Select all');
+  await page.keyboard.press('ArrowUp');
+  await new Promise(resolve => setTimeout(resolve, 260));
+  assert.equal(await page.$('.meo-tooltip.is-visible'), null, 'Refreshed menu labels stay quiet on keyboard focus');
+  await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await page.waitForSelector('.meo-math-source-line');
   assert.equal(await page.$('.meo-tooltip.is-visible'), null, 'entering formula source dismisses the action hint');
@@ -608,6 +621,17 @@ try {
   }, 'Preview hints use the UI theme without changing the document theme or font');
   await show(find);
   assert.equal(await frame.$('.meo-tooltip.is-visible'), null, 'parent and Preview share one active hint');
+  phase = 'Preview block menu after image label refresh';
+  await frame.hover('.meo-export-math-display');
+  await frame.click('.meo-export-math-display .meo-block-more');
+  const previewImageItem = '.meo-block-menu:popover-open .meo-copy-image-btn';
+  await frame.$eval(previewImageItem, node => {
+    (node as HTMLElement).dataset.tooltip = node.getAttribute('aria-label')!;
+  });
+  await frame.hover(previewImageItem);
+  await new Promise(resolve => setTimeout(resolve, 260));
+  assert.equal(await frame.$('.meo-tooltip.is-visible'), null, 'Preview must not repeat the visible copy label');
+  await page.keyboard.press('Escape');
 
   const longHref = 'https://example.com/docs?section=' + 'installation-'.repeat(24) + '#setup';
   const encodedHref = '#%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E';
@@ -640,10 +664,11 @@ try {
       { selector: '.meo-md-html-link[data-meo-link-href="https://example.com/%E5%ZZ"]', text: 'https://example.com/%E5%ZZ', modifier: true },
       { selector: `.meo-md-html-table-cell-preview .meo-md-link[data-meo-link-href="${encodedHref}"]`, text: '#安装说明', modifier: true },
       { selector: '.meo-md-image-linked', text: 'https://example.com/picture#details' },
-      { selector: '.meo-md-image-linked .meo-md-image-controls button', text: 'https://example.com/picture#details' }
+      { selector: '.meo-md-image-linked .meo-md-image-controls > [data-tooltip-link-href]', text: 'https://example.com/picture#details' }
     ];
     for (const destination of destinations) {
       if (destination.modifier) await page.keyboard.down('Control');
+      if (destination.selector.includes('.meo-md-image-controls')) await page.hover('.meo-md-image-linked');
       const hint = await show(destination.selector);
       assert.equal(hint.text, prefix + destination.text, phase + ': ' + destination.selector);
       assert.equal(hint.shortcut, null);
@@ -661,6 +686,12 @@ try {
       await page.mouse.move(0, 0);
       if (destination.modifier) await page.keyboard.up('Control');
     }
+    await page.hover('.meo-md-image-linked');
+    await page.click('.meo-md-image-linked .meo-block-more');
+    await page.hover('.meo-block-menu:popover-open .meo-copy-markdown-btn');
+    await new Promise(resolve => setTimeout(resolve, 260));
+    assert.equal(await page.$('.meo-tooltip.is-visible'), null, 'The image menu must not inherit the outer link destination');
+    await page.keyboard.press('Escape');
     const textLinks = [
       `.cm-line .meo-md-link[data-meo-link-href="${longHref}"]`,
       `.meo-md-html-link[data-meo-link-href="${encodedFileHref}"]`,

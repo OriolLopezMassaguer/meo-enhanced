@@ -1,6 +1,6 @@
 /** Places fixed reading controls without changing the image or document layout. */
 export function placeImageToolbar(
-  image: HTMLImageElement,
+  image: HTMLElement,
   toolbar: HTMLElement,
   scroller: HTMLElement | null = null,
   topInset = 5
@@ -26,7 +26,7 @@ export function placeImageToolbar(
   const { width, height } = toolbar.getBoundingClientRect();
   const alignedRight = Math.max(imageLeft, imageRight - width - 5);
   const center = (imageLeft + imageRight - width) / 2;
-  const x = Math.max(left, Math.min(right - width, width <= imageWidth ? alignedRight : center));
+  const x = Math.max(left, Math.min(right - width, width <= imageWidth && height <= imageHeight ? alignedRight : center));
   let y = Math.min(imageTop + topInset, imageBottom - height);
   if (width > imageWidth || height > imageHeight) {
     // Meet the image edge so the pointer can cross directly into the toolbar.

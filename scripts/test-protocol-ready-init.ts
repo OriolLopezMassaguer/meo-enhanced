@@ -841,6 +841,19 @@ for (const command of [
   assert.notEqual(decodeEditorCommand(command), null, `Editor command was rejected: ${command.type}`);
 }
 assert.equal(decodeEditorCommand({ type: 'setMode', mode: 'unknown' }), null);
+const saveDiagram = (data: string) => decodeEditorCommand({
+  type: 'saveDiagramSvg', artifact: { kind: 'svg', data, width: 100, height: 40 }
+});
+assert.ok(saveDiagram('<svg xmlns="http://www.w3.org/2000/svg"><path marker-end="url(#arrow)"/><foreignObject><div>节点</div></foreignObject></svg>'));
+for (const content of [
+  '<image href="https://example.com/image.png"/>', '<a href="https://example.com/">link</a>',
+  '<style>@import "https://example.com/app.css";</style>', '<path fill="url(https://example.com/pattern)"/>',
+  '<use href="https://example.com/image.svg#shape"/>', '<script/>', '<g onload="run()"/>'
+]) assert.equal(saveDiagram('<svg>' + content + '</svg>'), null, 'Saved diagrams must be static and self-contained');
+assert.equal(saveDiagram('<svg></svg><svg></svg>'), null);
+assert.equal(saveDiagram('<svg><path/>'), null);
+assert.equal(saveDiagram('<svg><g></svg>'), null);
+assert.equal(saveDiagram('<html></html>'), null);
 assert.equal(decodeEditorCommand({ type: 'setGitDiffDetailsVisible', visible: 'yes' }), null);
 assert.equal(decodeEditorCommand({ type: 'saveDocument' }), null);
 assert.equal(decodeEditorCommand({ type: 'setLineNumbers', visible: true }), null);

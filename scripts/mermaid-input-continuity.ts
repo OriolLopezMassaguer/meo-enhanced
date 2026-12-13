@@ -55,6 +55,7 @@ export async function checkFencedMathPendingStructure(browser: Browser, bundle: 
     });
     await page.click('.meo-math-source-actions .meo-copy-code-btn');
     assert.deepEqual(await page.evaluate(() => (window as any).mathCopiedSource), ['x=42123'], 'Copy must read the same current source as the early preview');
+    await page.click('.meo-math-source-actions .meo-block-more');
     await page.click('.meo-math-source-actions .meo-select-all-code-btn');
     assert.equal(await page.evaluate(() => {
       const state = (window as any).mathPendingEditor.view.state;

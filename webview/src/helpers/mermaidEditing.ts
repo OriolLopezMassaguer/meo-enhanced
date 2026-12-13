@@ -22,6 +22,8 @@ import {
   createMermaidViewportState,
   type MermaidViewportState
 } from './mermaidDiagram';
+import { addBlockMenu, copyMarkdown } from './blockActions';
+import { diagramExportAction } from './diagramExport';
 import { createCopyCodeButton, createSelectAllCodeButton } from './codeBlockControls';
 import { createRenderedBlockImageButton, renderedGraphImageRoot } from './renderedBlockImage';
 import {
@@ -446,7 +448,17 @@ class MermaidToolbarWidget extends UiLanguageSensitiveWidget {
       const current = anchor();
       return current === null ? null : (mermaidSourceForAnchor(view.state, current)?.source ?? null);
     }, language);
-    toolbar.append(mode, select, image, copy);
+    toolbar.append(mode);
+    const save = diagramExportAction(toolbar, language, currentImageRoot);
+    const markdown = copyMarkdown(toolbar.ownerDocument, language, () => {
+      const current = anchor();
+      const block = current === null ? null : mermaidSourceForAnchor(view.state, current);
+      return block ? view.state.doc.sliceString(block.opening.from, block.closing.to) : null;
+    });
+    addBlockMenu(toolbar, language, [image, copy, markdown, select, save]);
+    toolbar.querySelector('.meo-block-menu')!.addEventListener('beforetoggle', () => {
+      save.setAttribute('aria-disabled', image.getAttribute('aria-disabled') ?? 'true');
+    });
     this.updateDOM(toolbar, view);
     return toolbar;
   }

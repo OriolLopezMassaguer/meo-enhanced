@@ -1,5 +1,5 @@
 import type { DocumentBlockExportArtifact, DocumentBlockExportRenderer, DocumentViewModule } from '../../../src/documentViews';
-import { isBlockExportArtifact, type BlockExportPayload, type BlockExportResult } from '../../../src/protocol/blockExport';
+import { isBlockExportArtifact, isStaticDiagramSvg, type BlockExportPayload, type BlockExportResult } from '../../../src/protocol/blockExport';
 import { documentContentStyles } from '../documentContentStyles';
 import { cloneRenderedElement } from './renderedBlockImage';
 import { applyDocumentViewPalette } from './uiTheme';
@@ -10,14 +10,7 @@ export function validateExportArtifact(artifact: DocumentBlockExportArtifact): D
   if (artifact.kind === 'png') return artifact;
   const doc = new DOMParser().parseFromString(artifact.data, 'image/svg+xml');
   if (doc.documentElement.localName !== 'svg' || doc.querySelector('parsererror')) throw new Error('Invalid diagram SVG');
-  for (const element of doc.querySelectorAll('*')) {
-    if (['script', 'iframe', 'object', 'embed', 'image', 'audio', 'video', 'link', 'animate', 'set', 'a'].includes(element.localName.toLowerCase())) throw new Error('Diagram SVG contains active or external content');
-    for (const attr of element.attributes) {
-      if (/^on/i.test(attr.name) || /^(?:href|xlink:href|src)$/i.test(attr.name) && !attr.value.startsWith('#')
-        || /url\(\s*['"]?(?!#)[^)'"\s]/i.test(attr.value)) throw new Error('Diagram SVG contains external resources');
-    }
-    if (element.localName === 'style' && /@import|url\(\s*['"]?(?!#)[^)'"\s]/i.test(element.textContent ?? '')) throw new Error('Diagram SVG contains external styles');
-  }
+  if (!isStaticDiagramSvg(artifact.data)) throw new Error('Diagram SVG contains active or external content');
   return artifact;
 }
 

@@ -2116,7 +2116,7 @@ export function createPreviewController({
       }
       activeFrameDocument = frameDocument;
       frameDocument.documentElement.inert = !loading.hidden;
-      setPreviewCodeSources(frameDocument, payload.document?.codeSources);
+      setPreviewCodeSources(frameDocument, payload.document?.codeSources, renderedText);
       sourceMapDocument = null;
       sourceMap = [];
       readingSourceMapInput = null; readingSourceMap = []; readingSourceElements.clear();
@@ -2370,7 +2370,7 @@ export function createPreviewController({
         reusableDocument.documentElement.dataset.meoPreviewWindowed = String(!!payload.document);
         const mapSourceLine = viewportSlot?.mapSourceLine ?? previewSourceLineMapper(previousRenderedText, renderedText);
         tableColumnPreferences.revise(previousRenderedText, renderedText, mapSourceLine);
-        setPreviewCodeSources(reusableDocument, payload.document?.codeSources);
+        setPreviewCodeSources(reusableDocument, payload.document?.codeSources, renderedText);
         const deferredCodeBlocks = previewReconciliation.update(
           reusableDocument,
           reusableMain,

@@ -218,6 +218,7 @@ try {
   assert.deepEqual(await page.evaluate(() => (window as any).__editor.view.state.selection.main.toJSON()), beforeClick, 'passive header must not place the caret');
   await page.click(header + ' .meo-copy-code-btn');
   assert.equal(await page.evaluate(() => (window as any).__clipboard), code.split('\n').slice(1, -1).join('\n'));
+  await page.click(header + ' .meo-block-more');
   await page.click(header + ' .meo-select-all-code-btn');
   assert.equal(await page.evaluate(() => {
     const view = (window as any).__editor.view; return view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to);
@@ -350,6 +351,7 @@ try {
   const mermaidLanguage = await readLanguageLayout('.meo-rendered-block-preview-language');
   await pin(); await assertLanguageLayout(mermaidLanguage, 'Mermaid preview');
   assert.equal(await page.$eval(header + ' .meo-block-sticky-language', el => el.textContent), 'mermaid');
+  await page.click(header + ' .meo-block-more');
   await page.click(header + ' .meo-copy-code-btn');
   assert.equal(await page.evaluate(() => (window as any).__clipboard), mermaid.split('\n').slice(1, -1).join('\n'), 'Floating Mermaid copy uses the same body as the normal toolbar');
   assert.equal(await page.$$eval(header + ' .meo-visual-control-btn', els => els.length), 0);

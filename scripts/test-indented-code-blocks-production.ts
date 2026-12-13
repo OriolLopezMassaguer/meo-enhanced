@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'puppeteer-core';
-import { launchTestBrowser } from './browser-test-helpers';
+import { launchTestBrowser, closeTestBrowser } from './browser-test-helpers';
 
 const fixtures = [
   { name: 'multiline', source: '    通过右上角的设置按钮打开小\n    菜单点击“更多设置”打1\n    开完整设置窗口。', expected: '通过右上角的设置按钮打开小\n菜单点击“更多设置”打1\n开完整设置窗口。' },
@@ -23,6 +23,7 @@ const build = await Bun.build({
 if (!build.success) throw new Error(build.logs.map(String).join('\n'));
 const bundle = await build.outputs[0].text();
 const browser = await launchTestBrowser();
+let primary: unknown;
 
 async function settle(page: Page): Promise<void> {
   await page.evaluate(async () => {
@@ -634,9 +635,11 @@ try {
           await page.screenshot({ path: path.join(screenshotDir, `${theme}.png`) });
         }
         if (fixture.name === 'single') {
+          await page.click('.meo-block-more');
           await page.focus('.meo-select-all-code-btn');
           await page.keyboard.press('Enter');
         } else {
+          await page.click('.meo-block-more');
           await page.click('.meo-select-all-code-btn');
         }
         const selection = await page.evaluate(() => {
@@ -663,4 +666,8 @@ try {
     }
   }
   console.log(`Indented-code lifecycle/history, native caret pixels, ordinary/large input frames, plain-code colors, selection/copy and wrapped layouts passed (${fixtures.length * 2} visual fixtures, 12 highlight pixel checks)`);
-} finally { await browser.close(); }
+} catch (error) { primary = error; }
+finally {
+  if (primary === undefined) await closeTestBrowser(browser);
+  else await closeTestBrowser(browser, primary);
+}
