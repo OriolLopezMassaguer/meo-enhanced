@@ -88,18 +88,18 @@ try {
         const actions = view.dom.querySelector('.meo-math-source-actions') as HTMLElement;
         const preview = view.dom.querySelector('.meo-math-live-result') as HTMLElement;
         const copy = actions.querySelector('.meo-copy-code-btn') as HTMLElement;
-        const select = actions.querySelector('.meo-select-all-code-btn') as HTMLElement;
+        const more = actions.querySelector('.meo-block-more') as HTMLElement;
         return { previewLabel: preview.querySelector('.meo-math-result-status')?.textContent,
           resultButtons: preview.querySelectorAll('[role="button"]').length,
           controlsTop: actions.getBoundingClientRect().top,
           previewTop: preview.getBoundingClientRect().top,
-          copyColor: getComputedStyle(copy).color, selectColor: getComputedStyle(select).color,
-          overlap: copy.getBoundingClientRect().left < select.getBoundingClientRect().right };
+          copyColor: getComputedStyle(copy).color, moreColor: getComputedStyle(more).color,
+          overlap: more.getBoundingClientRect().left < copy.getBoundingClientRect().right };
       });
       assert.equal(controls.previewLabel, 'Preview');
       assert.equal(controls.resultButtons, 0, 'Editing controls belong to the source');
       assert.ok(controls.controlsTop < controls.previewTop);
-      assert.equal(controls.copyColor, controls.selectColor, 'Formula actions share ordinary code button colors');
+      assert.equal(controls.copyColor, controls.moreColor, 'Formula actions share ordinary code button colors');
       assert.equal(controls.overlap, false);
       const selected = await page.evaluate(() => { const view = (window as any).mathEditor.view;
         const head = view.state.selection.main.head; view.dispatch({ selection: { anchor: head, head: head + 3 } });
@@ -109,6 +109,7 @@ try {
       assert.equal(await page.evaluate(() => (window as any).mathEditor.view.hasFocus), true);
       await page.click('.meo-math-live-result .katex');
       assert.deepEqual(await page.evaluate(() => (window as any).mathEditor.view.state.selection.toJSON()), selected, 'Result click preserves the source caret');
+      await page.click('.meo-math-source-actions .meo-block-more');
       await page.click('.meo-math-source-actions .meo-select-all-code-btn');
       assert.equal(await page.evaluate(() => { const view = (window as any).mathEditor.view;
         return view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to); }), 'x^2 + 1');

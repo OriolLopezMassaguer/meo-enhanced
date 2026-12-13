@@ -1,3 +1,4 @@
+import { addBlockMenu, copyMarkdown } from './blockActions';
 import { ChangeSet, EditorSelection, Facet, StateField, Transaction, type EditorState } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import { isolateHistory } from '@codemirror/commands';
@@ -213,9 +214,6 @@ export function createDisplayMathActions(view: EditorView, anchor: () => number,
     view.dispatch({ selection: { anchor: source.from, head: source.to }, scrollIntoView: true });
     view.focus();
   }, language, ownerDocument);
-  const label = language === 'zh-CN' ? '全选公式源码' : 'Select formula source';
-  select.dataset.tooltip = label;
-  select.setAttribute('aria-label', label);
   const copy = createCopyCodeButton(() => {
     const source = body();
     if (!source) return '';
@@ -230,18 +228,24 @@ export function createDisplayMathActions(view: EditorView, anchor: () => number,
   for (const type of ['pointerdown', 'mousedown']) actions.addEventListener(type, event => {
     event.preventDefault(); event.stopPropagation();
   });
+  const items: HTMLElement[] = [image];
   if (sourceVisible) {
     const control = createSourceFormatButton(view, `math:${anchor()}`, () => view.state.doc, ownerDocument, () => {
       const strings = getUiStrings(view.state.facet(uiLanguageFacet));
-      return { idle: strings.formatMath, busy: strings.formattingMath, formatted: strings.formattedMath,
+      return { idle: strings.formatBlock, busy: strings.formattingMath, formatted: strings.formattedMath,
         'formatted-protected': strings.mathFormattedProtected, unchanged: strings.mathFormatUnchanged,
         boundary: strings.mathFormatBoundary, unsafe: strings.mathFormatUnsafe, unsupported: strings.mathFormatUnsupported,
         invalid: strings.mathFormatInvalid, changed: strings.htmlFormatChanged, unavailable: strings.mathFormatUnavailable };
     }, current => formatActiveDisplayMathSource(view, current));
     control.button.classList.add('meo-format-math-btn');
     actions.disposeMathActions = control.dispose;
-    actions.append(select, control.button);
+    items.push(select, control.button);
   }
-  actions.append(image, copy);
+  actions.append(copy);
+  addBlockMenu(actions, language, [...items,
+    copyMarkdown(ownerDocument, language, () => {
+      const range = currentDisplayMathRange(view.state, anchor());
+      return range ? view.state.doc.sliceString(range.from, range.to) : null;
+    })]);
   return actions;
 }

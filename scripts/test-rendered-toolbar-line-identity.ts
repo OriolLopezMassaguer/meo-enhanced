@@ -52,7 +52,8 @@ async function main(): Promise<void> {
             if (state === 'editing') {
               await page.click('.meo-md-math-fenced-display .katex');
               await page.waitForSelector('.meo-math-source-actions');
-              await page.click('.meo-math-copy-actions [aria-label="Select formula source"]');
+              await page.click('.meo-math-source-actions .meo-block-more');
+              await page.click('.meo-block-menu:popover-open [aria-label="Select all"]');
               await page.waitForSelector('.meo-math-live-result');
               assert.equal(await page.evaluate(() => {
                 const view = (window as any).__historyMatrixEditor.view;

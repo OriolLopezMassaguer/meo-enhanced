@@ -671,6 +671,53 @@ try {
       return body.right <= panel.left + 1 ? 'right' : body.bottom <= panel.top + 1 ? 'bottom' : 'overlap';
     });
     assert.equal(await dockPosition(), 'right');
+    const dragDivider = async (selector: string, dx: number, dy: number) => {
+      const { x, y } = await page.$eval(selector, node => {
+        const box = node.getBoundingClientRect();
+        // The outline clips the outer half of its divider at the sidebar edge.
+        const panel = node.parentElement!.getBoundingClientRect();
+        const x = (Math.max(box.left, panel.left) + Math.min(box.right, panel.right)) / 2;
+        const y = (Math.max(box.top, panel.top) + Math.min(box.bottom, panel.bottom)) / 2;
+        if (document.elementFromPoint(x, y) !== node) throw new Error('Divider is covered');
+        return { x, y };
+      });
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + dx, y + dy, { steps: 5 });
+      await page.mouse.up();
+    };
+    const dockSize = () => page.$eval('aside.meo-check', el => {
+      const { width, height } = el.getBoundingClientRect();
+      return [width, height] as const;
+    });
+    const savedWidths = () => page.evaluate(() => (window as any).__messages
+      .filter((m: any) => m.type === 'setOutlineWidth').map((m: any) => m.width));
+    const previousWidths = await savedWidths();
+    assert.equal((await dockSize())[0], 260);
+    await dragDivider('.meo-check-width', -60, 0);
+    assert.equal((await dockSize())[0], 320);
+    assert.deepEqual(await savedWidths(), [...previousWidths, 320], 'only the final width is persisted');
+    await capture('check-right-resized');
+    await page.click('[data-action=outline]');
+    assert.equal(await dockPosition(), 'bottom');
+    assert.equal(await page.$eval('.outline-sidebar', el => el.getBoundingClientRect().width), 320);
+    const initialHeight = (await dockSize())[1];
+    await dragDivider('.meo-check-height', 0, -65);
+    assert.deepEqual(await dockSize(), [1060, initialHeight + 65]);
+    assert.deepEqual(await savedWidths(), [...previousWidths, 320], 'bottom drag leaves the shared width alone');
+    await capture('check-bottom-resized');
+    await dragDivider('.outline-resizer', 40, 0);
+    await page.click('[data-action=outline]');
+    assert.equal(await dockPosition(), 'right');
+    assert.equal((await dockSize())[0], 280, 'the check panel follows the current outline width');
+    await page.click('[data-action=outline]');
+    await page.click('.outline-header [data-action=toggle-position]');
+    assert.equal(await dockPosition(), 'right');
+    await dragDivider('.outline-resizer', 20, 0);
+    assert.equal((await dockSize())[0], 300);
+    assert.equal(await page.$eval('.outline-sidebar', el => el.getBoundingClientRect().width), 300);
+    await page.click('[data-action=outline]');
+    assert.deepEqual(await savedWidths(), [...previousWidths, 320, 280, 300]);
     const holdCheck = async () => {
       await page.evaluate(() => { (window as any).__holdCheck = true; (window as any).__finishCheck = null; });
       await page.click('.meo-check-retry');
@@ -730,12 +777,14 @@ try {
     assert.equal(await page.$('.meo-check-issue[data-kind=fragment], .meo-check-issue[data-kind=headingLevel]'), null);
     await page.setViewport({ width: 390, height: 600 });
     assert.equal(await dockPosition(), 'bottom');
+    assert.deepEqual(await dockSize(), [390, initialHeight + 65], 'bottom height survives close and re-docking');
     await page.click('.meo-check-issue[data-kind=footnote]');
     assert.match(await selectedText(), /注释/);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.equal(await page.$('.selection-inline-menu.is-visible'), null, 'checking a range does not request formatting');
     assert.ok((await editor()).focus);
     await page.setViewport({ width: 1060, height: 630 });
+    assert.equal((await dockSize())[0], 300);
     await page.click('.meo-check-close');
     assert.equal(await page.$('[data-action=quickActions][data-issues]'), null);
     await appendText('\n');

@@ -1,5 +1,7 @@
 import { getPreviewViewportResources } from './previewViewportResources';
-import { previewCodeSource } from './previewCodeSource';
+import { addBlockMenu, copyMarkdown } from './blockActions';
+import { diagramExportAction } from './diagramExport';
+import { previewCodeSource, previewMarkdown } from './previewCodeSource';
 import { createElement, Maximize2 } from 'lucide';
 import { getUiStrings, type UiLanguage } from '../application/uiLanguage';
 import { createCopyCodeButton } from './codeBlockControls';
@@ -15,7 +17,7 @@ export function registerPreviewGraphActions(block: HTMLElement, actions: Preview
   contributedGraphs.set(block, actions);
   return () => {
     contributedGraphs.delete(block);
-    block.querySelectorAll('.meo-copy-image-btn,.meo-preview-fullscreen-btn').forEach(button => button.remove());
+    block.querySelector(':scope > .meo-preview-code-actions')?.remove();
   };
 }
 
@@ -27,12 +29,12 @@ export function syncPreviewRenderedActions(root: ParentNode): void {
   const nearby = root.nodeType === 9 ? getPreviewViewportResources(root as Document, 'copy') : undefined;
   for (const block of nearby ?? previewBlocksIn(root)) {
     const graph = contributedGraphs.get(block);
-    if (block.classList.contains('meo-export-code-block-wrap') && !graph) continue;
+    if (!graph && block.classList.contains('meo-export-code-block-wrap')) continue;
     const ready = graph ? !!graph.image() : block.classList.contains('meo-export-mermaid')
       ? block.classList.contains('is-rendered') && !block.classList.contains('is-error') && block.dataset.meoPreviewMermaidPending !== 'true'
       : Boolean(block.querySelector('.katex-display')) && !block.querySelector('.katex-error');
-    for (const button of block.querySelectorAll<HTMLElement>(':scope > .meo-preview-code-actions > .meo-copy-image-btn, :scope > .meo-preview-code-actions > .meo-preview-fullscreen-btn')) {
-      button.setAttribute('aria-disabled', String(!ready)); button.tabIndex = ready ? 0 : -1;
+    for (const button of block.querySelectorAll<HTMLElement>(':scope > .meo-preview-code-actions :is(.meo-copy-image-btn, .meo-export-svg-btn, .meo-preview-fullscreen-btn)')) {
+      button.setAttribute('aria-disabled', String(!ready)); button.tabIndex = ready && button.getAttribute('role') !== 'menuitem' ? 0 : -1;
     }
   }
 }
@@ -109,7 +111,10 @@ export function addPreviewCodeCopyControls(root: ParentNode, language: UiLanguag
     }
     const code = block.querySelector<HTMLElement>(':scope > pre > code');
     if (!code && block.dataset.sourceB64 === undefined) continue;
-    let button = block.querySelector<HTMLElement>(':scope > .meo-preview-code-actions > .meo-copy-code-btn');
+    const graph = block.classList.contains('meo-export-mermaid') || contributedGraphs.has(block);
+    const existing = block.querySelector<HTMLElement>(':scope > .meo-preview-code-actions');
+    if (existing && (existing.lang !== language || graph !== !!existing.querySelector('.meo-preview-fullscreen-btn'))) existing.remove();
+    let button = block.querySelector<HTMLElement>(':scope > .meo-preview-code-actions .meo-copy-code-btn');
     if (!button) {
       const copyButton = createCopyCodeButton(() => {
         // Resolve the live DOM after incremental updates and Shiki token projection.
@@ -133,6 +138,7 @@ export function addPreviewCodeCopyControls(root: ParentNode, language: UiLanguag
       });
       const actions = block.ownerDocument.createElement('span');
       actions.className = 'meo-preview-code-actions';
+      actions.lang = language;
       actions.addEventListener('pointerdown', event => {
         if (event.button === 0) suppressRenderedBlockPointerFocus(block.ownerDocument.documentElement);
       });
@@ -140,7 +146,7 @@ export function addPreviewCodeCopyControls(root: ParentNode, language: UiLanguag
       block.append(actions);
       button = copyButton;
     }
-    const actions = button.parentElement!;
+    const actions = button.closest<HTMLElement>('.meo-preview-code-actions')!;
     if ((!block.classList.contains('meo-export-code-block-wrap') || contributedGraphs.has(block)) && !actions.querySelector('.meo-copy-image-btn')) {
       actions.prepend(createRenderedBlockImageButton(() => contributedGraphs.get(block)?.image() ?? (contributedGraphs.has(block) ? null : block), language, block.ownerDocument));
     }
@@ -168,8 +174,21 @@ export function addPreviewCodeCopyControls(root: ParentNode, language: UiLanguag
     const image = actions.querySelector<HTMLElement>('.meo-copy-image-btn');
     if (image) refreshRenderedBlockImageLabel(image, language);
     if (fullscreen) { fullscreen.dataset.tooltip = strings.fullscreen; fullscreen.setAttribute('aria-label', strings.fullscreen); }
-    button.dataset.tooltip = strings.copyCode;
-    button.setAttribute('aria-label', strings.copyCode);
+    if (!actions.querySelector('.meo-block-menu')) {
+      const current = () => actions.closest<HTMLElement>(previewCopyBlockSelector);
+      const markdown = copyMarkdown(block.ownerDocument, language, () => {
+        const owner = current();
+        return owner && previewMarkdown(owner);
+      });
+      const items = image ? [image] : [];
+      if (fullscreen) {
+        items.push(button, markdown, diagramExportAction(actions, language, () => {
+          const owner = current();
+          return owner && (contributedGraphs.get(owner)?.image() ?? owner);
+        }));
+      } else items.push(markdown);
+      addBlockMenu(actions, language, items);
+    }
   }
   syncPreviewRenderedActions(root);
 }

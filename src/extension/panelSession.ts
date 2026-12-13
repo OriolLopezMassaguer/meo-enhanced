@@ -1163,6 +1163,22 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         refreshLocalLinks();
         return;
       }
+      case 'saveDiagramSvg': {
+        const zh = getUiLanguage() === 'zh-CN';
+        const uri = await vscode.window.showSaveDialog({
+          defaultUri: vscode.Uri.joinPath(documentUri, '..', 'diagram.svg'),
+          filters: { SVG: ['svg'] },
+          saveLabel: zh ? '导出 SVG' : 'Export SVG'
+        });
+        if (!uri) return;
+        try {
+          if (!/\.svg$/i.test(uri.path)) throw new Error(zh ? '请选择 .svg 文件' : 'Choose an .svg file');
+          await vscode.workspace.fs.writeFile(uri, Buffer.from(raw.artifact.data, 'utf8'));
+        } catch (error) {
+          void vscode.window.showErrorMessage((zh ? '导出 SVG 失败 ' : 'Could not export SVG ') + String(error));
+        }
+        return;
+      }
       case 'openImageExternally':
         await openImageExternally(raw.url, documentUri);
         return;

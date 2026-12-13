@@ -70,6 +70,8 @@ try {
         throw new Error(`${large ? 'large' : 'ordinary'} ${fixture.name}: linked image hover must show the outer destination`, { cause: error });
       }
       assert.equal(await page.$$eval('.meo-tooltip.is-visible', elements => elements.length), 1, 'linked images show one destination hint');
+      assert.equal(await page.$eval('.meo-md-image-controls > [data-tooltip-link-href]',
+        element => element.getAttribute('data-tooltip-link-href')), href, 'The destination is directly available on the toolbar');
       if (fixture.name === 'HTML link title' && !large) {
         mkdirSync('.local/probes/linked-image-hover', { recursive: true });
         await page.screenshot({ path: '.local/probes/linked-image-hover/html-link-title.png' });

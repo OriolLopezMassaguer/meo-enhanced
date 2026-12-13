@@ -41,6 +41,7 @@ import { DocumentWidth } from './helpers/documentWidthIcon';
 import { createSupportLinkIcon } from './helpers/supportLinkIcon';
 import { createContentWidthControl } from './adapters/contentWidthControl';
 import { DEFAULT_EDITOR_CONTENT_WIDTH, isEditorContentWidth } from '../../src/foundation/editorContentWidth';
+import { initializeDiagramExport } from './helpers/diagramExport';
 import { setImageSrcResolver, initializeImageHandling, resolveImageSrc, settleImageSrcRequest, handleSavedImagePath, handleImagePaste, refreshWikiImagePresentations } from './helpers/images';
 import { initializeHtmlStyles, acceptHtmlStyles } from './adapters/htmlStylesTransport';
 import { createGitClient } from './helpers/gitClient';
@@ -182,6 +183,7 @@ function createCompatibleVsCodeApi(): CompatibleVsCodeWebviewApi {
 
 const vscode = createCompatibleVsCodeApi();
 initializeImageHandling(vscode);
+initializeDiagramExport(artifact => vscode.postMessage({ type: 'saveDiagramSvg', artifact }));
 initializeHtmlStyles(message => vscode.postMessage(message));
 initializeWikiLinkHandling(vscode);
 initializeLocalLinkHandling(vscode);
@@ -4021,6 +4023,7 @@ const attachmentOrganizer = createAttachmentOrganizer({
 });
 const documentCheck = createDocumentCheck({
   root,
+  bindWidthResizer: outlineController.bindCheckResizer,
   bounded: () => editor.boundedEditorWork,
   layout: mutate => {
     if (editor) editor.preserveViewportLayout(mutate);

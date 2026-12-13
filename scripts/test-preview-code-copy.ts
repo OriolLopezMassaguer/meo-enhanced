@@ -111,7 +111,7 @@ try {
       .contentDocument!.querySelector('.meo-export-math-display');
   });
   assert.equal(await page.$eval('iframe', node => node.getAttribute('sandbox')), 'allow-same-origin');
-  const buttonSelector = '.meo-preview-code-actions > .meo-copy-code-btn';
+  const buttonSelector = '.meo-preview-code-actions .meo-copy-code-btn';
   const copyPoint = async (index = 0) => {
     const offset = await page.$eval('iframe', node => {
       const rect = node.getBoundingClientRect();
@@ -310,6 +310,10 @@ try {
 
   const copyBlock = async (selector: string, expected: string) => {
     await frame.$eval(selector, node => node.scrollIntoView({ block: 'center' }));
+    if (selector.includes('mermaid')) {
+      await frame.hover(selector);
+      await frame.click(selector + ' .meo-block-more');
+    }
     const index = await frame.$eval(selector, (node, buttonSelector) =>
       Array.from(document.querySelectorAll(buttonSelector)).indexOf(node.querySelector(buttonSelector)!), buttonSelector);
     const point = await copyPoint(index);
@@ -325,6 +329,10 @@ try {
     assert.equal(await readClipboard(), expected);
     assert.equal(await page.evaluate(() => (window as any).__copyPayload), expected);
   };
+  await frame.hover('.meo-export-code-block-wrap');
+  await frame.click('.meo-export-code-block-wrap .meo-block-more');
+  await frame.click('.meo-block-menu:popover-open .meo-copy-markdown-btn');
+  assert.equal(await readClipboard(), '~~~typescript\n' + updated + '~~~', 'Markdown keeps the current text, actual fence and language');
   await copyBlock('.meo-export-math-display', 'x^2');
   await copyBlock('.meo-export-math-display:has(.katex-error)', '\\invalidcommand{');
   await copyBlock('.meo-export-mermaid', mermaidSource.slice(0, -1));
@@ -376,8 +384,8 @@ try {
         throw new Error(`Preview copy payload failed for ${language}/${JSON.stringify(prefix)}: ${JSON.stringify(actual)}`, { cause: error });
       }
       assert.deepEqual(await frame.$$eval('.meo-export-math-display .meo-preview-code-actions > [role="button"]', nodes =>
-        nodes.map(node => node.classList.contains('meo-copy-code-btn'))), [false, true],
-      `${language}/${JSON.stringify(prefix)}: formula controls contain image and source copy`);
+        nodes.map(node => node.classList.contains('meo-copy-code-btn'))), [true, false],
+      `${language}/${JSON.stringify(prefix)}: formula controls show source copy and more actions`);
       await frame.$eval('.meo-export-math-display .meo-copy-code-btn', node => (node as HTMLElement).click());
       assert.equal(await readClipboard(), spacedMath, `${language}/${JSON.stringify(prefix)}: preserve body whitespace, omit container and delimiters`);
       mathCopyCases++;
@@ -401,6 +409,12 @@ try {
   assert.equal(await readClipboard(), '', 'The empty formula source fallback copies no label or fence');
   mathCopyCases++;
   console.log(`Preview formula copy: ${mathCopyCases} delimiter/alias/container/blank/invalid cases passed`);
+
+  const rawHtml = '<section class="note">\n<strong>HTML 原文</strong>\n</section>';
+  await render('Before\n\n' + rawHtml + '\n\n~~~text\nAdjacent code\n~~~', 'zh-CN');
+  await frame.hover('.meo-export-html-block');
+  assert.equal(await frame.$('.meo-export-html-block .meo-preview-code-actions'), null, 'Preview HTML has no block toolbar');
+  assert.equal(await frame.$eval('.meo-export-html-block strong', node => node.textContent), 'HTML 原文');
 
   for (const target of ['html', 'pdf', 'docx'] as const) {
     const exported = await exportRuntime.renderExportHtmlDocument({

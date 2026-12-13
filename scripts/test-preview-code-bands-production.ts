@@ -63,6 +63,13 @@ try {
       .querySelector<HTMLButtonElement>('.meo-copy-code-btn')!.click());
     await page.waitForFunction(() => typeof (window as any).__copiedCode === 'string');
     assert.equal(await page.evaluate(() => (window as any).__copiedCode), source);
+    await page.evaluate(() => {
+      const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+      doc.querySelector<HTMLButtonElement>('.meo-block-more')!.click();
+      doc.querySelector<HTMLButtonElement>('.meo-block-menu:popover-open .meo-copy-markdown-btn')!.click();
+    });
+    assert.equal(await page.evaluate(() => (window as any).__copiedCode), '```javascript\n' + source + '\n```',
+      'Markdown copy spans all virtual bands and retains the fence');
     stage = 'deep search';
     await page.waitForFunction(() => {
       const frame = document.querySelector<HTMLIFrameElement>('.preview-frame');

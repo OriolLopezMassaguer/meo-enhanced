@@ -577,6 +577,9 @@ export function bindTooltips(root: HTMLElement, options: {
 
   function fromTarget(target: EventTarget | null, editableHref?: string): HTMLElement | null {
     if (!(target instanceof view.Element)) return null;
+    // Block menus display their own labels and shortcuts. Stop before looking
+    // up a refreshed action hint or the enclosing image's link destination.
+    if (target.closest('.meo-block-menu')) return null;
     if (target.closest('.meo-md-link-marker, .meo-md-link-marker-active, .meo-md-link-label-bracket, .meo-md-link-label-bracket-active')) return null;
     if (target.closest('.meo-md-html-table-sticky-header .meo-md-html-table-column-resize-handle')) return null;
     let element = target.closest<HTMLElement>('[data-tooltip], [title], [data-meo-link-href], [data-meo-preview-href], a[href]');

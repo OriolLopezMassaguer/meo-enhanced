@@ -80,10 +80,25 @@ try {
   };
   const frame = () => page.frames().find(frame => frame.parentFrame() === page.mainFrame())!;
   const click = async (selector: string) => {
+    const trigger = await frame().$eval(selector, node => node.closest('.meo-block-menu') ? true : false);
+    if (trigger) {
+      await frame().$eval(selector, node => {
+        const more = node.closest('.meo-preview-code-actions')!.querySelector<HTMLElement>('.meo-block-more')!;
+        more.scrollIntoView({ block: 'center' });
+      });
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      const more = await frame().$eval(selector, node => {
+        const rect = node.closest('.meo-preview-code-actions')!.querySelector('.meo-block-more')!.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      });
+      const offset = (await (await page.$('iframe'))!.boundingBox())!;
+      await page.mouse.move(more.x + offset.x, more.y + offset.y);
+      await page.mouse.click(more.x + offset.x, more.y + offset.y);
+    }
     const point = await page.evaluate(selector => {
       const iframe = document.querySelector<HTMLIFrameElement>('iframe')!;
       const button = iframe.contentDocument!.querySelector<HTMLElement>(selector)!;
-      button.scrollIntoView({ block: 'center' });
+      if (!button.closest('.meo-block-menu')) button.scrollIntoView({ block: 'center' });
       const rect = button.getBoundingClientRect(), bounds = iframe.getBoundingClientRect();
       return { x: bounds.x + rect.x + rect.width / 2, y: bounds.y + rect.y + rect.height / 2 };
     }, selector);
@@ -121,10 +136,10 @@ try {
     const suffix = '\n\n```mermaid\n' + diagram + '\n```\n\n'
       + (large ? 'Ordinary paragraph.\n\n'.repeat(4_100) : 'After the block.');
     const cases = [
-      { fence: 'mermaid', source: 'flowchart LR; A[First] --> B[Second]', labels: ['View fullscreen', 'Copy as image', 'Copy source'] },
-      { fence: 'math', source: 'x^2+1', labels: ['Copy as image', 'Copy source'] },
-      { fence: 'typescript', source: 'const value = 1;', labels: ['Copy source'] },
-      { fence: 'mermaid', source: 'flowchart LR; A[Third] --> B[Fourth]', labels: ['View fullscreen', 'Copy as image', 'Copy source'] }
+      { fence: 'mermaid', source: 'flowchart LR; A[First] --> B[Second]', labels: ['View fullscreen', 'More actions'] },
+      { fence: 'math', source: 'x^2+1', labels: ['Copy source', 'More actions'] },
+      { fence: 'typescript', source: 'const value = 1;', labels: ['Copy source', 'More actions'] },
+      { fence: 'mermaid', source: 'flowchart LR; A[Third] --> B[Fourth]', labels: ['View fullscreen', 'More actions'] }
     ];
     for (const item of cases) {
       const text = '# Control ownership\n\n```' + item.fence + '\n' + item.source + '\n```' + suffix;
@@ -139,6 +154,9 @@ try {
       await frame().waitForSelector('[data-source-line="3"] .meo-copy-code-btn.copied');
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), item.source,
         'A replacement control must copy its current source with the correct listener');
+      await click('[data-source-line="3"] .meo-copy-markdown-btn');
+      assert.equal(await page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, '\n')),
+        text.slice('# Control ownership\n\n'.length, -suffix.length), 'Copy Markdown retains the current fence');
     }
   }
   for (const large of [false, true]) for (const appearance of ['light', 'dark'] as const) {
@@ -189,8 +207,8 @@ try {
       await render(markdown, language, appearance);
       await page.waitForFunction(() => !document.querySelector<HTMLIFrameElement>('iframe')!.contentDocument!.querySelector('.meo-copy-image-btn.copied'));
       const labels = await frame().$eval('.meo-export-mermaid > .meo-preview-code-actions', node =>
-        Array.from(node.children).map(button => button.getAttribute('aria-label')));
-      assert.deepEqual(labels, language === 'en' ? ['View fullscreen', 'Copy as image', 'Copy source'] : ['全屏查看', '复制为图片', '复制源码']);
+        Array.from(node.querySelectorAll(':scope > [role=button]')).map(button => button.getAttribute('aria-label')));
+      assert.deepEqual(labels, language === 'en' ? ['View fullscreen', 'More actions'] : ['全屏查看', '更多操作']);
       assert.equal(await frame().$$eval('.meo-export-math-inline [role="button"]', nodes => nodes.length), 0);
       assert.equal(await frame().$$eval('.meo-export-math-display .meo-preview-fullscreen-btn', nodes => nodes.length), 0);
       assert.equal(await frame().$$eval('.meo-export-code-block-wrap .meo-copy-image-btn', nodes => nodes.length), 0);
@@ -230,7 +248,7 @@ try {
   await page.waitForSelector('.meo-mermaid-fullscreen');
   await render(markdown.replace(diagram, diagram.replace('Complete diagram', 'Updated diagram')), 'zh-CN', 'dark');
   await page.waitForSelector('.meo-mermaid-fullscreen', { hidden: true });
-  assert.equal(await frame().$$eval('.meo-export-mermaid .meo-preview-code-actions > [role="button"]', nodes => nodes.length), 3);
+  assert.equal(await frame().$$eval('.meo-export-mermaid .meo-preview-code-actions > [role="button"]', nodes => nodes.length), 2);
   await click('.meo-preview-fullscreen-btn');
   await page.evaluate(() => (window as any).__previewController.setVisible(false));
   assert.equal(await page.$('.meo-mermaid-fullscreen'), null);

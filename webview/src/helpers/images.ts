@@ -1,7 +1,10 @@
 import { EditorView, WidgetType } from '@codemirror/view';
 import type { ChangeDesc } from '@codemirror/state';
 import { mapLiveWidgetPositions } from '../editor/liveWidgetPositions';
-import { AppWindow, createElement, Maximize2, RefreshCw } from 'lucide';
+import { AppWindow, createElement, ImagePlus, Maximize2, RefreshCw } from 'lucide';
+import { currentSyntaxTree } from './markdownSyntax';
+import { addBlockMenu, blockAction, reportBlockFailure } from './blockActions';
+import { imageAsMarkdown, imageCopyActions, imageMarkdownRange } from './imageActions';
 import { getViewportController } from './viewportController';
 import { createImageResolutionTransport, type ImageResolutionTransport } from '../adapters/imageResolutionTransport';
 import { createClipboardImageSaveTransport, type ClipboardImageSaveTransport } from '../adapters/clipboardImageSaveTransport';
@@ -225,6 +228,21 @@ export interface ImagePasteContext {
   onError?: (message: string, retry: () => Promise<boolean>) => void;
 }
 
+async function saveImageBlob(blob: Blob, mimeType: string) {
+  const imageData = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read pasted image'));
+    reader.readAsDataURL(blob);
+  });
+  if (!imageData) throw new Error('Failed to read pasted image');
+  const extension = imageExtensionFromMimeType(parseDataUrlMimeType(imageData)) ||
+    imageExtensionFromMimeType(mimeType) || 'png';
+  const result = await clipboardImageSaveTransport.save({ imageData, extension });
+  if (result.ok === false) throw new Error(result.error.message);
+  return result.value;
+}
+
 export const handleImagePaste = async (
   event: ClipboardEvent | DragEvent,
   editor: {
@@ -303,18 +321,7 @@ export const handleImagePaste = async (
       for (const { blob, mimeType } of images) {
         let savedImage = saved.get(blob);
         if (!savedImage) {
-          const imageData = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result ?? ''));
-            reader.onerror = () => reject(reader.error ?? new Error('Failed to read pasted image'));
-            reader.readAsDataURL(blob);
-          });
-          if (!imageData) throw new Error('Failed to read pasted image');
-          const extension = imageExtensionFromMimeType(parseDataUrlMimeType(imageData)) ||
-            imageExtensionFromMimeType(mimeType) || 'png';
-          const result = await clipboardImageSaveTransport.save({ imageData, extension });
-          if (result.ok === false) throw new Error(result.error.message);
-          savedImage = result.value;
+          savedImage = await saveImageBlob(blob, mimeType);
           saved.set(blob, savedImage);
         }
         const markdownPath = encodeMarkdownPath(savedImage.path);
@@ -381,6 +388,7 @@ export class ImageWidget extends WidgetType {
   altText: string;
   linkUrl: string;
   private readonly initialSourceFrom: number | null;
+  private readonly imageUrlOffset?: number;
   private readonly sourceFromResolver?: () => number | null;
   pointerInteractionOwner: 'widget' | 'parent';
   uiLanguage: UiLanguage;
@@ -394,6 +402,7 @@ export class ImageWidget extends WidgetType {
     options: {
       pointerInteractionOwner?: 'widget' | 'parent';
       uiLanguage?: UiLanguage;
+      imageUrlOffset?: number;
       sourceFromResolver?: () => number | null;
       width?: number;
       height?: number;
@@ -407,6 +416,7 @@ export class ImageWidget extends WidgetType {
     this.linkUrl = linkUrl?.trim() ?? '';
     this.initialSourceFrom = Number.isInteger(sourceFrom) ? sourceFrom : null;
     this.sourceFromResolver = options.sourceFromResolver;
+    this.imageUrlOffset = options.imageUrlOffset;
     this.width = options.width;
     this.height = options.height;
     this.displayImageStyle = options.displayImageStyle ?? '';
@@ -460,6 +470,10 @@ export class ImageWidget extends WidgetType {
         mount.disposeToolbar?.();
         mount.disposeToolbar = undefined;
         this.renderFallback(container);
+        const target = container.firstElementChild as HTMLElement;
+        const controls = this.createImageControls(null, mount, view);
+        container.append(controls);
+        mount.disposeToolbar = this.attachImageToolbar(container, target, controls);
         return true;
       },
       showImage: (loadedImage) => {
@@ -468,7 +482,7 @@ export class ImageWidget extends WidgetType {
         delete container.dataset.tooltip;
         container.classList.remove('meo-md-image-fallback');
         mount.disposeToolbar?.();
-        const controls = this.createImageControls(image, mount);
+        const controls = this.createImageControls(image, mount, view);
         container.replaceChildren(image, controls);
         mount.disposeToolbar = this.attachImageToolbar(container, image, controls);
         return true;
@@ -633,7 +647,7 @@ export class ImageWidget extends WidgetType {
     return `![${this.altText}](${this.url})`;
   }
 
-  private attachImageToolbar(container: HTMLElement, image: HTMLImageElement, controls: HTMLElement): () => void {
+  private attachImageToolbar(container: HTMLElement, image: HTMLElement, controls: HTMLElement): () => void {
     const owner = container.ownerDocument;
     const browser = owner.defaultView!;
     const lifetime = new AbortController();
@@ -672,6 +686,8 @@ export class ImageWidget extends WidgetType {
       resize.observe(image);
       if (scroller) resize.observe(scroller);
     };
+    controls.addEventListener('focusin', show, { signal: lifetime.signal });
+    controls.addEventListener('focusout', () => { if (!container.matches(':hover, :focus-within')) hide(); }, { signal: lifetime.signal });
     container.addEventListener('pointerenter', show, { signal: lifetime.signal });
     container.addEventListener('pointerleave', hide, { signal: lifetime.signal });
     if (container.matches(':hover')) show();
@@ -681,72 +697,115 @@ export class ImageWidget extends WidgetType {
     };
   }
 
-  private createImageControls(img: HTMLImageElement, mount: ImageMount): HTMLElement {
+  private imageNode(view: EditorView, start: number) {
+    let node = currentSyntaxTree(view.state).resolveInner(start, 1);
+    while (node.parent && node.name !== 'Image') node = node.parent;
+    return node.name === 'Image' && node.from === start ? node : null;
+  }
+
+  private markdown(view?: EditorView): string {
+    const start = this.sourceFrom;
+    if (view && start !== null) {
+      const image = this.imageNode(view, start);
+      if (image) {
+        const range = imageMarkdownRange(image);
+        return view.state.doc.sliceString(range.from, range.to);
+      }
+    }
+    return wikiTargetFromImageSrc(this.url) !== null ? this.fallbackText() : imageAsMarkdown(this.url, this.altText, this.linkUrl);
+  }
+
+  private replacementRange(view: EditorView): { from: number; to: number } | null {
+    const start = this.sourceFrom;
+    if (start === null || view.state.readOnly) return null;
+    const { doc } = view.state;
+    if (this.sourceFromResolver) {
+      if (this.imageUrlOffset === undefined) return null;
+      const from = start + this.imageUrlOffset;
+      const target = wikiTargetFromImageSrc(this.url) ?? this.url;
+      return doc.sliceString(from, from + target.length) === target ? { from, to: from + target.length } : null;
+    }
+    const image = this.imageNode(view, start);
+    if (!image) return null;
+    const wiki = wikiTargetFromImageSrc(this.url);
+    if (wiki !== null) {
+      const from = start + 3;
+      return doc.sliceString(from, from + wiki.length) === wiki ? { from, to: from + wiki.length } : null;
+    }
+    const url = image.getChild('URL');
+    if (!url) return null;
+    const raw = doc.sliceString(url.from, url.to);
+    const value = stripMarkdownImageTitle(raw);
+    if (value !== this.url) return null;
+    const inset = value.startsWith('<') && value.endsWith('>') ? 1 : 0;
+    const from = url.from + raw.indexOf(value);
+    return { from: from + inset, to: from + value.length - inset };
+  }
+
+  private replaceImage(view: EditorView, controls: HTMLElement): void {
+    const range = this.replacementRange(view);
+    const original = view.state.doc;
+    const failed = () => reportBlockFailure(controls, getUiStrings(this.uiLanguage).replaceImageFailed);
+    if (!range) { failed(); return; }
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const valid = () => controls.isConnected && view.state.doc === original && !view.state.readOnly;
+      try {
+        if (!valid() || !file.type.startsWith('image/')) { failed(); return; }
+        const saved = await saveImageBlob(file, file.type);
+        if (!valid()) { failed(); return; }
+        const insert = this.url.startsWith(WIKI_IMAGE_SCHEME) ? saved.path : encodeMarkdownPath(saved.path);
+        view.dispatch({ changes: { ...range, insert }, userEvent: 'input.replace' });
+      } catch { failed(); }
+    }, { once: true });
+    input.click();
+  }
+
+  private createImageControls(img: HTMLImageElement | null, mount: ImageMount, view?: EditorView): HTMLElement {
     const strings = getUiStrings(this.uiLanguage);
     const controls = document.createElement('div');
     controls.className = 'meo-visual-controls meo-md-image-controls';
-
+    const items: HTMLElement[] = [];
     if (this.linkUrl) {
-      const isDocumentFragment = this.linkUrl.startsWith('#');
-      const openLink = document.createElement('button');
-      openLink.type = 'button';
-      openLink.className = 'meo-visual-control-btn meo-md-image-control-btn';
-      openLink.dataset.tooltip = this.linkUrl;
-      openLink.dataset.tooltipLinkHref = this.linkUrl;
-      openLink.dataset.tooltipKind = 'description';
-      openLink.setAttribute('aria-label', isDocumentFragment ? strings.jumpWithinDocument : strings.openLink);
-      openLink.appendChild(createLinkOpenIcon(isDocumentFragment, 16));
-      openLink.addEventListener('pointerdown', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.openLinkedImage(openLink);
+      const fragment = this.linkUrl.startsWith('#');
+      const link = document.createElement('button');
+      link.type = 'button';
+      link.dataset.tooltipLinkHref = this.linkUrl;
+      link.dataset.tooltipKind = 'description';
+      link.dataset.tooltip = this.linkUrl;
+      link.setAttribute('aria-label', fragment ? strings.jumpWithinDocument : strings.openLink);
+      link.append(createLinkOpenIcon(fragment, 16));
+      link.addEventListener('click', event => {
+        event.preventDefault(); event.stopPropagation(); this.openLinkedImage(link);
       });
-      controls.appendChild(openLink);
+      link.className = 'meo-visual-control-btn meo-md-image-control-btn';
+      controls.append(link);
     }
-
-    const openExternally = document.createElement('button');
-    openExternally.type = 'button';
-    openExternally.className = 'meo-visual-control-btn meo-md-image-control-btn';
-    openExternally.dataset.tooltip = strings.openWithSystemApp;
-    openExternally.setAttribute('aria-label', strings.openWithSystemApp);
-    openExternally.appendChild(createElement(AppWindow, { width: 16, height: 16 }));
-    openExternally.addEventListener('pointerdown', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      openImageExternally(this.url);
+    const refresh = blockAction(document, RefreshCw, strings.refreshImage, () => {
+      const work = mount.presentationHandle?.refresh();
+      if (!work) return;
+      refresh.setAttribute('aria-disabled', 'true');
+      void work.finally(() => refresh.setAttribute('aria-disabled', 'false'));
     });
-
-    const refresh = document.createElement('button');
-    refresh.type = 'button';
-    refresh.className = 'meo-visual-control-btn meo-md-image-control-btn';
-    refresh.dataset.tooltip = strings.refreshImage;
-    refresh.setAttribute('aria-label', strings.refreshImage);
-    refresh.appendChild(createElement(RefreshCw, { width: 16, height: 16 }));
-    refresh.addEventListener('pointerdown', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (refresh.disabled) return;
-      const refreshWork = mount.presentationHandle?.refresh();
-      if (!refreshWork) return;
-      refresh.disabled = true;
-      void refreshWork.finally(() => {
-        if (refresh.isConnected) refresh.disabled = false;
-      });
-    });
-
-    const fullscreen = document.createElement('button');
-    fullscreen.type = 'button';
-    fullscreen.className = 'meo-visual-control-btn meo-md-image-control-btn';
-    fullscreen.dataset.tooltip = strings.fullscreenImage;
-    fullscreen.setAttribute('aria-label', strings.fullscreenImage);
-    fullscreen.appendChild(createElement(Maximize2, { width: 16, height: 16 }));
-    fullscreen.addEventListener('pointerdown', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.openFullscreen(img.currentSrc || img.src, mount);
-    });
-
-    controls.append(refresh, openExternally, fullscreen);
+    if (img) items.push(refresh);
+    if (view && !view.state.readOnly && (this.imageUrlOffset !== undefined || !this.sourceFromResolver && this.replacementRange(view))) {
+      items.push(blockAction(document, ImagePlus, strings.replaceImage, () => this.replaceImage(view, controls)));
+    }
+    const external = blockAction(document, AppWindow, /^https?:/i.test(this.url) ? strings.openImageInBrowser : strings.openWithSystemApp,
+      () => openImageExternally(this.url));
+    external.setAttribute('aria-disabled', String(/^(data|blob):/i.test(this.url)));
+    items.push(external, ...imageCopyActions(controls, this.uiLanguage, () => img,
+      () => wikiTargetFromImageSrc(this.url) ?? this.url, () => this.markdown(view), () => resolveEmbeddedImageSrc(this.url)));
+    const primary = img ? blockAction(document, Maximize2, strings.fullscreenImage,
+      () => this.openFullscreen(img.currentSrc || img.src, mount)) : refresh;
+    primary.className = 'meo-visual-control-btn meo-md-image-control-btn';
+    primary.dataset.tooltip = primary.getAttribute('aria-label')!;
+    controls.append(primary);
+    addBlockMenu(controls, this.uiLanguage, items);
     return controls;
   }
 

@@ -621,7 +621,7 @@ html[data-editor-appearance='light'] .editor-notice {
   right: 14px;
   flex-direction: column;
   gap: 4px;
-  --find-input-width: clamp(104px, calc(100vw - 206px), 242px);
+  --find-input-width: clamp(104px, calc(100vw - 206px), 208px);
   max-width: calc(100vw - 24px);
   box-sizing: border-box;
   padding: 8px;
@@ -4799,10 +4799,24 @@ html[data-editor-appearance='light'] .cm-tooltip.meo-hex-color-adjustment {
 
 .cm-editor .cm-line.meo-md-html-source-line {
   position: relative;
-  padding-right: 30px;
+  padding-right: 82px;
 }
 
-.cm-editor .cm-line.meo-md-html-source-line:has(.meo-md-html-warning:not([hidden])) { padding-right: 50px; }
+.cm-editor .cm-line.meo-md-html-source-line:has(.meo-md-html-warning:not([hidden])) { padding-right: 102px; }
+
+.cm-editor .meo-md-html-source-actions > .meo-copy-code-btn,
+.cm-editor .meo-block-more.meo-code-block-pill {
+  position: static;
+  color: var(--meo-code-action-foreground);
+  background: transparent;
+  cursor: pointer;
+}
+
+.cm-editor .meo-md-html-source-actions > .meo-copy-code-btn:is(:hover,:focus-visible),
+.cm-editor .meo-block-more.meo-code-block-pill:is(:hover,:focus-visible,[aria-expanded=true]) {
+  color: var(--meo-code-action-hover-foreground);
+  background: var(--meo-semantic-codeCopyHoverBackground);
+}
 
 .cm-editor .meo-md-html-source-actions {
   position: absolute;
@@ -6093,6 +6107,7 @@ html[data-editor-appearance='light'] .meo-visual-control-btn {
   bottom: 0;
   width: 12px;
   cursor: ew-resize;
+  touch-action: none;
   z-index: 4;
 }
 
@@ -6137,12 +6152,17 @@ body.outline-resizing .outline-resizer::before {
   background: #316dca;
 }
 
-body.outline-resizing {
+body.outline-resizing, body.check-width-resizing {
   cursor: ew-resize;
   user-select: none;
 }
 
-body.outline-resizing .preview-frame {
+body.check-height-resizing {
+  cursor: ns-resize;
+  user-select: none;
+}
+
+body:is(.outline-resizing, .check-width-resizing, .check-height-resizing) .preview-frame {
   pointer-events: none;
 }
 
@@ -10000,8 +10020,16 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 /* #region Document check dock */
 /* Keep document checks in the editor layout. The dock never covers the caret. */
 .editor-root.has-document-check {
-  --check-width: clamp(250px, 24vw, 322px);
-  --check-bottom-size: min(210px, max(126px, 34dvh), calc(100dvh - 100px));
+  --check-width: var(--meo-outline-width, 260px);
+  --check-bottom-size: min(var(--check-preferred-height, clamp(126px, 34dvh, 210px)), max(0px, 100dvh - 100px));
+}
+/* When both sidebars are docked, keep their widths equal and leave room to edit. */
+@media (min-width: 981px) {
+  .editor-root.has-document-check.outline-visible:has(> .editor-wrapper[data-outline-position='left'][data-outline-mode='fixed']):not(:has(> .editor-wrapper > .editor-surface[data-source-preview])) {
+    --check-outline-limit: calc(50vw - 150px);
+    --check-width: min(var(--meo-outline-width, 260px), var(--check-outline-limit));
+  }
+  .editor-root.has-document-check .outline-sidebar { max-width: var(--check-outline-limit, none); }
 }
 .editor-root.has-document-check .editor-wrapper {
   right: var(--check-width);
@@ -10036,6 +10064,23 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 @media (max-width: 740px) {
   .editor-root.has-document-check { --check-width: 0px; --check-height: var(--check-bottom-size); --check-panel-width: 100%; --check-border: 1px 0 0; }
 }
+.meo-check-resizer {
+  position: absolute; z-index: 1; touch-action: none;
+}
+.meo-check-width { inset: 0 auto 0 -7px; width: 12px; cursor: ew-resize; }
+.meo-check-height { display: none; inset: -7px 0 auto; height: 12px; cursor: ns-resize; }
+@container document-check style(--check-width: 0px) {
+  .meo-check-width { display: none; }
+  .meo-check-height { display: block; }
+}
+.meo-check-resizer::before {
+  content: ''; position: absolute; transition: background-color 120ms ease;
+}
+.meo-check-width::before { inset: 0 auto 0 6px; width: 4px; }
+.meo-check-height::before { inset: 6px 0 auto; height: 4px; }
+.meo-check-resizer:hover::before,
+body.check-width-resizing .meo-check-width::before,
+body.check-height-resizing .meo-check-height::before { background: #316dca; }
 .meo-check-header, .meo-check-suggestions {
   display: flex; flex: none; align-items: center; gap: 7px;
   min-height: 39px; padding: 0 8px 0 14px;
@@ -10092,7 +10137,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 }
 .meo-check-suggestions > svg { color: var(--meo-ui-text-muted); }
 .meo-check-suggestions .menu-switch { margin-left: auto; }
-@container document-check (max-height: 240px) {
+@container document-check (max-height: 240px) or style(--check-width: 0px) {
   .meo-check-header, .meo-check-suggestions { min-height: 32px; }
   .meo-check-status.is-empty { padding-top: 6px; }
   .meo-check-issue {
@@ -10109,7 +10154,15 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   .meo-check-header:lang(en) { gap: 4px; padding-inline: 8px 5px; }
   .meo-check-header:lang(en) > svg { display: none; }
 }
-@container document-check (max-height: 240px) and (min-width: 500px) {
+@container document-check (max-width: 240px) {
+  .meo-check-header, .meo-check-header:lang(en) { flex-wrap: wrap; gap: 2px 4px; padding: 6px 6px 6px 10px; }
+  .meo-check-header > svg { display: none; }
+  .meo-check-header strong { margin-right: auto; }
+  .meo-check-header .meo-check-count:not(:empty) { order: 1; flex-basis: 100%; }
+  .meo-check-suggestions { padding-inline: 10px; gap: 4px; }
+  .meo-check-suggestions > svg { display: none; }
+}
+@container document-check ((max-height: 240px) or style(--check-width: 0px)) and (min-width: 500px) {
   .meo-check-suggestions {
     position: absolute; top: 2px; right: 62px; min-height: 28px;
     padding: 0 8px; border: none; border-radius: 6px;

@@ -1,3 +1,4 @@
+import { addBlockMenu, copyMarkdown } from './blockActions';
 import { documentBlocksFacet } from '../editor/documentBlocks';
 import { createGraphDiagramWidget, type GraphDiagramWidget, type GraphRenderer } from './graphDiagramWidget';
 import { StateField, EditorState, type ChangeDesc } from '@codemirror/state';
@@ -685,7 +686,8 @@ class CodeBlockActionsWidget extends UiLanguageSensitiveWidget {
     const actions = document.createElement('span');
     actions.className = 'meo-code-block-actions';
     this.bindPositions(actions);
-    actions.append(
+    actions.append(createCopyCodeButton(() => codeActionOwners.get(actions)!.copySource(view.state), language));
+    addBlockMenu(actions, language, [
       createSelectAllCodeButton(() => {
         const { contentFrom, contentTo } = codeActionOwners.get(actions)!;
         const focusSelection = () => {
@@ -696,8 +698,11 @@ class CodeBlockActionsWidget extends UiLanguageSensitiveWidget {
         if (controller) controller.preserveScrollPosition(focusSelection);
         else focusSelection();
       }, language),
-      createCopyCodeButton(() => codeActionOwners.get(actions)!.copySource(view.state), language)
-    );
+      copyMarkdown(actions.ownerDocument, language, () => {
+        const owner = codeActionOwners.get(actions)!;
+        return owner.copySource(view.state) === null ? null : view.state.doc.sliceString(owner.blockFrom, owner.blockTo);
+      })
+    ]);
     return actions;
   }
 

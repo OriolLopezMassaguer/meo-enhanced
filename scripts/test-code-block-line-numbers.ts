@@ -410,6 +410,7 @@ async function main() {
     const interactedToolbarSelector = await page.$(floatingToolbarSelector)
       ? floatingToolbarSelector
       : '.cm-scroller .meo-code-block-actions[data-meo-block-from="0"]';
+    await page.click(`${interactedToolbarSelector} .meo-block-more`);
     await page.click(`${interactedToolbarSelector} .meo-select-all-code-btn`);
     await page.waitForFunction(() => Array.from(document.querySelectorAll<HTMLElement>('.meo-code-block-actions[data-meo-block-from="0"]'))
       .some(node => Number.parseFloat(getComputedStyle(node).opacity) >= 0.99 && node.getBoundingClientRect().width > 0));
@@ -425,7 +426,7 @@ async function main() {
         to: selection.to,
         toolbarHovered: toolbar?.classList.contains('is-block-hovered') ?? false,
         toolbarOpacity: toolbar ? Number.parseFloat(getComputedStyle(toolbar).opacity) : null,
-        controls: Array.from(toolbar?.children ?? [])
+        controls: Array.from(toolbar?.querySelectorAll(':scope > [role=button]') ?? [])
           .map((element) => element.getAttribute('aria-label'))
       };
     });
@@ -452,7 +453,7 @@ async function main() {
     if (selectedCode.toolbarOpacity === null || selectedCode.toolbarOpacity < 0.99) {
       throw new Error(`Code block actions disappeared after selection: ${JSON.stringify(selectedCode)}`);
     }
-    if (JSON.stringify(selectedCode.controls) !== JSON.stringify(['Select all code', 'Copy source'])) {
+    if (JSON.stringify(selectedCode.controls) !== JSON.stringify(['Copy source', 'More actions'])) {
       throw new Error(`Unexpected code block action order: ${JSON.stringify(selectedCode.controls)}`);
     }
 
@@ -476,6 +477,7 @@ async function main() {
     const longBlockScrollBefore = await page.evaluate(() => (
       (window as any).__codeBlockLineNumbersEditor.view.scrollDOM.scrollTop
     ));
+    await page.click('.cm-scroller .meo-code-block-actions .meo-block-more');
     await page.click('.cm-scroller .meo-code-block-actions .meo-select-all-code-btn');
     await waitForFrames(page, 2);
     const longBlockSelection = await page.evaluate(() => {

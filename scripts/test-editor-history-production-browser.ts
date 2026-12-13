@@ -235,6 +235,7 @@ async function assertFormulaToolbarHistoryHitability(page: any): Promise<void> {
   await page.mouse.down(); await page.mouse.up(); await waitForFrames(page);
   assert.equal(await page.$('.meo-math-copy-actions .meo-select-all-code-btn'), null, 'Reading formula hides source selection');
   await page.click('.meo-md-math-fenced-display .katex'); await waitForFrames(page);
+  await page.click('.meo-math-source-actions .meo-block-more');
   await page.click('.meo-math-source-actions .meo-select-all-code-btn'); await waitForFrames(page);
   const readSelection = () => page.evaluate(() => {
     const view = (window as any).__historyProductionEditor.view;
@@ -242,11 +243,17 @@ async function assertFormulaToolbarHistoryHitability(page: any): Promise<void> {
   });
   assert.deepEqual(await readSelection(), { source: 'x = 1', focused: true, legacyMode: false });
   await showReading(); await page.click('.meo-md-math-fenced-display .katex'); await waitForFrames(page);
-  await page.focus('.meo-math-source-actions .meo-select-all-code-btn');
+  await page.focus('.meo-math-source-actions .meo-copy-code-btn');
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('meo-copy-code-btn')), true);
   await page.keyboard.press('Tab');
-  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('meo-format-math-btn')), true,
-    'Formula Format follows Select in keyboard order');
-  await page.keyboard.down('Shift'); await page.keyboard.press('Tab'); await page.keyboard.up('Shift');
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('meo-block-more')), true);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('meo-format-math-btn')), true);
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('meo-select-all-code-btn')), true,
+    'The formula selection command follows image copy in the keyboard menu');
   await page.keyboard.press('Enter'); await waitForFrames(page);
   assert.deepEqual(await readSelection(), { source: 'x = 1', focused: true, legacyMode: false });
 

@@ -1,3 +1,4 @@
+import { addBlockMenu, copyMarkdown } from './blockActions';
 import { latexDelimitersFacet } from '../editor/mathSyntaxPreference';
 import { editorViewportBounds } from '../editor/editorViewportBounds';
 import { EditorSelection, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state';
@@ -425,11 +426,11 @@ class LatexMathToolbarWidget extends UiLanguageSensitiveWidget {
       });
     }, uiLanguage);
 
-    toolbar.append(
-      modeButton,
-      selectAllButton,
-      createCopyCodeButton(() => toolbar[latexToolbarSourceText] ?? '', uiLanguage)
-    );
+    toolbar.append(modeButton, createCopyCodeButton(() => toolbar[latexToolbarSourceText] ?? '', uiLanguage));
+    addBlockMenu(toolbar, uiLanguage, [selectAllButton, copyMarkdown(toolbar.ownerDocument, uiLanguage, () => {
+      const from = resolveLatexMathToolbarAnchor(view, toolbar, this.lineNumber);
+      return from === null ? null : view.state.doc.sliceString(from, Number(toolbar.dataset.meoBlockTo));
+    })]);
     if (!this.floating) cache.set(cacheKey, toolbar);
     if (cache.size > LATEX_TOOLBAR_DOM_CACHE_LIMIT) {
       const oldestKey = cache.keys().next().value;

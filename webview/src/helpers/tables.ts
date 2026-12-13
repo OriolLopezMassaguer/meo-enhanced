@@ -1664,6 +1664,8 @@ function parseTableInlineMarkdownLink(text: string, index: number, syntax: Retur
   return {
     label: text.slice(link.labelFrom - offset, link.labelTo - offset),
     labelFrom: link.labelFrom - offset,
+    urlOffset: 'referenceLabel' in link ? undefined : link.urlFrom - offset - index
+      + Math.max(0, text.slice(link.urlFrom - offset, link.urlTo - offset).indexOf(url)),
     url,
     nextIndex: link.to - offset
   };
@@ -1767,7 +1769,8 @@ function appendTableInlinePreviewLink(parent: HTMLElement, label: string, href: 
     wrapper.appendChild(createMissingLocalLinkIndicator(options.uiLanguage));
   }
   wrapper.appendChild(el);
-  if (href) wrapper.appendChild(createOpenLinkButton(href, options.uiLanguage));
+  // A linked image already exposes its destination in the image toolbar.
+  if (href && !el.querySelector('.meo-md-image-linked')) wrapper.appendChild(createOpenLinkButton(href, options.uiLanguage));
   parent.appendChild(wrapper);
 }
 
@@ -1850,6 +1853,8 @@ function appendTableInlinePreviewImage(
   altText: string,
   url: string,
   sourceRange: TableCellRange,
+  view: EditorView,
+  imageUrlOffset: number | undefined,
   presentationFactory: ImagePresentationFactory,
   uiLanguage: UiLanguage,
   dimensions: { width?: number; height?: number } = {},
@@ -1862,11 +1867,20 @@ function appendTableInlinePreviewImage(
   }
   // Table cells own pointer selection so image clicks enter the cell editor on
   // pointerup instead of being consumed by the standalone image interaction.
-  const key = JSON.stringify([url, altText, linkUrl, dimensions.width, dimensions.height, uiLanguage]);
-  const dom = reusableImages?.get(key)?.shift() ?? new ImageWidget(url, decodeTableInlineEscapes(altText), linkUrl, null, presentationFactory, {
-    pointerInteractionOwner: 'parent',
+  const key = JSON.stringify([url, altText, linkUrl, dimensions.width, dimensions.height, uiLanguage, imageUrlOffset]);
+  // Cells and images can both be reused after edits. Resolve their live positions only on activation.
+  const sourceFromResolver = (): number | null => {
+    const cell = dom.closest<HTMLElement>(tableCellSelector);
+    const shell = cell?.closest<HTMLElement>('.meo-md-html-table-shell');
+    const local = readInlineSourceRange(dom);
+    if (!cell || !shell || !local) return null;
+    const range = tableDomOwners.get(shell)?.cellSourceRange(Number(cell.dataset.tableRow), Number(cell.dataset.tableCol));
+    return range && range.from + local.to <= range.to ? range.from + local.from : null;
+  };
+  const dom: HTMLElement = reusableImages?.get(key)?.shift() ?? new ImageWidget(url, decodeTableInlineEscapes(altText), linkUrl, null, presentationFactory, {
+    pointerInteractionOwner: 'parent', sourceFromResolver, imageUrlOffset,
     uiLanguage, ...dimensions
-  }).toDOM();
+  }).toDOM(view);
   if (dom instanceof HTMLElement) {
     tablePreviewImageIdentity.set(dom, { key, factory: presentationFactory });
     dom.setAttribute('data-meo-link-href', linkUrl || url);
@@ -2082,7 +2096,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
     if (wikiImage?.embed && isWikiImageTarget(wikiImage.target)) {
       flushBuffer();
       appendTableInlinePreviewImage(parent, wikiImage.label, wikiImageSrc(wikiImage.target),
-        { from: baseOffset + i, to: baseOffset + wikiImage.to }, options.presentationFactory, options.uiLanguage,
+        { from: baseOffset + i, to: baseOffset + wikiImage.to }, options.view, 3, options.presentationFactory, options.uiLanguage,
         wikiImage, options.imageLinkHref, options.reusableImages);
       i = wikiImage.to;
       continue;
@@ -2096,6 +2110,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
         image.label,
         decodeTableInlineEscapes(image.url),
         { from: baseOffset + i, to: baseOffset + image.nextIndex },
+        options.view, image.urlOffset,
         options.presentationFactory,
         options.uiLanguage,
         {},

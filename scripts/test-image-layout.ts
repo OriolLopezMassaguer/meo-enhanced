@@ -235,7 +235,9 @@ async function main() {
       const openLink = wide.closest<HTMLElement>('.meo-md-image')
         ?.querySelector<HTMLButtonElement>('button[data-tooltip-link-href="#after-target"]');
       if (!openLink) throw new Error('Linked image did not render its document jump button');
+      if (openLink.closest('.meo-block-menu')) throw new Error('Document jumps must be accessible directly');
       openLink.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true }));
+      openLink.click();
       const rect = wide.getBoundingClientRect();
       return {
         imageCount: loaded.length,

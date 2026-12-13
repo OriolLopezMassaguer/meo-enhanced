@@ -192,7 +192,7 @@ export function createRenderedBlockImageButton(
       { width: 15, height: 15, 'aria-hidden': 'true' }
     ), true));
     status.textContent = state === 'error' ? label : '';
-    if (state === 'error') button.parentElement?.append(status);
+    if (state === 'error') (button.closest('.meo-block-menu')?.parentElement ?? button.parentElement)?.append(status);
     else status.remove();
   };
   const refreshAvailability = () => {
