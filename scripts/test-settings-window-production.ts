@@ -730,6 +730,15 @@ try {
         return h.usesLargeDocumentDerivedWorkBudget(h.EditorView.findFromDOM(document.querySelector('.cm-editor')).state);
       }), large);
       await page.locator('[data-action=quickActions]').click();
+      const palette = await page.$eval('.meo-quick-actions[open]', dialog => ({
+        background: getComputedStyle(dialog).backgroundColor,
+        heading: getComputedStyle(dialog.querySelector('.meo-actions-group')!).color,
+        command: getComputedStyle(dialog.querySelector('[role=option] > span')!).color
+      }));
+      const groupContrast = contrast(palette.heading, palette.background);
+      assert.ok(groupContrast >= 4.5 && groupContrast < contrast(palette.command, palette.background),
+        'Command groups remain readable but quieter than commands: ' + JSON.stringify(palette));
+      await capture(large ? 'commands-light' : 'commands-dark');
       await page.keyboard.sendCharacter(large ? 'collect resources' : '整理图片');
       await page.waitForFunction(title => document.querySelector('.meo-actions [aria-selected=true]')?.textContent?.includes(title),
         {}, large ? 'Organize attachments' : '整理文档附件');

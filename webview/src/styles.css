@@ -9824,7 +9824,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   color: var(--meo-ui-text-muted); box-shadow: none;
   font: 11px/15px var(--vscode-font-family, system-ui);
 }
-.meo-actions-group { padding: 6px 9px 2px; color: var(--meo-ui-text-muted); font-weight: 400; font-size: 11px; }
+.meo-actions-group { padding: 6px 9px 2px; color: var(--meo-ui-text-muted-on-raised); font-weight: 400; font-size: 11px; }
 .meo-actions-group:not(:first-child) { margin: 5px 4px 0; padding-inline: 5px; border-top: 1px solid var(--meo-ui-separator); }
 @media (max-width: 400px) {
   .meo-actions-list [role='option'] { padding-inline: 7px; gap: 7px; }
