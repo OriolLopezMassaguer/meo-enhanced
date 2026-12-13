@@ -127,8 +127,18 @@ try {
   assert.equal(await fs.readFile(documentPath, 'utf8'), 'original on disk');
   await assert.rejects(exportRuntime.writeMarkdownArchive({ ...options, outputPath: documentPath }));
   const before = await fs.readFile(outputPath);
-  await assert.rejects(exportRuntime.writeMarkdownArchive({ ...options, text: '[self](notes.zip)' }));
-  assert.deepEqual(await fs.readFile(outputPath), before, 'a failed export leaves the original archive intact');
+  const alias = path.join(archiveRoot, 'linked-notes');
+  await fs.symlink(docFolder, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const self = { ...options, text: '[self](notes.zip)' };
+  for (const destination of [outputPath, path.join(alias, 'notes.zip')]) {
+    await assert.rejects(exportRuntime.writeMarkdownArchive({ ...self, outputPath: destination }),
+      /destination is a referenced attachment/, 'a directory alias must not hide a referenced ZIP');
+    assert.deepEqual(await fs.readFile(outputPath), before, 'a failed export leaves the original archive intact');
+  }
+  const separate = path.join(alias, 'separate.zip');
+  await exportRuntime.writeMarkdownArchive({ ...self, outputPath: separate });
+  const exported = await JSZip.loadAsync(await fs.readFile(separate), { checkCRC32: true });
+  assert.deepEqual(await exported.file('assets/notes.zip')!.async('nodebuffer'), before);
   // Change the attachment at a deterministic read boundary, without racing a timer or the filesystem.
   const attachment = path.join(docFolder, 'stream.txt');
   const handle = await fs.open(attachment, 'w');

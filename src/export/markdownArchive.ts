@@ -83,8 +83,12 @@ export async function writeMarkdownArchive(options: ArchiveOptions) {
     if (error.code !== 'ENOENT') throw error;
     return undefined;
   });
-  if (destination?.isSymbolicLink() || identity(path.resolve(outputPath)) === identity(source)
-    || path.extname(outputPath).toLowerCase() !== '.zip') throw new Error('Choose a separate .zip output file.');
+  if (destination?.isSymbolicLink() || path.extname(outputPath).toLowerCase() !== '.zip') {
+    throw new Error('Choose a separate .zip output file.');
+  }
+  // Compare existing files in the same namespace even under a junction or Windows short path.
+  const outputIdentity = identity(destination ? await fs.realpath(outputPath) : path.resolve(outputPath));
+  if (outputIdentity === identity(source)) throw new Error('Choose a separate .zip output file.');
   const roots = [...new Set([path.dirname(documentPath), ...options.imageRoots, ...(options.workspaceRoot ? [options.workspaceRoot] : [])])];
   const realRoots = (await Promise.all(roots.filter(root => !networkPath(root))
     .map(root => fs.realpath(root).catch(() => '')))).filter(Boolean);
@@ -100,7 +104,7 @@ export async function writeMarkdownArchive(options: ArchiveOptions) {
       const resolved = await fs.realpath(candidate).catch(() => null);
       if (!resolved) continue;
       if (!attachment.test(resolved) || identity(resolved) === identity(source) || !realRoots.some(root => inside(root, resolved))) return;
-      if (identity(resolved) === identity(path.resolve(outputPath))) throw new Error('The ZIP destination is a referenced attachment.');
+      if (identity(resolved) === outputIdentity) throw new Error('The ZIP destination is a referenced attachment.');
       const known = assigned.get(identity(resolved));
       if (known) return known;
       const stat = await fs.stat(resolved).catch(() => null);

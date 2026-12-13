@@ -7,6 +7,7 @@ Optimized project. New MEO Enhanced releases start from version 0.1.0.
 
 - Search commands and custom actions with **Alt+/**, choose a compact toolbar, and jump back to recent reading and editing positions.
 - Check the current draft for missing images, broken anchors and undefined footnotes. Review issues before export or save a ZIP with the Markdown and its local attachments.
+- Prevent ZIP export from overwriting a linked attachment when the destination uses a directory alias.
 - Use regular expressions and review replacements in Live and Source. Keep search results and distant line jumps in view across mode switches.
 - Keep very large documents readable near the end. Fix upward scroll jumps, gaps between code rows on high-density displays, and blank full or split Previews.
 - Keep outline jumps on the selected heading as Preview refreshes, and update diagrams promptly while editing large files.
