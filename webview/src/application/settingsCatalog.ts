@@ -23,7 +23,7 @@ export const appearanceCatalog = [
   { id: 'mouseWheelZoom', title: ['滚轮调整字号', 'Mouse wheel font size'], description: ['调整后自动保存。自动模式下，从当前显示字号开始调整，并切换为自定义。', 'Changes save automatically. Auto switches to Custom, starting from the currently displayed font size.'], keywords: ['Ctrl + 滚轮调整字号 Cmd + 滚轮调整字号 鼠标 滚轮 滚动 缩放 放大 缩小 字号 字体大小 启用 禁用 开启 关闭', 'Ctrl + wheel font size Cmd + wheel font size mouse wheel scroll zoom enable disable on off'], advanced: false },
   { id: 'lineHeight', title: ['行间距', 'Line spacing'], description: ['默认 1.5 倍，每次调整 0.1。用于 Live、Source 和默认预览；独立预设保留自身排版。', 'Default: 1.5×, in steps of 0.1. Applies to Live, Source and Default preview; independent presets retain their typography.'], keywords: ['行距 行间距 行高 疏密 紧凑 宽松 排版 倍数', 'line height line-height spacing leading density compact loose typography multiplier'], advanced: false, beta: true },
   { id: 'mode', title: ['模式', 'Mode'], description: ['自动跟随 VS Code 主题，切换后立即保存。', 'Auto follows the VS Code theme. Mode changes save immediately.'], keywords: ['主题 深色 暗色 夜间 浅色 亮色 自动 跟随 外观', 'theme dark night light auto appearance'], advanced: false },
-  { id: 'surface', title: ['界面背景', 'UI background'], description: ['菜单栏、面板与弹出菜单的背景来源。', 'Base surface for toolbars, panels and menus.'], keywords: ['背景 底色 面板 菜单', 'background surface panel menu'], advanced: false },
+  { id: 'surface', title: ['界面背景', 'UI background'], description: ['工具栏、面板与弹出菜单的背景来源。', 'Base surface for toolbars, panels and menus.'], keywords: ['背景 底色 面板 菜单', 'background surface panel menu'], advanced: false },
   { id: 'documentBackground', title: ['文档背景', 'Document background'], description: ['Live、Source、目录及默认预览的背景颜色。', 'Background for Live, Source, outline and default preview.'], keywords: ['正文 文档 背景 底色 画布', 'document content background canvas live source'], advanced: false },
   { id: 'text', title: ['界面文字', 'UI text'], description: ['控件文字与图标共用的颜色。', 'Shared text and icon color for controls.'], keywords: ['前景 字体 图标 文字', 'foreground text font icon'], advanced: false },
   { id: 'caret', title: ['光标颜色', 'Cursor color'], description: ['实时和源码模式的文本光标颜色。', 'Text cursor color in Live and Source.'], keywords: ['光标 插入点 游标', 'cursor caret insertion point'], advanced: false },
@@ -149,7 +149,7 @@ type SearchKeywords = readonly [string, string];
 /** Search aliases belong to the setting, and are indexed in both languages. */
 export const generalSearchKeywords = {
   latexDelimiters: ['公式 数学 LaTeX 定界符 分隔符 括号 反斜杠 ChatGPT', 'math formula LaTeX delimiters brackets backslash ChatGPT'],
-  toolbarLayout: ['工具栏 完整 精简 插入', 'toolbar full compact insert'],
+  toolbarLayout: ['工具栏 菜单栏 完整 精简 插入', 'toolbar full compact insert'],
   lineNumbers: ['行号 行数 行编号 边栏', 'line numbers numbering gutter'],
   foldCode: ['代码折叠 收起代码 展开代码 长代码', 'code folding collapse expand long code'],
   width: ['内容宽度 文档宽度 限制文档宽度 最大文档宽度 页面宽度 最大宽度 限宽 版心 阅读宽度', 'content width limit document width page width max width reading width wrap'],

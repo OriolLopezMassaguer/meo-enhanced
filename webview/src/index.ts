@@ -1640,6 +1640,7 @@ const insertMenu = bindInsertMenu(toolbarOverflowSection, [
   { trigger: headingBtn, popup: headingDropdownWrapper },
   { trigger: tableBtn, popup: tableDropdownWrapper }
 ]);
+const fullToolbarTitles = ['显示完整工具栏', 'Use full toolbar'] as const;
 const fullToolbarSeparator = document.createElement('div');
 fullToolbarSeparator.className = 'more-tools-separator is-toolbar-overflow-item';
 fullToolbarSeparator.setAttribute('role', 'separator');
@@ -1836,7 +1837,7 @@ const syncToolbarOverflow = () => {
 
   leftItems.slice(visibleCount).filter(item => item !== discardBtn).forEach(moveToolbarItemToOverflow);
   if (compact) {
-    const title = settingsText(activeUiLanguage, '显示完整菜单栏', 'Full toolbar');
+    const title = settingsText(activeUiLanguage, ...fullToolbarTitles);
     fullToolbarButton.dataset.tooltip = title;
     fullToolbarButton.setAttribute('aria-label', title);
     toolbarOverflowSection.append(fullToolbarSeparator, fullToolbarButton);
@@ -3403,7 +3404,7 @@ const quickActions = createQuickActions({
   extra: () => [
     { icon: ListTree, titles: ['文档目录', 'Document outline'], run: () => setOutlineVisible(!outlineController.isVisible()) },
     ...(getActiveEditorMode() !== 'preview' ? [{ icon: Hash, titles: ['跳转到行', 'Go to line'] as const, run: () => lineJumpInput.focus() }] : []),
-    { icon: PanelTop, titles: editingPreferences.toolbarLayout === 'compact' ? ['完整工具栏', 'Full toolbar'] : ['精简工具栏', 'Compact toolbar'],
+    { icon: PanelTop, titles: editingPreferences.toolbarLayout === 'compact' ? fullToolbarTitles : ['显示精简工具栏', 'Use compact toolbar'],
       run: () => changeDisplayPreference({ type: 'toolbarLayout', value: editingPreferences.toolbarLayout === 'compact' ? 'full' : 'compact' }) },
     { icon: Settings, titles: ['打开设置', 'Open settings'], run: () => moreSettingsButton.click() }
   ]

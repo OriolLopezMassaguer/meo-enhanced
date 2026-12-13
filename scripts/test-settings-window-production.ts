@@ -278,7 +278,7 @@ try {
     await page.click('.toolbar-overflow-indicator');
     await page.waitForSelector('.toolbar-overflow-panel:not([hidden]) [data-action="heading"]');
     const fullToolbar = '.is-insert-menu [data-action=showFullToolbar]';
-    assert.ok(await page.$(fullToolbar + '[aria-label="显示完整菜单栏"]:last-child'), 'the compact menu ends with the full toolbar action');
+    assert.ok(await page.$(fullToolbar + '[aria-label="显示完整工具栏"]:last-child'), 'the compact menu ends with the full toolbar action');
     assert.ok(await page.$eval(fullToolbar, button => {
       const separator = button.previousElementSibling!;
       const line = separator.getBoundingClientRect();
@@ -701,7 +701,7 @@ try {
     await page.focus('.toolbar-overflow-indicator:not(.is-insert)');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowUp');
-    assert.ok(await page.$(fullToolbar + '[aria-label="Full toolbar"]:focus'));
+    assert.ok(await page.$(fullToolbar + '[aria-label="Use full toolbar"]:focus'));
     await capture('compact-narrow');
     await page.keyboard.press('Enter');
     await assertFullToolbar();
