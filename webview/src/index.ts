@@ -49,6 +49,7 @@ import { normalizeWikiTarget, replaceWikiLinkStatuses, initializeWikiLinkHandlin
 import { initializeLocalLinkHandling, requestLocalLinkStatuses, invalidateLocalLinkStatuses, scheduleLocalLinkStatusRefresh, setLocalLinkRefreshContext, cancelPendingLocalLinkStatusRefresh, handleResolvedLocalLinks } from './helpers/localLinks';
 import { setGitDiffLineHighlightsEnabled } from './helpers/gitDiffLineHighlights';
 import { applyBuiltInVisualBaseline, applyUiVisualBaseline } from './helpers/theme';
+import { applyToastPalette } from './helpers/uiTheme';
 import { setShikiTheme } from './helpers/shikiHighlighter';
 import { createFailureNoticeManager, getErrorMessage, isTransientMermaidRuntimeError, shouldAutoFallbackToSourceForLiveError, logWebviewRenderError, type EditorNoticeAction, type FailureNoticeManager } from './helpers/errors';
 import { canRunAction, runCustomShortcut, runShortcutCommand, createCustomShortcutMatcher, isPrimaryModifier, isShortcutKey, handleEditorShortcut, webviewShortcutPlatform, type ShortcutHandlerContext } from './helpers/shortcuts';
@@ -4025,7 +4026,10 @@ async function changeDisplayPreference(change: Extract<EditingPreferencesChange,
   } else failureNotice.clearFailureNotice('appearance-settings');
 }
 const editorServicesTransport = createEditorServicesTransport(request => vscode.postMessage(request));
-const editorToast = createEditorToast(editorSurface);
+const editorToast = createEditorToast(editorSurface, (card, kind, dialog) => {
+  const background = dialog ? getComputedStyle(dialog).backgroundColor : getDocumentSurfacePalette(getActiveEditorMode() === 'preview').background;
+  applyToastPalette(card, background, kind === 'info' ? 'accent-text' : kind);
+});
 const attachmentOrganizer = createAttachmentOrganizer({
   toast: editorToast.show,
   language: () => activeUiLanguage,

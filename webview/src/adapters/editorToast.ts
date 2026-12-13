@@ -3,7 +3,10 @@ import { CircleCheck, createElement, Info, TriangleAlert } from 'lucide';
 const icons = { success: CircleCheck, info: Info, warning: TriangleAlert };
 
 /** One passive status per editor. A newer result replaces the previous one. */
-export function createEditorToast(surface: HTMLElement) {
+export function createEditorToast(
+  surface: HTMLElement,
+  applyPalette: (card: HTMLElement, kind: keyof typeof icons, dialog: HTMLDialogElement | null) => void
+) {
   const status = document.createElement('div');
   status.className = 'meo-editor-toast';
   status.setAttribute('role', 'status');
@@ -39,9 +42,10 @@ export function createEditorToast(surface: HTMLElement) {
       const duration = kind === 'warning' ? 3000 : 2000;
       const content = document.createElement('span');
       content.dataset.kind = kind;
+      applyPalette(content, kind, dialog?.open ? dialog : null);
       content.style.setProperty('--meo-toast-duration', `${duration}ms`);
       content.append(createElement(icons[kind],
-        { width: 16, height: 16, 'aria-hidden': 'true' }), document.createTextNode(message));
+        { width: 18, height: 18, 'aria-hidden': 'true' }), document.createTextNode(message));
       status.append(content);
       owner.addEventListener('keydown', clear, true);
       owner.addEventListener('pointerdown', clear, true);

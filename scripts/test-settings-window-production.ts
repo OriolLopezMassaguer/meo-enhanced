@@ -28,6 +28,31 @@ const luminance = (color: string) => channels(color).reduce((total, value, index
   return total + linear * [0.2126, 0.7152, 0.0722][index];
 }, 0);
 const contrast = (a: string, b: string) => (Math.max(luminance(a), luminance(b)) + 0.05) / (Math.min(luminance(a), luminance(b)) + 0.05);
+async function assertToastAppearance() {
+  const style = await page.$eval('.meo-editor-toast > span', node => {
+    const card = getComputedStyle(node);
+    const svg = node.querySelector('svg')!;
+    const icon = getComputedStyle(svg);
+    const preview = document.querySelector('.editor-root[data-mode=preview] .preview-host');
+    const backdrop = preview ? getComputedStyle(preview).getPropertyValue('--meo-preview-background').trim() : '';
+    return {
+      backdrop: backdrop || getComputedStyle(document.querySelector('.editor-host')!).backgroundColor,
+      surface: card.backgroundColor, text: card.color, border: card.borderTopColor, shadow: card.boxShadow,
+      icon: getComputedStyle(svg.firstElementChild!).fill, mark: getComputedStyle(svg.lastElementChild!).stroke,
+      typography: [card.fontSize, card.fontWeight, icon.width, icon.height],
+      animation: card.animationName, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches
+    };
+  });
+  const dark = luminance(style.backdrop) < 0.18;
+  assert.equal(luminance(style.surface) < 0.18, dark, 'The toast stays in the local color scheme');
+  if (dark) assert.ok(luminance(style.surface) > luminance(style.backdrop), JSON.stringify(style));
+  else assert.equal(style.surface, 'rgb(255, 255, 255)');
+  assert.ok(contrast(style.border, style.surface) >= 1.5 && style.shadow !== 'none', JSON.stringify(style));
+  assert.equal(style.mark, style.surface, 'Solid status icons have a contrasting inner mark');
+  assert.ok(contrast(style.text, style.surface) >= 7 && contrast(style.icon, style.surface) >= 4.5, JSON.stringify(style));
+  assert.deepEqual(style.typography, ['13px', '500', '18px', '18px']);
+  assert.equal(style.animation, style.reduced ? 'none' : 'meo-toast-fade');
+}
 async function assertOpenLink(action: () => Promise<void>, href: string, message?: string) {
   const start = await page.evaluate(() => (window as any).__messages.length);
   await action();
@@ -237,11 +262,13 @@ try {
         node.getAttribute('data-kind'), node.textContent, getComputedStyle(node).getPropertyValue('--meo-toast-duration'),
         getComputedStyle(node).pointerEvents
       ])), [[kind, text, kind === 'success' ? '2000ms' : '3000ms', 'none']]);
+      await assertToastAppearance();
       assert.equal(await page.$('.editor-notice.is-visible'), null);
     };
     for (const large of [false, true]) {
       if (large) { await page.close(); page = await browser.newPage(); page.on('pageerror', error => errors.push(String(error))); }
       const text = large ? fixture + '\n\nParagraph.\n'.repeat(9000) : fixture;
+      await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: large ? 'no-preference' : 'reduce' }]);
       assert.equal(assessLargeDocument(text).boundedEditorWork, large);
       await openFixture(text, 'source', false, 'hidden', false, large);
       await page.waitForSelector('.cm-editor.meo-mode-source .cm-line');
@@ -884,6 +911,7 @@ try {
       await page.click('.meo-attachment-confirm');
       const toast = '.meo-editor-toast[role=status] > span';
       await page.waitForSelector(toast + '[data-kind=success]', { timeout: 1500 });
+      await assertToastAppearance();
       assert.equal(await page.$(modal), null, 'the result does not keep the review dialog open');
       assert.ok((await editor()).focus);
       await page.waitForFunction(selector => Number(getComputedStyle(document.querySelector(selector)!).opacity) > .95, {}, toast);
@@ -910,6 +938,7 @@ try {
         await page.waitForSelector('.meo-check:not([hidden])');
         await action('整理文档附件');
         await page.waitForSelector(toast + '[data-kind=info]');
+        await assertToastAppearance();
         assert.equal(await page.$(modal), null);
         await page.setViewport({ width: 500, height: 550 });
         await page.waitForFunction(selector => {

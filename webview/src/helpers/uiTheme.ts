@@ -405,6 +405,26 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
   ] as const) style.setProperty('--meo-source-' + name, color(id, legacy));
 }
 
+/** Resolve the toast against its actual host, including previews with an independent theme. */
+export function applyToastPalette(card: HTMLElement, background: string, icon: 'success' | 'warning' | 'accent-text'): void {
+  const { sample, endpoint, fit, dispose } = createColorTools('dark');
+  try {
+    const dark = luminance(sample(background)) < 0.18;
+    const highContrast = document.documentElement.dataset.meoUiContrast === 'high';
+    const panel: Rgb = dark ? (highContrast ? black : [56, 58, 62]) : white;
+    const ink = highContrast ? endpoint([panel]) : mixSrgb(panel, endpoint([panel]), dark ? 0.975 : 0.86);
+    const border = highContrast ? ink : mixSrgb(panel, ink, 0.23);
+    const iconColor = fit(sample(`var(--meo-ui-${icon})`), [panel], highContrast ? 7 : 4.55);
+    card.style.setProperty('--meo-ui-toast-surface', rgb(panel));
+    card.style.setProperty('--meo-ui-toast-text', rgb(ink));
+    card.style.setProperty('--meo-ui-toast-icon', rgb(iconColor));
+    card.style.setProperty('--meo-ui-toast-border', rgb(border));
+    card.style.setProperty('--meo-ui-toast-shadow', `0 5px 16px rgb(0 0 0 / ${dark ? 50 : 16}%), 0 1px 3px rgb(0 0 0 / 8%)`);
+  } finally {
+    dispose();
+  }
+}
+
 export interface DocumentSurfacePaletteInput {
   background: string;
   foreground: string;

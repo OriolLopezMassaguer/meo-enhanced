@@ -401,24 +401,26 @@ html[data-meo-ui-contrast='high'] .document-scroll-top {
   gap: 8px;
   box-sizing: border-box;
   max-width: min(420px, max(50%, 100% - 120px));
-  padding: 8px 13px;
-  border: 1px solid var(--meo-ui-border-float);
+  padding: 9px 15px;
+  border: 1px solid var(--meo-ui-toast-border);
   border-radius: 9px;
-  background: var(--meo-ui-surface-raised);
-  color: var(--meo-ui-text);
-  box-shadow: var(--meo-ui-shadow);
-  font: 13px/18px var(--vscode-font-family, system-ui);
+  background: var(--meo-ui-toast-surface);
+  color: var(--meo-ui-toast-text);
+  box-shadow: var(--meo-ui-toast-shadow);
+  font: 500 13px/18px var(--vscode-font-family, system-ui);
   overflow-wrap: anywhere;
 }
-.meo-editor-toast svg { flex: none; color: var(--meo-ui-accent-text); }
-.meo-editor-toast [data-kind=success] svg { color: var(--meo-ui-success); }
-.meo-editor-toast [data-kind=warning] svg { color: var(--meo-ui-warning); }
+.meo-editor-toast svg { flex: none; color: var(--meo-ui-toast-icon); stroke: var(--meo-ui-toast-surface); stroke-width: 2.4; }
+/* Each status glyph starts with its outer circle or triangle. */
+.meo-editor-toast svg > :first-child { fill: currentColor; stroke: currentColor; stroke-width: 2; }
+.meo-editor-toast [data-kind=success] svg > path { transform-origin: center; transform: scale(1.55); stroke-width: 1.6; }
 @media (prefers-reduced-motion: no-preference) {
   .meo-editor-toast > span { animation: meo-toast-fade var(--meo-toast-duration) both; }
 }
 @keyframes meo-toast-fade {
-  0%, 100% { opacity: 0; }
-  6%, 92% { opacity: 1; }
+  0% { opacity: 0; transform: translateY(6px); }
+  6%, 92% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(0); }
 }
 
 .editor-notice {
