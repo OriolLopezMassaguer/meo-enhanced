@@ -4,7 +4,7 @@ import { currentMarkdownHeadings } from '../application/markdownHeadings';
 import { candidateTextMatch } from '../foundation/candidateText';
 import * as vscode from 'vscode';
 import * as os from 'node:os';
-import { organizeAttachmentsTimeoutMs, type AttachmentOrganization, type EditorServiceMessage, type EditorServiceRequest,
+import { organizeAttachmentsTimeoutMs, type AttachmentOrganization, type AttachmentDecision, type ReviewAttachments, type EditorServiceMessage, type EditorServiceRequest,
   type EditorServiceResponse, type EditorServiceValue, type LinkCandidate } from '../protocol/editorServices';
 import { markdownPathTarget, resolveMarkdownReference } from './markdownPathTargets';
 import { resolveWikiResource, wikiLinkCandidates, wikiPathDirectory } from './wikiResources';
@@ -40,13 +40,19 @@ async function headingCandidates(target: string, query: string, document: vscode
 
 /** Each Webview page owns its outstanding checks. A late cancellation must not affect the next page. */
 export function createEditorServiceSession(documentUri: vscode.Uri, scan?: DocumentScanner,
-  organize?: (text: string, signal: AbortSignal) => Promise<AttachmentOrganization>) {
+  organize?: (text: string, signal: AbortSignal, review: ReviewAttachments) => Promise<AttachmentOrganization>,
+  postReview?: (message: EditorServiceResponse) => Promise<boolean>) {
   const checks = new Map<string, AbortController>();
-  let organization: { id: string; controller: AbortController } | undefined;
+  type Work = { id: string; controller: AbortController; answer?: (decision: AttachmentDecision) => void };
+  let organization: Work | undefined;
   const recent = new Set<string>();
   return {
     async handle(request: EditorServiceMessage, imageExists: (target: string) => Promise<boolean>): Promise<EditorServiceResponse | null> {
       const id = request.requestId;
+      if (request.action === 'reviewAttachments') {
+        if (organization?.id === id) organization.answer?.(request.decision);
+        return null;
+      }
       if (request.action === 'cancelOrganizeAttachments') {
         if (organization?.id === id) organization.controller.abort();
         return null;
@@ -63,10 +69,27 @@ export function createEditorServiceSession(documentUri: vscode.Uri, scan?: Docum
         if ((organization && !organization.controller.signal.aborted) || !organize) return { type: 'editorServiceResult', requestId: id,
           result: { ok: false, error: { code: 'operation-failed', message: 'Attachment organization unavailable' } } };
         const controller = new AbortController();
-        organization = { id, controller };
+        const work: Work = organization = { id, controller };
+        const review: ReviewAttachments = preview => new Promise(resolve => {
+          if (controller.signal.aborted || !postReview) return resolve(undefined);
+          const close = (decision?: AttachmentDecision) => {
+            if (work.answer !== answer) return;
+            controller.signal.removeEventListener('abort', abort);
+            work.answer = undefined;
+            resolve(decision);
+          };
+          const abort = () => close();
+          controller.signal.addEventListener('abort', abort, { once: true });
+          const answer = (decision: AttachmentDecision) => { if (decision.revision === preview.revision) close(decision); };
+          work.answer = answer;
+          void postReview({ type: 'editorServiceResult', requestId: id,
+            result: { ok: true, value: { attachmentReview: preview } } }).then(sent => {
+            if (!sent) abort();
+          }, abort);
+        });
         const timer = setTimeout(() => controller.abort(), organizeAttachmentsTimeoutMs);
         try {
-          const value = await organize(request.text, controller.signal);
+          const value = await organize(request.text, controller.signal, review);
           return controller.signal.aborted ? null : { type: 'editorServiceResult', requestId: id, result: { ok: true, value } };
         } catch (error) {
           return controller.signal.aborted ? null : { type: 'editorServiceResult', requestId: id,

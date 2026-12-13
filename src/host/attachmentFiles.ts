@@ -7,8 +7,7 @@ import { encodeMarkdownPath } from '../foundation/linkDestination';
 import type { ResolvedWikiResources } from '../foundation/wikiReference';
 import { getImagePathCandidates } from './imagePaths';
 
-export const maxAttachmentFiles = 512;
-export const maxAttachmentBytes = 256 * 1024 * 1024;
+export { maxAttachmentFiles, maxAttachmentBytes } from '../foundation/attachmentSelection';
 
 export function attachmentTarget(ref: DocumentReference, name: string) {
   const suffix = ref.target.slice(ref.target.split(/[?#]/, 1)[0].length);

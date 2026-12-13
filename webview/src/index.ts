@@ -4022,8 +4022,9 @@ const editorServicesTransport = createEditorServicesTransport(request => vscode.
 const attachmentOrganizer = createAttachmentOrganizer({
   language: () => activeUiLanguage,
   prepare: () => editor?.prepareAttachmentEdit() ?? null,
+  focusEditor: () => editor?.focus(),
   editing: () => getActiveEditorMode() !== 'preview',
-  request: (text, signal) => editorServicesTransport.request({ action: 'organizeAttachments', text }, signal),
+  request: (text, signal, review) => editorServicesTransport.request({ action: 'organizeAttachments', text }, signal, review),
   notice: (title, message, kind) => failureNotice.setFailureNotice({ title, message }, kind)
 });
 const documentCheck = createDocumentCheck({

@@ -6,11 +6,12 @@ import * as vscode from 'vscode';
 import type { DocumentReference } from '../application/documentReferences';
 import { defaultImageStorage } from '../foundation/imageStorage';
 import type { UiLanguage } from '../foundation/uiLanguage';
-import { maxAttachmentEditCharacters, maxAttachmentEdits, type AttachmentEdit, type AttachmentOrganization } from '../protocol/editorServices';
+import { attachmentSelection, type AttachmentItem } from '../foundation/attachmentSelection';
+import type { AttachmentEdit, AttachmentOrganization, ReviewAttachments } from '../protocol/editorServices';
 import { ensureCanonicalDirectory, resolveClipboardImageDirectory } from './clipboardImageSave';
 import { resolveWikiResource } from './wikiResources';
 import {
-  attachmentKind, attachmentNames, attachmentTarget, identity, inside, maxAttachmentBytes, maxAttachmentFiles,
+  attachmentKind, attachmentNames, attachmentTarget, identity, inside, maxAttachmentFiles,
   networkPath, readAttachment, referencePaths, verifyAttachment
 } from './attachmentFiles';
 
@@ -19,6 +20,7 @@ type Request = {
   language: UiLanguage;
   text: string;
   signal: AbortSignal;
+  review: ReviewAttachments;
   readReferences(text: string): Promise<readonly DocumentReference[]>;
   imageRoots(): Promise<string[]>;
 };
@@ -162,60 +164,33 @@ export async function organizeDocumentAttachments(request: Request): Promise<Att
   const workspace = vscode.workspace.getWorkspaceFolder(document)?.uri;
   const { sources, skipped } = await collect(request, documentPath, workspace?.scheme === 'file' ? workspace.fsPath : undefined);
   signal.throwIfAborted();
-  const missing = () => skipped.size ? t('保留原链接（未找到或超出限制）', 'Unresolved or over limit, kept unchanged') +
-    ' (' + skipped.size + ')\n' + [...skipped].slice(0, 4).map(value => displayPath(value).slice(0, 140)).join('\n') : '';
-  if (!sources.length) {
-    await vscode.window.showInformationMessage(t('没有可整理的本地附件。', 'No local attachments to organize.'),
-      { modal: true, detail: missing() });
-    return cancelled;
-  }
   let folder = resolveClipboardImageDirectory({ documentFsPath: documentPath,
     imageStorage: { ...defaultImageStorage, mode: 'perDocument' } }).targetDirectory;
-  const external = sources.filter(source => source.external);
-  let selected = new Set<Source>();
-  const change = t('选择文件夹…', 'Choose folder…');
-  const review = t('选择外部附件…', 'Select external files…');
-  const confirm = t('整理附件', 'Organize');
-  for (;;) {
+  const items = sources.map<AttachmentItem>(source => ({
+    kind: attachmentKind(source.file)!, bytes: source.stat.size, references: source.refs.length,
+    externalPath: source.external ? displayPath(source.file) : undefined
+  }));
+  const missing = [...skipped].map(displayPath);
+  for (let revision = 1; ; revision++) {
     signal.throwIfAborted();
     const prefix = relativeFolder(documentPath, folder);
-    const files = sources.filter(source => !source.external || selected.has(source));
-    const bytes = files.reduce((sum, source) => sum + source.stat.size, 0);
-    const images = files.filter(source => attachmentKind(source.file) === 'image').length;
-    const media = files.filter(source => attachmentKind(source.file) === 'media').length;
-    const occurrences = files.reduce((sum, source) => sum + source.refs.length, 0);
-    const maxLength = occurrences * ((prefix?.length ?? 0) * 3 + 256) + text.length;
-    const issue = prefix === null ? t('请选择与文档同盘的本地目录。', 'Choose a local folder on the same drive.') :
-      occurrences > maxAttachmentEdits || maxLength > maxAttachmentEditCharacters ?
-        t('引用数量或路径总长度超出限制。', 'Too many references or too much path data.') :
-      bytes > maxAttachmentBytes ? t('附件总量超过 256 MiB。', 'Attachments exceed 256 MiB.') : '';
-    const detail = [
-      t('文档：', 'Document: ') + displayPath(documentPath), t('目标：', 'Destination: ') + displayPath(folder),
-      t('图片 ', 'Images ') + images + t('，音视频 ', ', media ') + media + t('，其他 ', ', other ') +
-        (files.length - images - media) + ' · ' + (bytes / 1048576).toFixed(2) + ' MiB',
-      external.length ? t('已选择工作区外附件 ', 'External files selected: ') + selected.size + ' / ' + external.length : '',
-      missing(), issue,
-      t('复制附件并将引用改为相对路径。保留原件，不覆盖同名文件。撤销只恢复链接。',
-        'Copy files and use relative paths. Originals and existing files are kept. Undo restores links only.')
-    ].filter(Boolean).join('\n\n');
-    const actions = [...(!issue && files.length ? [confirm] : []), change, ...(external.length ? [review] : [])];
-    const choice = await vscode.window.showInformationMessage(title, { modal: true, detail }, ...actions);
+    const decision = await request.review({
+      revision, documentName: displayPath(path.basename(documentPath)), folder: displayPath(folder),
+      relative: prefix === null ? null : displayPath(prefix), items, missing
+    });
     signal.throwIfAborted();
-    if (choice === change) {
+    if (!decision || decision.revision !== revision) return cancelled;
+    if (decision.choice === 'folder') {
       const picked = await vscode.window.showOpenDialog({ title, canSelectFolders: true, canSelectFiles: false,
         canSelectMany: false, defaultUri: vscode.Uri.file(path.dirname(documentPath)) });
       if (picked?.[0]?.scheme === 'file' && !picked[0].authority) folder = picked[0].fsPath;
       continue;
     }
-    if (choice === review) {
-      const picked = await vscode.window.showQuickPick(external.map(source => ({
-        label: displayPath(path.basename(source.file)), detail: displayPath(source.file), source, picked: selected.has(source)
-      })), { title: review, canPickMany: true, matchOnDetail: true,
-        placeHolder: t('只选择信任且愿意复制到目标目录的文件', 'Select only trusted files you want copied to the destination') });
-      if (picked) selected = new Set(picked.map(item => item.source));
-      continue;
-    }
-    if (choice !== confirm || !prefix || issue || !files.length) return cancelled;
+    const selected = new Set(decision.selected);
+    if (decision.selected.some(index => !sources[index]?.external)) return cancelled;
+    const summary = attachmentSelection(items, selected, prefix, text.length);
+    if (!prefix || summary.issue || !summary.count) return cancelled;
+    const files = sources.filter((source, index) => !source.external || selected.has(index));
     let names: Map<string, string>;
     try {
       await prepareFolder(folder);
@@ -250,7 +225,6 @@ export async function organizeDocumentAttachments(request: Request): Promise<Att
     edits.sort((a, b) => a.from - b.from);
     const warning = failed.length ? t('以下附件未能整理，保留原链接：', 'Could not organize these attachments. Original links kept: ') +
       [...new Set(failed)].map(displayPath).join(', ').slice(0, 1500) : undefined;
-    if (!edits.length && !warning) void vscode.window.showInformationMessage(t('附件路径已是相对路径，无需更新。', 'Attachment paths are already up to date.'));
     return { attachmentEdits: edits, warning };
   }
 }

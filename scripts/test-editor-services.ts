@@ -9,7 +9,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { documentReferences, isLocalReference } from '../src/application/documentReferences';
-import { decodeEditorServiceRequest, decodeEditorServiceResponse } from '../src/protocol/editorServices';
+import { decodeEditorServiceRequest, decodeEditorServiceResponse, type AttachmentReview, type ReviewAttachments } from '../src/protocol/editorServices';
 import { createEditorServicesTransport } from '../webview/src/adapters/editorServicesTransport';
 let clipboard = '', disposed = 0, created = 0, uris: URI[] = [], file = '', failWrite = false;
 const stats: string[] = [], root = URI.file('D:/workspace');
@@ -226,27 +226,30 @@ try {
     '[external](' + pathToFileURL(outside).href + ')', '![missing](lost.jpg)',
     '[note](other.md) ![web](https://example.org/icon.png) ' + String.fromCharCode(96) + '![code](clip.mp4)' + String.fromCharCode(96)
   ].join('\n');
-  const messages: string[] = [];
-  let choices: string[] = [];
-  dialogs.showInformationMessage = (title: string, options?: { detail: string }, ...actions: string[]) => {
-    messages.push(options?.detail ?? title);
+  const messages: AttachmentReview[] = [];
+  let choices: ('folder' | 'confirm' | 'external')[] = [];
+  let review: ReviewAttachments = async preview => {
+    messages.push(preview);
     const choice = choices.shift();
-    if (choice) assert.ok(actions.includes(choice), actions.join(', '));
-    return choice;
+    if (!choice) return undefined;
+    const revision = preview.revision;
+    if (choice === 'folder') return { choice, revision };
+    return { choice: 'confirm', revision, selected: choice === 'external' ? [0] : [] };
   };
-  const organize = (text: string, signal = new AbortController().signal) => organizeDocumentAttachments({
-    text, signal, document: URI.file(sourcePath) as any, language: 'en', imageRoots: async () => [base],
+  const organize = (text: string, signal = new AbortController().signal, show = review) => organizeDocumentAttachments({
+    text, signal, review: show, document: URI.file(sourcePath) as any, language: 'en', imageRoots: async () => [base],
     readReferences: async value => documentReferences(value).references.filter(ref => isLocalReference(ref.target))
   });
   const rewrite = (text: string, edits: readonly { from: number; to: number; insert: string }[]) =>
     [...edits].reverse().reduce((value, edit) => value.slice(0, edit.from) + edit.insert + value.slice(edit.to), text);
   assert.deepEqual((await organize(input)).attachmentEdits, []);
   await assert.rejects(fs.stat(target), { code: 'ENOENT' });
-  assert.match(messages[0], /lost.jpg/);
-  assert.match(messages[0], /External files selected: 0 \/ 1/);
+  assert.deepEqual(messages[0].missing, ['lost.jpg']);
+  assert.equal(messages[0].items.filter(item => item.externalPath).length, 1);
+  assert.equal(messages[0].relative, './assets/方案');
   await fs.mkdir(target, { recursive: true });
   await fs.writeFile(path.join(target, 'a b.png'), 'preserve');
-  choices = ['Organize'];
+  choices = ['confirm'];
   const organized = await organize(input);
   assert.equal(organized.warning, undefined);
   assert.equal(organized.attachmentEdits.length, 5);
@@ -261,31 +264,37 @@ try {
   assert.equal(await fs.readFile(path.join(target, 'a b-3.png'), 'utf8'), 'another image');
   assert.deepEqual(await fs.readFile(path.join(target, 'clip.mp4')), video);
   assert.equal(await fs.readFile(path.join(base, 'a b.png'), 'utf8'), 'image');
-  choices = ['Organize'];
+  choices = ['confirm'];
   assert.deepEqual((await organize(output)).attachmentEdits, []);
   assert.equal((await fs.readdir(target)).length, 5);
-  choices = ['Organize'];
+  choices = ['confirm'];
   assert.equal(rewrite(input, (await organize(input)).attachmentEdits), output, 'retry after undo reuses identical files');
   assert.equal((await fs.readdir(target)).length, 5);
   uris = [Utils.joinPath(URI.file(sourcePath), '..', 'a b.png')];
-  choices = ['Organize'];
+  choices = ['confirm'];
   const wiki = '![[./a b.png|250]]';
   assert.equal(rewrite(wiki, (await organize(wiki)).attachmentEdits), '![[./assets/方案/a b-3.png|250]]');
   const chosen = path.join(notes, 'user folder');
   await fs.mkdir(chosen);
   dialogs.showOpenDialog = () => [URI.file(chosen)];
-  dialogs.showQuickPick = (items: { detail: string; picked: boolean }[]) => {
-    assert.equal(items.length, 1); assert.equal(items[0].picked, false);
-    assert.equal(items[0].detail.toLowerCase(), outside.toLowerCase());
-    return items;
-  };
-  choices = ['Choose folder…', 'Select external files…', 'Organize'];
+  choices = ['folder', 'external'];
   const ext = '[external](' + pathToFileURL(outside).href + ')';
   assert.equal(rewrite(ext, (await organize(ext)).attachmentEdits), '[external](./user%20folder/outside.txt)');
+  assert.equal(messages.at(-1)!.items[0].externalPath?.toLowerCase(), outside.toLowerCase());
+  assert.equal(messages.at(-1)!.relative, './user folder');
   assert.equal(await fs.readFile(path.join(chosen, 'outside.txt'), 'utf8'), 'private');
   assert.equal(await fs.readFile(outside, 'utf8'), 'private');
   const wire = (value: unknown) => decodeEditorServiceResponse({ type: 'editorServiceResult', requestId: 'x', result: { ok: true, value } });
   assert.ok(wire(organized));
+  assert.ok(wire({ attachmentReview: messages[0] }));
+  assert.equal(wire({ attachmentReview: { ...messages[0], items: [{ kind: 'image', bytes: -1 }] } }), null);
+  const decision = (selected: number[]) => decodeEditorServiceRequest(request({
+    action: 'reviewAttachments', decision: { revision: 1, choice: 'confirm', selected }
+  }));
+  assert.ok(decision([0]));
+  assert.equal(decision([0, 0]), null);
+  assert.equal(decision([-1]), null);
+  assert.equal(decision([512]), null);
   assert.equal(wire({ attachmentEdits: [organized.attachmentEdits[0], organized.attachmentEdits[0]] }), null);
   assert.equal(wire({ attachmentEdits: [{ from: 0, to: 2, insert: 'bad\nline' }] }), null);
   assert.equal(decodeEditorServiceRequest(request({ action: 'organizeAttachments', text: 5 })), null);
@@ -295,15 +304,43 @@ try {
   assert.equal(await session.handle(command, async () => true), null);
   session.close();
   assert.equal(await work, null, 'retired requests cannot write or post a stale response');
+  const previews: number[] = [];
+  const bridge = createEditorServicesTransport(message => {
+    const decoded = decodeEditorServiceRequest(message);
+    assert.ok(decoded);
+    void host.handle(decoded, async () => true).then(result => {
+      if (result) bridge.accept(decodeEditorServiceResponse(result)!);
+    });
+  });
+  const host = createEditorServiceSession(doc, undefined, organize, async message =>
+    bridge.accept(decodeEditorServiceResponse(message)!));
+  const roundTrip = await bridge.request({ action: 'organizeAttachments', text: ext }, undefined, (preview, send) => {
+    previews.push(preview.revision);
+    if (preview.revision === 1) send({ choice: 'folder', revision: 1 });
+    else {
+      send({ choice: 'confirm', revision: 1, selected: [] });
+      send({ choice: 'confirm', revision: preview.revision, selected: [0] });
+    }
+  });
+  assert.deepEqual(previews, [1, 2]);
+  assert.ok(roundTrip && 'attachmentEdits' in roundTrip);
+  assert.equal(rewrite(ext, roundTrip.attachmentEdits), '[external](./user%20folder/outside.txt)');
+  const cancel = new AbortController();
+  assert.equal(await bridge.request({ action: 'organizeAttachments', text: input }, cancel.signal, () => cancel.abort()), null);
+  bridge.dispose();
+  host.close();
   const changedFile = path.join(notes, 'changed.pdf');
   await fs.writeFile(changedFile, 'before');
-  dialogs.showInformationMessage = async () => { await fs.writeFile(changedFile, 'changed after preview'); return 'Organize'; };
+  review = async ({ revision }) => {
+    await fs.writeFile(changedFile, 'changed after preview');
+    return { choice: 'confirm', revision, selected: [] };
+  };
   const partial = await organize('[a](changed.pdf) [b](book.pdf)');
   assert.match(partial.warning ?? '', /changed.pdf/);
   assert.equal(rewrite('[a](changed.pdf) [b](book.pdf)', partial.attachmentEdits), '[a](changed.pdf) [b](./assets/方案/book.pdf)');
   await assert.rejects(fs.stat(path.join(target, 'changed.pdf')), { code: 'ENOENT' });
   const controller = new AbortController();
-  dialogs.showInformationMessage = () => { controller.abort(); return 'Organize'; };
+  review = async ({ revision }) => { controller.abort(); return { choice: 'confirm', revision, selected: [] }; };
   await assert.rejects(organize(input, controller.signal), /abort/i);
   assert.equal((await fs.readdir(target)).length, 5);
   console.log('Attachment preview, external opt-in, copy, collisions, reference syntax, reuse, cancellation and protocol checks passed');

@@ -1,8 +1,21 @@
 import { isDocumentIssue, maxCheckCharacters, maxDocumentIssues, type DocumentIssue } from '../foundation/documentIssues';
 import { decodeRequestResult, type RequestResult } from './requestResult';
+import { maxAttachmentEdits, maxAttachmentEditCharacters, maxAttachmentFiles, type AttachmentItem } from '../foundation/attachmentSelection';
+
 export const organizeAttachmentsTimeoutMs = 10 * 60_000;
-export const maxAttachmentEdits = 10_000;
-export const maxAttachmentEditCharacters = 5_000_000;
+export type AttachmentReview = {
+  readonly revision: number;
+  readonly documentName: string;
+  readonly folder: string;
+  readonly relative: string | null;
+  readonly items: readonly AttachmentItem[];
+  readonly missing: readonly string[];
+};
+export type AttachmentDecision = { readonly revision: number } & (
+  { readonly choice: 'folder' } | { readonly choice: 'confirm'; readonly selected: readonly number[] }
+);
+export type ReviewAttachments = (review: AttachmentReview) => Promise<AttachmentDecision | undefined>;
+
 export type AttachmentEdit = { readonly from: number; readonly to: number; readonly insert: string };
 export type AttachmentOrganization = { readonly attachmentEdits: readonly AttachmentEdit[]; readonly warning?: string };
 export type LinkCandidate = { readonly label: string; readonly insert: string; readonly detail: string; readonly anchor?: string; readonly kind?: 'file' | 'directory' };
@@ -16,13 +29,36 @@ export type EditorServiceRequest = { readonly type: 'editorService'; readonly re
   | { readonly action: 'links'; readonly kind: 'documents' | 'paths' | 'headings'; readonly query: string; readonly target: string; readonly wiki?: boolean }
 );
 export type EditorServiceMessage = EditorServiceRequest |
+  { readonly type: 'editorService'; readonly action: 'reviewAttachments'; readonly requestId: string; readonly decision: AttachmentDecision } |
   { readonly type: 'editorService'; readonly action: 'cancelDocumentCheck'; readonly requestId: string } |
   { readonly type: 'editorService'; readonly action: 'cancelOrganizeAttachments'; readonly requestId: string };
-export type EditorServiceValue = AttachmentOrganization | { readonly issues: readonly DocumentIssue[] } | { readonly text: string } | { readonly candidates: readonly LinkCandidate[] } | { readonly environment: EditorEnvironment };
+export type EditorServiceValue = { readonly attachmentReview: AttachmentReview } | AttachmentOrganization | { readonly issues: readonly DocumentIssue[] } | { readonly text: string } | { readonly candidates: readonly LinkCandidate[] } | { readonly environment: EditorEnvironment };
 export type EditorServiceResponse = { readonly type: 'editorServiceResult'; readonly requestId: string; readonly result: RequestResult<EditorServiceValue> };
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const natural = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const pathLabel = (value: unknown): value is string => typeof value === 'string' && !!value && value.length <= 32768;
+function isReview(value: unknown): value is AttachmentReview {
+  return record(value) && natural(value.revision) && pathLabel(value.documentName) && pathLabel(value.folder)
+    && (value.relative === null || pathLabel(value.relative))
+    && Array.isArray(value.items) && value.items.length <= maxAttachmentFiles && value.items.every(item =>
+      record(item) && (item.kind === 'image' || item.kind === 'media' || item.kind === 'other')
+      && natural(item.bytes) && natural(item.references) && (item.externalPath === undefined || pathLabel(item.externalPath)))
+    && Array.isArray(value.missing) && value.missing.length <= maxCheckCharacters / 4
+    && value.missing.every((path: unknown) => typeof path === 'string' && path.length <= maxCheckCharacters)
+    && value.missing.reduce((total, path) => total + path.length, 0) <= maxCheckCharacters;
+}
 export function decodeEditorServiceRequest(value: unknown): EditorServiceMessage | null {
   if (!record(value) || value.type !== 'editorService' || typeof value.requestId !== 'string' || !value.requestId || value.requestId.length > 100) return null;
+  if (value.action === 'reviewAttachments') {
+    const d = value.decision;
+    if (!record(d) || !natural(d.revision)) return null;
+    const base = { type: value.type, action: value.action, requestId: value.requestId } as const;
+    if (d.choice === 'folder') return { ...base, decision: { choice: d.choice, revision: d.revision } };
+    if (d.choice === 'confirm' && Array.isArray(d.selected) && d.selected.length <= maxAttachmentFiles &&
+      d.selected.every(id => natural(id) && id < maxAttachmentFiles) && new Set(d.selected).size === d.selected.length)
+      return { ...base, decision: { choice: d.choice, revision: d.revision, selected: d.selected } };
+    return null;
+  }
   if (value.action === 'cancelDocumentCheck' || value.action === 'cancelOrganizeAttachments') return { type: value.type, requestId: value.requestId, action: value.action };
   if (value.action === 'organizeAttachments' && typeof value.text === 'string' && value.text.length <= maxCheckCharacters)
     return { type: value.type, requestId: value.requestId, action: value.action, text: value.text };
@@ -38,6 +74,7 @@ export function decodeEditorServiceResponse(value: unknown): EditorServiceRespon
   if (!record(value) || value.type !== 'editorServiceResult' || typeof value.requestId !== 'string' || !value.requestId) return null;
   const result = decodeRequestResult<EditorServiceValue>(value.result, candidate => {
     if (!record(candidate)) return null;
+    if ('attachmentReview' in candidate) return isReview(candidate.attachmentReview) ? { attachmentReview: candidate.attachmentReview } : null;
     if ('attachmentEdits' in candidate) {
       const { attachmentEdits, warning } = candidate;
       if (!Array.isArray(attachmentEdits) || attachmentEdits.length > maxAttachmentEdits ||

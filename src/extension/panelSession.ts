@@ -846,13 +846,13 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   };
 
   const exportSnapshotTransport = createExportSnapshotTransport(postToWebview);
-  const editorServices = createEditorServiceSession(params.documentUri, params.scanDocument, async (text, signal) => {
+  const editorServices = createEditorServiceSession(params.documentUri, params.scanDocument, async (text, signal, review) => {
     if (!params.readAttachments) throw new Error('Document scanner unavailable');
     return organizeDocumentAttachments({
-      document: params.documentUri, language: getUiLanguage(), text, signal,
+      document: params.documentUri, language: getUiLanguage(), text, signal, review,
       readReferences: params.readAttachments, imageRoots: () => resolveImageSearchRoots(params.documentUri)
     });
-  });
+  }, postToWebview);
   const blockExportTransport = createBlockExportTransport(postToWebview);
 
   const postFocusEditor = async (): Promise<void> => {

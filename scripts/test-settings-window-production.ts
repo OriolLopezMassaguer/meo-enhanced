@@ -185,11 +185,23 @@ try {
             const attachmentEdits = [...message.text.matchAll(/docs[/]manual[.]pdf/g)].map(match=>({
               from:match.index, to:match.index+match[0].length, insert:'./assets/settings/manual.pdf'
             }));
-            const reply=()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value:{attachmentEdits}}}}));
-            if (window.__holdOrganization) window.__finishOrganization=reply;
-            else queueMicrotask(reply);
+            const respond=value=>queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value}}})));
+            const preview=revision=>respond({attachmentReview:{revision,documentName:'方案.md',folder:'D:/Projects/docs/assets/方案',
+              relative:revision===1?'./assets/方案':'./images',
+              items:[...Array.from({length:7},()=>({kind:'image',bytes:18350,references:1})),
+                {kind:'other',bytes:64400,references:1,externalPath:'D:/Downloads/产品需求调研报告.pdf'}],
+              missing:['demo-assets/meo-logo.png','./assets/local-preview.svg','./images/illustration.png','../reference/guide.pdf','../archive/overview.png']}});
+            window.__reviewDecision=d=>{
+              if(d.choice==='folder') return preview(2);
+              const reply=()=>respond({attachmentEdits});
+              if (window.__holdOrganization) window.__finishOrganization=reply;
+              else reply();
+            };
+            if (window.__holdAttachmentScan) window.__finishScan=()=>preview(1);
+            else preview(1);
             return;
           }
+          if (message.action==='reviewAttachments') { window.__reviewDecision(message.decision); return; }
           if (message.action==='cancelDocumentCheck'||message.action==='cancelOrganizeAttachments') return;
           const value=message.action==='environment'?{environment:window.__environment??{appName:'Visual Studio Code',appVersion:'1.140.0',system:'Windows 11 (10.0.26200)',architecture:'x64',remoteName:''}}:message.action==='links'?{candidates:window.__linkCandidates??[]}:{text:message.action==='readClipboard'?window.__clipboard:''};
           if(message.action==='writeClipboard') window.__clipboard=message.text;
@@ -221,6 +233,10 @@ try {
       if (!process.argv.includes('--capture-writing-ui')) return;
       await fs.mkdir('.local/writing-ui', { recursive: true });
       await page.screenshot({ path: '.local/writing-ui/' + name + '.png' });
+      const dialog = await page.$('dialog.meo-review[open]');
+      const box = await dialog?.boundingBox();
+      if (box) await page.screenshot({ path: '.local/writing-ui/' + name + '-detail.png',
+        clip: { x: box.x - 24, y: box.y - 24, width: box.width + 48, height: box.height + 48 } });
     };
     const editor = () => page.evaluate(() => {
       const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
@@ -667,12 +683,26 @@ try {
     }
     const beforeChecks = await checkRequests();
     for (const format of ['zip', 'html', 'pdf', 'docx']) {
+      if (format === 'html') await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'uiLanguageChanged', uiLanguagePreference: 'zh-CN', uiLanguage: 'zh-CN', automaticUiLanguage: 'zh-CN' }
+      })));
+      if (format === 'pdf') {
+        await page.locator('.more-tools-wrapper > .format-button').click();
+        await page.locator('.editor-appearance-button[data-editor-appearance=light]').click();
+        await page.click('.editor-host .cm-line');
+        await page.waitForSelector('.more-tools-panel', { hidden: true });
+      }
       const request = 'check-' + format;
       await requestExport(format, request);
       await waitExportReply(request, 'pending');
       assert.ok(await page.$eval('.meo-export-review', (el, format) => el.matches(':modal') &&
         el.textContent!.includes(format.toUpperCase()) && el.querySelectorAll('.meo-export-review-row').length > 0, format));
+      await capture('export-review-' + format);
       if (format === 'zip') {
+        await page.setViewport({ width: 320, height: 370 });
+        assert.ok(await page.$eval('.meo-export-review', el => el.querySelector('footer')!.getBoundingClientRect().bottom <= innerHeight &&
+          el.querySelector('.meo-review-body')!.scrollWidth <= el.querySelector('.meo-review-body')!.clientWidth));
+        await page.setViewport({ width: 1060, height: 630 });
         await page.keyboard.press('Escape');
         await waitExportReply(request, 'cancelled');
       } else if (format === 'docx') {
@@ -705,18 +735,69 @@ try {
       await capture(large ? 'organize-large' : 'organize');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => (window as any).__messages.some((m: any) => m.action === 'organizeAttachments'));
+      const modal = '.meo-attachment-review[open]';
+      await page.waitForSelector(modal);
+      assert.ok(await page.$eval(modal, el => el.matches(':modal') && !el.querySelector('input')!.checked &&
+        !el.querySelector('details')!.open && el.querySelector('.meo-attachment-stats')!.textContent!.includes('7')));
+      await capture(large ? 'attachments-light' : 'attachments-dark');
+      await page.click(modal + ' input');
+      await page.click(modal + ' summary');
+      await page.waitForSelector(modal + ' details > div');
+      assert.equal((await page.$$(modal + ' details > div')).length, 5);
+      await capture(large ? 'attachments-light-open' : 'attachments-dark-open');
+      await page.click('.meo-attachment-change');
+      await page.waitForFunction(() => document.querySelector('.meo-attachment-target span')?.textContent === './images');
+      assert.ok(await page.$eval(modal, el => el.querySelector('input')!.checked && el.querySelector('details')!.open &&
+        el.querySelector('.meo-attachment-stats')!.textContent!.includes('8')));
+      await page.setViewport({ width: 320, height: 370 });
+      assert.ok(await page.$eval(modal, el => el.scrollWidth <= el.clientWidth && el.querySelector('footer')!.getBoundingClientRect().bottom <= innerHeight &&
+        el.querySelector('.meo-review-body')!.scrollWidth <= el.querySelector('.meo-review-body')!.clientWidth));
+      await page.setViewport({ width: 1100, height: 780 });
+      await page.click('.meo-attachment-confirm');
+      await page.waitForSelector(modal, { hidden: true });
+      assert.deepEqual(await page.evaluate(() => (window as any).__messages.findLast((m: any) => m.action === 'reviewAttachments').decision),
+        { choice: 'confirm', revision: 2, selected: [7] });
       assert.equal((await editor()).text, original.replaceAll('docs/manual.pdf', './assets/settings/manual.pdf'));
       await chord('z');
       assert.equal((await editor()).text, original, 'both attachment links undo as one edit');
       await page.evaluate(() => { (window as any).__holdOrganization = true; });
       await action('整理文档附件');
+      await page.waitForSelector(modal);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector(modal, { hidden: true });
+      assert.equal((await editor()).text, original);
+      await action('整理文档附件');
+      await page.waitForSelector('.meo-attachment-confirm');
+      await page.click(modal + ' input');
+      await page.click(modal + ' summary');
+      await page.click('.meo-attachment-confirm');
       await page.waitForFunction(() => !!(window as any).__finishOrganization);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector(modal, { hidden: true });
+      await page.waitForFunction(() => document.activeElement?.matches('.cm-content'));
       await page.keyboard.type('x');
+      await page.waitForFunction(length => {
+        const h = (window as any).EditingSettingsHarness;
+        return h.EditorView.findFromDOM(document.querySelector('.cm-editor')).state.doc.length === length + 1;
+      }, { timeout: 2000 }, original.length);
       const changed = (await editor()).text;
       assert.notEqual(changed, original);
       await page.evaluate(() => (window as any).__finishOrganization());
       assert.ok(await page.evaluate(() => (window as any).__messages.some((m: any) => m.action === 'cancelOrganizeAttachments')));
       assert.equal((await editor()).text, changed, 'a stale attachment reply must not replace newer typing');
+      await chord('z');
+      assert.equal((await editor()).text, original);
+      await page.evaluate(() => { (window as any).__holdAttachmentScan = true; });
+      await action('整理文档附件');
+      await page.waitForFunction(() => !!(window as any).__finishScan);
+      await page.keyboard.type('y');
+      await page.waitForFunction(() => {
+        const messages = (window as any).__messages;
+        const id = messages.findLast((m: any) => m.action === 'organizeAttachments').requestId;
+        return messages.some((m: any) => m.requestId === id && m.action === 'cancelOrganizeAttachments');
+      }, { timeout: 2000 });
+      await page.evaluate(() => (window as any).__finishScan());
+      assert.equal(await page.$(modal), null, 'a stale scan cannot reopen the dialog');
       await chord('z');
       assert.equal((await editor()).text, original);
     };

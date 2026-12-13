@@ -272,7 +272,7 @@ export function createDocumentCheck(options: {
       language: options.language(), format, count: report.findings.length,
       items: sample.map(item => ({
         title: item.kind ? t(...labels[item.kind]) : item.message,
-        detail: item.kind ? item.message : '', line: lines.get(item.from)!
+        detail: item.kind ? item.message : '', line: lines.get(item.from)!, icon: item.kind ? icons[item.kind] : undefined
       })),
       warning: warning(report.state), signal: lifecycle.signal
     });
