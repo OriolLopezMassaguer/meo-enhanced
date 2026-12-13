@@ -308,21 +308,12 @@ let restoreReadingPositionOnOpen = true;
 let outlineUiState: { mode: 'floating' | 'fixed'; width: number } = { mode: 'fixed', width: 260 };
 
 
-const createOutlineButton = (position: 'left' | 'right') => {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'format-button toggle-button';
-  button.dataset.action = `outline-${position}`;
-  button.dataset.tooltip = position === 'left' ? activeUiStrings.showOutlineLeft : activeUiStrings.showOutlineRight;
-  button.setAttribute('aria-label', button.dataset.tooltip ?? '');
-  button.appendChild(createElement(ListTree, { width: 18, height: 18 }));
-  return button;
-};
-
-const outlineLeftBtn = createOutlineButton('left');
-const previewOutlineLeftBtn = createOutlineButton('left');
-previewOutlineLeftBtn.classList.add('preview-outline-button');
-const outlineBtn = createOutlineButton('right');
+const outlineBtn = document.createElement('button');
+outlineBtn.type = 'button';
+outlineBtn.className = 'format-button toggle-button';
+outlineBtn.dataset.action = 'outline';
+outlineBtn.dataset.tooltipLiveUpdate = 'true';
+outlineBtn.appendChild(createElement(ListTree, { width: 18, height: 18, 'aria-hidden': 'true' }));
 
 const appendMoreToolsOptionContent = (
   button: HTMLButtonElement,
@@ -935,9 +926,9 @@ document.addEventListener('pointerdown', (event) => {
   }
 }, true);
 
-const outlineLeftSeparator = document.createElement('div');
-outlineLeftSeparator.className = 'format-separator';
-outlineLeftSeparator.setAttribute('role', 'separator');
+const formatSeparator = document.createElement('div');
+formatSeparator.className = 'format-separator';
+formatSeparator.setAttribute('role', 'separator');
 
 const saveBtn = document.createElement('button');
 saveBtn.type = 'button';
@@ -1002,14 +993,13 @@ discardBtn.setAttribute('aria-label', activeUiStrings.reloadDiskVersion);
 discardBtn.appendChild(createElement(RotateCcw, { width: 18, height: 18 }));
 
 formatGroup.append(
-  outlineLeftBtn,
   lineJumpControl,
   saveBtn,
   saveAsBtn,
   undoBtn,
   redoBtn,
   discardBtn,
-  outlineLeftSeparator,
+  formatSeparator,
   headingWrapper,
   bulletListBtn,
   numberedListBtn,
@@ -1199,7 +1189,6 @@ previewFormatGroup.className = 'preview-format-group';
 previewFormatGroup.setAttribute('role', 'group');
 previewFormatGroup.setAttribute('aria-label', activeUiStrings.previewTools);
 previewFormatGroup.append(
-  previewOutlineLeftBtn,
   previewPresetSlot,
   previewAppearanceSlot,
   previewOptionsControl,
@@ -1331,12 +1320,6 @@ const applyUiLanguage = (language: UiLanguage): void => {
   bulletListBtn.dataset.tooltip = strings.bulletList;
   numberedListBtn.dataset.tooltip = strings.numberedList;
   taskBtn.dataset.tooltip = strings.task;
-  for (const button of [outlineLeftBtn, previewOutlineLeftBtn]) {
-    button.dataset.tooltip = strings.showOutlineLeft;
-    button.setAttribute('aria-label', button.dataset.tooltip ?? '');
-  }
-  outlineBtn.dataset.tooltip = strings.showOutlineRight;
-  outlineBtn.setAttribute('aria-label', outlineBtn.dataset.tooltip ?? '');
   quickActions.localize();
   documentCheck.localize();
   codeBlockBtn.dataset.tooltip = strings.codeBlock;
@@ -1559,7 +1542,6 @@ rightGroup.append(
   rightToolsSeparator,
   quickActionsButton,
   findToggleBtn,
-  outlineBtn,
   moreToolsWrapper
 );
 
@@ -1738,7 +1720,7 @@ const editorNotice = createEditorNoticeController(
   () => handleEditorNoticeDismiss()
 );
 
-toolbar.replaceChildren(formatGroup, previewFormatGroup, toolbarOverflowIndicator, toolbarOverflowSection, toolbarRight, findPanelElements.panel);
+toolbar.replaceChildren(outlineBtn, formatGroup, previewFormatGroup, toolbarOverflowIndicator, toolbarOverflowSection, toolbarRight, findPanelElements.panel);
 
 const toolbarOverflowHomes = new Map<HTMLElement, Comment>();
 let toolbarOverflowLayoutKey = '';
@@ -1802,7 +1784,7 @@ const syncToolbarOverflow = () => {
     child instanceof HTMLElement && getComputedStyle(child).display !== 'none'
   ));
   const rightBoundary = toolbarRight.getBoundingClientRect().left;
-  const maxItems = compact ? leftItems.indexOf(outlineLeftSeparator) : leftItems.length;
+  const maxItems = compact ? leftItems.indexOf(formatSeparator) : leftItems.length;
   const hasOverflow = compact || leftItems.some(item => item.getBoundingClientRect().right > rightBoundary);
   if (!hasOverflow) {
     toolbarOverflowIndicator.hidden = true;
@@ -1824,11 +1806,11 @@ const syncToolbarOverflow = () => {
   if (insertOnly) toolbarOverflowIndicator.append(settingsText(activeUiLanguage, '插入', 'Insert'), createElement(ChevronDown, { width: 12, height: 12 }));
   toolbarOverflowIndicator.hidden = false;
   const limit = rightBoundary - indicatorGap - toolbarOverflowIndicator.offsetWidth;
-  // The left outline, line input and reload remain directly accessible when
-  // only some of the save / undo group fits in a narrow split.
+  // The shared outline toggle is outside both overflow groups. Keep the
+  // line input and reload accessible even when the save / undo group wraps.
   const reloadIndex = leftItems.indexOf(discardBtn);
   const reloadWidth = editing ? discardBtn.getBoundingClientRect().width + (parseFloat(getComputedStyle(formatGroup).columnGap) || 0) : 0;
-  let visibleCount = editing ? 2 : 0;
+  let visibleCount = editing ? 1 : 0;
   while (visibleCount < maxItems) {
     const reserve = visibleCount < reloadIndex ? reloadWidth : 0;
     if (leftItems[visibleCount].getBoundingClientRect().right + reserve > limit) break;
@@ -2094,8 +2076,6 @@ outlineController = createOutlineController({
   root,
   editorWrapper,
   outlineButton: outlineBtn,
-  outlineLeftButton: outlineLeftBtn,
-  additionalOutlineLeftButtons: [previewOutlineLeftBtn],
   getEditor: () => getActiveEditorMode() === 'preview' ? previewController.getOutlineAdapter() : editor,
   getPalette: (position) => {
     // Follow the painted surface, including preparation and editor covers,
@@ -4971,18 +4951,7 @@ for (const { button, format, includeTableOfContents } of exportMenuItems) {
     dismissExportMenu();
   });
 }
-const showOutlineAt = (position: 'left' | 'right') => {
-  if (outlineController.isVisible() && outlineController.getPosition() === position) {
-    setOutlineVisible(false);
-    return;
-  }
-  outlineController.requestPosition(position);
-  setOutlineVisible(true);
-};
-
-outlineLeftBtn.addEventListener('click', () => showOutlineAt('left'));
-previewOutlineLeftBtn.addEventListener('click', () => showOutlineAt('left'));
-outlineBtn.addEventListener('click', () => showOutlineAt('right'));
+outlineBtn.addEventListener('click', () => setOutlineVisible(!outlineController.isVisible()));
 contentMaxWidthBtn.addEventListener('click', () => {
   setContentMaxWidthEnabled(!contentMaxWidthEnabled);
 });

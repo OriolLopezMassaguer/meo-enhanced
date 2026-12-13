@@ -326,8 +326,8 @@ export type UiStrings = Readonly<{
   bulletList: string;
   numberedList: string;
   task: string;
-  showOutlineLeft: string;
-  showOutlineRight: string;
+  showOutline: string;
+  hideOutline: string;
   codeBlock: string;
   quote: string;
   horizontalRule: string;
@@ -609,7 +609,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     heading: 'Heading',
     headingLevels: 'Heading levels', headingLevel: (level: number) => `Heading ${level}`,
     bulletList: 'Bullet list', numberedList: 'Numbered list', task: 'Task list',
-    showOutlineLeft: 'Show outline on left', showOutlineRight: 'Show outline on right',
+    showOutline: 'Show outline', hideOutline: 'Hide outline',
     codeBlock: 'Code block', quote: 'Blockquote', horizontalRule: 'Horizontal rule',
     link: 'Link', wikiLink: 'Wiki link', image: 'Image', table: 'Insert table',
     lineNumber: 'Line', goToLine: 'Go to line', alignSourceToPreview: 'Align to preview', alignPreviewToSource: 'Align to source', save: 'Save', saveDocument: 'Save document', saveUnsavedChanges: 'Save · Unsaved changes',
@@ -902,8 +902,8 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     alignColumnLeftShort: '左对齐', alignColumnCenterShort: '居中', alignColumnRightShort: '右对齐',
     heading: '标题', headingLevels: '标题级别',
     headingLevel: (level: number) => `${level} 级标题`, bulletList: '无序列表',
-    numberedList: '有序列表', task: '任务列表', showOutlineLeft: '在左侧显示目录',
-    showOutlineRight: '在右侧显示目录', codeBlock: '代码块', quote: '引用',
+    numberedList: '有序列表', task: '任务列表', showOutline: '展开目录',
+    hideOutline: '收起目录', codeBlock: '代码块', quote: '引用',
     horizontalRule: '分隔线', link: '链接', wikiLink: 'Wiki 链接', image: '图片', table: '插入表格',
     lineNumber: '行号', goToLine: '跳转到行', alignSourceToPreview: '按预览对齐', alignPreviewToSource: '按源码对齐', save: '保存', saveDocument: '保存文档', saveUnsavedChanges: '保存 · 有未保存的更改',
     saveAs: '另存为…', saveAsFailed: '另存为失败', undo: '撤销', redo: '重做',

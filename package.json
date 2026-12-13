@@ -694,7 +694,7 @@
             "%config.outline.left%",
             "%config.outline.right%"
           ],
-          "default": "right",
+          "default": "left",
           "order": 2,
           "description": "%config.outline.position%"
         },

@@ -29,7 +29,7 @@ async function main(): Promise<void> {
       <main id="root" class="editor-root">
         <button id="outline-toggle">Outline</button>
         <div id="editor-wrapper" class="editor-wrapper">
-          <iframe id="preview-frame" srcdoc="<!doctype html><button id='preview-content'>Preview content</button>"></iframe>
+          <iframe id="preview-frame" srcdoc="<!doctype html><body style='text-align:center'><button id='preview-content'>Preview content</button></body>"></iframe>
         </div>
         <button id="outside">Outside</button>
       </main>
@@ -121,12 +121,20 @@ async function main(): Promise<void> {
     assert.equal(await page.evaluate(() => (window as any).__outline.isVisible()), false,
       'floating outline remained visible after an outside click');
 
-    await page.evaluate(() => (window as any).__outline.setVisible(true));
     const previewFrame = page.frames().find((frame) => frame.parentFrame() === page.mainFrame());
     if (!previewFrame) throw new Error('preview iframe did not load');
-    await previewFrame.click('#preview-content');
-    assert.equal(await page.evaluate(() => (window as any).__outline.isVisible()), false,
-      'floating outline remained visible after clicking Preview content');
+    for (const position of ['left', 'right']) {
+      // Keep the target clear of either floating panel and verify the iframe received the click.
+      await page.focus('#outline-toggle');
+      await page.evaluate(position => {
+        (window as any).__outline.setPosition(position);
+        (window as any).__outline.setVisible(true);
+      }, position);
+      await previewFrame.click('#preview-content');
+      assert.equal(await previewFrame.evaluate(() => document.activeElement?.id), 'preview-content');
+      assert.equal(await page.evaluate(() => (window as any).__outline.isVisible()), false,
+        `floating ${position} outline remained visible after clicking Preview content`);
+    }
 
     console.log('floating outline dismissal checks passed');
   } finally {

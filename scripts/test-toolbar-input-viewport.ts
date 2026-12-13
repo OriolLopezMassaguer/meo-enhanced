@@ -644,7 +644,7 @@ async function runPassiveControls(browser: Browser, mode: 'live' | 'source'): Pr
       value: (element as HTMLInputElement).value, invalid: element.getAttribute('aria-invalid')
     })), { value: '', invalid: null }, `${mode} an oversized line number left an error in the toolbar`);
 
-    await page.click('[data-action="outline-right"]');
+    await page.click('[data-action="outline"]');
     await page.click('.outline-header-button[data-action="expand-all"]');
     assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('.cm-content')), true,
       `${mode} outline action hid the insertion caret`);

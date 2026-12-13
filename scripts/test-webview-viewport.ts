@@ -392,7 +392,7 @@ async function main() {
       data: { type: 'revealSelection', anchor: position, head: position, focus: false }
     })), initialText.indexOf('stable line 139'));
     await waitForFrames(page);
-    await page.click('[data-action="outline-right"]');
+    await page.click('[data-action="outline"]');
     await waitForFrames(page, 2);
     const outlineDragSurface = await page.evaluate(() => {
       const items = Array.from(document.querySelectorAll<HTMLElement>('.outline-item'));
@@ -493,15 +493,15 @@ async function main() {
         return element.className;
       };
       return {
-        left: Array.from(document.querySelector<HTMLElement>('.format-group')!.children).map(label),
+        left: Array.from(document.querySelectorAll<HTMLElement>('.mode-toolbar > :first-child, .format-group > *')).map(label),
         right: Array.from(document.querySelector<HTMLElement>('.right-group')!.children)
           .flatMap(element => (element as HTMLElement).style.display === 'contents' ? Array.from(element.children) : [element]).map(label),
         changes: Array.from(document.querySelector<HTMLElement>('.changes-controls')!.children).map(label)
       };
     });
     if (
-      JSON.stringify(toolbarLayout.left.slice(0, 8)) !== JSON.stringify(['outline-left', 'line-jump', 'save', 'saveAs', 'undo', 'redo', 'discard', 'separator']) ||
-      JSON.stringify(toolbarLayout.right) !== JSON.stringify(['split-preview', 'changes', 'separator', 'quickActions', 'find', 'outline-right', 'more']) ||
+      JSON.stringify(toolbarLayout.left.slice(0, 8)) !== JSON.stringify(['outline', 'line-jump', 'save', 'saveAs', 'undo', 'redo', 'discard', 'separator']) ||
+      JSON.stringify(toolbarLayout.right) !== JSON.stringify(['split-preview', 'changes', 'separator', 'quickActions', 'find', 'more']) ||
       JSON.stringify(toolbarLayout.changes) !== JSON.stringify(['changes-review-trigger', 'changes-review-panel'])
     ) {
       throw new Error(`Unexpected toolbar layout: ${JSON.stringify(toolbarLayout)}`);
@@ -955,7 +955,7 @@ async function main() {
     }
     const measureToolbarStart = () => page.evaluate(() => {
       const toolbar = document.querySelector<HTMLElement>('.mode-toolbar')!;
-      const firstControl = document.querySelector<HTMLElement>('.format-group > [data-action=outline-left]')!;
+      const firstControl = document.querySelector<HTMLElement>('.mode-toolbar > [data-action=outline]')!;
       const modeControl = document.querySelector<HTMLElement>('.mode-group')!;
       const activeModeButton = modeControl.querySelector<HTMLElement>('.is-active')!;
       const modeButtons = Array.from(modeControl.querySelectorAll<HTMLElement>('.segmented-control-button'));
@@ -1742,8 +1742,8 @@ async function main() {
         floatingThemeToggle: Boolean(document.querySelector('.preview-host .preview-theme-toggle')),
         settingsVisible: getComputedStyle(settingsButton).display !== 'none',
         settingsTitle: settingsButton.dataset.tooltip,
-        settingsAfterOutline: settingsButton.closest('.more-tools-wrapper')?.previousElementSibling
-          === document.querySelector('[data-action="outline-right"]'),
+        settingsAfterFind: settingsButton.closest('.more-tools-wrapper')?.previousElementSibling
+          === document.querySelector('[data-action="find"]'),
         settingsIcon: Boolean(
           settingsButton.querySelector('svg path[d^="M9.671 4.136"]')
           && settingsButton.querySelector('svg circle[cx="12"][cy="12"][r="3"]')
@@ -1768,7 +1768,7 @@ async function main() {
       previewToolbarLayout.floatingThemeToggle ||
       !previewToolbarLayout.settingsVisible ||
       previewToolbarLayout.settingsTitle !== '设置' ||
-      !previewToolbarLayout.settingsAfterOutline ||
+      !previewToolbarLayout.settingsAfterFind ||
       !previewToolbarLayout.settingsIcon
     ) {
       throw new Error(`Unexpected Preview toolbar: ${JSON.stringify({ initialToolbarStart, previewToolbarLayout })}`);
@@ -2327,7 +2327,7 @@ async function main() {
         previewScrollAfterSameDocumentMessage
       })}`);
     }
-    await page.click('[data-action="outline-right"]');
+    await page.click('[data-action="outline"]');
     const outlineWidthBefore = await page.$eval<HTMLElement, number>('.outline-sidebar', (element) => element.getBoundingClientRect().width);
     const resizerBox = await page.$eval<HTMLElement, { x: number; y: number }>('.outline-resizer', (element) => {
       const rect = element.getBoundingClientRect();
@@ -2413,7 +2413,7 @@ async function main() {
     await page.mouse.down();
     await page.mouse.move(resizedBox.x + 80, resizedBox.y, { steps: 8 });
     await page.mouse.up();
-    await page.click('[data-action="outline-right"]');
+    await page.click('[data-action="outline"]');
     await page.evaluate(() => {
       const frameBody = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.body;
       frameBody.dataset.themeSwitchSentinel = 'preserve-document';
@@ -2760,7 +2760,7 @@ async function main() {
       }
     });
     await waitForFrames(page, 2);
-    await page.click('[data-action="outline-right"]');
+    await page.click('[data-action="outline"]');
     await waitForFrames(page, 8);
     const readViewport = () => page.evaluate(() => {
       const scroller = document.querySelector<HTMLElement>('.editor-host > .cm-editor .cm-scroller')!;

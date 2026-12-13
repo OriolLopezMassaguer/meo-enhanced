@@ -16,7 +16,7 @@ export function createCodicon(name: keyof typeof paths): SVGElement {
     viewBox: '0 0 16 16',
     fill: 'none',
     stroke: 'currentColor',
-    // 18 / 16 × 4 / 3 = 1.5px, matching the neighboring Lucide icons.
+    // Match Lucide's default 2/24 ratio outside the toolbar's scoped CSS.
     'stroke-width': 4 / 3,
     'aria-hidden': 'true',
     'data-icon': name

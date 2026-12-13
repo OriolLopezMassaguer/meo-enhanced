@@ -132,10 +132,15 @@ const firstPanel = createPanel();
 await firstPanel.controller.handleMessage({ type: 'ready', pageId: 'settings-isolation-page-1' });
 const firstInit = firstPanel.messages.find((message) => message.type === 'init');
 assert.ok(firstInit, 'the first panel must receive its frozen Init settings');
+const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+assert.equal(manifest.contributes.configuration.properties['meoEnhanced.outline.position'].default, 'left');
+assert.equal(firstInit.outlinePosition, 'left', 'an unconfigured outline opens on the left');
 const firstMessageCount = firstPanel.messages.length;
 assert.equal(firstInit.contentMaxWidthEnabled, true, 'unconfigured sessions limit document width by default');
 assert.equal(firstInit.contentMaxWidth, 1200, 'unconfigured sessions default to 1200px');
 assert.equal(persistedConfiguration.size, 0, 'opening an unconfigured session does not write defaults');
+await firstPanel.controller.handleMessage({ type: 'setOutlinePosition', position: 'right' });
+assert.equal(persistedConfiguration.get('outline.position'), 'right');
 await Promise.all([
   firstPanel.controller.handleMessage({ type: 'setContentMaxWidth', enabled: true, width: 950 }),
   firstPanel.controller.handleMessage({ type: 'setContentMaxWidth', enabled: false, width: 1250 })
@@ -178,6 +183,7 @@ const secondPanel = createPanel();
 await secondPanel.controller.handleMessage({ type: 'ready', pageId: 'settings-isolation-page-2' });
 const secondInit = secondPanel.messages.find((message) => message.type === 'init');
 assert.ok(secondInit, 'a later panel must receive an Init snapshot');
+assert.equal(secondInit.outlinePosition, 'right', 'later sessions keep the explicitly selected side');
 assert.equal(secondInit.contentMaxWidth, 1250, 'later sessions inherit the saved pixel width');
 assert.equal(secondInit.contentMaxWidthEnabled, true);
 assert.deepEqual(

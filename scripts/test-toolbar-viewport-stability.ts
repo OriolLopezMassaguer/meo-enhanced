@@ -244,7 +244,7 @@ try {
         height: root.getBoundingClientRect().height })), { ...viewport, height: viewport.height - (nestedHost ? 64 : 0) });
     }
     await phase('outline document navigation');
-    await page.click('[data-action="outline-right"]');
+    await page.click('[data-action="outline"]');
     await page.waitForSelector('.outline-item[data-tooltip="Section 20"]');
     await page.click('.outline-item[data-tooltip="Section 20"]');
     await page.waitForFunction(() => {
@@ -253,7 +253,7 @@ try {
       return rect && rect.bottom > 0 && rect.top < doc.documentElement.clientHeight;
     });
     await painted();
-    await page.click('[data-action="outline-right"]');
+    await page.click('[data-action="outline"]');
     const selectMode = async (mode: 'source' | 'live' | 'preview') => {
       await phase(`mode ${mode}`);
       await page.click(`[data-mode="${mode}"]`);

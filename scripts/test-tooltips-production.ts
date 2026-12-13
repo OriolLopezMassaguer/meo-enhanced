@@ -502,7 +502,7 @@ try {
     const editor = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
     editor.dispatch({ changes: { from: 0, to: editor.state.doc.line(1).to, insert: '# ' + heading } });
   }, outlineHeading);
-  await page.click('[data-action="outline-right"]');
+  await page.click('[data-action="outline"]');
   await page.waitForSelector('.outline-resizer', { visible: true });
   const outlineHint = await show('.outline-item');
   assert.equal(outlineHint.text, outlineHeading);

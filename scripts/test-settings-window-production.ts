@@ -555,8 +555,8 @@ try {
       await page.setViewport({ width, height: 600 });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
       const missed = await page.evaluate(mode => {
-        const selectors = ['.format-group [data-action=outline-left]', '.line-jump-input', '[data-action=discard]', '.changes-review-trigger', '[data-action=find]',
-          '[data-action=outline-right]', '[data-action=settings]', 'button[data-mode=live]', 'button[data-mode=source]', 'button[data-mode=preview]'];
+        const selectors = ['.mode-toolbar > [data-action=outline]', '.line-jump-input', '[data-action=discard]', '.changes-review-trigger', '[data-action=find]',
+          '[data-action=settings]', 'button[data-mode=live]', 'button[data-mode=source]', 'button[data-mode=preview]'];
         const overflow = document.querySelector<HTMLElement>('.toolbar-overflow-indicator')!;
         if (!overflow.hidden) {
           selectors.push('.toolbar-overflow-indicator');

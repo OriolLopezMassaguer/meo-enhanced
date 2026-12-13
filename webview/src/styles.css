@@ -370,6 +370,7 @@ html[data-meo-ui-contrast='high'] .document-scroll-top {
 
 .mode-toolbar {
   box-sizing: border-box;
+  column-gap: 4px;
   position: absolute;
   inset: 0 0 auto;
   z-index: var(--meo-layer-window-chrome);
@@ -745,6 +746,10 @@ html[data-editor-appearance='light'] .editor-notice {
 /* #endregion */
 
 /* #region Toolbar groups and segmented controls */
+.mode-toolbar > [data-action='outline'] {
+  flex: none;
+}
+
 .format-group,
 .preview-format-group,
 .right-group {
@@ -9875,10 +9880,17 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 /* #region Responsive toolbar and settings */
 /* Preserve the native toolbar band as the viewport changes. */
 .mode-toolbar .format-button, .mode-toolbar .preview-toolbar-action, .mode-toolbar .preview-toolbar-dropdown { border-radius: 6px; }
-.mode-toolbar .format-button > svg { stroke-width: 1.75; }
+/* Match the rendered stroke across SVG grids. Fitted document-view icons
+   have their own viewBox and non-scaling stroke. */
+.mode-toolbar { --meo-toolbar-icon-stroke: 1.75px; }
+.mode-toolbar .format-button > svg[viewBox="0 0 24 24"],
+.mode-toolbar .changes-review-trigger svg,
+.is-insert-menu .heading-dropdown-option svg { stroke-width: var(--meo-toolbar-icon-stroke); }
+.mode-toolbar .format-button > svg[viewBox="0 0 16 16"] {
+  stroke-width: calc(var(--meo-toolbar-icon-stroke) * 16 / 24);
+}
 .mode-toolbar .format-separator { height: 16px; margin-inline: 3px; }
 .mode-toolbar .toolbar-overflow-indicator { color: var(--meo-ui-text); }
-.mode-toolbar .changes-review-trigger svg { stroke-width: 1.75; }
 .mode-toolbar .changes-review-trigger .changes-review-empty { color: inherit; }
 .toolbar-overflow-panel .format-separator:first-child { display: none; }
 @media (max-width: 680px) {
@@ -9886,7 +9898,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   .right-group .format-separator, .changes-review-trigger .changes-review-counts, .changes-review-trigger .changes-review-chevron { display: none; }
 }
 @media (max-width: 552px) {
-  .mode-toolbar { padding-inline: 6px; }
+  .mode-toolbar { padding-inline: 6px; column-gap: 2px; }
   .toolbar-right { right: 6px; }
   .mode-toolbar .format-group, .mode-toolbar .right-group { gap: 2px; }
   .right-group { margin-right: 5px; }
@@ -9912,7 +9924,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   .mode-toolbar .right-group { margin-right: 3px; }
 }
 @media (max-width: 378px) {
-  .mode-toolbar { padding-inline: 4px; }
+  .mode-toolbar { padding-inline: 4px; column-gap: 0; }
   .toolbar-right { right: 4px; }
   .mode-toolbar .format-group, .mode-toolbar .right-group { gap: 0; }
   .line-jump-control { width: 22px; }
@@ -9921,6 +9933,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   .mode-group .mode-button { padding-inline: 0; }
 }
 @media (max-width: 350px) {
+  .mode-toolbar > [data-action='outline'],
   .mode-toolbar :is(.right-group, .format-group) > .format-button,
   .mode-toolbar .changes-review-trigger { min-width: 21px; width: 21px; padding-inline: 1px; }
   html[lang='zh-CN'] .mode-group { max-width: 94px; }
@@ -9992,7 +10005,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   text-overflow: ellipsis;
 }
 .is-insert-menu :is(.format-button, .heading-dropdown-option) svg {
-  width: 16px; height: 16px; flex: none; stroke-width: 1.75;
+  width: 16px; height: 16px; flex: none;
 }
 .is-insert-menu .format-button .insert-branch-icon {
   display: block; order: 2; margin-left: auto; width: 14px; height: 14px; color: var(--meo-ui-text-muted);

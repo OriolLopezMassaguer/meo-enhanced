@@ -168,39 +168,39 @@ async function exerciseUi(browser: Awaited<ReturnType<typeof launchTestBrowser>>
         await check(surface, `window-${width}`);
       }
       // Exercise actual outline buttons rather than dispatching layout events.
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await check(surface, 'outline-open');
       await page.click('.outline-item[data-tooltip="Empty column"]');
       await check(surface, 'outline-navigate-empty');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await check(surface, 'outline-close');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await page.click('.outline-item[data-tooltip="Description at right"]');
       await check(surface, 'outline-navigate-back');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await check(surface, 'outline-restore');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await page.click('.outline-header-button[data-action="toggle-mode"]');
       await check(surface, 'floating-outline-open');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await check(surface, 'floating-outline-close');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await page.click('.outline-header-button[data-action="toggle-mode"]');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await check(surface, 'fixed-outline-restore');
       await page.setViewport({ width: surface === 'source+preview' ? 1480 : 800, height: 1000 });
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await page.click('.outline-item[data-tooltip="Single long link"]');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await check(surface, 'single-long-link');
       assert.ok(outlierSurfaces.has(surface), `The long-link geometry must be verified in ${surface}`);
     }
     fs.mkdirSync(path.resolve('tmp'), { recursive: true });
     await page.click('button[data-mode="live"]');
     await page.setViewport({ width: 1600, height: 1000 });
-    await page.click('[data-action="outline-right"]');
+    await page.click('[data-action="outline"]');
     await page.click('.outline-item[data-tooltip="Description at right"]');
-    await page.click('[data-action="outline-right"]');
+    await page.click('[data-action="outline"]');
     await settle(page);
     const firstWidths = () => page.$eval(selector, table => Array.from((table as HTMLTableElement).rows[0].cells).map(cell => cell.getBoundingClientRect().width));
     const before = await firstWidths();
@@ -208,7 +208,7 @@ async function exerciseUi(browser: Awaited<ReturnType<typeof launchTestBrowser>>
     const manual = await firstWidths();
     assert.ok(manual[0] > before[0] + 50, 'UI drag must change the first table');
     for (let toggle = 0; toggle < 4; toggle++) {
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await settle(page);
       const actual = await firstWidths();
       assert.ok(actual.every((width, index) => Math.abs(width - manual[index]) < 2), 'Manual columns that fit must remain fixed while the outline opens/closes');

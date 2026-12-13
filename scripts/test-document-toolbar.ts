@@ -75,6 +75,38 @@ try {
       assert.equal(await page.$eval('[data-action="redo"]', button => (button as HTMLButtonElement).disabled), true);
       assert.equal(await page.$eval('[data-action="saveAs"]', button => button.getAttribute('aria-label')), language === 'en' ? 'Save as…' : '另存为…');
       assert.equal(await page.$eval('[data-action="saveAs"]', button => (button as HTMLElement).dataset.tooltipShortcut), 'Ctrl + Shift + S');
+      const strokes = await page.evaluate(() => [
+        '[data-action="undo"]', '[data-action="save"]', '[data-action="saveAs"]', '.source-preview-button'
+      ].map(selector => {
+        const path = document.querySelector<SVGPathElement>(selector + ' > svg path')!;
+        return parseFloat(getComputedStyle(path).strokeWidth) * path.getScreenCTM()!.a;
+      }));
+      assert.ok(strokes[0] > 0 && strokes.every(width => Math.abs(width - strokes[0]) < 0.01),
+        `toolbar SVGs should match Undo's rendered stroke: ${strokes}`);
+      const checkOutline = async (visible: boolean, position: 'left' | 'right') => {
+        const label = language === 'en' ? (visible ? 'Hide outline' : 'Show outline') : (visible ? '收起目录' : '展开目录');
+        assert.deepEqual(await page.$$eval('.mode-toolbar [data-action="outline"]', buttons => buttons.map(button => ({
+          first: button === document.querySelector('.mode-toolbar')!.firstElementChild,
+          active: button.classList.contains('is-active'), pressed: button.getAttribute('aria-pressed'),
+          tooltip: button.getAttribute('data-tooltip'), label: button.getAttribute('aria-label'),
+          position: document.querySelector('.editor-wrapper')!.getAttribute('data-outline-position'),
+          visible: document.querySelector('.editor-root')!.classList.contains('outline-visible')
+        }))), [{ first: true, active: visible, pressed: String(visible), tooltip: label, label, position, visible }]);
+      };
+      await checkOutline(false, 'right');
+      await page.click('[data-action="outline"]');
+      await checkOutline(true, 'right');
+      await page.click('.outline-header [data-action="toggle-position"]');
+      await checkOutline(true, 'left');
+      await page.click('[data-action="outline"]');
+      await checkOutline(false, 'left');
+      await page.click('[data-action="outline"]');
+      await checkOutline(true, 'left');
+      await page.click('.outline-close-button');
+      await checkOutline(false, 'left');
+      assert.deepEqual(await page.evaluate(() => (window as any).__toolbarMessages
+        .filter((message: any) => message.type === 'setOutlinePosition')), [{ type: 'setOutlinePosition', position: 'left' }],
+      'only the panel position button should change the stored side');
       const saveSelector = '[data-action="save"]';
       const waitUnsaved = (unsaved: boolean) => page.waitForFunction(unsaved =>
         document.querySelector('[data-action="save"]')?.classList.contains('has-unsaved-changes') === unsaved, {}, unsaved);
@@ -328,6 +360,13 @@ try {
       await page.waitForSelector('.format-group > [data-action="redo"]', { visible: true });
       await page.click('[data-mode="preview"]');
       await page.waitForFunction(() => document.querySelector<HTMLElement>('.editor-root')?.dataset.mode === 'preview');
+      await page.setViewport({ width: 320, height: 760 });
+      await page.waitForSelector('.toolbar-overflow-indicator', { visible: true });
+      await page.click('[data-action="outline"]');
+      await checkOutline(true, 'left');
+      await page.click('[data-action="outline"]');
+      await checkOutline(false, 'left');
+      await page.setViewport({ width: 1200, height: 760 });
       assert.equal(await page.$eval('[data-action="undo"]', button => (button as HTMLButtonElement).disabled), true);
       assert.equal(await page.$eval('[data-action="redo"]', button => (button as HTMLButtonElement).disabled), true);
       if (theme === 'dark' && language === 'zh-CN') {

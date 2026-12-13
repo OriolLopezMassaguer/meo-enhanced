@@ -74,6 +74,9 @@ try {
   assert.equal(await page.$('.mm-view-entry'), null); assert.deepEqual(requests, []);
   const catalog = { type: 'documentViewsChanged', views: [{ ...contribution, id: 'test/mindmap', entryUri: 'https://document-view.test/view.js' }] };
   await send(catalog); await page.waitForSelector('.mm-view-entry'); assert.deepEqual(requests, []);
+  assert.deepEqual(await page.$eval('.mm-view-entry svg path', path => ({
+    stroke: getComputedStyle(path).strokeWidth, scaling: getComputedStyle(path).vectorEffect
+  })), { stroke: '1.5px', scaling: 'non-scaling-stroke' }, 'fitted view icons retain their fixed stroke inside the toolbar');
   if (process.argv.includes('--catalog-only')) {
     for (const large of [false, true]) {
       await page.evaluate(large => {

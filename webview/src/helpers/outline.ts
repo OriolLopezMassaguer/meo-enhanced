@@ -36,8 +36,6 @@ interface OutlineControllerOptions {
   root: HTMLElement;
   editorWrapper: HTMLElement;
   outlineButton: HTMLElement;
-  outlineLeftButton?: HTMLElement;
-  additionalOutlineLeftButtons?: HTMLElement[];
   getEditor: () => EditorApi | null;
   getPalette?: (position: OutlinePosition) => OutlinePaletteInput;
   onVisibilityRequest?: (visible: boolean) => void;
@@ -63,8 +61,6 @@ interface OutlineController {
   /** Re-measures the current viewport after Preview layout changes, without rebuilding headings. */
   refreshViewport: () => void;
   setPosition: (position: OutlinePosition) => void;
-  requestPosition: (position: OutlinePosition) => void;
-  getPosition: () => OutlinePosition;
   setMode: (mode: OutlineMode) => void;
   setWidth: (width: number) => void;
   setUiLanguage: (language: UiLanguage) => void;
@@ -141,8 +137,6 @@ export function createOutlineController({
   root,
   editorWrapper,
   outlineButton,
-  outlineLeftButton,
-  additionalOutlineLeftButtons = [],
   getEditor,
   getPalette,
   onVisibilityRequest,
@@ -183,7 +177,7 @@ export function createOutlineController({
 
   let visible = false;
   let mode: OutlineMode = 'fixed';
-  let position: OutlinePosition = 'right';
+  let position: OutlinePosition = 'left';
   let width = DEFAULT_OUTLINE_WIDTH;
   let currentOutlineHeadings: OutlineHeading[] = [];
   let currentOutlineHeadingIndexByFrom = new Map<number, number>();
@@ -685,15 +679,16 @@ export function createOutlineController({
     positionButton.setAttribute('aria-label', positionButton.dataset.tooltip ?? '');
   };
 
+  const updateToolbarButton = () => {
+    const label = visible ? uiStrings.hideOutline : uiStrings.showOutline;
+    outlineButton.dataset.tooltip = label;
+    outlineButton.setAttribute('aria-label', label);
+    outlineButton.classList.toggle('is-active', visible);
+    outlineButton.setAttribute('aria-pressed', String(visible));
+  };
+
   const updateOutlineUI = () => {
-    const updateToolbarButton = (button: HTMLElement, active: boolean) => {
-      button.classList.toggle('is-active', active);
-      button.setAttribute('aria-pressed', active ? 'true' : 'false');
-    };
-    updateToolbarButton(outlineButton, visible && position === 'right');
-    for (const button of [outlineLeftButton, ...additionalOutlineLeftButtons]) {
-      if (button) updateToolbarButton(button, visible && position === 'left');
-    }
+    updateToolbarButton();
     root.classList.toggle('outline-visible', visible);
     editorWrapper.dataset.outlineMode = mode;
     editorWrapper.dataset.outlinePosition = position;
@@ -757,7 +752,7 @@ export function createOutlineController({
   };
 
   const setPosition = (nextPosition: OutlinePosition) => {
-    position = nextPosition === 'left' ? 'left' : 'right';
+    position = nextPosition === 'right' ? 'right' : 'left';
     updateOutlineUI();
   };
 
@@ -846,13 +841,7 @@ export function createOutlineController({
   document.addEventListener('pointerdown', (event) => {
     if (!visible || mode !== 'floating') return;
     const target = event.target instanceof Node ? event.target : null;
-    if (
-      !target ||
-      outlineSidebar.contains(target) ||
-      outlineButton.contains(target) ||
-      outlineLeftButton?.contains(target) ||
-      additionalOutlineLeftButtons.some((button) => button.contains(target))
-    ) return;
+    if (!target || outlineSidebar.contains(target) || outlineButton.contains(target)) return;
     requestVisible(false);
   }, true);
 
@@ -907,8 +896,6 @@ export function createOutlineController({
     refreshAppearance,
     refreshViewport: scheduleActiveRefresh,
     setPosition,
-    requestPosition,
-    getPosition: () => position,
     setMode,
     setWidth,
     setUiLanguage: (language) => {
@@ -921,6 +908,7 @@ export function createOutlineController({
       expandButton.setAttribute('aria-label', expandButton.dataset.tooltip ?? '');
       closeButton.setAttribute('aria-label', uiStrings.outlineClose);
       outlineResizer.setAttribute('aria-label', uiStrings.outlineResize);
+      updateToolbarButton();
       updateModeButton();
       updatePositionButton();
       renderTree();
