@@ -6,7 +6,9 @@ const scriptingEnabled = '(scripting: enabled)';
 const defaultContentsWidth = 268;
 const minimumContentsWidth = 192;
 const maximumContentsWidth = 416;
-const contentsHeaderHeight = '52px';
+const contentsToggleTop = 15;
+const contentsToggleSize = 24;
+const contentsHeaderHeight = 52;
 const contentsGripWidth = 12;
 const contentsPage = '.meo-export-page[data-meo-contents]';
 const openContentsPage = `${contentsPage}:not([data-meo-contents='closed'])`;
@@ -33,13 +35,13 @@ export const htmlExportContentsCss = `
   ${contentsToggle} {
     position: fixed;
     z-index: 42;
-    top: 15px;
+    top: ${contentsToggleTop}px;
     left: 15px;
     display: grid;
     place-items: center;
     box-sizing: border-box;
-    width: 24px;
-    height: 24px;
+    width: ${contentsToggleSize}px;
+    height: ${contentsToggleSize}px;
     padding: 0;
     border: 0;
     border-radius: 4px;
@@ -52,8 +54,8 @@ export const htmlExportContentsCss = `
     color: var(--meo-contents-accent);
   }
   ${contentsToggle} svg {
-    width: 24px;
-    height: 24px;
+    width: ${contentsToggleSize}px;
+    height: ${contentsToggleSize}px;
   }
   .meo-export-page[data-meo-contents='open'] .meo-export-contents-open-icon,
   .meo-export-page[data-meo-contents='closed'] .meo-export-contents-close-icon { display: none; }
@@ -81,7 +83,7 @@ export const htmlExportContentsCss = `
   ${contentsList} {
     --meo-contents-visible-thumb: transparent;
     position: absolute;
-    inset: ${contentsHeaderHeight} 0 0;
+    inset: ${contentsHeaderHeight}px 0 0;
     padding: 0 6px 18px;
     overflow-y: auto;
     overflow-x: hidden;
@@ -176,6 +178,10 @@ export const htmlExportContentsCss = `
   }
 }
 @media screen and ${scriptingEnabled} and (width > ${compactWidth}) {
+  /* Reserve the gutter during parsing; reveal the rows with their measured toggle. */
+  .meo-export-page[data-meo-contents='auto'] > .meo-export-doc > .meo-export-toc > .meo-export-toc-list {
+    visibility: hidden;
+  }
   ${openContentsPage} {
     display: flex;
     align-items: flex-start;
@@ -195,8 +201,8 @@ export const htmlExportContentsCss = `
   }
 }
 @media screen and ${scriptingEnabled} and (max-width: ${compactWidth}) {
-  html:has(${contentsPage}) { scroll-padding-top: ${contentsHeaderHeight}; }
-  ${contentsPage} { padding-top: ${contentsHeaderHeight}; }
+  html:has(${contentsPage}) { scroll-padding-top: ${contentsHeaderHeight}px; }
+  ${contentsPage} { padding-top: ${contentsHeaderHeight}px; }
   ${contentsPage}:not([data-meo-contents='open']) > .meo-export-doc > .meo-export-toc { display: none; }
   @supports (color: light-dark(black, white)) {
     .meo-export-page[data-meo-contents='open'] {
@@ -287,6 +293,35 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
   const isOpen = () => compact.matches ? compactOpen : desktopOpen;
   const maxWidth = () => Math.max(${minimumContentsWidth}, Math.min(${maximumContentsWidth}, Math.floor(window.innerWidth * 0.4)));
 
+  // Measure one character, not the full heading (which can wrap) or the first
+  // directory target (which can be preceded by other article content).
+  const firstLineCenter = () => {
+    let first = grip.nextElementSibling;
+    while (first && !first.getClientRects().length) first = first.nextElementSibling;
+    if (!first) return 0;
+    const walker = document.createTreeWalker(first, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const start = node.data.search(/\\S/);
+      if (start < 0) continue;
+      range.setStart(node, start);
+      range.setEnd(node, start + 1);
+      const rect = range.getBoundingClientRect();
+      if (rect.height) return rect.top + rect.height / 2 + window.scrollY;
+    }
+    return first.getBoundingClientRect().top + window.scrollY + ${contentsToggleSize / 2};
+  };
+  let startOffset;
+  let appliedOffset = 0;
+  const positionContents = (measure = false) => {
+    if (measure) startOffset = undefined;
+    startOffset ??= compact.matches ? 0 : firstLineCenter() - ${contentsToggleTop + contentsToggleSize / 2};
+    const offset = Math.max(0, startOffset - Math.max(0, window.scrollY));
+    if (offset === appliedOffset) return;
+    appliedOffset = offset;
+    button.style.top = (${contentsToggleTop} + offset) + 'px';
+    scrollport.style.top = (${contentsHeaderHeight} + offset) + 'px';
+  };
   const revealActiveLink = () => {
     if (!isOpen() || !activeLink) return;
     const item = activeLink.getBoundingClientRect();
@@ -320,6 +355,7 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
     }
     const firstVisible = visible[0]?.target.getBoundingClientRect().top < scroll.clientHeight ? visible[0] : undefined;
     const next = requestedLink ?? (atEnd ? visible.at(-1) : visible[low - 1] ?? firstVisible)?.link;
+    positionContents();
     if (next === activeLink) return;
     activeLink?.removeAttribute('aria-current');
     activeLink = next;
@@ -329,6 +365,10 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
   const scheduleCurrent = () => {
     if (!frame) frame = requestAnimationFrame(updateCurrent);
   };
+  const layoutChanged = () => {
+    startOffset = undefined;
+    scheduleCurrent();
+  };
   const requestCurrent = link => {
     requestedLink = link;
     requestedScrollTop = undefined;
@@ -336,7 +376,7 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
   };
   const updateVisibility = () => {
     visibilityChanged = true;
-    scheduleCurrent();
+    layoutChanged();
   };
   const preserveReadingPoint = change => {
     if (!window.scrollY) {
@@ -362,6 +402,7 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
     button.title = open ? labels.hideContents : labels.showContents;
     button.setAttribute('aria-label', button.title);
     button.setAttribute('aria-expanded', String(open));
+    positionContents(true);
     if (open) revealActiveLink();
     scheduleCurrent();
   };
@@ -408,7 +449,7 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
     width = Math.max(${minimumContentsWidth}, Math.min(maxWidth(), value));
     preserveReadingPoint(() => page.style.setProperty('--meo-preferred-contents-width', width + 'px'));
     updateResizeValues();
-    scheduleCurrent();
+    layoutChanged();
   };
   let drag;
   let pendingWidth;
@@ -450,9 +491,14 @@ export function buildHtmlExportContentsScript(language: UiLanguage): string {
     updateVisibility();
   });
   main.addEventListener('toggle', updateVisibility, true);
-  main.addEventListener('load', scheduleCurrent, true);
-  document.fonts?.addEventListener('loadingdone', scheduleCurrent);
-  new ResizeObserver(scheduleCurrent).observe(main);
+  main.addEventListener('load', layoutChanged, true);
+  document.fonts?.addEventListener('loadingdone', layoutChanged);
+  // Resize notifications run after animation frames. Align the fixed controls
+  // before the new article layout paints; neither changes the observed box.
+  new ResizeObserver(() => {
+    positionContents(true);
+    scheduleCurrent();
+  }).observe(main, { box: 'border-box' });
   updateResizeValues();
   renderOpen();
 })();

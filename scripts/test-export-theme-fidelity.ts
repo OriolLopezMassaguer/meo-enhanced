@@ -372,6 +372,23 @@ try {
   const contentsScrollport = `${toc} > .meo-export-toc-list`;
   const grip = '.meo-export-contents-resizer';
   const scrollTop = '.meo-export-scroll-top';
+  const contentsPosition = (readingPage: Page, y = 0) => readingPage.evaluate(async top => {
+    window.scrollTo({ top, behavior: 'instant' });
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const first = document.querySelector('.meo-export-contents-resizer')!.nextElementSibling!;
+    const range = document.createRange();
+    range.selectNodeContents(first);
+    const line = range.getClientRects()[0]!;
+    const button = document.querySelector('.meo-export-contents-toggle')!.getBoundingClientRect();
+    const list = document.querySelector('.meo-export-toc > .meo-export-toc-list')!.getBoundingClientRect();
+    return { y: window.scrollY, line: line.top + line.height / 2, button: button.top, list: list.top, bottom: list.bottom };
+  }, y);
+  const assertFirstLine = async (readingPage: Page) => {
+    const start = await contentsPosition(readingPage);
+    assert.ok(Math.abs(start.button + 12 - start.line) <= 1, `directory toggle aligns with the first line: ${JSON.stringify(start)}`);
+    assert.equal(start.list - start.button, 37, 'the list follows the toggle with its original spacing');
+    return start;
+  };
   const assertScrollTopPosition = async (readingPage: Page) => {
     const position = await readingPage.$eval(scrollTop, button => {
       const bounds = button.getBoundingClientRect();
@@ -409,6 +426,21 @@ try {
     const hiddenIcon = node.querySelector('.meo-export-contents-open-icon')!.getBoundingClientRect();
     return [button.width, button.height, icon.width, icon.height, hiddenIcon.width];
   }), [24, 24, 24, 24, 0]);
+  const start = await assertFirstLine(page);
+  const travel = start.button - 15;
+  assert.ok(travel > 20);
+  for (const y of [Math.floor(travel / 2), Math.ceil(travel), 480, Math.floor(travel / 3), 0]) {
+    const position = await contentsPosition(page, y);
+    assert.equal(position.y, y);
+    assert.ok(Math.abs(position.button - Math.max(15, start.button - y)) <= 1,
+      `directory moves with the article until pinned, in both directions: ${JSON.stringify(position)}`);
+    assert.equal(position.list - position.button, 37);
+    assert.equal(position.bottom, 720, 'the long directory uses the remaining viewport');
+  }
+  await page.click(toggle);
+  assert.equal(await page.$eval(toggle, node => node.getBoundingClientRect().top), start.button);
+  await page.click(toggle);
+  await assertFirstLine(page);
   await page.mouse.move(900, 200);
   await checkContentsContrast(page, 'light');
   const divider = () => page.$eval(toc, node => {
@@ -514,6 +546,7 @@ try {
   assert.equal(await page.evaluate(() => window.scrollY), 0);
   assert.equal(page.url(), readingUrl, 'returning to the top preserves the URL');
   await assertCurrent('.meo-export-toc-link[href="#intro"]');
+  await assertFirstLine(page);
 
   await page.setViewport({ width: 1200, height: 720 });
   await page.focus(grip);
@@ -527,6 +560,7 @@ try {
   await page.setViewport({ width: 414, height: 740 });
   await page.waitForSelector(toc, { hidden: true });
   const compactLayout = await readingLayout();
+  assert.equal(await page.$eval(toggle, node => node.getBoundingClientRect().top), 15, 'the compact toggle keeps its own header');
   await page.click(toggle);
   await page.waitForSelector(toc, { visible: true });
   const overlayLayout = await readingLayout();
@@ -590,6 +624,7 @@ try {
     await scrollbarPage.setContent(reading.htmlDocument);
     await assertNativeDocumentScrollbar(scrollbarPage);
     assert.equal(Boolean(await scrollbarPage.$(toc)), includeTableOfContents);
+    if (includeTableOfContents) await assertFirstLine(scrollbarPage);
     assert.equal(await scrollbarPage.$eval(scrollTop, node => getComputedStyle(node).display), 'none');
     await scrollbarPage.mouse.move(650, 300);
     await scrollbarPage.mouse.wheel({ deltaY: 360 });
@@ -608,7 +643,7 @@ try {
     readingSnapshot: {
       ...lightRenderedSnapshot,
       appearance: 'dark',
-      text: '# Intro\n\n## Setup\n\n### Details\n\n## Reference',
+      text: 'Opening paragraph before the first heading.\n\n# Intro\n\n## Setup\n\n### Details\n\n## Reference',
       environment: { ...lightRenderedSnapshot.environment, previewSourceColoring: false }
     },
     sourceDocumentPath: path.join(exportDirectory, 'dark.md'),
@@ -623,6 +658,9 @@ try {
   await darkPage.setViewport({ width: 728, height: 720 });
   await darkPage.setContent(dark.htmlDocument);
   await darkPage.waitForSelector(toc, { visible: true });
+  const paragraphStart = await assertFirstLine(darkPage);
+  await darkPage.addStyleTag({ content: '#meo-export-root { padding-top: 96px; }' });
+  assert.ok((await assertFirstLine(darkPage)).button > paragraphStart.button, 'layout changes realign the short directory');
   assert.equal(await darkPage.$eval(toggle, node => node.getAttribute('aria-label')), 'Hide contents');
   await checkContentsContrast(darkPage, 'dark');
   await darkPage.setViewport({ width: 414, height: 720 });
