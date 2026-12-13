@@ -35,7 +35,7 @@ const browser = await launchTestBrowser();
 const errors: string[] = [];
 let failRenderPreset: string | undefined;
 try {
-  const open = async (state?: unknown, uiLanguage = 'zh-CN', markdownText = text) => {
+  const open = async (state?: unknown, uiLanguage = 'zh-CN', markdownText = text, previewAppearance = init.previewAppearance) => {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(String(error)));
     await page.setViewport({ width: 1400, height: 850 });
@@ -54,7 +54,7 @@ try {
     await page.addScriptTag({ content: `window.__presetState=${JSON.stringify(state ?? {})};window.__presetMessages=[];window.acquireVsCodeApi=()=>({getState(){return window.__presetState},setState(state){window.__presetState=state},postMessage(message){window.__presetMessages.push(message);window.__renderCustomPreset(message).then(response=>{if(response)window.dispatchEvent(new MessageEvent('message',{data:response}));});}});` });
     await installPackagedMermaid(page);
     await page.addScriptTag({ content: bundle });
-    await page.evaluate(init => window.dispatchEvent(new MessageEvent('message', { data: init })), { ...init, text: markdownText, savedRevision: { version: 1, text: markdownText }, uiLanguage, customPreviewPresets: library.list(), previewPresetDiagnostics: library.diagnostics() });
+    await page.evaluate(init => window.dispatchEvent(new MessageEvent('message', { data: init })), { ...init, previewAppearance, text: markdownText, savedRevision: { version: 1, text: markdownText }, uiLanguage, customPreviewPresets: library.list(), previewPresetDiagnostics: library.diagnostics() });
     await page.waitForFunction(title => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('h1')?.textContent === title, {}, markdownText.split('\n')[0]!.slice(2));
     return page;
   };
@@ -255,7 +255,9 @@ try {
   });
   await page.screenshot({ path: 'tmp/custom-presets/preview-light.png' });
   const state = await page.evaluate(() => (window as any).__presetState);
-  const restored = await open(state);
+  const savedTheme = await page.evaluate(() => (window as any).__presetMessages.findLast((message: any) => message.type === 'setPreviewAppearance')?.appearance);
+  assert.equal(savedTheme, 'light');
+  const restored = await open(state, 'zh-CN', text, savedTheme);
   await restored.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.documentElement.dataset.meoPreviewPreset === 'user:paper-notes');
   assert.equal(await restored.$eval('[data-preview-appearance-choice="light"]', el => el.getAttribute('aria-pressed')), 'true');
   await restored.close();

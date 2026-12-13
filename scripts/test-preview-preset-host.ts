@@ -15,6 +15,7 @@ const messages: any[] = [];
 let receiveMessage: ((message: unknown) => void) | undefined;
 const stored = new Map<string, unknown>();
 let hiddenPresets: PreviewPresetId[] = [];
+let sharedTheme = 'auto';
 let defaultCodeFont = 'Consolas';
 let failFonts = false;
 const fontRequests: boolean[] = [];
@@ -38,6 +39,8 @@ const params = createPanelSessionControllerParams({
   readDiskText: () => document.text,
   overrides: {
     getPreviewFonts: async (refresh: boolean) => { fontRequests.push(refresh); if (failFonts) throw new Error('unavailable'); return [{ family: 'Consolas', aliases: [] }]; },
+    getPreviewAppearance: () => sharedTheme,
+    setPreviewAppearance: async (appearance: string) => { sharedTheme = appearance; },
     getPreviewCodeFontFamily: () => defaultCodeFont,
     setPreviewCodeFontFamily: async (font: string) => { defaultCodeFont = font; },
     getPreviewPresetPreferences: preferences.read,
@@ -77,8 +80,9 @@ try {
   assert.equal(messages.findLast(message => message.type === 'init').previewPreset, undefined, 'An existing Webview can migrate its selection when Host memory is empty');
   assert.equal(messages.findLast(message => message.type === 'init').previewPresetPreferences, undefined);
   assert.equal(messages.findLast(message => message.type === 'init').previewCodeFontFamily, 'Georgia');
-  const initialPreference = { appearance: 'auto', contentWidth: 'responsive', fontFamily: 'Arial', sourceColoring: false, showComments: true };
-  await controller.handleMessage({ type: 'setPreviewPresetPreference', preset: 'whitey', preference: { appearance: 'dark' }, initialPreference });
+  const initialPreference = { contentWidth: 'responsive', fontFamily: 'Arial', sourceColoring: false, showComments: true };
+  await controller.handleMessage({ type: 'setPreviewPresetPreference', preset: 'whitey', preference: { fontFamily: 'Georgia' }, initialPreference });
+  await controller.handleMessage({ type: 'setPreviewAppearance', appearance: 'dark' });
   assert.deepEqual(decodeEditorCommand({ type: 'setPreviewPreset', preset: 'whitey' }), { type: 'setPreviewPreset', preset: 'whitey' });
   assert.equal(decodeEditorCommand({ type: 'setPreviewPreset', preset: 'invalid' }), null);
   await controller.handleMessage({ type: 'setPreviewPreset', preset: 'newsprint' });
@@ -89,7 +93,8 @@ try {
   try {
     await restarted.handleMessage({ type: 'ready', pageId: 'preview-preset-page-2' });
     assert.equal(messages.findLast(message => message.type === 'init').previewPreset, 'newsprint', 'A new Host session restores the last selection');
-    assert.deepEqual(messages.findLast(message => message.type === 'init').previewPresetPreferences.whitey, { ...initialPreference, appearance: 'dark' }, 'Init transmits every preset preference to a new document');
+    assert.deepEqual(messages.findLast(message => message.type === 'init').previewPresetPreferences.whitey, { ...initialPreference, fontFamily: 'Georgia' }, 'Init transmits independent preferences to a new document');
+    assert.equal(messages.findLast(message => message.type === 'init').previewAppearance, 'dark', 'Newsprint cannot overwrite the shared theme');
     await restarted.handleMessage({ type: 'setPreviewPresetPreference', preset: 'whitey', preference: { showComments: false }, initialPreference });
     await controller.handleMessage({ type: 'ready', pageId: 'preview-preset-page-1' });
     assert.equal(messages.findLast(message => message.type === 'init').previewPresetPreferences.whitey.showComments, false);

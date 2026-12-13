@@ -37,7 +37,7 @@ let primaryError: unknown;
 try {
   let nextDelay = 0;
   const errors: string[] = [];
-  const open = async (state: unknown = undefined, customPreviewPresets: readonly PreviewPresetDefinition[] = [], uiLanguage: 'en' | 'zh-CN' = 'zh-CN') => {
+  const open = async (state: unknown = undefined, customPreviewPresets: readonly PreviewPresetDefinition[] = [], uiLanguage: 'en' | 'zh-CN' = 'zh-CN', previewAppearance = init.previewAppearance) => {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(String(error)));
     await page.setViewport({ width: 1400, height: 760 });
@@ -57,7 +57,7 @@ try {
     await page.addScriptTag({ content: `window.__presetState=${JSON.stringify(state ?? { sourcePreviewScrollSyncEnabled: false })};window.__presetMessages=[];window.acquireVsCodeApi=()=>({getState(){return window.__presetState},setState(state){window.__presetState=state},postMessage(message){window.__presetMessages.push(message);window.__renderPreset(message).then(response=>{if(response)window.dispatchEvent(new MessageEvent('message',{data:response}));});}});` });
     await installPackagedMermaid(page);
     await page.addScriptTag({ content: bundle });
-    await page.evaluate(init => window.dispatchEvent(new MessageEvent('message', { data: init })), { ...init, uiLanguage, customPreviewPresets });
+    await page.evaluate(init => window.dispatchEvent(new MessageEvent('message', { data: init })), { ...init, uiLanguage, customPreviewPresets, previewAppearance });
     await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.body?.textContent?.includes('Preview presets'));
     return page;
   };
@@ -283,6 +283,8 @@ try {
   await choose('preset', 'github-readme');
   await waitPreset('github-readme');
   await waitFor(() => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector<HTMLElement>('.meo-export-code-line-source')?.dataset.meoShiki);
+  assert.equal((await read()).background, 'rgb(255, 255, 255)', 'GitHub inherits the shared light choice despite a dark editor');
+  await page.click('[data-preview-appearance-choice="dark"]');
   let github = await read();
   assert.equal(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.querySelector('colgroup[data-meo-preview-columns]') === null), true);
   assert.deepEqual(github.hidden, [false, false, false, false]);
@@ -336,6 +338,8 @@ try {
   }, { timeout: 5000 });
   await assertGithubVisuals('dark');
   await page.screenshot({ path: 'tmp/preview-github-dark.png' });
+  await page.click('[data-preview-appearance-choice="light"]');
+  await assertGithubVisuals('light');
   // Keep a source anchor in view while switching between different typography.
   await page.evaluate(() => document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.querySelector('#section-20')!.scrollIntoView());
   await choose('preset', 'default');
@@ -361,8 +365,9 @@ try {
   await choose('preset', 'github-readme');
   await waitPreset('github-readme');
   assert.equal((await read()).width, '1076px');
-  assert.equal((await read()).background, 'rgb(13, 17, 23)');
-  // A host Default appearance update must not reset the active platform preference.
+  assert.equal((await read()).background, 'rgb(255, 255, 255)');
+  await page.click('[data-preview-appearance-choice="dark"]');
+  // Unsupported broadcast messages cannot replace a panel's shared theme.
   await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'previewAppearanceChanged', appearance: 'light' } })));
   assert.equal((await read()).background, 'rgb(13, 17, 23)');
   await page.click('[data-preview-appearance-choice="auto"]');
@@ -515,6 +520,7 @@ try {
   await fontReopened.close();
   for (const language of ['zh-CN', 'en'] as const) {
     const whiteyPage = await open(undefined, [], language);
+    await whiteyPage.click('[data-preview-appearance-choice="auto"]');
     await whiteyPage.select('.preview-preset-control select', 'whitey');
     const waitWhitey = async (appearance: 'light' | 'dark') => whiteyPage.waitForFunction(appearance => {
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
@@ -557,7 +563,9 @@ try {
     assert.equal(snapshot.preset, 'whitey');
     assert.equal(snapshot.appearance, 'dark');
     const whiteySaved = await whiteyPage.evaluate(() => (window as any).__presetState);
-    const whiteyReopened = await open(whiteySaved, [], language);
+    const savedTheme = await whiteyPage.evaluate(() => (window as any).__presetMessages.findLast((message: any) => message.type === 'setPreviewAppearance')?.appearance);
+    assert.equal(savedTheme, 'dark');
+    const whiteyReopened = await open(whiteySaved, [], language, savedTheme);
     await whiteyReopened.waitForFunction(() => {
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
       return doc?.documentElement.dataset.meoPreviewPreset === 'whitey' && doc.defaultView!.getComputedStyle(doc.querySelector('.meo-export-doc')!).backgroundColor === 'rgb(30, 34, 42)';

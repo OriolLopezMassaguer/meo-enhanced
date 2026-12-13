@@ -798,14 +798,12 @@ export function createPreviewController({
   let defaultFontFamilyPreference = '';
   let codeFontFamilyPreference = '';
   let defaultCodeFontFamilyPreference = '';
-  let defaultAppearancePreference: PreviewAppearance = 'auto';
   let defaultSourceColoring = true;
   let defaultShowComments = false;
   let presetPreference: PreviewPresetId = 'default';
   let contentWidthPreference: PreviewContentWidth = 'responsive';
   let presetPreferences: PreviewPresetState['preferences'] = {};
   const currentPresetPreference = () => ({
-    appearance: appearancePreference,
     contentWidth: contentWidthPreference,
     ...(getPreviewPreset(presetPreference).controls.fontFamily.mode === 'editable' ? { fontFamily: fontFamilyPreference, codeFontFamily: codeFontFamilyPreference } : {}),
     ...(getPreviewPreset(presetPreference).controls.codeColoring.mode === 'editable' ? { sourceColoring } : {}),
@@ -1869,7 +1867,8 @@ export function createPreviewController({
   };
 
   const updateThemeToggle = () => {
-    appearanceSelect.value = appearancePreference;
+    const activeChoice = normalizePresetAppearance(getPreviewPreset(presetPreference), appearancePreference);
+    appearanceSelect.value = activeChoice;
     const toolbarAppearance = sourcePreviewControls ? appearance : getEditorAppearance();
     if (optionsMenu) optionsMenu.style.colorScheme = toolbarAppearance;
     for (const control of [appearanceControl, sourceColoringControl, showCommentsControl]) {
@@ -1883,7 +1882,7 @@ export function createPreviewController({
       control.panel.toggleAttribute('data-source-preview-theme', sourcePreviewControls);
       control.panel.style.colorScheme = toolbarAppearance;
     }
-    appearanceSegments.setActive(appearancePreference);
+    appearanceSegments.setActive(activeChoice);
     updatePresetInfo();
   };
 
@@ -2674,22 +2673,17 @@ export function createPreviewController({
     if (nextAppearance !== 'auto' && nextAppearance !== 'light' && nextAppearance !== 'dark') {
       return;
     }
-    nextAppearance = normalizePresetAppearance(getPreviewPreset(presetPreference), nextAppearance);
     const resolvedAppearance = resolvePresetAppearance(getPreviewPreset(presetPreference), nextAppearance, getEditorAppearance());
     const changed = appearance !== resolvedAppearance;
     if (changed) capturePresentationScroll();
     appearancePreference = nextAppearance;
     appearance = resolvedAppearance;
-    if (presetPreference === 'default') defaultAppearancePreference = nextAppearance;
     applyPreviewCodeTheme(resolvedAppearance);
     updateThemeToggle();
     if (changed && activeFrameDocument) {
       applyAppearanceToFrame();
     }
-    if (post) {
-      if (presetPreference === 'default') vscode.postMessage({ type: 'setPreviewAppearance', appearance: appearancePreference });
-      persistPresetPreference({ appearance: appearancePreference });
-    }
+    if (post) vscode.postMessage({ type: 'setPreviewAppearance', appearance: appearancePreference });
   };
 
   const getStyleEnvironment = () => getExportStyleEnvironment({
@@ -3041,17 +3035,16 @@ export function createPreviewController({
     capturePresentationScroll();
     presetPreference = preset;
     const definition = getPreviewPreset(preset);
-    const preference = presetPreferences[preset] ?? { appearance: getPresetInitialAppearance(definition), contentWidth: definition.defaults.contentWidth };
+    const preference = presetPreferences[preset] ?? { contentWidth: definition.defaults.contentWidth };
     fontFamilyPreference = preset === 'default' ? defaultFontFamilyPreference
       : getPreviewPreset(preset).controls.fontFamily.mode === 'editable' ? presetPreferences[preset]?.fontFamily ?? '' : '';
     codeFontFamilyPreference = preset === 'default' ? defaultCodeFontFamilyPreference
       : getPreviewPreset(preset).controls.fontFamily.mode === 'editable' ? presetPreferences[preset]?.codeFontFamily ?? '' : '';
     updateFontFamilyControl();
-    appearancePreference = normalizePresetAppearance(getPreviewPreset(preset), preference.appearance);
     contentWidthPreference = preference.contentWidth;
     sourceColoring = preset === 'default' ? defaultSourceColoring : preference.sourceColoring ?? defaultSourceColoring;
     showComments = preset === 'default' ? defaultShowComments : preference.showComments ?? defaultShowComments;
-    appearance = resolvePresetAppearance(getPreviewPreset(preset), appearancePreference, getEditorAppearance());
+    appearance = resolvePresetAppearance(definition, appearancePreference, getEditorAppearance());
     applyPreviewCodeTheme(appearance);
     updateThemeToggle();
     updatePresetControls();
@@ -3065,7 +3058,7 @@ export function createPreviewController({
   const restorePresetState = (value: unknown) => {
     const state = decodePreviewPresetState(value);
     if (!state) return;
-    presetPreferences = { ...state.preferences, default: { appearance: defaultAppearancePreference, contentWidth: 'responsive', fontFamily: defaultFontFamilyPreference, codeFontFamily: defaultCodeFontFamilyPreference, sourceColoring: defaultSourceColoring, showComments: defaultShowComments } };
+    presetPreferences = { ...state.preferences, default: { contentWidth: 'responsive', fontFamily: defaultFontFamilyPreference, codeFontFamily: defaultCodeFontFamilyPreference, sourceColoring: defaultSourceColoring, showComments: defaultShowComments } };
     setPreset(state.preset, { persist: false });
   };
   const handlePresetChange = () => {
@@ -3828,14 +3821,7 @@ export function createPreviewController({
     preload: (text: string) => requestRender(text, { background: true }),
     acceptRenderResponse,
     acceptDocumentResponse: (message: PreviewDocumentResponse) => disposed ? false : previewDocumentTransport.accept(message),
-    setAppearance: (nextAppearance: PreviewAppearance, options?: { readonly post?: boolean }) => {
-      if (!options?.post && presetPreference !== 'default') {
-        defaultAppearancePreference = nextAppearance;
-        presetPreferences.default = { ...presetPreferences.default, appearance: nextAppearance, contentWidth: 'responsive' };
-        return;
-      }
-      setAppearance(nextAppearance, options);
-    },
+    setAppearance,
     setSourceColoring,
     setShowComments,
     setFontFamily,

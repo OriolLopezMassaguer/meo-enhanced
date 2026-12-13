@@ -81,7 +81,7 @@ import { createVscodeViewNavigationAdapter } from './host/vscodeViewNavigationAd
 import { createVscodeReadingPositionAdapter } from './host/vscodeReadingPositionAdapter';
 import { createDocumentSaveAsViewStateHandoff } from './application/documentSaveAsViewState';
 import { cleanupRetiredWorkspaceState } from './host/vscodeRetiredWorkspaceStateCleanup';
-import { type PreviewRenderResult } from './shared/preview';
+import { PREVIEW_PRESET_STATE_KEY, type PreviewRenderResult } from './shared/preview';
 import {
   createAppearanceSettingsOwner,
   UI_COLORS_SETTING_KEY,
@@ -110,7 +110,7 @@ import type { EditingPreferencesChangedEvent } from './protocol/editingPreferenc
 import { createVscodePreviewPresets } from './host/vscodePreviewPresets';
 import { getPreviewPreset, type PreviewPresetDefinition, type PreviewPresetId } from './foundation/previewPresets';
 import { createPreviewFonts, readSystemPreviewFonts } from './host/previewFonts';
-import { createPreviewPresetPreferences, PREVIEW_PRESET_PREFERENCES_STATE_KEY } from './host/previewPresetPreferences';
+import { createPreviewPresetPreferences, migratePreviewPresetThemes, PREVIEW_PRESET_PREFERENCES_STATE_KEY } from './host/previewPresetPreferences';
 import type { PreviewPresetsChanged, PreviewPresetRequest, PreviewPresetResponse } from './protocol/previewPresets';
 
 const ACTIVE_EDITOR_CONTEXT_KEY = 'meoEnhanced.activeEditor';
@@ -205,9 +205,15 @@ const createVscodeAppearanceSettingsStore = (context: vscode.ExtensionContext): 
   updateLegacy: (key, value) => Promise.resolve(context.globalState.update(key, value))
 });
 
+function availablePreviewPreset(catalog: Awaited<ReturnType<typeof createVscodePreviewPresets>>, id: PreviewPresetId) {
+  if (catalog.disabled().includes(id)) return undefined;
+  return id.startsWith('user:') ? catalog.get(id) : getPreviewPreset(id);
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<DocumentViewsApi> {
   context.subscriptions.push({ dispose: disposeWikiResources });
-  const appearanceSettings = await createAppearanceSettingsOwner(createVscodeAppearanceSettingsStore(context));
+  const appearanceStore = createVscodeAppearanceSettingsStore(context);
+  const appearanceSettings = await createAppearanceSettingsOwner(appearanceStore);
   void vscode.commands.executeCommand('setContext', ACTIVE_EDITOR_CONTEXT_KEY, false);
   const agentReviewHandoff = new AgentReviewHandoffController({
     viewType: VIEW_TYPE,
@@ -228,6 +234,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Docume
     vscode.workspace.getConfiguration(EXTENSION_CONFIG_SECTION).get('language', 'auto'), vscode.env.language
   ));
   const customPreviewPresets = await createVscodePreviewPresets(context);
+  await migratePreviewPresetThemes(appearanceStore, context.globalState.get(PREVIEW_PRESET_STATE_KEY),
+    id => availablePreviewPreset(customPreviewPresets, id))
+    .catch(error => console.warn('Could not migrate preview themes', error));
   const documentViews = createDocumentViewsRegistry();
   const extensionFeatures = createExtensionFeatures();
   const shutdownRecovery = createVscodePendingDraftShutdownRecovery({
@@ -481,8 +490,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     this.previewPresetPreferences = createPreviewPresetPreferences({
       readStored: () => context.globalState.get(PREVIEW_PRESET_PREFERENCES_STATE_KEY),
       writeStored: preferences => context.globalState.update(PREVIEW_PRESET_PREFERENCES_STATE_KEY, preferences),
-      getPreset: id => customPreviewPresets.disabled().includes(id) ? undefined
-        : id.startsWith('user:') ? customPreviewPresets.list().find(preset => preset.id === id) : getPreviewPreset(id)
+      getPreset: id => availablePreviewPreset(customPreviewPresets, id)
     });
   }
 

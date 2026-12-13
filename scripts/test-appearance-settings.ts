@@ -15,6 +15,8 @@ import {
   PREVIEW_SOURCE_COLORING_SETTING_KEY,
   type AppearanceSettingsStore
 } from '../src/host/appearanceSettings';
+import { migratePreviewPresetThemes, PREVIEW_PRESET_PREFERENCES_STATE_KEY } from '../src/host/previewPresetPreferences';
+import { getPreviewPreset } from '../src/foundation/previewPresets';
 import { EDITOR_APPEARANCE_STATE_KEY } from '../src/shared/editorAppearance';
 import {
   PREVIEW_APPEARANCE_STATE_KEY,
@@ -156,6 +158,32 @@ const legacyValues = {
 }
 
 {
+  const oldPreferences = {
+    whitey: { appearance: 'dark', contentWidth: 'responsive', fontFamily: 'Georgia' },
+    newsprint: { appearance: 'light', contentWidth: 'responsive' }
+  };
+  const legacy = { [PREVIEW_PRESET_PREFERENCES_STATE_KEY]: oldPreferences };
+  const migrate = (store: AppearanceSettingsStore, preset = 'whitey') => migratePreviewPresetThemes(store, preset, getPreviewPreset);
+  const { store, configuration } = createStore({ legacy, failConfigurationOnce: PREVIEW_APPEARANCE_SETTING_KEY });
+  await assert.rejects(migrate(store), /configuration failure/);
+  assert.deepEqual(store.readLegacy(PREVIEW_PRESET_PREFERENCES_STATE_KEY), oldPreferences);
+  await migrate(store);
+  assert.equal(configuration.get(PREVIEW_APPEARANCE_SETTING_KEY), 'dark');
+  assert.deepEqual(store.readLegacy(PREVIEW_PRESET_PREFERENCES_STATE_KEY), {
+    whitey: { contentWidth: 'responsive', fontFamily: 'Georgia' }, newsprint: { contentWidth: 'responsive' }
+  });
+  configuration.clear();
+  await migrate(store);
+  assert.equal(configuration.size, 0, 'Clearing a migrated theme must not resurrect it');
+  const fixed = createStore({ legacy });
+  await migrate(fixed.store, 'newsprint');
+  assert.equal(fixed.configuration.size, 0, 'A fixed preset does not seed the shared theme');
+  const explicit = createStore({ legacy, configuration: { [PREVIEW_APPEARANCE_SETTING_KEY]: 'auto' } });
+  await migrate(explicit.store);
+  assert.equal(explicit.configuration.get(PREVIEW_APPEARANCE_SETTING_KEY), 'auto');
+}
+
+{
   const { store } = createStore();
   const originalWrite = store.updateConfiguration;
   store.updateConfiguration = async (key, value) => {
@@ -169,6 +197,8 @@ const legacyValues = {
     owner.setEditorFontSizePreference({ mode: 'custom', value: 17 })
   ]);
   assert.deepEqual(owner.getEditorFontSizePreference(), { mode: 'custom', value: 17 }, 'Font preference writes retain intent order');
+  await Promise.all([owner.setPreviewAppearance('dark'), owner.setPreviewAppearance('auto')]);
+  assert.equal(owner.getPreviewAppearance(), 'auto', 'Returning to Auto while Dark saves keeps the latest choice');
 }
 
 {

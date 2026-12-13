@@ -25,7 +25,7 @@ import { DEFAULT_EDITOR_LINE_HEIGHT, normalizeEditorLineHeight } from '../../src
 import { createUiColorsTransport } from './adapters/uiColorsTransport';
 import type { UiColors } from '../../src/foundation/uiColors';
 import { createPreviewPresetSettings } from './adapters/previewPresetSettings';
-import { decodePreviewPresetPreferences, isPreviewPresetEnabled, isPreviewPresetId, previewPresets, type PreviewPresetId } from '../../src/foundation/previewPresets';
+import { decodeStoredPreviewPresetPreferences, isPreviewPresetEnabled, isPreviewPresetId, previewPresets, type PreviewPresetId } from '../../src/foundation/previewPresets';
 import { createPreviewPresetTransport } from './adapters/previewPresetTransport';
 import { bindTooltips, createTooltip, type TooltipPlacement } from './adapters/tooltip';
 import { createEditingPreferencesTransport } from './adapters/editingPreferencesTransport';
@@ -4223,7 +4223,7 @@ window.addEventListener('message', (event) => {
     initReceived = true;
     acknowledgeReadyHandshake();
     const restoredPresetState = (vscode.getState() as WebviewUiState | undefined)?.previewPresetState;
-    const restoredPreferences = decodePreviewPresetPreferences(restoredPresetState?.preferences) ?? {};
+    const restoredPreferences = decodeStoredPreviewPresetPreferences(restoredPresetState?.preferences)?.preferences ?? {};
     withMessageErrorBoundary('init handler', () => {
       uiColors = message.uiColors;
       themeAdapter.start({

@@ -33,6 +33,7 @@ try {
     await page.addStyleTag({ path: 'webview/src/styles.css' });
     await page.exposeFunction('__sendHostMessage', async (message: any) => {
       if (message.type === 'getPreviewFonts') { fontRequests++; return { type: 'previewFontsResult', requestId: message.requestId, result: fontFailure ? { ok: false, error: { code: 'operation-failed', message: 'Unavailable' } } : { ok: true, value: fonts } }; }
+      if (message.type === 'setPreviewAppearance') defaults.previewAppearance = message.appearance;
       if (message.type === 'setPreviewPreset') selected = message.preset;
       if (message.type === 'setPreviewPresetPreference') {
         await owner.update(message.preset, message.preference, message.initialPreference, message.onlyIfMissing);
@@ -440,27 +441,40 @@ try {
   const whitey = { appearance: 'dark', fontFamily: 'Arial', sourceColoring: false, showComments: true };
   assert.deepEqual(await controls(page), whitey);
   await page.waitForFunction(() => !!document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('.meo-export-comment'));
+  await select(page, 'newsprint');
+  assert.equal((await controls(page)).appearance, 'light');
+  assert.ok(await page.$$eval('[data-preview-appearance-choice]', buttons => buttons.length === 3 && buttons.every(button => (button as HTMLButtonElement).disabled)));
+  await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'requestExportSnapshot', requestId: 'fixed-theme' } })));
+  await page.waitForFunction(() => (window as any).__presetMessages.some((m: any) => m.type === 'exportSnapshotResult' && m.requestId === 'fixed-theme'));
+  const snapshot = await page.evaluate(() => (window as any).__presetMessages.find((m: any) => m.type === 'exportSnapshotResult' && m.requestId === 'fixed-theme').result.value);
+  assert.equal(snapshot.preset, 'newsprint');
+  assert.equal(snapshot.appearance, 'light', 'HTML and PDF receive the displayed theme even when the shared preference is Dark');
   await select(page, 'obsidian-minimal');
+  assert.equal((await controls(page)).appearance, 'dark', 'A light-only preset must not reset shared Dark');
   await page.select('.preview-font-family-control select', 'Georgia');
   await page.click('[data-preview-appearance-choice="light"]');
   await booleans(page, true, false);
   await select(page, custom.id);
+  assert.equal((await controls(page)).appearance, 'light', 'Custom presets use the same preview theme');
   await page.select('.preview-font-family-control select', 'Arial');
-  await page.click('[data-preview-appearance-choice="light"]');
   await booleans(page, false, true);
   await select(page, 'default');
-  assert.deepEqual(await controls(page), { appearance: 'auto', fontFamily: 'Georgia', sourceColoring: true, showComments: false }, 'Preset edits leave Default settings intact');
+  assert.deepEqual(await controls(page), { appearance: 'light', fontFamily: 'Georgia', sourceColoring: true, showComments: false }, 'Default shares only the theme');
   await select(page, 'obsidian-minimal');
   assert.deepEqual(await controls(page), { appearance: 'light', fontFamily: 'Georgia', sourceColoring: true, showComments: false });
   await select(page, 'newsprint');
   await page.select('.preview-font-family-control select', 'Arial');
   await booleans(page, false, true);
   await select(page, 'github-readme');
-  await page.click('[data-preview-appearance-choice="light"]');
+  await page.click('[data-preview-appearance-choice="dark"]');
   await settle(page);
+  assert.deepEqual(await page.evaluate(() => (window as any).__presetMessages.filter((m: any) => m.type === 'setPreviewAppearance').map((m: any) => m.appearance)), ['dark', 'light', 'dark']);
+  assert.ok(Object.values(preferences ?? {}).every(value => !('appearance' in value)));
+  assert.ok(await page.evaluate(() => Object.values((window as any).__presetState.previewPresetState.preferences)
+    .every(value => !('appearance' in (value as object)))), 'Webview state cannot restore a competing theme');
   await select(page, 'whitey');
   assert.deepEqual(await controls(page), whitey, 'Every editable setting survives switching away and back');
-  assert.equal(await page.evaluate(() => (window as any).__presetMessages.some((message: any) => ['setPreviewFontFamily', 'setPreviewSourceColoring', 'setPreviewShowComments', 'setPreviewAppearance'].includes(message.type))), false, 'Non-default edits never write Default settings');
+  assert.equal(await page.evaluate(() => (window as any).__presetMessages.some((message: any) => ['setPreviewFontFamily', 'setPreviewSourceColoring', 'setPreviewShowComments'].includes(message.type))), false, 'Non-default edits never write Default settings');
   await page.close();
   owner = createOwner();
   const reopened = await open();
@@ -471,13 +485,13 @@ try {
   assert.deepEqual(await controls(reopened), whitey);
   assert.equal(await reopened.$eval('.preview-code-font-family-control select', el => (el as HTMLSelectElement).value), 'Georgia', 'Code font survives new documents independently of body font');
   await select(reopened, custom.id);
-  assert.deepEqual(await controls(reopened), { ...whitey, appearance: 'light' }, 'Custom preset settings also survive a new document');
+  assert.deepEqual(await controls(reopened), whitey, 'Custom preset settings also survive a new document');
   await select(reopened, 'obsidian-minimal');
-  assert.deepEqual(await controls(reopened), { appearance: 'light', fontFamily: 'Georgia', sourceColoring: true, showComments: false });
+  assert.deepEqual(await controls(reopened), { appearance: 'dark', fontFamily: 'Georgia', sourceColoring: true, showComments: false });
   await select(reopened, 'newsprint');
   assert.deepEqual(await controls(reopened), { ...whitey, appearance: 'light' }, 'Single-theme preset font and switches survive a new document');
   await select(reopened, 'github-readme');
-  assert.equal((await controls(reopened)).appearance, 'light', 'GitHub retains its selected appearance across documents');
+  assert.equal((await controls(reopened)).appearance, 'dark', 'GitHub restores the shared appearance after a fixed preset');
   await select(reopened, 'whitey');
   await reopened.close();
   const stale = await open(staleState);
@@ -500,7 +514,7 @@ try {
   owner = createOwner();
   const legacy = await open({ previewPresetState: { preset: 'whitey', preferences: { whitey: { appearance: 'dark', contentWidth: 'responsive', fontFamily: 'Arial' } } } });
   await settle(legacy);
-  assert.equal((await controls(legacy)).appearance, 'dark');
+  assert.equal((await controls(legacy)).appearance, 'auto', 'Legacy document themes cannot overwrite the shared Host choice');
   await legacy.close();
   const migrated = await open();
   assert.equal((await controls(migrated)).fontFamily, 'Arial', 'Legacy per-document preferences migrate once to Host storage');
@@ -513,7 +527,7 @@ try {
   const otherMigrated = await open();
   await select(otherMigrated, 'obsidian-minimal');
   assert.equal((await controls(otherMigrated)).fontFamily, 'Georgia', 'Legacy migration fills missing presets even when Host remembers another preset');
-  assert.deepEqual(await controls(otherMigrated), { appearance: 'light', fontFamily: 'Georgia', sourceColoring: true, showComments: false }, 'Legacy migration snapshots shared switches before later Default changes');
+  assert.deepEqual(await controls(otherMigrated), { appearance: 'auto', fontFamily: 'Georgia', sourceColoring: true, showComments: false }, 'Legacy migration snapshots shared switches before later Default changes');
   await otherMigrated.close();
   await verifyFontPicker();
   await verifyLocalizedFontNames();

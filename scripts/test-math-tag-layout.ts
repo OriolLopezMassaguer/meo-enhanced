@@ -192,7 +192,7 @@ try {
                 uiLanguagePreference: 'auto', automaticUiLanguage: uiLanguage, sourceLineNumbers: 'on',
                 previewAppearance: appearance, previewFontFamily: '', previewSourceColoring: true,
                 previewPreset: preset, customPreviewPresets: [customPreset],
-                previewPresetPreferences: { [preset]: { appearance, contentWidth: 'responsive' } },
+                previewPresetPreferences: { [preset]: { contentWidth: 'responsive' } },
                 editorAppearance: appearance, gitChangesGutter: false, gitDiffLineHighlights: false,
                 gitDiffDetailsVisible: false, diffBaselineMode: 'current-edit', fixedBaselinePinned: false,
                 fixedBaselineActive: false, contentMaxWidthEnabled: false,

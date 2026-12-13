@@ -108,9 +108,9 @@ assert.equal(decodeInitMessage({ ...completeInit, editingPreferences: { input: {
 const init = decodeInitMessage(completeInit);
 assert.equal(decodeInitMessage({ ...completeInit, previewPreset: 'newsprint' })?.previewPreset, 'newsprint');
 assert.equal(decodeInitMessage({ ...completeInit, previewPreset: 'invalid' }), null);
-const presetPreferences = { whitey: { appearance: 'auto', contentWidth: 'responsive', fontFamily: 'Arial', sourceColoring: false, showComments: true } };
+const presetPreferences = { whitey: { contentWidth: 'responsive', fontFamily: 'Arial', sourceColoring: false, showComments: true } };
 assert.deepEqual(decodeInitMessage({ ...completeInit, previewPresetPreferences: presetPreferences })?.previewPresetPreferences, presetPreferences);
-for (const previewPresetPreferences of [null, [], { unknown: presetPreferences.whitey }, { whitey: { ...presetPreferences.whitey, showComments: 'true' } }]) {
+for (const previewPresetPreferences of [null, [], { unknown: presetPreferences.whitey }, { whitey: { ...presetPreferences.whitey, appearance: 'dark' } }, { whitey: { ...presetPreferences.whitey, showComments: 'true' } }]) {
   assert.equal(decodeInitMessage({ ...completeInit, previewPresetPreferences }), null);
 }
 assert.equal(init?.version, 3);

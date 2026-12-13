@@ -112,7 +112,6 @@ export function resolvePreviewPresetSettings(id: PreviewPresetId, settings: {
 }
 
 export type PreviewPresetPreference = {
-  appearance: 'auto' | 'light' | 'dark';
   contentWidth: PreviewContentWidth;
   fontFamily?: string;
   codeFontFamily?: string;
@@ -125,9 +124,8 @@ export type PreviewPresetPreferences = Partial<Record<PreviewPresetId, PreviewPr
 export function decodePreviewPresetPreferencePatch(value: unknown): PreviewPresetPreferencePatch | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const preference = value as Record<string, unknown>;
-  if (!Object.values(preference).some(value => value !== undefined) || Object.keys(preference).some(key => !['appearance', 'contentWidth', 'fontFamily', 'codeFontFamily', 'sourceColoring', 'showComments'].includes(key))) return null;
-  if (preference.appearance !== undefined && !['auto', 'light', 'dark'].includes(preference.appearance as string)
-    || preference.contentWidth !== undefined && !['responsive', 'reference'].includes(preference.contentWidth as string)
+  if (!Object.values(preference).some(value => value !== undefined) || Object.keys(preference).some(key => !['contentWidth', 'fontFamily', 'codeFontFamily', 'sourceColoring', 'showComments'].includes(key))) return null;
+  if (preference.contentWidth !== undefined && !['responsive', 'reference'].includes(preference.contentWidth as string)
     || preference.sourceColoring !== undefined && typeof preference.sourceColoring !== 'boolean'
     || preference.showComments !== undefined && typeof preference.showComments !== 'boolean') return null;
   const fontFamily = preference.fontFamily === undefined ? undefined : normalizePreviewFontFamily(preference.fontFamily);
@@ -138,7 +136,7 @@ export function decodePreviewPresetPreferencePatch(value: unknown): PreviewPrese
 
 export function decodePreviewPresetPreference(value: unknown): PreviewPresetPreference | null {
   const preference = decodePreviewPresetPreferencePatch(value);
-  return preference?.appearance !== undefined && preference.contentWidth !== undefined ? preference as PreviewPresetPreference : null;
+  return preference?.contentWidth !== undefined ? preference as PreviewPresetPreference : null;
 }
 
 /** Decode without consulting the current catalog so temporarily unavailable custom presets retain their preferences. */
@@ -153,11 +151,29 @@ export function decodePreviewPresetPreferences(value: unknown): PreviewPresetPre
   return preferences;
 }
 
+/** Accept the retired per-preset theme only in saved data, never on the wire. */
+export function decodeStoredPreviewPresetPreferences(value: unknown) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const legacyThemes = new Map<PreviewPresetId, 'auto' | 'light' | 'dark'>();
+  const preferences: PreviewPresetPreferences = {};
+  for (const [id, raw] of Object.entries(value)) {
+    if (!isPreviewPresetId(id) || !raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const { appearance, ...fields } = raw as Record<string, unknown>;
+    if (appearance !== undefined) {
+      if (appearance !== 'light' && appearance !== 'dark' && appearance !== 'auto') return null;
+      legacyThemes.set(id, appearance);
+    }
+    const preference = decodePreviewPresetPreference(fields);
+    if (!preference) return null;
+    preferences[id] = preference;
+  }
+  return { preferences, legacyThemes };
+}
+
 /** Only editable fields can override a preset's policy. Used at both persistence and presentation boundaries. */
 export function editablePreviewPresetPreference(preset: PreviewPresetDefinition, preference: PreviewPresetPreferencePatch): PreviewPresetPreferencePatch {
   const { controls } = preset;
   return {
-    ...(controls.appearance.mode === 'editable' && preference.appearance !== undefined && controls.appearance.options?.includes(preference.appearance) ? { appearance: preference.appearance } : {}),
     ...(controls.contentWidth.mode === 'editable' && preference.contentWidth !== undefined && controls.contentWidth.options?.includes(preference.contentWidth) ? { contentWidth: preference.contentWidth } : {}),
     ...(controls.fontFamily.mode === 'editable' && preference.fontFamily !== undefined ? { fontFamily: preference.fontFamily } : {}),
     ...(controls.fontFamily.mode === 'editable' && preference.codeFontFamily !== undefined ? { codeFontFamily: preference.codeFontFamily } : {}),
@@ -181,7 +197,6 @@ export function decodePreviewPresetState(value: unknown): PreviewPresetState | n
     if (!preference) continue;
     preferences[preset.id] = {
       ...editablePreviewPresetPreference(preset, preference),
-      appearance: normalizePresetAppearance(preset, preference.appearance),
       contentWidth: preset.controls.contentWidth.mode === 'editable' && preset.controls.contentWidth.options?.includes(preference.contentWidth) ? preference.contentWidth : preset.defaults.contentWidth
     };
   }

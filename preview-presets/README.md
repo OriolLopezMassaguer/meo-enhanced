@@ -100,7 +100,7 @@ For a bilingual description, provide either or both translations:
 
 Name the root configuration `preset.jsonc` or `preset.json`. Use `$schema` for completion and validation.
 
-CSS defines the preset's fonts and document width. Font selection is editable only when `controls.fontFamily` is `editable`. Fixed or unsupported controls are hidden, except the disabled theme control for a single-theme preset. `themes` determines theme support: presets with both light and dark start in Auto; single-theme presets use their supported theme. Theme, editable font, code coloring and HTML comment choices are remembered separately for each preset, across preset switches and newly opened documents. Default continues to use the existing VS Code settings.
+CSS defines the preset's fonts and document width. Font selection is editable only when `controls.fontFamily` is `editable`. Fixed or unsupported controls are hidden, except the disabled theme control for a single-theme preset. `themes` determines which themes a preset supports. All presets share one Preview setting (Auto, Light or Dark). Auto follows the editor by default. A single-theme preset temporarily uses its only theme. Switching back to a dual-theme preset restores your choice. Editable fonts, code coloring and HTML comment settings are saved separately for each preset and restored in new documents.
 
 ### Color ownership
 

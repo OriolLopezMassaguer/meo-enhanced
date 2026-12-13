@@ -343,6 +343,7 @@ export async function createAppearanceSettingsOwner(
     if (fallback) fallback = { ...fallback, [key]: value };
   };
 
+  let previewAppearanceSave = Promise.resolve();
   let fontSizeSave = Promise.resolve();
   return {
     getEditorLineHeight: () => normalizeEditorLineHeight(store.readConfiguration(EDITOR_LINE_HEIGHT_SETTING_KEY).value),
@@ -368,11 +369,13 @@ export async function createAppearanceSettingsOwner(
       normalizeEditorAppearance(appearance)
     ),
     getPreviewAppearance: () => readSettings().previewAppearance,
-    setPreviewAppearance: (appearance) => write(
-      'previewAppearance',
-      PREVIEW_APPEARANCE_SETTING_KEY,
-      normalizePreviewAppearance(appearance)
-    ),
+    setPreviewAppearance: (appearance) => {
+      const save = previewAppearanceSave.then(() => write(
+        'previewAppearance', PREVIEW_APPEARANCE_SETTING_KEY, normalizePreviewAppearance(appearance)
+      ));
+      previewAppearanceSave = save.catch(() => {});
+      return save;
+    },
     getPreviewFontFamily: () => readSettings().previewFontFamily,
     setPreviewFontFamily: async (fontFamily) => {
       const normalized = normalizePreviewFontFamily(fontFamily);

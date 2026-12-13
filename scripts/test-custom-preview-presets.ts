@@ -67,7 +67,7 @@ replaceCustomPreviewPresets(library.list(), ['default', ...hideableBuiltIns]);
 assert.equal(isPreviewPresetEnabled('default'), true, 'Default remains available even if a caller passes it as disabled');
 for (const id of hideableBuiltIns) {
   assert.equal(isPreviewPresetEnabled(id), false);
-  const preferences = { [id]: { appearance: 'dark', contentWidth: 'responsive' } };
+  const preferences = { [id]: { contentWidth: 'responsive' } };
   const state = decodePreviewPresetState({ preset: id, preferences });
   assert.equal(state?.preset, 'default', 'A hidden built-in restores to Default');
   assert.ok(state?.preferences[id], 'Hiding retains the preset preferences');
@@ -75,8 +75,9 @@ for (const id of hideableBuiltIns) {
 replaceCustomPreviewPresets(library.list());
 for (const id of hideableBuiltIns) assert.equal(isPreviewPresetEnabled(id), true);
 assert.equal(getPreviewPreset('default').custom, undefined);
-const preference = { preset: single.id, preferences: { [single.id]: { appearance: 'dark', contentWidth: 'reference' } } };
-assert.equal(decodePreviewPresetState(preference)?.preferences[single.id]?.appearance, 'light');
+const preference = { preset: single.id, preferences: { [single.id]: { contentWidth: 'reference' } } };
+assert.deepEqual(decodePreviewPresetState(preference)?.preferences[single.id], { contentWidth: 'responsive' });
+assert.equal(resolvePresetAppearance(single, 'dark', 'dark'), 'light');
 assert.ok(decodePreviewRenderRequest({ type: 'requestPreviewRender', requestId: 'custom', text: '# Test', uiLanguage: 'en', environment: { previewFontFamily: '' }, preset: dual.id, presetRevision: dual.custom!.revision }));
 assert.equal(decodePreviewRenderRequest({ type: 'requestPreviewRender', requestId: 'custom', text: '# Test', uiLanguage: 'en', environment: { previewFontFamily: '' }, preset: dual.id, presetRevision: 'invalid' }), null);
 
