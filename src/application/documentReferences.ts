@@ -16,7 +16,7 @@ export interface DocumentReference {
 const markdown = parser.configure([GFM, plainInlineText, wikiImageMarkdownExtension]);
 const labelKey = (value: string) => value.toLowerCase().replace(/\s+/g, ' ').trim();
 
-/** Keep offsets in the original Markdown. This runs only for an explicit check or export. */
+/** Keep source offsets for document checks, attachment organization and export. */
 export function documentReferences(text: string, { includeLiterals = true } = {}) {
   const references: DocumentReference[] = [];
   const literals: { from: number; to: number }[] = [];

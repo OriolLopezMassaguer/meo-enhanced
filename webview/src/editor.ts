@@ -3890,6 +3890,20 @@ export function createEditor({
     refreshDocumentBlocks() {
       if (!editorDestroyed) view.dispatch({ effects: documentBlocksCompartment.reconfigure(documentBlocks ? documentBlocksFacet.of(documentBlocks) : []) });
     },
+    prepareAttachmentEdit() {
+      commitActiveTableInput();
+      const doc = view.state.doc;
+      const writable = () => !editorDestroyed && !view.state.readOnly && !view.composing && !imeCompositionActive && !historyCompositionActive;
+      if (!writable()) return null;
+      return {
+        text: readDocumentTextProjection(doc),
+        apply(edits: readonly { from: number; to: number; insert: string }[]) {
+          if (!writable() || view.state.doc !== doc || getActiveTableInput() || edits.some(edit => edit.to > doc.length)) return false;
+          applyReplacements(edits.map(({ from, to, insert }) => ({ start: from, end: to, insert })), '');
+          return true;
+        }
+      };
+    },
     applyContributedEdit(edit: { text: string; from: number; expected: string; insert: string }) {
       if (editorDestroyed || view.composing || imeCompositionActive || historyCompositionActive) throw new Error('Finish composing before editing / 请先完成当前输入');
       commitActiveTableInput();

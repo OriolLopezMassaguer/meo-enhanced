@@ -4,7 +4,8 @@ import { currentMarkdownHeadings } from '../application/markdownHeadings';
 import { candidateTextMatch } from '../foundation/candidateText';
 import * as vscode from 'vscode';
 import * as os from 'node:os';
-import type { EditorServiceMessage, EditorServiceRequest, EditorServiceResponse, EditorServiceValue, LinkCandidate } from '../protocol/editorServices';
+import { organizeAttachmentsTimeoutMs, type AttachmentOrganization, type EditorServiceMessage, type EditorServiceRequest,
+  type EditorServiceResponse, type EditorServiceValue, type LinkCandidate } from '../protocol/editorServices';
 import { markdownPathTarget, resolveMarkdownReference } from './markdownPathTargets';
 import { resolveWikiResource, wikiLinkCandidates, wikiPathDirectory } from './wikiResources';
 
@@ -38,15 +39,42 @@ async function headingCandidates(target: string, query: string, document: vscode
 }
 
 /** Each Webview page owns its outstanding checks. A late cancellation must not affect the next page. */
-export function createEditorServiceSession(documentUri: vscode.Uri, scan?: DocumentScanner) {
+export function createEditorServiceSession(documentUri: vscode.Uri, scan?: DocumentScanner,
+  organize?: (text: string, signal: AbortSignal) => Promise<AttachmentOrganization>) {
   const checks = new Map<string, AbortController>();
+  let organization: { id: string; controller: AbortController } | undefined;
+  const recent = new Set<string>();
   return {
-    async handle(request: EditorServiceMessage, imageExists: (target: string) => Promise<boolean>) {
+    async handle(request: EditorServiceMessage, imageExists: (target: string) => Promise<boolean>): Promise<EditorServiceResponse | null> {
       const id = request.requestId;
+      if (request.action === 'cancelOrganizeAttachments') {
+        if (organization?.id === id) organization.controller.abort();
+        return null;
+      }
       if (request.action === 'cancelDocumentCheck') {
         checks.get(id)?.abort();
         checks.delete(id);
         return null;
+      }
+      if (request.action === 'organizeAttachments') {
+        if (recent.has(id)) return null;
+        recent.add(id);
+        if (recent.size > 64) recent.delete(recent.values().next().value!);
+        if ((organization && !organization.controller.signal.aborted) || !organize) return { type: 'editorServiceResult', requestId: id,
+          result: { ok: false, error: { code: 'operation-failed', message: 'Attachment organization unavailable' } } };
+        const controller = new AbortController();
+        organization = { id, controller };
+        const timer = setTimeout(() => controller.abort(), organizeAttachmentsTimeoutMs);
+        try {
+          const value = await organize(request.text, controller.signal);
+          return controller.signal.aborted ? null : { type: 'editorServiceResult', requestId: id, result: { ok: true, value } };
+        } catch (error) {
+          return controller.signal.aborted ? null : { type: 'editorServiceResult', requestId: id,
+            result: { ok: false, error: { code: 'operation-failed', message: String(error).slice(0, 1800) || 'Attachment operation failed' } } };
+        } finally {
+          clearTimeout(timer);
+          if (organization?.controller === controller) organization = undefined;
+        }
       }
       if (request.action !== 'checkDocument') return runEditorService(request, documentUri);
       checks.get(id)?.abort();
@@ -62,13 +90,15 @@ export function createEditorServiceSession(documentUri: vscode.Uri, scan?: Docum
       }
     },
     close() {
+      organization?.controller.abort();
+      organization = undefined;
       for (const check of checks.values()) check.abort();
       checks.clear();
     }
   };
 }
 
-export async function runEditorService(request: EditorServiceRequest, documentUri: vscode.Uri,
+export async function runEditorService(request: Exclude<EditorServiceRequest, { action: 'organizeAttachments' }>, documentUri: vscode.Uri,
   imageExists?: (target: string) => Promise<boolean>,
   options?: { scan?: DocumentScanner; signal?: AbortSignal }): Promise<EditorServiceResponse> {
   try {

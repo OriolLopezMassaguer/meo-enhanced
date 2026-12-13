@@ -9,7 +9,7 @@ import { exportAssetMimeType } from '../export/assetPaths';
 import { safeDecodeURIComponent } from '../agents/resourceMatching';
 import { WIKI_IMAGE_SCHEME, WIKI_LINK_SCHEME, wikiTargetFromImageSrc } from '../foundation/wikiReference';
 import { resolveWikiResource } from '../host/wikiResources';
-import { canResolveImageFromRoot, getImagePathCandidates } from './imagePaths';
+import { canResolveImageFromRoot, getImagePathCandidates } from '../host/imagePaths';
 import { normalizeLinkDestination, isLikelyLocalLinkDestination } from '../foundation/linkDestination';
 import { markdownPathTarget, resolveMarkdownReference } from '../host/markdownPathTargets';
 import { isMarkdownDocumentPath, MARKDOWN_EDITOR_VIEW_TYPE } from './extensionConfig';

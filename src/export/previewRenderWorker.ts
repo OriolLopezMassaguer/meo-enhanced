@@ -1,5 +1,6 @@
 import { readMarkdownListItems } from '../shared/markdownListItems';
 import { scanDocument } from '../application/documentCheck';
+import { documentReferences, isLocalReference } from '../application/documentReferences';
 import { parentPort } from 'node:worker_threads';
 import { renderPreviewDocument } from './runtime';
 import { renderDocumentContent } from './documentContent';
@@ -17,6 +18,9 @@ parentPort.on('message', async (request: PreviewWorkerRequest) => {
         if (Atomics.load(request.cancelled, 0)) throw new Error('Document check cancelled');
       });
       response = { id: request.id, value };
+    } else if (request.kind === 'attachments') {
+      const { references } = documentReferences(request.text);
+      response = { id: request.id, value: references.filter(ref => isLocalReference(ref.target)) };
     } else if (request.kind === 'lists') response = { id: request.id, value: readMarkdownListItems(request.text) };
     else if (request.kind === 'content') response = { id: request.id, value: renderDocumentContent(request.text) };
     else if (request.kind === 'render') response = { id: request.id, value: renderPreviewDocument(request.options) };

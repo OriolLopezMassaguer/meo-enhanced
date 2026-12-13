@@ -1,5 +1,6 @@
 import type { MarkdownListItem } from '../foundation/workspaceDocument';
 import type { DocumentScan } from '../application/documentCheck';
+import type { DocumentReference } from '../application/documentReferences';
 import { Worker } from 'node:worker_threads';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -25,6 +26,7 @@ export type BackgroundPreviewOptions = Readonly<{
 }>;
 
 type PreviewWorkerOperation =
+  | { readonly kind: 'attachments'; readonly text: string }
   | { readonly kind: 'check'; readonly text: string; readonly writing: boolean; readonly cancelled: Int32Array }
   | { readonly kind: 'lists'; readonly text: string }
   | { readonly kind: 'content'; readonly text: string }
@@ -34,7 +36,7 @@ type PreviewWorkerOperation =
   | { readonly kind: 'document'; readonly owner: string; readonly documentId: string; readonly operation: PreviewDocumentOperation }
   | { readonly kind: 'release'; readonly owner: string };
 export type PreviewWorkerRequest = Readonly<{ id: number }> & PreviewWorkerOperation;
-type PreviewWorkerValue = PreviewRenderValue | PreviewDocumentResult | DocumentContentValue | DocumentScan | readonly MarkdownListItem[] | null;
+type PreviewWorkerValue = PreviewRenderValue | PreviewDocumentResult | DocumentContentValue | DocumentScan | readonly DocumentReference[] | readonly MarkdownListItem[] | null;
 export type PreviewWorkerResponse = Readonly<{ id: number }> & (
   | { value: PreviewWorkerValue; error?: never }
   | { error: string; value?: never }
@@ -118,6 +120,7 @@ export function createBackgroundPreviewRenderer(workerPath: string) {
       try { return await request<DocumentScan>({ kind: 'check', text, writing, cancelled }); }
       finally { signal?.removeEventListener('abort', cancel); }
     },
+    readAttachments: (text: string) => request<readonly DocumentReference[]>({ kind: 'attachments', text }),
     readLists: (text: string) => request<readonly MarkdownListItem[]>({ kind: 'lists', text }),
     renderContent: (text: string) => request<DocumentContentValue>({ kind: 'content', text }),
     render: async (owner: string, options: BackgroundPreviewOptions) => {

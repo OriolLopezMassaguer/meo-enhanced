@@ -5,10 +5,16 @@ import { checkDocument, scanDocument } from '../src/application/documentCheck';
 import { mock } from 'bun:test';
 import { URI, Utils } from 'vscode-uri';
 import * as os from 'node:os';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { documentReferences, isLocalReference } from '../src/application/documentReferences';
 import { decodeEditorServiceRequest, decodeEditorServiceResponse } from '../src/protocol/editorServices';
 import { createEditorServicesTransport } from '../webview/src/adapters/editorServicesTransport';
 let clipboard = '', disposed = 0, created = 0, uris: URI[] = [], file = '', failWrite = false;
 const stats: string[] = [], root = URI.file('D:/workspace');
+const dialogs: Record<string, unknown> = {};
+let workspace = root;
 class CancellationTokenSource {
   constructor() { created++; }
   private cancelled = false;
@@ -16,11 +22,11 @@ class CancellationTokenSource {
   cancel() { this.cancelled = true; }
   dispose() { disposed++; }
 }
-mock.module('vscode', () => ({ version: '1.140.0', CancellationTokenSource, FileType: { File: 1, Directory: 2 },
+mock.module('vscode', () => ({ version: '1.140.0', window: dialogs, CancellationTokenSource, FileType: { File: 1, Directory: 2 },
   Uri: { file: URI.file, parse: URI.parse, joinPath: Utils.joinPath }, RelativePattern: class {},
   env: { appName: 'Visual Studio Code', remoteName: 'ssh-remote', clipboard: { readText: async () => clipboard, writeText: async (text: string) => { if (failWrite) throw new Error('Clipboard unavailable'); clipboard = text; } } },
   workspace: { getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }),
-    findFiles: async () => uris, getWorkspaceFolder: () => ({ uri: root }),
+    findFiles: async () => uris, getWorkspaceFolder: () => ({ uri: workspace }),
     createFileSystemWatcher: () => ({ onDidCreate() {}, onDidDelete() {}, onDidChange() {}, dispose() {} }),
     fs: { readFile: async () => new TextEncoder().encode(file), stat: async (uri: URI) => {
       stats.push(uri.path); if (!uris.some(value => value.toString() === uri.toString())) throw new Error('not found'); return { type: 1, size: file.length };
@@ -193,5 +199,115 @@ try {
   const timedCheck = timed.request({ action: 'checkDocument', text: '', writing: false });
   expire!(); assert.equal(await timedCheck, null);
   assert.equal(posted.at(-1).action, 'cancelDocumentCheck');
+  const timedOrganization = timed.request({ action: 'organizeAttachments', text: '' });
+  expire!(); assert.equal(await timedOrganization, null);
+  assert.equal(posted.at(-1).action, 'cancelOrganizeAttachments');
   const expired = timed.request({ action: 'readClipboard' }); expire!(); assert.equal(await expired, null); timed.dispose();
 } finally { globalThis.setTimeout = originalSet; globalThis.clearTimeout = originalClear; }
+
+const { organizeDocumentAttachments } = await import('../src/host/organizeAttachments');
+const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'meo-attachments-'));
+try {
+  const base = path.join(directory, 'workspace'), notes = path.join(base, 'notes');
+  const sourcePath = path.join(notes, '方案.md'), target = path.join(notes, 'assets', '方案');
+  workspace = URI.file(base);
+  await fs.mkdir(notes, { recursive: true });
+  await fs.writeFile(sourcePath, 'saved text');
+  await fs.writeFile(path.join(base, 'a b.png'), 'image');
+  await fs.writeFile(path.join(notes, 'a b.png'), 'another image');
+  await fs.writeFile(path.join(notes, 'book.pdf'), 'document');
+  const video = Buffer.from('video'.repeat(40_001));
+  await fs.writeFile(path.join(notes, 'clip.mp4'), video);
+  const outside = path.join(directory, 'outside.txt');
+  await fs.writeFile(outside, 'private');
+  const input = [
+    '![a](../a%20b.png "title") ![b](a%20b.png) ![c](../a%20b.png?theme=a#p)',
+    '[Book][ref]', '', '[ref]: book.pdf#page=3', '', '<video src="clip.mp4"></video>', '',
+    '[external](' + pathToFileURL(outside).href + ')', '![missing](lost.jpg)',
+    '[note](other.md) ![web](https://example.org/icon.png) ' + String.fromCharCode(96) + '![code](clip.mp4)' + String.fromCharCode(96)
+  ].join('\n');
+  const messages: string[] = [];
+  let choices: string[] = [];
+  dialogs.showInformationMessage = (title: string, options?: { detail: string }, ...actions: string[]) => {
+    messages.push(options?.detail ?? title);
+    const choice = choices.shift();
+    if (choice) assert.ok(actions.includes(choice), actions.join(', '));
+    return choice;
+  };
+  const organize = (text: string, signal = new AbortController().signal) => organizeDocumentAttachments({
+    text, signal, document: URI.file(sourcePath) as any, language: 'en', imageRoots: async () => [base],
+    readReferences: async value => documentReferences(value).references.filter(ref => isLocalReference(ref.target))
+  });
+  const rewrite = (text: string, edits: readonly { from: number; to: number; insert: string }[]) =>
+    [...edits].reverse().reduce((value, edit) => value.slice(0, edit.from) + edit.insert + value.slice(edit.to), text);
+  assert.deepEqual((await organize(input)).attachmentEdits, []);
+  await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+  assert.match(messages[0], /lost.jpg/);
+  assert.match(messages[0], /External files selected: 0 \/ 1/);
+  await fs.mkdir(target, { recursive: true });
+  await fs.writeFile(path.join(target, 'a b.png'), 'preserve');
+  choices = ['Organize'];
+  const organized = await organize(input);
+  assert.equal(organized.warning, undefined);
+  assert.equal(organized.attachmentEdits.length, 5);
+  const output = rewrite(input, organized.attachmentEdits);
+  assert.match(output, /!\[a\]\(\.\/assets\/方案\/a%20b-2.png "title"\)/);
+  assert.ok(output.includes('a%20b-3.png') && output.includes('a%20b-2.png?theme=a#p'));
+  assert.ok(output.includes('[ref]: ./assets/方案/book.pdf#page=3') && output.includes('src="./assets/方案/clip.mp4"'));
+  assert.ok(output.endsWith(input.slice(input.indexOf('[external]'))));
+  assert.equal(await fs.readFile(sourcePath, 'utf8'), 'saved text');
+  assert.equal(await fs.readFile(path.join(target, 'a b.png'), 'utf8'), 'preserve');
+  assert.equal(await fs.readFile(path.join(target, 'a b-2.png'), 'utf8'), 'image');
+  assert.equal(await fs.readFile(path.join(target, 'a b-3.png'), 'utf8'), 'another image');
+  assert.deepEqual(await fs.readFile(path.join(target, 'clip.mp4')), video);
+  assert.equal(await fs.readFile(path.join(base, 'a b.png'), 'utf8'), 'image');
+  choices = ['Organize'];
+  assert.deepEqual((await organize(output)).attachmentEdits, []);
+  assert.equal((await fs.readdir(target)).length, 5);
+  choices = ['Organize'];
+  assert.equal(rewrite(input, (await organize(input)).attachmentEdits), output, 'retry after undo reuses identical files');
+  assert.equal((await fs.readdir(target)).length, 5);
+  uris = [Utils.joinPath(URI.file(sourcePath), '..', 'a b.png')];
+  choices = ['Organize'];
+  const wiki = '![[./a b.png|250]]';
+  assert.equal(rewrite(wiki, (await organize(wiki)).attachmentEdits), '![[./assets/方案/a b-3.png|250]]');
+  const chosen = path.join(notes, 'user folder');
+  await fs.mkdir(chosen);
+  dialogs.showOpenDialog = () => [URI.file(chosen)];
+  dialogs.showQuickPick = (items: { detail: string; picked: boolean }[]) => {
+    assert.equal(items.length, 1); assert.equal(items[0].picked, false);
+    assert.equal(items[0].detail.toLowerCase(), outside.toLowerCase());
+    return items;
+  };
+  choices = ['Choose folder…', 'Select external files…', 'Organize'];
+  const ext = '[external](' + pathToFileURL(outside).href + ')';
+  assert.equal(rewrite(ext, (await organize(ext)).attachmentEdits), '[external](./user%20folder/outside.txt)');
+  assert.equal(await fs.readFile(path.join(chosen, 'outside.txt'), 'utf8'), 'private');
+  assert.equal(await fs.readFile(outside, 'utf8'), 'private');
+  const wire = (value: unknown) => decodeEditorServiceResponse({ type: 'editorServiceResult', requestId: 'x', result: { ok: true, value } });
+  assert.ok(wire(organized));
+  assert.equal(wire({ attachmentEdits: [organized.attachmentEdits[0], organized.attachmentEdits[0]] }), null);
+  assert.equal(wire({ attachmentEdits: [{ from: 0, to: 2, insert: 'bad\nline' }] }), null);
+  assert.equal(decodeEditorServiceRequest(request({ action: 'organizeAttachments', text: 5 })), null);
+  const session = createEditorServiceSession(doc, undefined, organize);
+  const command = request({ action: 'organizeAttachments', text: input });
+  const work = session.handle(command, async () => true);
+  assert.equal(await session.handle(command, async () => true), null);
+  session.close();
+  assert.equal(await work, null, 'retired requests cannot write or post a stale response');
+  const changedFile = path.join(notes, 'changed.pdf');
+  await fs.writeFile(changedFile, 'before');
+  dialogs.showInformationMessage = async () => { await fs.writeFile(changedFile, 'changed after preview'); return 'Organize'; };
+  const partial = await organize('[a](changed.pdf) [b](book.pdf)');
+  assert.match(partial.warning ?? '', /changed.pdf/);
+  assert.equal(rewrite('[a](changed.pdf) [b](book.pdf)', partial.attachmentEdits), '[a](changed.pdf) [b](./assets/方案/book.pdf)');
+  await assert.rejects(fs.stat(path.join(target, 'changed.pdf')), { code: 'ENOENT' });
+  const controller = new AbortController();
+  dialogs.showInformationMessage = () => { controller.abort(); return 'Organize'; };
+  await assert.rejects(organize(input, controller.signal), /abort/i);
+  assert.equal((await fs.readdir(target)).length, 5);
+  console.log('Attachment preview, external opt-in, copy, collisions, reference syntax, reuse, cancellation and protocol checks passed');
+} finally {
+  workspace = root;
+  await fs.rm(directory, { recursive: true, force: true });
+}

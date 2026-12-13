@@ -183,7 +183,7 @@ export async function previewClipboardImagePath(request: ClipboardImageDirectory
   return path.join(targetDirectory, fileNameCandidates({ ...request, extension: 'png' }, names).next().value!);
 }
 
-async function ensureCanonicalDirectory(
+export async function ensureCanonicalDirectory(
   canonicalBaseDirectory: string,
   baseDirectory: string,
   targetDirectory: string

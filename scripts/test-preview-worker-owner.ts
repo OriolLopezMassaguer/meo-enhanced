@@ -47,6 +47,10 @@ try {
         const scan = await reader.scanDocument(draft, true);
         assert.deepEqual(scan.issues.map(issue => draft.slice(issue.from, issue.to)), ['####', 'TODO']);
         assert.deepEqual(scan.local.map(group => group.length), [2], 'a scan groups file probes on the preview worker');
+        const repeated = '![pic](local.png) ![url](https://example.invalid/p.png)\\n\\n'.repeat(300);
+        const refs = await reader.readAttachments(repeated);
+        assert.equal(refs.length, 300, 'attachment rewrites retain all occurrences, including those beyond the diagnostics limit');
+        assert.ok(refs.every(ref => repeated.slice(ref.from, ref.to) === 'local.png'));
         assert.equal(creates, 1, 'cancelling inspection leaves the shared preview worker alive');
         assert.match(second.html, /katex/); assert.match(second.html, /hljs-keyword/);
         const bracketSource = String.fromCharCode(92) + '( a+b ' + String.fromCharCode(92) + ')';

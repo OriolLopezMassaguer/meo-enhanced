@@ -55,6 +55,18 @@ mode 可为 default、perDocument、advanced。前两种使用 folder，高级�
 
 把本地图片拖到实时或源码正文会复制到上述保存位置，沿用粘贴图片的命名规则。在拖拽来源提供本地文件地址时，按住 Shift 拖入只插入原图的 `file:` 引用。若系统没有提供地址，编辑器会提示松开 Shift 重新拖入。两种方式都保留原文件。绝对路径可能包含本机目录信息，分享前请检查。
 
+## 整理文档附件
+
+在实时或源码模式打开已保存到本地的 Markdown，按 **Alt+/**，选择 **整理文档附件**。扫描使用编辑器里的当前内容，包括尚未保存的修改。
+
+1. 核对目标目录、各类附件的数量和总大小。默认位置是文档旁的 `./assets/文档名/`，也可以选择同一磁盘上的其他本地文件夹。
+2. 工作区外的文件默认不选。没有打开工作区时，以文档所在目录为界。通过 **选择外部附件…** 核对实际路径，只勾选愿意复制的文件。
+3. 点击 **整理附件**。同名同内容的副本会复用，同名不同内容的文件会自动加序号。整理成功的引用会改为相对路径，原件保留。一次撤销可恢复所有链接，已经复制的文件仍留在目标目录。
+
+支持 Markdown 链接和引用定义、HTML 及 Wiki 引用中的本地图片、音视频、PDF、Office 文件等。网络链接、其他 Markdown 文档、代码示例和无法复制的附件保留原样。整理不会改变以后粘贴图片的保存设置。
+
+单次支持最多 200 万字符的文档，检查最多 512 个不同的候选引用目标，所选附件合计不超过 256 MiB，最多更新 10,000 处引用。
+
 ## 带附件导出
 
 在预览的导出菜单选择 ZIP。编辑器使用当前内容，包括尚未写入磁盘的修改。导出副本中的本地图片、音视频、PDF、常用办公文档等附件指向 `assets/`，重复引用只收录一次，同名文件自动编号。原文档和附件均不改动。
@@ -62,6 +74,12 @@ mode 可为 default、perDocument、advanced。前两种使用 folder，高级�
 范围限于文档目录、所属工作区或已识别的图片搜索根目录。跳过隐藏路径、越界链接、不支持的文件和缺失目标。不会递归打包其他 Markdown 文档，也不会下载远程文件。最多收录 512 个文件，附件原始数据合计不超过 256 MiB。未收录的引用保留原地址，导出完成时会提示数量。分享前请检查附件及保留的链接。
 
 ## English
+
+In Live or Source, open a locally saved Markdown file and press **Alt+/** → **Organize attachments**. Review the counts and size, then use the default `./assets/document-name/` folder or choose another folder on the same drive. Files outside the workspace (or the document folder when no workspace is open) require explicit selection under **Select external files…**.
+
+Choose **Organize** to copy local images, media, PDFs, Office files and other supported attachments referenced by Markdown, HTML or Wiki links. The scan includes unsaved edits. Identical copies are reused and name conflicts get a numeric suffix. Only successful references switch to relative paths. Remote links, other Markdown notes, code samples and missing files stay unchanged. Undo restores all links together and keeps both copies and originals. Paste settings stay unchanged.
+
+Each operation supports up to 2 million document characters, 512 distinct candidate targets, 256 MiB of selected files and 10,000 references.
 
 Drop images into Live or Source to copy them using the paste folder and naming rules. Shift-drop inserts a file URI only when the source supplies one. Original files stay in place. Review absolute paths before sharing.
 

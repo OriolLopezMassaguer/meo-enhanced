@@ -31,6 +31,7 @@ import { bindTooltips, createTooltip, type TooltipPlacement } from './adapters/t
 import { createEditingPreferencesTransport } from './adapters/editingPreferencesTransport';
 import { createPreviewFontsTransport } from './adapters/previewFontsTransport';
 import { createEditorServicesTransport } from './adapters/editorServicesTransport';
+import { createAttachmentOrganizer } from './adapters/organizeAttachments';
 import { defaultInputAssistance, isEditorCommandId, type EditingPreferences, type EditingPreferencesChange, type ViewCommandId } from '../../src/foundation/editingPreferences';
 import { createElement, Command, PanelTop, Heading, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, List, ListOrdered, SquareCheck, ListTree, Hash, Code, SquareCode, Terminal, Quote, Minus, Plus, Table2, Link, Unlink, Brackets, Sigma, Image, Bold, Italic, Strikethrough, Search, FileCode2, Undo2, Redo2, RotateCcw, Settings, Settings2, Check, ChevronRight, ChevronDown, Ellipsis, Sun, Moon, SunMoon, Languages, Type, SlidersHorizontal, CircleQuestionMark, Heart, History, Info } from 'lucide';
 import { createCodicon } from './helpers/codicons';
@@ -3402,6 +3403,7 @@ const quickActions = createQuickActions({
   registerInput: input => editorFocusController.registerInput(input),
   focusEditor: () => getActiveEditorMode() === 'preview' ? quickActionsButton.focus() : editor?.focus(),
   extra: () => [
+    ...(getActiveEditorMode() !== 'preview' && editor && !editor.view.state.readOnly ? [attachmentOrganizer.action] : []),
     { icon: ListTree, titles: ['文档目录', 'Document outline'], run: () => setOutlineVisible(!outlineController.isVisible()) },
     ...(getActiveEditorMode() !== 'preview' ? [{ icon: Hash, titles: ['跳转到行', 'Go to line'] as const, run: () => lineJumpInput.focus() }] : []),
     { icon: PanelTop, titles: editingPreferences.toolbarLayout === 'compact' ? fullToolbarTitles : ['显示精简工具栏', 'Use compact toolbar'],
@@ -3413,6 +3415,7 @@ quickActionsButton.addEventListener('mousedown', event => event.preventDefault()
 quickActionsButton.addEventListener('click', () => requestViewCommand('quickActions'));
 
 const handleLocalEditorChange = (edit: DocumentTextEdit, transaction: Parameters<typeof documentCheck.edited>[0]) => {
+  attachmentOrganizer.cancel();
   documentCheck.edited(transaction);
   documentSessionAdapter.localDraftChanged(edit);
   documentStatistics.recordEdit(edit);
@@ -4016,6 +4019,13 @@ async function changeDisplayPreference(change: Extract<EditingPreferencesChange,
   } else failureNotice.clearFailureNotice('appearance-settings');
 }
 const editorServicesTransport = createEditorServicesTransport(request => vscode.postMessage(request));
+const attachmentOrganizer = createAttachmentOrganizer({
+  language: () => activeUiLanguage,
+  prepare: () => editor?.prepareAttachmentEdit() ?? null,
+  editing: () => getActiveEditorMode() !== 'preview',
+  request: (text, signal) => editorServicesTransport.request({ action: 'organizeAttachments', text }, signal),
+  notice: (title, message, kind) => failureNotice.setFailureNotice({ title, message }, kind)
+});
 const documentCheck = createDocumentCheck({
   root,
   bounded: () => editor.boundedEditorWork,
@@ -4677,6 +4687,7 @@ const terminateWebviewSession = () => {
   extensionFeatureSettings.dispose();
   editingPreferencesTransport.dispose();
   uiColorsTransport.dispose();
+  attachmentOrganizer.cancel();
   editorServicesTransport.dispose();
   documentStatistics.dispose();
   sidebarOutline?.dispose();

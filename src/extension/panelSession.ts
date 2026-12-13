@@ -2,6 +2,8 @@ import type { createVscodeDocumentStatistics } from '../host/vscodeDocumentStati
 import type { createVscodeSidebarOutline } from '../host/vscodeSidebarOutline';
 import { DEFAULT_EDITOR_LINE_HEIGHT } from '../foundation/editorLineHeight';
 import { createEditorServiceSession } from '../host/editorServices';
+import { organizeDocumentAttachments } from '../host/organizeAttachments';
+import type { DocumentReference } from '../application/documentReferences';
 import type { DocumentScanner } from '../application/documentCheck';
 import { resolveDocumentHtmlStyles } from '../shared/documentLinks';
 import type { createImageDimensionCatalog } from '../host/imageDimensions';
@@ -189,6 +191,7 @@ type PanelSessionControllerParams = {
   }) => Promise<PreviewRenderResult>;
   renderDocumentContent?: (text: string) => Promise<{ html: string }>;
   scanDocument?: DocumentScanner;
+  readAttachments?: (text: string) => Promise<readonly DocumentReference[]>;
   operatePreviewDocument?: (documentId: string, operation: PreviewDocumentOperation) => Promise<PreviewDocumentResult>;
   getFindOptions: () => FindOptions;
   getUiLanguage: () => InitMessage['uiLanguage'];
@@ -843,7 +846,13 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   };
 
   const exportSnapshotTransport = createExportSnapshotTransport(postToWebview);
-  const editorServices = createEditorServiceSession(params.documentUri, params.scanDocument);
+  const editorServices = createEditorServiceSession(params.documentUri, params.scanDocument, async (text, signal) => {
+    if (!params.readAttachments) throw new Error('Document scanner unavailable');
+    return organizeDocumentAttachments({
+      document: params.documentUri, language: getUiLanguage(), text, signal,
+      readReferences: params.readAttachments, imageRoots: () => resolveImageSearchRoots(params.documentUri)
+    });
+  });
   const blockExportTransport = createBlockExportTransport(postToWebview);
 
   const postFocusEditor = async (): Promise<void> => {

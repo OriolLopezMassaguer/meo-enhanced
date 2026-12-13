@@ -181,7 +181,16 @@ try {
             else reply();
             return;
           }
-          if (message.action==='cancelDocumentCheck') return;
+          if (message.action==='organizeAttachments') {
+            const attachmentEdits = [...message.text.matchAll(/docs[/]manual[.]pdf/g)].map(match=>({
+              from:match.index, to:match.index+match[0].length, insert:'./assets/settings/manual.pdf'
+            }));
+            const reply=()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value:{attachmentEdits}}}}));
+            if (window.__holdOrganization) window.__finishOrganization=reply;
+            else queueMicrotask(reply);
+            return;
+          }
+          if (message.action==='cancelDocumentCheck'||message.action==='cancelOrganizeAttachments') return;
           const value=message.action==='environment'?{environment:window.__environment??{appName:'Visual Studio Code',appVersion:'1.140.0',system:'Windows 11 (10.0.26200)',architecture:'x64',remoteName:''}}:message.action==='links'?{candidates:window.__linkCandidates??[]}:{text:message.action==='readClipboard'?window.__clipboard:''};
           if(message.action==='writeClipboard') window.__clipboard=message.text;
           const reply=()=>queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value}}})));
@@ -682,12 +691,53 @@ try {
     assert.equal(await checkRequests(), beforeChecks + 4, 'each export checks once, including the edit path');
     assert.equal(await page.evaluate(() => (window as any).__messages.some((m: any) =>
       m.type === 'exportSnapshotResult' && ['check-zip', 'check-docx'].includes(m.requestId))), false);
-    const largeSource = 'Toolbar layout and selection.\n\n'.repeat(9000);
+    const attachmentText = (body: string) => '[First](docs/manual.pdf)\n\n' + body + '[Last](docs/manual.pdf#page=2)';
+    const checkOrganization = async (original: string, large: boolean) => {
+      assert.equal(assessLargeDocument(original).boundedEditorWork, large);
+      assert.equal(await page.evaluate(() => {
+        const h = (window as any).EditingSettingsHarness;
+        return h.usesLargeDocumentDerivedWorkBudget(h.EditorView.findFromDOM(document.querySelector('.cm-editor')).state);
+      }), large);
+      await page.locator('[data-action=quickActions]').click();
+      await page.keyboard.sendCharacter(large ? 'collect resources' : '整理图片');
+      await page.waitForFunction(title => document.querySelector('.meo-actions [aria-selected=true]')?.textContent?.includes(title),
+        {}, large ? 'Organize attachments' : '整理文档附件');
+      await capture(large ? 'organize-large' : 'organize');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => (window as any).__messages.some((m: any) => m.action === 'organizeAttachments'));
+      assert.equal((await editor()).text, original.replaceAll('docs/manual.pdf', './assets/settings/manual.pdf'));
+      await chord('z');
+      assert.equal((await editor()).text, original, 'both attachment links undo as one edit');
+      await page.evaluate(() => { (window as any).__holdOrganization = true; });
+      await action('整理文档附件');
+      await page.waitForFunction(() => !!(window as any).__finishOrganization);
+      await page.keyboard.type('x');
+      const changed = (await editor()).text;
+      assert.notEqual(changed, original);
+      await page.evaluate(() => (window as any).__finishOrganization());
+      assert.ok(await page.evaluate(() => (window as any).__messages.some((m: any) => m.action === 'cancelOrganizeAttachments')));
+      assert.equal((await editor()).text, changed, 'a stale attachment reply must not replace newer typing');
+      await chord('z');
+      assert.equal((await editor()).text, original);
+    };
+    const smallSource = attachmentText('Paragraph.\n\n');
+    await page.close(); page = await browser.newPage(); page.on('pageerror', error => errors.push(String(error)));
+    await openFixture(smallSource, 'live');
+    await page.waitForSelector('.editor-host:not([inert]) .meo-mode-live .cm-line');
+    await checkOrganization(smallSource, false);
+    const largeSource = attachmentText('Toolbar layout and selection.\n\n'.repeat(9000));
     assert.equal(assessLargeDocument(largeSource).boundedEditorWork, true);
     await page.close(); page = await browser.newPage(); page.on('pageerror', error => errors.push(String(error)));
     await openFixture(largeSource, 'source', false, 'hidden', false, true);
     await page.waitForSelector('.editor-host .meo-mode-source .cm-line');
     await page.waitForFunction(() => !document.querySelector('.editor-host')?.hasAttribute('inert'));
+    await page.locator('.more-tools-wrapper > .format-button').click();
+    await page.locator('.editor-appearance-button[data-editor-appearance=light]').click();
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {
+      data: { type: 'uiLanguageChanged', uiLanguagePreference: 'en', uiLanguage: 'en', automaticUiLanguage: 'en' }
+    })));
+    await checkOrganization(largeSource, true);
     assert.ok(await page.evaluate(() => {
       const h = (window as any).EditingSettingsHarness;
       return h.usesLargeDocumentDerivedWorkBudget(h.EditorView.findFromDOM(document.querySelector('.cm-editor')).state);
@@ -707,7 +757,7 @@ try {
     await assertFullToolbar();
     assert.equal((await editor()).text, largeSource);
     assert.deepEqual(errors, []);
-    console.log('Writing tools passed: toolbar, inserts, actions, navigation, regex and undo, checks, export review, custom slash, image drop');
+    console.log('Writing tools passed: toolbar, inserts, actions, navigation, regex and undo, checks, export review, custom slash, image drop, attachments');
     if (process.argv.includes('--writing-tools-only')) { await closeTestBrowser(browser); process.exit(0); }
     await page.close(); page = await browser.newPage();
   }
