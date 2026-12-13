@@ -10086,6 +10086,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 .meo-attachment-result svg { color: var(--meo-ui-success); }
 .meo-attachment-result[role=alert] svg { color: var(--meo-ui-warning); }
 .meo-attachment-result + p { margin: 6px 0 0 27px; white-space: pre-wrap; }
+.meo-attachment-countdown { margin-right: auto; font-variant-numeric: tabular-nums; }
 .meo-attachment-stats, .meo-attachment-stats span, .meo-attachment-review summary {
   display: flex; align-items: center; gap: 6px;
 }

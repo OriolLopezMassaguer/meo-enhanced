@@ -785,7 +785,14 @@ try {
       await page.waitForSelector('.meo-attachment-result[role=status]');
       assert.match(await page.$eval('.meo-attachment-result', el => el.textContent!), /2/);
       assert.equal(await page.$('.meo-attachment-review-body > p'), null, 'success only shows the result');
+      const countdown = '.meo-attachment-review footer [role=timer]';
+      assert.equal(await page.$eval(countdown, el => el.textContent), large ? 'Closes in 3 seconds' : '3 秒后自动关闭');
       await capture(large ? 'attachments-result-light' : 'attachments-result-dark');
+      for (const seconds of [2, 1]) {
+        const expected = large ? 'Closes in ' + seconds + (seconds === 1 ? ' second' : ' seconds') : seconds + ' 秒后自动关闭';
+        await page.waitForFunction((selector, label) => document.querySelector(selector)?.textContent === label,
+          { timeout: 2500 }, countdown, expected);
+      }
       await page.waitForSelector(modal, { hidden: true, timeout: 4000 });
       assert.equal(await page.$('.editor-notice:not([hidden])'), null);
       assert.deepEqual(await page.evaluate(() => (window as any).__messages.findLast((m: any) => m.action === 'reviewAttachments').decision),
@@ -799,7 +806,8 @@ try {
         await page.waitForSelector('.meo-attachment-confirm');
         await page.click('.meo-attachment-confirm');
         await page.waitForSelector('.meo-attachment-result[role=alert]');
-        await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 2000)));
+        assert.equal(await page.$(countdown), null);
+        await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 3200)));
         assert.match(await page.$eval(modal, el => el.textContent!), /report\.pdf/);
         await capture('attachments-warning');
         await page.click(modal + ' footer button');

@@ -198,12 +198,28 @@ export function showAttachmentResult(modal: ReturnType<typeof createReviewDialog
   body.scrollTop = 0;
   const done = reviewButton(closeLabel, 'meo-review-primary');
   footer.replaceChildren(done);
+  const countdown = document.createElement('small');
+  let seconds = 3;
+  function updateCountdown() {
+    countdown.textContent = t(seconds + ' 秒后自动关闭', 'Closes in ' + seconds + (seconds === 1 ? ' second' : ' seconds'));
+  }
+  if (!warning) {
+    countdown.className = 'meo-attachment-countdown';
+    countdown.id = 'meo-attachment-countdown';
+    countdown.setAttribute('role', 'timer');
+    done.setAttribute('aria-describedby', countdown.id);
+    updateCountdown();
+    footer.prepend(countdown);
+  }
   if (!dialog.open) modal.show();
   done.focus({ preventScroll: true });
   return new Promise<void>(resolve => {
-    const timer = warning ? undefined : window.setTimeout(finish, 1800);
+    const timer = warning ? undefined : window.setInterval(() => {
+      if (--seconds === 0) finish();
+      else updateCountdown();
+    }, 1000);
     function finish() {
-      window.clearTimeout(timer);
+      window.clearInterval(timer);
       signal.removeEventListener('abort', finish);
       resolve();
     }
