@@ -171,8 +171,9 @@ try {
           });
         }
         if(message.type==='editorService') {
-          if((message.action==='environment' && window.__failNextEnvironment) || (message.action==='writeClipboard' && window.__failNextClipboardWrite)) {
-            window.__failNextEnvironment=window.__failNextClipboardWrite=false;
+          if((message.action==='environment' && window.__failNextEnvironment) || (message.action==='writeClipboard' && window.__failNextClipboardWrite)
+              || (message.action==='readClipboard' && window.__failNextClipboardRead)) {
+            window.__failNextEnvironment=window.__failNextClipboardWrite=window.__failNextClipboardRead=false;
             queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:false,error:{code:'operation-failed',message:'fixture failure'}}}}))); return;
           }
           if (message.action==='checkDocument') {
@@ -226,6 +227,104 @@ try {
       window.dispatchEvent(new MessageEvent('message', { data: global.__initMessage }));
     }, { text, mode, outline, legacyStrongColoring, largeDocumentOptimizationEnabled });
   };
+  if (process.argv.includes('--clipboard-feedback-only') || process.argv.length === 2) {
+    const table = '| Name | Value |\n| --- | --- |\n| A | 42 |';
+    const fixture = table + '\n\n```js\nconsole.log(42)\n```';
+    const toast = '.meo-editor-toast > span';
+    const expectToast = async (kind: 'success' | 'warning', text: string) => {
+      await page.waitForSelector(toast, { timeout: 3000 });
+      assert.deepEqual(await page.$$eval(toast, nodes => nodes.map(node => [
+        node.getAttribute('data-kind'), node.textContent, getComputedStyle(node).getPropertyValue('--meo-toast-duration'),
+        getComputedStyle(node).pointerEvents
+      ])), [[kind, text, kind === 'success' ? '2000ms' : '3000ms', 'none']]);
+      assert.equal(await page.$('.editor-notice.is-visible'), null);
+    };
+    for (const large of [false, true]) {
+      if (large) { await page.close(); page = await browser.newPage(); page.on('pageerror', error => errors.push(String(error))); }
+      const text = large ? fixture + '\n\nParagraph.\n'.repeat(9000) : fixture;
+      assert.equal(assessLargeDocument(text).boundedEditorWork, large);
+      await openFixture(text, 'source', false, 'hidden', false, large);
+      await page.waitForSelector('.cm-editor.meo-mode-source .cm-line');
+      await page.waitForFunction(() => !document.querySelector('.editor-host')?.hasAttribute('inert'));
+      assert.equal(await page.evaluate(() => {
+        const h = (window as any).EditingSettingsHarness;
+        return h.usesLargeDocumentDerivedWorkBudget(h.EditorView.findFromDOM(document.querySelector('.cm-editor')).state);
+      }), large);
+      await page.evaluate(() => {
+        const g = window as any;
+        g.__preferences = { ...g.__preferences, shortcuts: { copyMarkdown: ['Ctrl + Shift + M'], copyCsv: ['Ctrl + Shift + U'], plain: ['Ctrl + Shift + V'] } };
+        window.dispatchEvent(new MessageEvent('message', { data: { type: 'editingPreferencesChanged', preferences: g.__preferences, revision: ++g.__revision } }));
+        const view = g.EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.cm-editor'));
+        view.dispatch({ selection: { anchor: 3 } });
+        view.focus();
+        g.__holdNextClipboardWrite = true;
+      });
+      const ctrlShift = async (key: string) => {
+        await page.keyboard.down('Shift'); await chord(key); await page.keyboard.up('Shift');
+      };
+      await ctrlShift('m');
+      await page.waitForFunction(() => !!(window as any).__flushClipboardWrite, { timeout: 3000 });
+      assert.equal(await page.$(toast), null, 'Wait for the actual clipboard write');
+      await page.evaluate(() => (window as any).__flushClipboardWrite());
+      await expectToast('success', '已复制为 Markdown 表格');
+      assert.equal(await page.evaluate(() => (window as any).__clipboard), table);
+      await ctrlShift('u');
+      await expectToast('success', '已复制为 CSV');
+      assert.match(await page.evaluate(() => (window as any).__clipboard), /Name,Value\r?\nA,42/);
+      await page.evaluate(() => { (window as any).__failNextClipboardWrite = true; });
+      await ctrlShift('m');
+      await expectToast('warning', '复制失败，请重试');
+      if (large && process.argv.includes('--capture-writing-ui')) {
+        await fs.mkdir('.local/writing-ui', { recursive: true });
+        await page.waitForFunction(selector => getComputedStyle(document.querySelector(selector)!).opacity === '1', {}, toast);
+        await page.screenshot({ path: '.local/writing-ui/clipboard-warning.png' });
+      }
+      await page.evaluate(() => { (window as any).__failNextClipboardRead = true; });
+      await ctrlShift('v');
+      await expectToast('warning', '粘贴失败，请重试');
+      await chord('c');
+      assert.equal(await page.$(toast), null, 'Ordinary copy is quiet');
+      assert.ok(await page.evaluate((text) => {
+        const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.cm-editor'));
+        return view.hasFocus && view.state.doc.toString() === text && view.state.selection.main.head === 3;
+      }, text), 'Clipboard feedback preserves the document, focus and selection');
+      await page.close(); page = await browser.newPage(); page.on('pageerror', error => errors.push(String(error)));
+      await page.exposeFunction('__renderLatexPreview', (request: { text: string }) =>
+        renderPreviewDocument({ markdownText: request.text, uiLanguage: 'zh-CN', sourceDocumentPath: '' }));
+      await openFixture(text, 'live', false, 'hidden', false, large);
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {
+          if ((window as any).__denyWrite) throw new Error('Clipboard denied');
+        } } });
+      });
+      for (const preview of [false, true]) {
+        if (preview) await page.click('button[data-mode="preview"]');
+        await page.waitForFunction(preview => {
+          const root = preview ? document.querySelector('iframe')?.contentDocument : document;
+          return !!root?.querySelector('.meo-copy-code-btn');
+        }, { timeout: 5000 }, preview);
+        const copyCode = (deny: boolean) => page.evaluate(({ preview, deny }) => {
+          (window as any).__denyWrite = deny;
+          const root = preview ? document.querySelector('iframe')!.contentDocument! : document;
+          const button = root.querySelector<HTMLElement>('.meo-copy-code-btn')!;
+          button.focus();
+          button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        }, { preview, deny });
+        await copyCode(true);
+        await expectToast('warning', '复制失败，请重试');
+        await copyCode(false);
+        await page.waitForFunction(preview => {
+          const root = preview ? document.querySelector('iframe')?.contentDocument : document;
+          return !!root?.querySelector('.meo-copy-code-btn.copied');
+        }, { timeout: 1500 }, preview);
+        assert.equal(await page.$(toast), null, 'Successful retry leaves only the local checkmark');
+      }
+    }
+    assert.deepEqual(errors, []);
+    console.log('Clipboard feedback passed for large Source tables, ordinary copy, Live and Preview code buttons.');
+    if (process.argv.includes('--clipboard-feedback-only')) { await closeTestBrowser(browser); process.exit(0); }
+    await page.close(); page = await browser.newPage(); page.on('pageerror', error => errors.push(String(error)));
+  }
   if (process.argv.includes('--writing-tools-only') || process.argv.length === 2) {
     const source = '# 轻量编辑器\n\n写作时只保留常用的操作，菜单会根据当前位置调整。\n\n## 发布计划\n\n- [x] 完成界面设计\n- [ ] 检查链接和附件\n\n## 发布计划\n\n文档中的第二个同名章节。';
     await openFixture(source, 'live');

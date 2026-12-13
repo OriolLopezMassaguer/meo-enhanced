@@ -1,4 +1,6 @@
-import { CircleCheck, createElement, Info } from 'lucide';
+import { CircleCheck, createElement, Info, TriangleAlert } from 'lucide';
+
+const icons = { success: CircleCheck, info: Info, warning: TriangleAlert };
 
 /** One passive status per editor. A newer result replaces the previous one. */
 export function createEditorToast(surface: HTMLElement) {
@@ -8,26 +10,42 @@ export function createEditorToast(surface: HTMLElement) {
   status.setAttribute('aria-atomic', 'true');
   surface.append(status);
   let timer: number | undefined;
+  let owner: HTMLElement = surface;
 
   function clear() {
+    if (timer === undefined) return;
     window.clearTimeout(timer);
+    timer = undefined;
     status.replaceChildren();
-    surface.removeEventListener('keydown', clear, true);
-    surface.removeEventListener('pointerdown', clear, true);
+    owner.removeEventListener('keydown', clear, true);
+    owner.removeEventListener('pointerdown', clear, true);
+    owner.removeEventListener('close', clear);
+    if (owner !== surface) {
+      owner = surface;
+      surface.append(status);
+    }
   }
 
   return {
-    show(message: string, kind: 'success' | 'info') {
+    clear,
+    show(message: string, kind: keyof typeof icons, dialog?: HTMLDialogElement | null) {
       if (!status.isConnected) return;
       clear();
+      if (dialog?.open) {
+        owner = dialog;
+        owner.append(status);
+        owner.addEventListener('close', clear);
+      }
+      const duration = kind === 'warning' ? 3000 : 2000;
       const content = document.createElement('span');
       content.dataset.kind = kind;
-      content.append(createElement(kind === 'success' ? CircleCheck : Info,
+      content.style.setProperty('--meo-toast-duration', `${duration}ms`);
+      content.append(createElement(icons[kind],
         { width: 16, height: 16, 'aria-hidden': 'true' }), document.createTextNode(message));
       status.append(content);
-      surface.addEventListener('keydown', clear, true);
-      surface.addEventListener('pointerdown', clear, true);
-      timer = window.setTimeout(clear, 2000);
+      owner.addEventListener('keydown', clear, true);
+      owner.addEventListener('pointerdown', clear, true);
+      timer = window.setTimeout(clear, duration);
     },
     dispose() { clear(); status.remove(); }
   };

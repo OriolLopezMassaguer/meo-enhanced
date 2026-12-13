@@ -412,8 +412,9 @@ html[data-meo-ui-contrast='high'] .document-scroll-top {
 }
 .meo-editor-toast svg { flex: none; color: var(--meo-ui-accent-text); }
 .meo-editor-toast [data-kind=success] svg { color: var(--meo-ui-success); }
+.meo-editor-toast [data-kind=warning] svg { color: var(--meo-ui-warning); }
 @media (prefers-reduced-motion: no-preference) {
-  .meo-editor-toast > span { animation: meo-toast-fade 2s both; }
+  .meo-editor-toast > span { animation: meo-toast-fade var(--meo-toast-duration) both; }
 }
 @keyframes meo-toast-fade {
   0%, 100% { opacity: 0; }

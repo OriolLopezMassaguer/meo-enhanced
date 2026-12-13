@@ -9,7 +9,8 @@ export type PreviewPresetAction = { readonly language: UiLanguage } & (
   | { readonly action: 'setEnabled'; readonly preset: PreviewPresetId; readonly enabled: boolean }
 );
 export type PreviewPresetRequest = PreviewPresetAction & { readonly type: 'previewPresetRequest'; readonly requestId: string };
-export type PreviewPresetResponse = { readonly type: 'previewPresetResult'; readonly requestId: string; readonly result: RequestResult<{ readonly changed: boolean }> };
+export type PreviewPresetResult = { readonly changed: boolean; readonly importedName?: string };
+export type PreviewPresetResponse = { readonly type: 'previewPresetResult'; readonly requestId: string; readonly result: RequestResult<PreviewPresetResult> };
 export type OpenPreviewPresetSettings = { readonly type: 'openPreviewPresetSettings' };
 
 /** Default is always visible; the limit allows the custom catalog plus optional built-ins. */
@@ -36,7 +37,13 @@ export function decodePreviewPresetResponse(value: unknown): PreviewPresetRespon
   if (!value || typeof value !== 'object') return null;
   const item = value as PreviewPresetResponse;
   if (item.type !== 'previewPresetResult' || typeof item.requestId !== 'string' || !item.requestId) return null;
-  const result = decodeRequestResult(item.result, data => data && typeof data === 'object' && 'changed' in data && typeof data.changed === 'boolean' ? { changed: data.changed } : null);
+  const result = decodeRequestResult(item.result, (data): PreviewPresetResult | null => {
+    if (!data || typeof data !== 'object' || !('changed' in data) || typeof data.changed !== 'boolean') return null;
+    const importedName = 'importedName' in data ? data.importedName : undefined;
+    if (importedName === undefined) return { changed: data.changed };
+    if (!data.changed || typeof importedName !== 'string' || !importedName.trim() || importedName.length > 80 || /[\u0000-\u001f\u007f]/.test(importedName)) return null;
+    return { changed: true, importedName };
+  });
   return result ? { type: item.type, requestId: item.requestId, result } : null;
 }
 

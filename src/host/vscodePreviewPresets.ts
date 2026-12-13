@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createPreviewPresetLibrary } from './customPreviewPresets';
 import { createVscodePreviewPresetStorage, PreviewPresetPackageError, readVscodePreviewPresetFolder, writeVscodePreviewPresetPackage } from './vscodePreviewPresetStorage';
 import { isPreviewPresetId, type PreviewPresetId } from '../foundation/previewPresets';
-import { decodeDisabledPreviewPresets, type PreviewPresetAction } from '../protocol/previewPresets';
+import { decodeDisabledPreviewPresets, type PreviewPresetAction, type PreviewPresetResult } from '../protocol/previewPresets';
 
 export async function createVscodePreviewPresets(context: vscode.ExtensionContext) {
   const directory = vscode.Uri.joinPath(context.globalStorageUri, 'preview-presets');
@@ -27,7 +27,7 @@ export async function createVscodePreviewPresets(context: vscode.ExtensionContex
     disabled = available;
   };
   let queue: Promise<unknown> = Promise.resolve();
-  async function perform(request: PreviewPresetAction): Promise<{ changed: boolean }> {
+  async function perform(request: PreviewPresetAction): Promise<PreviewPresetResult> {
     const zh = request.language === 'zh-CN';
     if (request.action === 'guide') {
       const guide = vscode.Uri.parse(`https://github.com/huangko555/meo-enhanced/blob/main/preview-presets/${zh ? 'README.zh-CN.md' : 'README.md'}`);
@@ -49,8 +49,7 @@ export async function createVscodePreviewPresets(context: vscode.ExtensionContex
         const preset = await library.import(JSON.stringify(imported.manifest), async path => imported.files[path]);
         // Reimporting preserves visibility; a newly installed package starts enabled.
         if (!existing && disabled.includes(preset.id)) await saveDisabled(disabled.filter(id => id !== preset.id));
-        void vscode.window.showInformationMessage(zh ? `已导入预设“${preset.name['zh-CN']}”。` : `Preset “${preset.name.en}” imported.`);
-        return { changed: true };
+        return { changed: true, importedName: preset.name[request.language] };
       } catch (error) {
         library.reportError(error instanceof PreviewPresetPackageError ? error.preset : importId, error instanceof Error ? error.message : String(error));
         throw error;

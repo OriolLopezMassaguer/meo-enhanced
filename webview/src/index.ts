@@ -33,6 +33,7 @@ import { createPreviewFontsTransport } from './adapters/previewFontsTransport';
 import { createEditorServicesTransport } from './adapters/editorServicesTransport';
 import { createAttachmentOrganizer } from './adapters/organizeAttachments';
 import { createEditorToast } from './adapters/editorToast';
+import { CODE_COPY_FAILED_EVENT } from './helpers/codeBlockControls';
 import { defaultInputAssistance, isEditorCommandId, type EditingPreferences, type EditingPreferencesChange, type ViewCommandId } from '../../src/foundation/editingPreferences';
 import { createElement, Command, PanelTop, Heading, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, List, ListOrdered, SquareCheck, ListTree, Hash, Code, SquareCode, Terminal, Quote, Minus, Plus, Table2, Link, Unlink, Brackets, Sigma, Image, Bold, Italic, Strikethrough, Search, FileCode2, Undo2, Redo2, RotateCcw, Settings, Settings2, Check, ChevronRight, ChevronDown, Ellipsis, Sun, Moon, SunMoon, Languages, Type, SlidersHorizontal, CircleQuestionMark, Heart, History, Info } from 'lucide';
 import { createCodicon } from './helpers/codicons';
@@ -1983,7 +1984,11 @@ const previewController = createPreviewController({
   mermaidRenderResources: mermaidDiagramRenderPool,
   // The side Preview is also read-only, even while Source is the active mode.
   onLineJump: (from, to) => { if (getActiveEditorMode() === 'preview') editor?.rememberLineJump(from, to); },
-  onShortcut: event => handleEditorShortcut(event, { ...shortcutHandlerContext, editorSurfaceActive: false }),
+  onShortcut: event => {
+    // Preview forwards pointer presses to the surface, but its key events stay inside the frame.
+    editorToast.clear();
+    return handleEditorShortcut(event, { ...shortcutHandlerContext, editorSurfaceActive: false });
+  },
   onSearchResultsChanged: () => {
     if (getActiveEditorMode() === 'preview') findPanelController.updateFindStatusSummary();
   },
@@ -4069,14 +4074,18 @@ feedbackVersionPopover = createFeedbackVersionPopover({
   focusNext: () => sponsorProjectButton.focus()
 });
 feedbackVersionPopover.setLanguage(activeUiLanguage);
-const reportClipboardFailure = () => failureNotice.setFailureNotice(() => ({ title: activeUiLanguage === 'zh-CN' ? '剪贴板操作失败' : 'Clipboard operation failed', message: activeUiLanguage === 'zh-CN' ? '请重试。' : 'Please retry.' }), 'warning');
+const reportCopyFailure = () => editorToast.show(activeUiLanguage === 'zh-CN' ? '复制失败，请重试' : 'Copy failed. Please retry.', 'warning');
+document.addEventListener(CODE_COPY_FAILED_EVENT, reportCopyFailure);
 const pastePlainFromHost = async () => {
   const activeEditor = editor;
   if (!activeEditor || getActiveEditorMode() === 'preview') return;
   const state = activeEditor.view.state; const focus = document.activeElement;
   const native = focus instanceof HTMLTextAreaElement ? { value: focus.value, from: focus.selectionStart, to: focus.selectionEnd, direction: focus.selectionDirection } : null;
   const value = await editorServicesTransport.request({ action: 'readClipboard' });
-  if (!value || !('text' in value)) { reportClipboardFailure(); return; }
+  if (!value || !('text' in value)) {
+    editorToast.show(activeUiLanguage === 'zh-CN' ? '粘贴失败，请重试' : 'Paste failed. Please retry.', 'warning');
+    return;
+  }
   if (editor !== activeEditor || getActiveEditorMode() === 'preview' || !state.doc.eq(activeEditor.view.state.doc) || !state.selection.eq(activeEditor.view.state.selection) || focus !== document.activeElement) return;
   if (native && focus instanceof HTMLTextAreaElement && (focus.value !== native.value || focus.selectionStart !== native.from || focus.selectionEnd !== native.to || focus.selectionDirection !== native.direction)) return;
   activeEditor.pastePlainText(value.text);
@@ -4084,7 +4093,12 @@ const pastePlainFromHost = async () => {
 const copyTableToHost = async (format: 'markdown' | 'csv') => {
   const text = editor?.getTableClipboardText?.(format);
   if (typeof text !== 'string') return;
-  if (!await editorServicesTransport.request({ action: 'writeClipboard', text })) reportClipboardFailure();
+  const result = await editorServicesTransport.request({ action: 'writeClipboard', text });
+  if (!result || !('text' in result)) { reportCopyFailure(); return; }
+  const zh = activeUiLanguage === 'zh-CN';
+  editorToast.show(format === 'csv'
+    ? (zh ? '已复制为 CSV' : 'Copied as CSV')
+    : (zh ? '已复制为 Markdown 表格' : 'Copied as a Markdown table'), 'success');
 };
 const imageStorageTransport = createImageStorageTransport(request => vscode.postMessage(request));
 const uiColorsTransport = createUiColorsTransport(request => vscode.postMessage(request));
@@ -4104,6 +4118,7 @@ const refreshUiColors = () => {
 const imageLocationSettings = createImageLocationSettings({ language: activeUiLanguage, request: request => imageStorageTransport.request(request) });
 const previewPresetTransport = createPreviewPresetTransport(request => vscode.postMessage(request));
 const previewPresetSettings = createPreviewPresetSettings({
+  toast: editorToast.show,
   request: action => previewPresetTransport.request(action),
   getDiagnostics: () => previewController.getPresetDiagnostics(),
   changed: () => settingsWindow?.present()
@@ -4692,6 +4707,7 @@ const terminateWebviewSession = () => {
   editingPreferencesTransport.dispose();
   uiColorsTransport.dispose();
   attachmentOrganizer.cancel();
+  document.removeEventListener(CODE_COPY_FAILED_EVENT, reportCopyFailure);
   editorToast.dispose();
   editorServicesTransport.dispose();
   documentStatistics.dispose();

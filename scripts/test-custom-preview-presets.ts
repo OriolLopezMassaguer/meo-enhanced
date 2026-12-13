@@ -51,6 +51,12 @@ assert.ok(decodePreviewPresetRequest({ type: 'previewPresetRequest', requestId: 
 assert.equal(decodePreviewPresetRequest({ type: 'previewPresetRequest', requestId: 'test', action: 'guide', language: 'auto' }), null, 'Guide routing requires the resolved panel language');
 assert.equal(decodePreviewPresetRequest({ type: 'previewPresetRequest', requestId: '', action: 'import', language: 'en' }), null);
 assert.equal(decodePreviewPresetResponse({ type: 'previewPresetResult', requestId: 'test', result: { ok: true, value: { changed: 'true' } } }), null);
+const importResponse = (importedName: unknown, changed = true) => ({
+  type: 'previewPresetResult', requestId: 'import', result: { ok: true, value: { changed, importedName } }
+});
+assert.deepEqual(decodePreviewPresetResponse(importResponse('测试预设')), importResponse('测试预设'));
+for (const name of [false, '', ' ', 'name\nother', 'a'.repeat(81)]) assert.equal(decodePreviewPresetResponse(importResponse(name)), null);
+assert.equal(decodePreviewPresetResponse(importResponse('Canceled', false)), null);
 assert.ok(decodePreviewPresetResponse({ type: 'previewPresetResult', requestId: 'test', result: { ok: false, error: { code: 'operation-failed', message: 'Failed' } } }));
 assert.equal(await readFile('preview-presets/preset.schema.json', 'utf8'), await readFile('schemas/custom-preview-preset.schema.json', 'utf8'), 'The online authoring schema stays synchronized with the offline runtime schema');
 for (const [filename, alternate] of [['README.md', 'README.zh-CN.md'], ['README.zh-CN.md', 'README.md']]) {

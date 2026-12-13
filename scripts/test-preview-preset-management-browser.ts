@@ -61,7 +61,8 @@ try {
       if (message.action === 'remove') { await library.remove(message.preset); disabled.delete(message.preset); }
       const changed = ['setEnabled', 'import', 'remove'].includes(message.action);
       if (changed) await broadcast();
-      return { type: 'previewPresetResult', requestId: message.requestId, result: { ok: true, value: { changed } } };
+      const importedName = message.action === 'import' ? library.get('user:imported-notes')!.name[message.language as 'zh-CN' | 'en'] : undefined;
+      return { type: 'previewPresetResult', requestId: message.requestId, result: { ok: true, value: { changed, importedName } } };
     });
     await page.addScriptTag({ content: `window.acquireVsCodeApi=()=>({getState(){},setState(){},postMessage(message){window.__presetHost(message).then(response=>{if(response)window.dispatchEvent(new MessageEvent('message',{data:response}));});}});` });
     await page.addScriptTag({ content: await build.outputs[0].text() });
@@ -97,6 +98,9 @@ try {
     fileGate = undefined; release();
     await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.settings-item[data-preset-action="guide"] button')!.disabled);
     assert.deepEqual(await inspect(), { replacedIds, keptControls: true }, 'File operations replace only the changed preset row');
+    const notices = await page.$$eval('.settings-window[open] .meo-editor-toast > span', items => items.map(item => item.textContent));
+    assert.deepEqual(notices, action === 'import' && outcome === 'success' ? [`已导入预设「${importName}」`] : []);
+    assert.equal(await sibling.$('.meo-editor-toast > span'), null, 'Catalog broadcasts must stay silent in other editors');
     await nodes.dispose(); fileOutcome = 'success';
   };
   await choose(page, preset.id); await choose(sibling, preset.id);
@@ -195,6 +199,8 @@ try {
   importCss = '\n/* Updated preset CSS */';
   importName = '更新后的测试预设';
   await fileOperation('import', ['user:imported-notes']);
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.settings-window .meo-editor-toast > span')!).opacity === '1');
+  await page.screenshot({ path: 'tmp/preset-management/06-import-toast.png' });
   assert.equal(await page.$eval('[data-preset="user:imported-notes"] .settings-item-title', el => el.textContent), importName, 'Updated names reach the replaced row');
   await fileOperation('import', [], 'error');
   assert.equal(await page.$eval('[data-preset="user:imported-notes"] .settings-preset-info', el => el.classList.contains('has-error')), true, 'Failed updates change the existing information button');

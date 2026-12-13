@@ -1,6 +1,8 @@
 import { createElement, Copy, Check, TextCursorInput } from 'lucide';
 import { getUiStrings, type UiLanguage } from '../application/uiLanguage';
 
+export const CODE_COPY_FAILED_EVENT = 'meo-code-copy-failed';
+
 /** Pass the target document for iframe controls so events and tooltips share its DOM realm. */
 export function createCopyCodeButton(
   codeContent: string | (() => string | null),
@@ -38,8 +40,9 @@ export function createCopyCodeButton(
       if (attempt !== copyAttempt) return;
       updateIcon(true);
       feedbackTimeout = setTimeout(() => updateIcon(false), 2000);
-    } catch (error) {
-      if (attempt === copyAttempt) console.error('Failed to copy:', error);
+    } catch {
+      // Live and Preview share the editor document even when the button lives in an iframe.
+      if (attempt === copyAttempt && button.isConnected) document.dispatchEvent(new Event(CODE_COPY_FAILED_EVENT));
     }
   };
 

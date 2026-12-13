@@ -121,6 +121,21 @@
 - 尚在完善的功能使用 `webview/src/adapters/betaBadge.ts` 的 `createBetaBadge(language)`，在名称右侧以 6px 间距放置紧凑的 `Beta` 圆角矩形标签；外观设置在目录项标记 `beta: true`。标签复用 `surface-field`、`accent-text` 和 `border-float`，悬停或键盘聚焦通过共用说明气泡提示可能存在交互或显示问题，中英文同步维护。标签只说明成熟度，不触发操作。
 - 按钮宽度随文字变化，高度、文字内边距和圆角参照调色弹窗中的“取消 / 应用”。同一横幅里的强调、普通、关闭按钮尺寸协调；强调按钮用反色，普通按钮用中性边框，关闭按钮保持低强调。
 
+## 操作结果反馈
+
+先判断用户能否直接确认结果，再看是否需要用户继续处理。同一次操作只给一处结果反馈，取消时保持安静。
+
+| 情况 | 反馈方式 | 示例 |
+| --- | --- | --- |
+| 日常操作、结果直接可见或控件已有反馈 | 成功时不额外提示 | 普通复制、剪切、粘贴、保存、切换模式或主题、展开工具栏。代码块和版本信息复制沿用按钮勾号 |
+| 额外处理的结果不易看出，且无需后续操作 | 成功或信息轻提示，说明具体结果 | “已复制为 Markdown 表格”“已复制为 CSV”“已导入预设「名称」”、附件整理完成或无需更新 |
+| 失败后可以直接重试，无需查看详情 | 警告轻提示 | “复制失败，请重试”“粘贴失败，请重试” |
+| 需要确认、查看详情、定位文件或恢复操作 | 保留可查看的就地说明、横幅、对话框或宿主通知 | 覆盖预设、附件部分失败、保存结果未知、带路径或打开操作的导出结果 |
+
+轻提示（Toast）由发起操作的编辑器在结果确认后显示。同步到其他窗口的状态变化不重复提示。编辑区底部居中，距底边 32px；在模态窗口内发起时，提示放在该窗口内，随窗口关闭清除。每次只显示一条，新结果替换旧结果。提示不抢焦点、不拦截点击、不改变布局或滚动位置，使用 `role="status"` 宣读完整内容。
+
+成功用 `success` 勾号，信息用 `accent-text` 信息图标，均停留 2 秒。警告用 `warning` 三角图标，停留 3 秒。正文使用普通文字色，简短写明格式、对象或结果，避免笼统的“操作成功”。不加倒计时、按钮或独立开关，继续输入或点击时可提前消失。
+
 ## 说明气泡
 
 - 共用气泡由 `webview/src/adapters/tooltip.ts` 创建，外观集中在 `webview/src/styles.css`。Bootstrap 用 `bindTooltips(document.body)` 统一接入动态控件及 Preview 内文档；控件提供 `data-tooltip`，可选 `data-tooltip-shortcut`、`data-tooltip-kind` 和 `data-tooltip-placement`（方向值为 `top`、`bottom`、`left`、`right` 之一），不再写原生 `title`。直接创建组件使用 `createTooltip(anchor, { content, placement, focusTarget })`，其中 `placement` 和 `focusTarget` 可省略；显式参数优先于 DOM 元数据，未指定方向时自动定位。多状态按钮用 `data-tooltip-live-update="true"` 或 `createTooltip` 的 `liveUpdate: true` 显式启用实时更新。需要将信息图标与所在按钮的键盘焦点关联时传入 `focusTarget`，所属控件销毁时调用 `dispose`。
