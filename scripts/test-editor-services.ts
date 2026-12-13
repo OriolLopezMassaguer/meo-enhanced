@@ -295,6 +295,24 @@ try {
   assert.equal(decision([0, 0]), null);
   assert.equal(decision([-1]), null);
   assert.equal(decision([512]), null);
+  const typed = (destination: unknown) => decodeEditorServiceRequest(request({
+    action: 'reviewAttachments', decision: { revision: 1, choice: 'confirm', selected: [], destination }
+  }));
+  assert.ok(typed('./整理 资料'));
+  for (const invalid of [true, '', 'a\0b', 'a\nb', 'x'.repeat(32769)]) assert.equal(typed(invalid), null);
+  const book = '[book](book.pdf#page=2)';
+  const manual = (destination: string) => organize(book, undefined, async ({ revision }) =>
+    ({ choice: 'confirm', revision, selected: [], destination }));
+  assert.equal(rewrite(book, (await manual('./整理 资料')).attachmentEdits), '[book](./整理%20资料/book.pdf#page=2)');
+  assert.equal(await fs.readFile(path.join(notes, '整理 资料', 'book.pdf'), 'utf8'), 'document');
+  assert.equal(rewrite(book, (await manual(chosen)).attachmentEdits), '[book](./user%20folder/book.pdf#page=2)');
+  const invalidPaths = ['//server/folder', 'file:///notes', 'book.pdf', '  '];
+  if (process.platform === 'win32') invalidPaths.push(/^z:/i.test(notes) ? 'Y:/newFolder' : 'Z:/newFolder', 'images/CON', 'C:relative', 'images/bad*name');
+  const retried = await organize(book, undefined, async ({ revision, keepInput, folderError }) => {
+    if (revision > 1) { assert.equal(keepInput, true); assert.ok(folderError); }
+    return { choice: 'confirm', revision, selected: [], destination: invalidPaths[revision - 1] ?? '../公共附件' };
+  });
+  assert.equal(rewrite(book, retried.attachmentEdits), '[book](../公共附件/book.pdf#page=2)');
   assert.equal(wire({ attachmentEdits: [organized.attachmentEdits[0], organized.attachmentEdits[0]] }), null);
   assert.equal(wire({ attachmentEdits: [{ from: 0, to: 2, insert: 'bad\nline' }] }), null);
   assert.equal(decodeEditorServiceRequest(request({ action: 'organizeAttachments', text: 5 })), null);

@@ -4025,7 +4025,7 @@ const attachmentOrganizer = createAttachmentOrganizer({
   focusEditor: () => editor?.focus(),
   editing: () => getActiveEditorMode() !== 'preview',
   request: (text, signal, review) => editorServicesTransport.request({ action: 'organizeAttachments', text }, signal, review),
-  notice: (title, message, kind) => failureNotice.setFailureNotice({ title, message }, kind)
+  registerInput: input => editorFocusController.registerInput(input)
 });
 const documentCheck = createDocumentCheck({
   root,

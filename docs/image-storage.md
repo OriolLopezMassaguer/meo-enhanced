@@ -59,9 +59,9 @@ mode 可为 default、perDocument、advanced。前两种使用 folder，高级�
 
 在实时或源码模式打开已保存到本地的 Markdown，按 **Alt+/**，选择 **整理文档附件**。扫描使用编辑器里的当前内容，包括尚未保存的修改。
 
-1. 核对目标目录、各类附件的数量和总大小。默认位置是文档旁的 `./assets/文档名/`，也可以选择同一磁盘上的其他本地文件夹。
+1. 核对目标目录、各类附件的数量和总大小。默认位置是文档旁的 `./assets/文档名/`。可直接输入相对于文档的路径或同盘的绝对路径，也可以点击 **浏览…** 选择文件夹。确认整理后才会创建缺少的目录。
 2. 在 **工作区外附件** 中核对实际路径，只勾选愿意复制的文件。默认全部不选。没有打开工作区时，以文档所在目录为界。展开 **未找到或超出限制** 可查看保留原链接的文件。
-3. 点击 **整理附件**。同名同内容的副本会复用，同名不同内容的文件会自动加序号。整理成功的引用会改为相对路径，原件保留。一次撤销可恢复所有链接，已经复制的文件仍留在目标目录。
+3. 点击 **整理附件**。同名同内容的副本会复用，同名不同内容的文件会自动加序号。整理成功的引用会改为相对路径，原件保留。成功提示会自动关闭，复制失败时弹窗保留详情。
 
 支持 Markdown 链接和引用定义、HTML 及 Wiki 引用中的本地图片、音视频、PDF、Office 文件等。网络链接、其他 Markdown 文档、代码示例和无法复制的附件保留原样。整理不会改变以后粘贴图片的保存设置。
 
@@ -75,9 +75,9 @@ mode 可为 default、perDocument、advanced。前两种使用 folder，高级�
 
 ## English
 
-In Live or Source, open a locally saved Markdown file and press **Alt+/** → **Organize attachments**. Review the counts and size, then use the default `./assets/document-name/` folder or choose another folder on the same drive. Check individual paths under **External files** to include files outside the workspace (or the document folder when no workspace is open). Expand **Missing or over limit** to see which links stay unchanged.
+In Live or Source, open a locally saved Markdown file and press **Alt+/** → **Organize attachments**. Keep the default `./assets/document-name/`, type a path relative to the document or an absolute path on the same drive, or click **Browse…**. Missing folders are created on confirmation. Check individual paths under **External files** to include files outside the workspace (or the document folder when no workspace is open). Expand **Missing or over limit** to see which links stay unchanged. The dialog closes automatically on success and stays open if any files fail to copy.
 
-Choose **Organize** to copy local images, media, PDFs, Office files and other supported attachments referenced by Markdown, HTML or Wiki links. The scan includes unsaved edits. Identical copies are reused and name conflicts get a numeric suffix. Only successful references switch to relative paths. Remote links, other Markdown notes, code samples and missing files stay unchanged. Undo restores all links together and keeps both copies and originals. Paste settings stay unchanged.
+Choose **Organize** to copy local images, media, PDFs, Office files and other supported attachments referenced by Markdown, HTML or Wiki links. The scan includes unsaved edits. Identical copies are reused and name conflicts get a numeric suffix. Only successful references switch to relative paths. Remote links, other Markdown notes, code samples and missing files stay unchanged. Originals stay in place. Paste settings stay unchanged.
 
 Each operation supports up to 2 million document characters, 512 distinct candidate targets, 256 MiB of selected files and 10,000 references.
 

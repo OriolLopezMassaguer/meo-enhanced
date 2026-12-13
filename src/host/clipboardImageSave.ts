@@ -210,7 +210,7 @@ export async function ensureCanonicalDirectory(
   }
 }
 
-function isUnsafeWindowsSegment(value: string): boolean {
+export function isUnsafeWindowsSegment(value: string): boolean {
   return /[<>:"|?*\x00-\x1f]/.test(value) || /[. ]$/.test(value)
     || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
 }

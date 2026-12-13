@@ -8,7 +8,7 @@ import { defaultImageStorage } from '../foundation/imageStorage';
 import type { UiLanguage } from '../foundation/uiLanguage';
 import { attachmentSelection, type AttachmentItem } from '../foundation/attachmentSelection';
 import type { AttachmentEdit, AttachmentOrganization, ReviewAttachments } from '../protocol/editorServices';
-import { ensureCanonicalDirectory, resolveClipboardImageDirectory } from './clipboardImageSave';
+import { ensureCanonicalDirectory, isUnsafeWindowsSegment, resolveClipboardImageDirectory } from './clipboardImageSave';
 import { resolveWikiResource } from './wikiResources';
 import {
   attachmentKind, attachmentNames, attachmentTarget, identity, inside, maxAttachmentFiles,
@@ -88,6 +88,17 @@ function relativeFolder(file: string, folder: string) {
   const relative = path.relative(path.dirname(file), folder).split(path.sep).join('/');
   if (path.isAbsolute(relative) || networkPath(folder) || /[\0\r\n]/.test(relative)) return null;
   return relative.startsWith('../') || relative === '..' ? relative : relative ? './' + relative : '.';
+}
+
+function typedFolder(documentPath: string, input: string) {
+  const value = input.trim();
+  if (!value || networkPath(value) || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(value)
+    || /^[a-z][a-z\d+.-]*:/i.test(value) && !(process.platform === 'win32' && /^[a-z]:[\\/]/i.test(value))) return null;
+  const normalized = value.replace(/\\/g, '/');
+  if (process.platform === 'win32' && normalized.replace(/^[a-z]:\//i, '').split('/')
+    .some(part => part && part !== '.' && part !== '..' && isUnsafeWindowsSegment(part))) return null;
+  const folder = path.resolve(path.dirname(documentPath), normalized);
+  return relativeFolder(documentPath, folder) === null ? null : folder;
 }
 
 async function prepareFolder(folder: string) {
@@ -171,33 +182,52 @@ export async function organizeDocumentAttachments(request: Request): Promise<Att
     externalPath: source.external ? displayPath(source.file) : undefined
   }));
   const missing = [...skipped].map(displayPath);
+  let keepInput = false;
+  let folderError: string | undefined;
   for (let revision = 1; ; revision++) {
     signal.throwIfAborted();
-    const prefix = relativeFolder(documentPath, folder);
+    const relative = relativeFolder(documentPath, folder);
     const decision = await request.review({
       revision, documentName: displayPath(path.basename(documentPath)), folder: displayPath(folder),
-      relative: prefix === null ? null : displayPath(prefix), items, missing
+      relative: relative === null ? null : displayPath(relative), items, missing, keepInput, folderError
     });
     signal.throwIfAborted();
     if (!decision || decision.revision !== revision) return cancelled;
     if (decision.choice === 'folder') {
       const picked = await vscode.window.showOpenDialog({ title, canSelectFolders: true, canSelectFiles: false,
         canSelectMany: false, defaultUri: vscode.Uri.file(path.dirname(documentPath)) });
-      if (picked?.[0]?.scheme === 'file' && !picked[0].authority) folder = picked[0].fsPath;
+      folderError = undefined;
+      keepInput = true;
+      if (picked?.[0]?.scheme === 'file' && !picked[0].authority) {
+        folder = picked[0].fsPath;
+        keepInput = false;
+      }
+      continue;
+    }
+    keepInput = true;
+    const destination = decision.destination === undefined ? folder : typedFolder(documentPath, decision.destination);
+    const prefix = destination && relativeFolder(documentPath, destination);
+    if (!destination || !prefix) {
+      folderError = t('请输入有效的相对路径，或与文档同盘的本地路径。', 'Enter a relative path or a local path on the same drive.');
       continue;
     }
     const selected = new Set(decision.selected);
     if (decision.selected.some(index => !sources[index]?.external)) return cancelled;
     const summary = attachmentSelection(items, selected, prefix, text.length);
-    if (!prefix || summary.issue || !summary.count) return cancelled;
+    if (summary.issue === 'references') {
+      folderError = t('引用数量或路径总长度超出限制。', 'Too many references or too much path data.');
+      continue;
+    }
+    if (summary.issue || !summary.count) return cancelled;
     const files = sources.filter((source, index) => !source.external || selected.has(index));
     let names: Map<string, string>;
     try {
-      await prepareFolder(folder);
-      names = new Map((await fs.readdir(folder)).map(name => [name.toLowerCase(), name]));
+      await prepareFolder(destination);
+      names = new Map((await fs.readdir(destination)).map(name => [name.toLowerCase(), name]));
     } catch {
-      return { attachmentEdits: [], warning: t('无法使用目标文件夹。请检查权限，并选择不经过符号链接或目录联接的路径。',
-        'Cannot use the destination. Check permissions and choose a path without symbolic links or junctions.') };
+      folderError = t('无法使用此文件夹。请检查路径和写入权限，避开符号链接和目录联接。',
+        'Check the folder path and write permissions. Avoid symbolic links and junctions.');
+      continue;
     }
     const edits: AttachmentEdit[] = [];
     const failed: string[] = [];
@@ -205,12 +235,12 @@ export async function organizeDocumentAttachments(request: Request): Promise<Att
       signal.throwIfAborted();
       try {
         verifyAttachment(source.stat, await fs.lstat(source.file));
-        const inPlace = identity(path.dirname(source.file)) === identity(folder);
+        const inPlace = identity(path.dirname(source.file)) === identity(destination);
         if (source.refs.every(ref => ref.syntax === 'wiki') && /[#|\[\]\r\n]/.test(inPlace ? prefix + '/' + path.basename(source.file) : prefix)) {
           failed.push(source.file);
           continue;
         }
-        const name = inPlace ? path.basename(source.file) : await copy(source, folder, names, signal);
+        const name = inPlace ? path.basename(source.file) : await copy(source, destination, names, signal);
         const target = prefix + '/' + name;
         for (const ref of source.refs) {
           if (ref.syntax === 'wiki' && /[#|\[\]\r\n]/.test(target)) { failed.push(source.file); continue; }

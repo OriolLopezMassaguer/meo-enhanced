@@ -10067,11 +10067,25 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 .meo-attachment-review h2 small { font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
 .meo-attachment-label, .meo-attachment-stats strong { font-weight: 500; }
 .meo-attachment-target {
-  display: flex; align-items: center; gap: 8px; margin: 7px 0 14px; padding: 4px 5px 4px 10px;
-  border: 1px solid var(--meo-ui-border-control); border-radius: 7px; background: var(--meo-ui-surface-field);
+  display: flex; gap: 8px; margin: 7px 0 14px;
 }
-.meo-attachment-target span { flex: 1; min-width: 0; white-space: pre-wrap; }
-.meo-attachment-review .meo-attachment-change { flex: none; font-size: 12px; min-height: 26px; padding: 2px 9px; background: var(--meo-ui-surface-raised); }
+.meo-attachment-target label {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding-inline: 10px;
+  border: 1px solid var(--meo-ui-border-control); border-radius: 6px; background: var(--meo-ui-surface-field); cursor: text;
+}
+.meo-attachment-target label:focus-within { border-color: var(--meo-ui-focus); }
+.meo-attachment-target label:has([aria-invalid=true]) { border-color: var(--meo-ui-warning); }
+.meo-attachment-target input[type=text] {
+  flex: 1; min-width: 0; height: 32px; padding: 0; border: 0; outline: none;
+  font: inherit; background: transparent; color: inherit; cursor: text;
+}
+.meo-attachment-target input::placeholder { color: var(--meo-ui-text-placeholder); }
+.meo-attachment-review .meo-attachment-change { flex: none; padding-inline: 13px; }
+.meo-attachment-target + p[role=alert] { margin: -6px 0 12px; }
+.meo-attachment-result { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+.meo-attachment-result svg { color: var(--meo-ui-success); }
+.meo-attachment-result[role=alert] svg { color: var(--meo-ui-warning); }
+.meo-attachment-result + p { margin: 6px 0 0 27px; white-space: pre-wrap; }
 .meo-attachment-stats, .meo-attachment-stats span, .meo-attachment-review summary {
   display: flex; align-items: center; gap: 6px;
 }
@@ -10085,7 +10099,8 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   margin-inline: -5px; border-radius: 5px; padding: 5px; cursor: pointer;
 }
 .meo-attachment-external label { align-items: center; margin-top: 3px; padding-block: 4px; }
-.meo-attachment-external input { margin: 0; flex: none; width: 15px; height: 15px; accent-color: var(--meo-ui-accent); }
+.meo-attachment-external input { margin: 0; flex: none; width: 15px; height: 15px; accent-color: var(--meo-ui-accent); cursor: pointer; }
+.meo-attachment-external label:has(:disabled), .meo-attachment-external input:disabled { cursor: default; }
 .meo-attachment-external label span { white-space: pre-wrap; unicode-bidi: isolate; }
 .meo-attachment-review details { padding-top: 8px; margin-top: 10px; }
 .meo-attachment-review details[open] svg { transform: rotate(90deg); }

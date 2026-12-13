@@ -186,14 +186,15 @@ try {
               from:match.index, to:match.index+match[0].length, insert:'./assets/settings/manual.pdf'
             }));
             const respond=value=>queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value}}})));
-            const preview=revision=>respond({attachmentReview:{revision,documentName:'方案.md',folder:'D:/Projects/docs/assets/方案',
+            const preview=(revision,extra={})=>respond({attachmentReview:{revision,...extra,documentName:'方案.md',folder:'D:/Projects/docs/assets/方案',
               relative:revision===1?'./assets/方案':'./images',
               items:[...Array.from({length:7},()=>({kind:'image',bytes:18350,references:1})),
                 {kind:'other',bytes:64400,references:1,externalPath:'D:/Downloads/产品需求调研报告.pdf'}],
               missing:['demo-assets/meo-logo.png','./assets/local-preview.svg','./images/illustration.png','../reference/guide.pdf','../archive/overview.png']}});
             window.__reviewDecision=d=>{
-              if(d.choice==='folder') return preview(2);
-              const reply=()=>respond({attachmentEdits});
+              if(d.choice==='folder') return preview(d.revision+1,{keepInput:!!window.__cancelPicker});
+              if(d.destination==='bad:path') return preview(d.revision+1,{keepInput:true,folderError:'Invalid destination'});
+              const reply=()=>respond({attachmentEdits,warning:window.__attachmentWarning});
               if (window.__holdOrganization) window.__finishOrganization=reply;
               else reply();
             };
@@ -737,29 +738,66 @@ try {
       await page.waitForFunction(() => (window as any).__messages.some((m: any) => m.action === 'organizeAttachments'));
       const modal = '.meo-attachment-review[open]';
       await page.waitForSelector(modal);
-      assert.ok(await page.$eval(modal, el => el.matches(':modal') && !el.querySelector('input')!.checked &&
+      const check = '.meo-attachment-external input';
+      const pathInput = '#meo-attachment-path';
+      assert.equal(await page.$eval(check, input => getComputedStyle(input).cursor), 'pointer');
+      assert.ok(await page.$eval(modal, el => el.matches(':modal') && !el.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked &&
         !el.querySelector('details')!.open && el.querySelector('.meo-attachment-stats')!.textContent!.includes('7')));
       await capture(large ? 'attachments-light' : 'attachments-dark');
-      await page.click(modal + ' input');
+      await page.click(check);
       await page.click(modal + ' summary');
       await page.waitForSelector(modal + ' details > div');
       assert.equal((await page.$$(modal + ' details > div')).length, 5);
       await capture(large ? 'attachments-light-open' : 'attachments-dark-open');
       await page.click('.meo-attachment-change');
-      await page.waitForFunction(() => document.querySelector('.meo-attachment-target span')?.textContent === './images');
-      assert.ok(await page.$eval(modal, el => el.querySelector('input')!.checked && el.querySelector('details')!.open &&
+      await page.waitForFunction(() => document.querySelector<HTMLInputElement>('#meo-attachment-path')?.value === './images');
+      assert.ok(await page.$eval(modal, el => el.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked && el.querySelector('details')!.open &&
         el.querySelector('.meo-attachment-stats')!.textContent!.includes('8')));
       await page.setViewport({ width: 320, height: 370 });
       assert.ok(await page.$eval(modal, el => el.scrollWidth <= el.clientWidth && el.querySelector('footer')!.getBoundingClientRect().bottom <= innerHeight &&
         el.querySelector('.meo-review-body')!.scrollWidth <= el.querySelector('.meo-review-body')!.clientWidth));
       await page.setViewport({ width: 1100, height: 780 });
+      await page.click(pathInput);
+      await chord('a');
+      await page.keyboard.press('Backspace');
+      assert.ok(await page.$('.meo-attachment-confirm:disabled'));
+      await page.keyboard.type('bad:path');
       await page.click('.meo-attachment-confirm');
-      await page.waitForSelector(modal, { hidden: true });
+      await page.waitForSelector('#meo-attachment-path[aria-invalid=true]');
+      assert.equal(await page.$eval(pathInput, input => (input as HTMLInputElement).value), 'bad:path');
+      await chord('a');
+      await page.keyboard.type('./assets/settings');
+      await page.evaluate(() => { (window as any).__cancelPicker = true; });
+      await page.click('.meo-attachment-change');
+      await page.waitForSelector('.meo-attachment-confirm:enabled');
+      assert.equal(await page.$eval(pathInput, input => (input as HTMLInputElement).value), './assets/settings');
+      assert.equal((await editor()).text, original, 'typing a destination never edits Markdown');
+      await page.click('.meo-attachment-confirm');
+      await page.waitForSelector('.meo-attachment-result[role=status]');
+      assert.match(await page.$eval('.meo-attachment-result', el => el.textContent!), /2/);
+      assert.equal(await page.$('.meo-attachment-review-body > p'), null, 'success only shows the result');
+      await capture(large ? 'attachments-result-light' : 'attachments-result-dark');
+      await page.waitForSelector(modal, { hidden: true, timeout: 4000 });
+      assert.equal(await page.$('.editor-notice:not([hidden])'), null);
       assert.deepEqual(await page.evaluate(() => (window as any).__messages.findLast((m: any) => m.action === 'reviewAttachments').decision),
-        { choice: 'confirm', revision: 2, selected: [7] });
+        { choice: 'confirm', revision: 4, selected: [7], destination: './assets/settings' });
       assert.equal((await editor()).text, original.replaceAll('docs/manual.pdf', './assets/settings/manual.pdf'));
       await chord('z');
       assert.equal((await editor()).text, original, 'both attachment links undo as one edit');
+      if (!large) {
+        await page.evaluate(() => { (window as any).__attachmentWarning = '以下附件未能整理，保留原链接：report.pdf'; });
+        await action('整理文档附件');
+        await page.waitForSelector('.meo-attachment-confirm');
+        await page.click('.meo-attachment-confirm');
+        await page.waitForSelector('.meo-attachment-result[role=alert]');
+        await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 2000)));
+        assert.match(await page.$eval(modal, el => el.textContent!), /report\.pdf/);
+        await capture('attachments-warning');
+        await page.click(modal + ' footer button');
+        await page.waitForSelector(modal, { hidden: true });
+        await chord('z');
+        assert.equal((await editor()).text, original);
+      }
       await page.evaluate(() => { (window as any).__holdOrganization = true; });
       await action('整理文档附件');
       await page.waitForSelector(modal);
@@ -768,7 +806,7 @@ try {
       assert.equal((await editor()).text, original);
       await action('整理文档附件');
       await page.waitForSelector('.meo-attachment-confirm');
-      await page.click(modal + ' input');
+      await page.click(check);
       await page.click(modal + ' summary');
       await page.click('.meo-attachment-confirm');
       await page.waitForFunction(() => !!(window as any).__finishOrganization);

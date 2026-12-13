@@ -5,6 +5,8 @@ import { maxAttachmentEdits, maxAttachmentEditCharacters, maxAttachmentFiles, ty
 export const organizeAttachmentsTimeoutMs = 10 * 60_000;
 export type AttachmentReview = {
   readonly revision: number;
+  readonly keepInput?: boolean;
+  readonly folderError?: string;
   readonly documentName: string;
   readonly folder: string;
   readonly relative: string | null;
@@ -12,7 +14,7 @@ export type AttachmentReview = {
   readonly missing: readonly string[];
 };
 export type AttachmentDecision = { readonly revision: number } & (
-  { readonly choice: 'folder' } | { readonly choice: 'confirm'; readonly selected: readonly number[] }
+  { readonly choice: 'folder' } | { readonly choice: 'confirm'; readonly selected: readonly number[]; readonly destination?: string }
 );
 export type ReviewAttachments = (review: AttachmentReview) => Promise<AttachmentDecision | undefined>;
 
@@ -39,6 +41,8 @@ const natural = (value: unknown): value is number => typeof value === 'number' &
 const pathLabel = (value: unknown): value is string => typeof value === 'string' && !!value && value.length <= 32768;
 function isReview(value: unknown): value is AttachmentReview {
   return record(value) && natural(value.revision) && pathLabel(value.documentName) && pathLabel(value.folder)
+    && (value.keepInput === undefined || typeof value.keepInput === 'boolean')
+    && (value.folderError === undefined || pathLabel(value.folderError))
     && (value.relative === null || pathLabel(value.relative))
     && Array.isArray(value.items) && value.items.length <= maxAttachmentFiles && value.items.every(item =>
       record(item) && (item.kind === 'image' || item.kind === 'media' || item.kind === 'other')
@@ -54,9 +58,10 @@ export function decodeEditorServiceRequest(value: unknown): EditorServiceMessage
     if (!record(d) || !natural(d.revision)) return null;
     const base = { type: value.type, action: value.action, requestId: value.requestId } as const;
     if (d.choice === 'folder') return { ...base, decision: { choice: d.choice, revision: d.revision } };
-    if (d.choice === 'confirm' && Array.isArray(d.selected) && d.selected.length <= maxAttachmentFiles &&
+    if (d.choice === 'confirm' && (d.destination === undefined || pathLabel(d.destination) && !/[\0\r\n]/.test(d.destination))
+      && Array.isArray(d.selected) && d.selected.length <= maxAttachmentFiles &&
       d.selected.every(id => natural(id) && id < maxAttachmentFiles) && new Set(d.selected).size === d.selected.length)
-      return { ...base, decision: { choice: d.choice, revision: d.revision, selected: d.selected } };
+      return { ...base, decision: { choice: d.choice, revision: d.revision, selected: d.selected, destination: d.destination } };
     return null;
   }
   if (value.action === 'cancelDocumentCheck' || value.action === 'cancelOrganizeAttachments') return { type: value.type, requestId: value.requestId, action: value.action };
