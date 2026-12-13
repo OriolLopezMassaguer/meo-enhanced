@@ -544,10 +544,12 @@ try {
     await page.click('.more-tools-settings-button');
     await page.waitForSelector('.settings-window[open] [data-setting=toolbarLayout]');
     assert.equal(await page.$('[data-setting=writingStyle]'), null);
-    assert.ok(await page.$eval('.settings-navigation', el => {
-      const color = getComputedStyle(el).backgroundColor;
-      return color === 'rgba(0, 0, 0, 0)' || color === getComputedStyle(el.closest('.settings-window')!).backgroundColor;
-    }), 'Settings navigation should share the window background');
+    assert.ok(await page.$eval('.settings-navigation', nav => {
+      const active = nav.querySelector<HTMLElement>('.settings-tab[aria-selected="true"]')!;
+      const content = document.querySelector('.settings-content')!.getBoundingClientRect();
+      return nav.contains(document.querySelector('.settings-search')) && nav.getBoundingClientRect().right <= content.left
+        && getComputedStyle(nav).borderRightWidth === '1px' && getComputedStyle(active).backgroundColor !== 'rgba(0, 0, 0, 0)';
+    }), 'The sidebar groups search and categories, with a divider and visible selection');
     await page.evaluate(async () => { await new Promise(requestAnimationFrame); await Promise.allSettled(document.querySelector('.settings-window')!.getAnimations({subtree: true}).filter(a => a.effect?.getTiming().iterations === 1).map(a => a.finished)); });
     await capture('settings');
     await page.click('.settings-close');
@@ -2665,7 +2667,7 @@ try {
         await page.click(`[data-setting="language"] [data-value="${language}"]`);
         await page.click('[data-tab="appearance"]'); await page.click(`[data-appearance-mode="${appearance}"]`);
         await page.click('[data-tab="general"]');
-        await page.click('.settings-jump[data-section="math"]');
+        await page.$eval('#meo-settings-math', section => section.scrollIntoView({ block: 'start' }));
         await fs.mkdir('.local/latex-delimiters', { recursive: true });
         await page.screenshot({ path: `.local/latex-delimiters/settings-${language}-${appearance}.png` });
         assert.equal(await page.$eval('[data-setting="latexDelimiters"] .settings-item-title', e => e.textContent), language === 'zh-CN'
@@ -2773,7 +2775,7 @@ try {
     console.log('LaTeX settings switch: visible bilingual UI, off/on, normal/worker paths, Source/Live/table/Preview, external updates and unchanged source passed');
     await closeTestBrowser(browser); process.exit(0);
   } else if (process.argv.includes('--extras-only')) {
-    const tabs = ['general', 'appearance', 'typing', 'presets', 'shortcuts', 'about'];
+    const tabs = ['general', 'appearance', 'typing', 'images', 'presets', 'shortcuts', 'about'];
     for (const text of ['# Notes\n\nUnchanged content', '# Notes\n\n' + 'Document paragraph.\n\n'.repeat(7000)]) {
       await openFixture(text);
       await page.waitForFunction(() => !!document.querySelector('.editor-wrapper:not(.meo-preload-editor-shell) .cm-content')
@@ -2781,7 +2783,7 @@ try {
       const open = async () => { await page.click('.more-tools-wrapper > .format-button'); await page.click('.more-tools-settings-button'); };
       await open();
       const visibleTabs = () => page.$$eval('.settings-tab', nodes => nodes.map(node => (node as HTMLElement).dataset.tab));
-      assert.deepEqual(await visibleTabs(), tabs, 'Only the six published settings tabs are exposed');
+      assert.deepEqual(await visibleTabs(), tabs, 'Only the seven published settings tabs are exposed');
       for (const state of [{ installed: false, version: '', features: [] }, { installed: true, version: '0.1.0', features: [] },
         { installed: true, version: '0.1.0', features: [{ id: 'mindmap', label: 'Mind map', description: 'Document mind maps.', enabled: true, active: true, failed: false }] }]) {
         await page.evaluate(state => window.dispatchEvent(new MessageEvent('message', { data: { type: 'extensionFeaturesChanged', state } })), state);
@@ -2802,8 +2804,13 @@ try {
         assert.ok((await page.$$eval('.settings-tab-badge', nodes => nodes.map(node => node.textContent))).every(count => count === '0'),
           'Search must not count unpublished Extras settings');
         await page.click('.settings-search-clear');
-        await page.setViewport({ width: 640, height: 640 });
-        assert.equal(await page.$eval('.settings-content', e => e.scrollWidth <= e.clientWidth + 1), true);
+        for (const width of [320, 430, 640]) {
+          await page.setViewport({ width, height: 640 });
+          await page.waitForSelector('.settings-tabs[aria-orientation="horizontal"]');
+          assert.equal(await page.$eval('.settings-tabs', e => e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1), true,
+            `All category names fit at ${width}px in ${language}`);
+          assert.equal(await page.$eval('.settings-content', e => e.scrollWidth <= e.clientWidth + 1), true);
+        }
         if (process.env.MEO_SETTINGS_SCREENSHOTS) {
           const directory = path.resolve(process.env.MEO_SETTINGS_SCREENSHOTS); await fs.mkdir(directory, { recursive: true });
           await page.screenshot({ path: path.join(directory, `extras-hidden-${language}-${appearance}.png`) });
@@ -2995,8 +3002,13 @@ try {
   assert.equal(await page.$eval('.settings-about-copy', element => element.getAttribute('aria-label')), '复制版本信息', 'Reopening retires prior clipboard feedback');
   await page.click('.settings-tab[data-tab="general"]');
   assert.equal(await page.$eval('.settings-window', element => (element as HTMLDialogElement).open), true);
-  const generalSettingIds = ['toolbarLayout', 'language', 'lineNumbers', 'foldCode', 'width', 'widthValue',
-    'boldHeadings', 'stickyHeader', 'restorePosition', 'largeDocument', 'latexDelimiters'];
+  const generalSettingIds = ['language', 'toolbarLayout', 'lineNumbers', 'foldCode', 'stickyHeader', 'boldHeadings',
+    'width', 'widthValue', 'restorePosition', 'largeDocument', 'latexDelimiters'];
+  assert.equal(await page.$eval('.settings-content > :first-child', group => group.id), 'meo-settings-interface');
+  assert.ok(await page.$eval('[data-setting="language"]', row => {
+    const pane = row.closest('.settings-content')!.getBoundingClientRect(), bounds = row.getBoundingClientRect();
+    return bounds.top >= pane.top && bounds.bottom <= pane.bottom;
+  }), 'Interface language is visible before scrolling');
   assert.deepEqual(await page.$$eval('.settings-item', elements => elements.map(el => el.getAttribute('data-setting'))), generalSettingIds);
   for (const [setting, type] of [['boldHeadings', 'setBoldHeadings'], ['stickyHeader', 'setTableStickyHeader']]) {
     const toggle = `[data-setting="${setting}"] .settings-switch`;
@@ -3011,7 +3023,7 @@ try {
   const height = await page.$eval('.settings-window', element => element.getBoundingClientRect().height);
   assert.equal(await page.$('[data-setting="fontSize"]'), null, 'font size moves out of General');
   await page.click('[data-tab="appearance"]');
-  await page.click('.settings-jump[data-section="appearanceTypography"]');
+  await page.$eval('#meo-settings-appearanceTypography', section => section.scrollIntoView({ block: 'start' }));
   const fontStepper = '.settings-item[data-setting="fontSize"] .editor-font-size-stepper';
   await page.click('[data-setting="fontSize"] [data-value="auto"]');
   assert.equal(await page.$eval(fontStepper, element => element.getAttribute('aria-disabled')), 'true');
@@ -3043,7 +3055,7 @@ try {
   await page.click('[data-setting="lineHeight"] .appearance-typography-reset');
   assert.equal(await page.$eval(lineSpacing + ' output', el => el.textContent), '1.5 倍');
   await page.click('.settings-tab[data-tab="typing"]');
-  const typingSettingCount = Object.keys(defaultInputAssistance).length + 1; // Includes image storage.
+  const typingSettingCount = Object.keys(defaultInputAssistance).length;
   assert.equal(await page.$$eval('.settings-item', elements => elements.length), typingSettingCount);
   const pasteOptionsSwitch = '[data-setting="showPasteOptions"] [role="switch"]';
   assert.equal(await page.$eval(pasteOptionsSwitch, e => e.getAttribute('aria-label')), '显示粘贴选项');
@@ -3186,7 +3198,7 @@ try {
   await page.click('.settings-search-clear');
 
   // Exercise the production settings control with the same Host path resolver as clipboard writes.
-  await page.click('.settings-tab[data-tab="typing"]');
+  await page.click('.settings-tab[data-tab="images"]');
   await page.click('.settings-search'); await page.keyboard.type('图片');
   await page.waitForFunction(() => !!document.querySelector<HTMLInputElement>('#meo-image-folder') && !document.querySelector<HTMLInputElement>('#meo-image-folder')!.disabled);
   assert.equal(await page.$$eval('.settings-item', elements => elements.length), 1);
@@ -3345,10 +3357,11 @@ try {
   }, textBeforeImagePaste);
   if (modeBeforeImagePaste === 'live') await page.click('button[data-mode="live"]');
   await page.click('.more-tools-wrapper > .format-button'); await page.click('.more-tools-settings-button');
+  await page.click('.settings-tab[data-tab="typing"]');
   const cursors = await page.$$eval('.settings-radio-input', elements => elements.map(element => [getComputedStyle(element).cursor, getComputedStyle(element.parentElement!).cursor]));
   assert.ok(cursors.every(([input, label]) => input === 'pointer' && label === 'pointer'));
   await page.click('.settings-search'); await page.keyboard.type('空符号');
-  assert.deepEqual(await page.$$eval('.settings-tab-badge', elements => elements.map(element => [element.textContent, (element as HTMLElement).hidden])), [['0', false], ['0', false], ['1', false], ['0', false], ['0', false], ['0', false]]);
+  assert.deepEqual(await page.$$eval('.settings-tab-badge', elements => elements.map(element => [element.textContent, (element as HTMLElement).hidden])), [['0', false], ['0', false], ['1', false], ['0', false], ['0', false], ['0', false], ['0', false]]);
   assert.equal(await page.$('.settings-tab[data-tab="extensions"]'), null, 'Search keeps the unpublished Extras tab hidden');
   assert.equal(await page.$eval('.settings-searchbox svg', element => getComputedStyle(element).display), 'block');
   await page.click('.settings-tab[data-tab="shortcuts"]');
@@ -3415,6 +3428,7 @@ try {
   await page.keyboard.press('Tab'); assert.notEqual(await page.evaluate(() => document.activeElement?.className), 'settings-recorder');
   await page.click('.settings-recording .settings-button:last-child');
   await page.click('.settings-tab[data-tab="typing"]');
+  await page.$eval('.settings-radio-input', e => e.scrollIntoView({ block: 'center' }));
   const center = await page.$eval('.settings-radio-input', e => { const rect = e.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; });
   assert.equal(await page.evaluate(({ x, y }) => getComputedStyle(document.elementFromPoint(x, y)!).cursor, center), 'pointer');
   await page.click('.settings-tab[data-tab="shortcuts"]');
@@ -3480,8 +3494,13 @@ try {
     assert.equal(await page.$eval('[data-setting="selectionToolbar"] .settings-item-title', e => e.textContent), language === 'en' ? 'Selection toolbar' : '选区工具栏');
     const wrappingDescription = await page.$eval(wrap + ' .settings-description', element => element.textContent ?? '');
     for (const pair of ['<>', '*', '_', '~', '$', '``']) assert.ok(wrappingDescription.includes(pair), language + ': wrapping description includes ' + pair);
-    const selectedColor = await page.$eval('.settings-tab[aria-selected="true"]', e => getComputedStyle(e).color.match(/\d+/g)!.map(Number));
-    assert.ok(selectedColor[2] > selectedColor[0], 'selected tab keeps the product blue accent in both themes');
+    assert.ok(await page.$eval('.settings-tab[aria-selected="true"]', active => {
+      const idle = document.querySelector('.settings-tab[aria-selected="false"]')!;
+      const label = (tab: Element) => getComputedStyle(tab.querySelector('.settings-tab-label')!);
+      const icon = (tab: Element) => getComputedStyle(tab.querySelector('svg')!);
+      return label(active).color === label(idle).color && icon(active).color === icon(idle).color
+        && Number(label(active).fontWeight) > Number(label(idle).fontWeight);
+    }), 'Selection emphasizes the category with weight while keeping the ordinary label and icon colors');
     assert.equal(await page.$eval('.more-tools-section-label:not(:first-child)', e => getComputedStyle(e).borderTopWidth), '0px', 'category uses one separator source');
 
     await page.setViewport({ width: 430, height: 740 });
@@ -3624,19 +3643,19 @@ try {
   await page.close(); page = await browser.newPage(); page.on('pageerror', error => errors.push(String(error)));
   await openFixture();
   await page.waitForFunction(() => !document.querySelector('.mode-toolbar')?.classList.contains('meo-preload-toolbar'));
-  type SearchTab = 'general' | 'appearance' | 'typing' | 'shortcuts';
+  type SearchTab = 'general' | 'appearance' | 'typing' | 'images' | 'shortcuts';
   const searchCases: {tab: SearchTab; id: string; query: string}[] = [];
   for (const locale of ['zh-CN', 'en']) {
     await page.click('.more-tools-wrapper > .format-button'); await page.click('.more-tools-settings-button');
     await page.click('.settings-tab[data-tab="general"]'); await page.click(`[data-setting="language"] [data-value="${locale}"]`);
-    for (const tab of ['general', 'appearance', 'typing', 'shortcuts'] as const) {
+    for (const tab of ['general', 'appearance', 'typing', 'images', 'shortcuts'] as const) {
       await page.click(`.settings-tab[data-tab="${tab}"]`);
       const items = await page.$$eval('.settings-item', elements => elements.map(element => ({
         id: (element as HTMLElement).dataset.setting ?? (element as HTMLElement).dataset.input ?? (element as HTMLElement).dataset.command!,
-        query: element.querySelector('.settings-item-title')!.textContent!,
-        values: [...element.querySelectorAll('.settings-key, .image-location-mode-title, .image-naming-title, .image-location-field-label, .image-location-picker, .image-location-token')].map(control => control.getAttribute('aria-label') ?? control.textContent!)
+        query: element.querySelector('.settings-item-title, .settings-section-title')!.textContent!,
+        values: [...element.querySelectorAll('.settings-key, .image-location-mode-title, .image-naming-title, #meo-image-naming-title, .image-location-field-label, .image-location-picker, .image-location-token')].map(control => control.getAttribute('aria-label') ?? control.textContent!)
       })));
-      assert.equal(items.length, tab === 'general' ? generalSettingIds.length : tab === 'appearance' ? 14 : tab === 'typing' ? typingSettingCount : editorCommandIds.length, 'search inventory includes every setting and command');
+      assert.equal(items.length, tab === 'general' ? generalSettingIds.length : tab === 'appearance' ? 14 : tab === 'typing' ? typingSettingCount : tab === 'images' ? 1 : editorCommandIds.length, 'search inventory includes every setting and command');
       searchCases.push(...items.flatMap(item => [item.query, ...item.values].map(query => ({tab, id: item.id, query}))));
     }
     await page.click('.settings-close');
@@ -3656,7 +3675,7 @@ try {
     ['typing', 'documentSuggestions', '锚点', 'backlink'],
     ['typing', 'html', '闭合标签', 'attribute'],
     ['typing', 'slash', '命令面板', 'command palette'], ['typing', 'emoji', '小黄脸', 'smiley'],
-    ['typing', 'imageStorage', '自定义路径', 'image storage'],
+    ['images', 'imageStorage', '自定义路径', 'image storage'],
     ['shortcuts', 'save', '存盘', 'persist'], ['shortcuts', 'undo', '回退', 'rollback'],
     ['shortcuts', 'bold', '字重', 'strong'], ['shortcuts', 'plain', '无格式粘贴', 'unformatted'],
     ['shortcuts', 'wikiLink', '双向链接', 'backlink'], ['shortcuts', 'codeBlock', '代码片段', 'snippet'],
@@ -3707,7 +3726,7 @@ try {
     await page.setViewport({ width: 1100, height: 780 });
     await page.click('.settings-close');
     await page.click('.more-tools-wrapper > .format-button'); await page.click('.more-tools-settings-button');
-    for (const tab of ['general', 'appearance', 'typing', 'shortcuts'] as const) {
+    for (const tab of ['general', 'appearance', 'typing', 'images', 'shortcuts'] as const) {
       await page.click(`.settings-tab[data-tab="${tab}"]`);
       const results = await page.evaluate(cases => {
         const search = document.querySelector<HTMLInputElement>('.settings-search')!; search.focus();
@@ -3729,16 +3748,23 @@ try {
     await page.click('.settings-search-clear'); await page.click('.settings-tab[data-tab="typing"]');
     await page.click('.settings-search'); await page.keyboard.type(' AUTO  CLOSE ');
     assert.deepEqual(await page.$$eval('.settings-item', elements => elements.map(element => (element as HTMLElement).dataset.setting)), ['pairMode']);
-    await page.click('.settings-search-clear'); await page.keyboard.type('图片 path');
+    await page.click('.settings-search-clear'); await page.click('.settings-tab[data-tab=appearance]');
+    await page.click('.settings-search'); await page.keyboard.type('图片 path');
+    assert.equal(await page.$eval('.settings-tab[data-tab=images] .settings-tab-badge', el => el.textContent), '1');
+    assert.equal(await page.$eval('.settings-search-links button', el => el.textContent), language === 'en' ? 'Image saving' : '图片保存');
+    await page.click('.settings-search-links button');
+    assert.equal(await page.$eval('.settings-page-title', el => el.textContent), language === 'en' ? 'Image saving' : '图片保存');
     assert.deepEqual(await page.$$eval('.settings-item', elements => elements.map(element => (element as HTMLElement).dataset.setting)), ['imageStorage']);
     await page.click('.settings-search-clear'); await page.keyboard.type('图片 theme');
-    assert.deepEqual(await page.$$eval('.settings-tab-badge', elements => elements.map(element => element.textContent)), ['0', '0', '0', '0', '0', '0']);
+    assert.deepEqual(await page.$$eval('.settings-tab-badge', elements => elements.map(element => element.textContent)), ['0', '0', '0', '0', '0', '0', '0']);
     assert.ok(await page.$('.settings-empty'));
     await page.click('.settings-search-clear'); await page.keyboard.type('不自动补全');
+    await page.click('.settings-tab[data-tab=typing]');
     assert.deepEqual(await page.$$eval('.settings-item', elements => elements.map(element => (element as HTMLElement).dataset.setting)), ['pairMode'], 'choice labels are searchable in the other UI language');
     await page.click('.settings-search-clear'); await page.keyboard.type(language === 'en' ? 'image' : '图片');
+    await page.click('.settings-tab[data-tab=images]');
     await page.waitForFunction(() => !!document.querySelector<HTMLInputElement>('#meo-image-rule') && !document.querySelector<HTMLInputElement>('#meo-image-rule')!.disabled);
-    assert.equal(await page.$eval('.image-location-settings .settings-item-title', element => element.textContent), language === 'en' ? 'Image save location' : '图片保存位置');
+    assert.equal(await page.$eval('.image-location-settings .settings-section-title', element => element.textContent), language === 'en' ? 'Image save location' : '图片保存位置');
     if (language === 'zh-CN' && appearance === 'dark') {
       for (let round = 0; round < 4; round++) for (const mode of ['default', 'perDocument', 'advanced']) {
         await page.setViewport({ width: round % 2 ? 320 : 1100, height: 780 });
@@ -3767,12 +3793,12 @@ try {
         if (mode === 'advanced') {
           const centeredButtons = await page.$$eval('.settings-close, .settings-search-clear', buttons => buttons.map(element => {
             const button = element.getBoundingClientRect(), icon = element.querySelector('svg')?.getBoundingClientRect();
-            const search = document.querySelector('.settings-searchbox')!.getBoundingClientRect();
+            const anchor = document.querySelector(element.matches('.settings-close') ? '.settings-page-title' : '.settings-searchbox')!.getBoundingClientRect();
             return { square: Math.abs(button.width - button.height) < 1,
               centered: !!icon && Math.abs((icon.left + icon.right - button.left - button.right) / 2) < 1 && Math.abs((icon.top + icon.bottom - button.top - button.bottom) / 2) < 1,
-              aligned: Math.abs((button.top + button.bottom - search.top - search.bottom) / 2) < 1 };
+              aligned: Math.abs((button.top + button.bottom - anchor.top - anchor.bottom) / 2) < 1 };
           }));
-          assert.deepEqual(centeredButtons, [{square: true, centered: true, aligned: true}, {square: true, centered: true, aligned: true}], language + '/' + appearance + '/' + width + ': close and clear buttons align with the search field and center their icons');
+          assert.deepEqual(centeredButtons, [{square: true, centered: true, aligned: true}, {square: true, centered: true, aligned: true}], language + '/' + appearance + '/' + width + ': close and clear buttons align with the page title and search field respectively and center their icons');
           const descriptions = language === 'en'
             ? ['Document directory', 'File name with extension', 'File name without extension', 'Extension including the dot']
             : ['当前文档目录', '文档名，含扩展名', '文档名，不含扩展名', '扩展名，含点号'];
@@ -3833,7 +3859,8 @@ try {
               await page.screenshot({path: path.join(process.env.MEO_IMAGE_SETTINGS_SCREENSHOT_DIR, 'image-tooltip-' + language + '-' + appearance + '-' + width + '.png')});
             }
           }
-          await page.hover('.image-location-settings .settings-item-title');
+          await page.setViewport({ width, height: 450 });
+          await page.hover('.image-location-settings .settings-section-title');
           assert.ok(await page.$$eval('.image-location-token', elements => elements.every(element => getComputedStyle(document.getElementById(element.getAttribute('aria-describedby')!)!).visibility === 'hidden')), 'moving away immediately hides the variable hints');
           await page.focus('#meo-image-rule'); await page.keyboard.press('Tab'); await page.keyboard.press('Tab');
           await page.waitForFunction(() => {
@@ -3841,7 +3868,11 @@ try {
             return document.getElementById(button.getAttribute('aria-describedby')!)?.classList.contains('is-visible');
           });
           assert.equal(await page.$eval('.image-location-token', element => getComputedStyle(document.getElementById(element.getAttribute('aria-describedby')!)!).visibility), 'visible', 'keyboard focus exposes the same hint after the shared delay');
-          await page.$eval('.settings-content', element => { element.scrollTop += 20; });
+          assert.ok(await page.$eval('.settings-content', element => {
+            const before = element.scrollTop;
+            element.scrollTop += before >= 20 ? -20 : 20;
+            return element.scrollTop !== before;
+          }), 'The image settings pane actually scrolls');
           await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
           assert.ok(await page.$eval('.image-location-token', element => {
             const button = element.getBoundingClientRect(), hint = document.getElementById(element.getAttribute('aria-describedby')!)!.getBoundingClientRect();
@@ -3992,6 +4023,10 @@ try {
     for (const [language, appearance] of [['zh-CN', 'dark'], ['zh-CN', 'light'], ['en', 'dark'], ['en', 'light']]) {
       await page.setViewport({ width: 1100, height: 780 });
       await page.click('.settings-tab[data-tab="general"]'); await page.click(`[data-setting="language"] [data-value="${language}"]`); await page.click('.settings-tab[data-tab="appearance"]'); await page.click(`[data-appearance-mode="${appearance}"]`);
+      await page.click('.settings-tab[data-tab="general"]');
+      await page.$eval('.settings-content', element => { element.scrollTop = 0; });
+      await page.mouse.move(0, 0);
+      await page.screenshot({ path: path.join(directory, `general-${language}-${appearance}.png`) });
       await page.click('.settings-tab[data-tab="about"]');
       await page.screenshot({ path: path.join(directory, `about-${language}-${appearance}.png`) });
       await page.setViewport({ width: 430, height: 740 });
@@ -3999,13 +4034,14 @@ try {
       assert.equal(await page.$eval('.settings-content', element => element.scrollWidth <= element.clientWidth), true, 'About content fits the narrow settings pane');
       await page.setViewport({ width: 1100, height: 780 });
       await page.click('.settings-tab[data-tab="typing"]');
-      await page.click('.settings-jump[data-section="symbols"]');
+      await page.$eval('#meo-settings-symbols', section => section.scrollIntoView({ block: 'start' }));
       await page.screenshot({ path: path.join(directory, `settings-${language}-${appearance}.png`) });
       await page.setViewport({ width: 430, height: 740 });
       await page.screenshot({ path: path.join(directory, `settings-narrow-${language}-${appearance}.png`) });
       await page.setViewport({ width: 1100, height: 780 });
-      await page.click('.settings-jump[data-section="paste"]');
+      await page.$eval('#meo-settings-paste', section => section.scrollIntoView({ block: 'start' }));
       await page.screenshot({ path: path.join(directory, `settings-paste-${language}-${appearance}.png`) });
+      await page.click('.settings-tab[data-tab=images]');
       await page.$eval('.image-naming-modes', element => element.scrollIntoView({block: 'center'}));
       await page.screenshot({ path: path.join(directory, `image-naming-${language}-${appearance}.png`) });
       await page.setViewport({ width: 430, height: 740 });
@@ -4055,7 +4091,7 @@ try {
     return { text: view.state.doc.toString(), focus: view.hasFocus };
   }), { text: largeText, focus: true }, 'The sponsor entry restores the unchanged optimized document');
   assert.deepEqual(errors, []);
-  console.log('Production settings: flat sections, narrow/desktop, real controls, live search, recording/conflict, actual reassigned format operation, reset scope, modal return focus/caret/selection in prose, native cells and embedded editors; scrolled viewport, first-character input, animation/reduced motion, failure/retry, late clipboard and native key rebinding; selection toolbar toggle, drag direction, reload and native cells; full-row entry pointer/keyboard and optimized-document return passed');
+  console.log('Production settings: grouped cards, narrow/desktop, real controls, live search, recording/conflict, actual reassigned format operation, reset scope, modal return focus/caret/selection in prose, native cells and embedded editors; scrolled viewport, first-character input, animation/reduced motion, failure/retry, late clipboard and native key rebinding; selection toolbar toggle, drag direction, reload and native cells; full-row entry pointer/keyboard and optimized-document return passed');
 } catch (error) {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'meo-settings-failure-'));
   await page.screenshot({ path: path.join(folder, 'settings.png') }); await fs.writeFile(path.join(folder, 'page.html'), await page.content());

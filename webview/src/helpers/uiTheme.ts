@@ -267,7 +267,6 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       const selected = nativeSelection ?? compatibleSurface(mix(raised, tint, appearance === 'light' ? 0.10 : 0.17));
       const field = highContrast ? raised : compatibleSurface(mix(raised, appearance === 'light' ? white : black, appearance === 'light' ? 0.30 : 0.08));
       const track = highContrast ? surface : compatibleSurface(mix(surface, tint, appearance === 'light' ? 0.12 : 0.17));
-      const switchOff = mix(raised, tint, appearance === 'light' ? 0.28 : 0.32);
       const surfaces = [surface, raised, field, hover, pressed, track, ...(highContrast ? [] : [selected])];
       const text = fit(foreground, surfaces, 4.55);
       // Gray selection surfaces can lift both text levels to the same minimum.
@@ -277,7 +276,9 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       const inputSurfaces = [surface, raised, field];
       const placeholderFloor = highContrast ? Math.min(7, minimumContrast(text, inputSurfaces)) : 4.55;
       const placeholder = fit(mix(text, neutral(field), 0.43), inputSurfaces, placeholderFloor);
-      const separator = nativeBorder ?? mix(raised, tint, appearance === 'light' ? 0.13 : 0.12);
+      // One-pixel dividers need more contrast on dark surfaces. Use the actual
+      // panel luminance, since a custom surface may differ from the host mode.
+      const separator = nativeBorder ?? fit(raised, [raised], tint === white ? 1.5 : 1.17);
       const floatBorder = nativeBorder ?? fit(mix(raised, tint, appearance === 'light' ? 0.20 : 0.19), [surface, raised], 1.3);
       const controlBorder = nativeBorder ?? fit(mix(raised, tint, appearance === 'light' ? 0.35 : 0.30), [surface, raised, field], 3.05);
       const accentHover = fit(mix(accent, endpoint([accent]), appearance === 'light' ? 0.08 : 0.06), [endpoint([accent])], 4.55);
@@ -326,8 +327,7 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
         'text-emphasis-selected': fit(contentEmphasis, [selected], 4.55),
         success: semanticColor(success, custom.success), warning: semanticColor(warning, custom.warning), danger: semanticColor(danger, custom.danger),
         'success-emphasis': semanticColor(success, custom.success, [surface, raised, hover]),
-        'danger-emphasis': semanticColor(danger, custom.danger, [surface, raised, hover]),
-        'switch-off': switchOff, 'on-switch-off': fit(mix(text, neutral(raised), 0.20), [switchOff], 3.05)
+        'danger-emphasis': semanticColor(danger, custom.danger, [surface, raised, hover])
       }).map(([role, value]) => [role, rgb(value)]));
       roles['link-background'] = footnoteBackground;
       roles.shadow = appearance === 'light' ? '0 4px 12px rgb(0 0 0 / 14%)' : '0 4px 14px rgb(0 0 0 / 38%)';

@@ -1,6 +1,6 @@
 # 粘贴图片的保存目录与命名 / Pasted image folders and names
 
-打开编辑器的 **设置 → 输入 → 粘贴 → 图片保存位置**：
+打开编辑器的 **设置 → 图片保存 → 图片保存位置**：
 
 - **文档旁的文件夹（默认）**：输入 assets、images/screenshots 等文件夹名称。
 - **文档旁，按文档名分开**：图片仍保存在文档旁，自动追加不含扩展名的文档名。例如 draft.md 使用 ./assets/draft。
@@ -87,7 +87,7 @@ Drop images into Live or Source to copy them using the paste folder and naming r
 
 Existing Markdown and HTML images resolve beside the document first. Missing bare relative paths fall back to the nearest `.obsidian` vault root, or the document's owning workspace. A detected vault takes precedence over an outer workspace. Explicit `./`, `../` and absolute paths retain their meaning. Preview, external image opening and HTML/PDF/Word export share this behavior without rewriting links or using the paste-folder setting.
 
-Open **Settings → Input → Paste → Image save location**. Choose a folder beside the Markdown file, separate images by the document's file name, or use an advanced path rule with the four variables above. Choose folder opens the native directory picker.
+Open **Settings → Image saving → Image save location**. Choose a folder beside the Markdown file, separate images by the document's file name, or use an advanced path rule with the four variables above. Choose folder opens the native directory picker.
 
 Each selected option expands its path controls directly below its label. The fixed ./ prefix in the first two options starts in the current Markdown directory and cannot be edited. No workspace is needed. Valid changes save automatically, and existing images stay in place. Save untitled documents as local Markdown files before pasting.
 

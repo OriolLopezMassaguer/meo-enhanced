@@ -333,19 +333,65 @@ try {
         assert.equal(await page.$eval(selector, el => getComputedStyle(el).backgroundColor), toolbar, `${profile.id}: ${selector} shares the toolbar surface`);
       }
       const knobs = await page.$$eval('.more-tools-panel .menu-switch', switches => {
-        const probe = document.createElement('span'); probe.style.backgroundColor = 'var(--meo-ui-on-switch-off)'; document.body.append(probe);
-        const off = getComputedStyle(probe).backgroundColor; probe.remove();
+        const probe = document.createElement('span'); probe.style.backgroundColor = 'var(--meo-ui-accent)'; document.body.append(probe);
+        const accent = getComputedStyle(probe).backgroundColor; probe.remove();
         return switches.map(el => ({ checked: el.parentElement?.getAttribute('aria-checked') === 'true',
-          color: getComputedStyle(el, '::after').backgroundColor, shadow: getComputedStyle(el).boxShadow, off }));
+          color: getComputedStyle(el, '::after').backgroundColor, shadow: getComputedStyle(el).boxShadow,
+          track: getComputedStyle(el).backgroundColor, accent }));
       });
       assert.ok(knobs.length > 0);
-      assert.ok(knobs.every(knob => knob.color === (knob.checked ? 'rgb(255, 255, 255)' : knob.off)), `${profile.id}: switches use white when on and derived gray when off`);
+      assert.ok(knobs.every(knob => knob.color === 'rgb(255, 255, 255)'), profile.id + ': all switch knobs stay white');
+      assert.ok(knobs.every(knob => knob.track === (knob.checked ? knob.accent : 'rgb(138, 138, 138)')),
+        profile.id + ': only enabled tracks use the accent');
       assert.ok(knobs.every(knob => knob.shadow === 'none'), `${profile.id}: switches have no permanent outline`);
     }
     await screenshot(profile.id + '-menu.png');
     if (!baseline) {
       await page.click('.more-tools-settings-button');
       await page.waitForSelector('.settings-window[open]');
+      const lines = await page.evaluate(() => {
+        const style = (selector: string, pseudo?: string) => getComputedStyle(document.querySelector(selector)!, pseudo);
+        return {
+          panel: style('.settings-window').backgroundColor,
+          sidebar: style('.settings-navigation').backgroundColor,
+          card: style('.settings-card').backgroundColor,
+          shadow: style('.settings-card').boxShadow,
+          edge: style('.settings-card').borderTopColor,
+          edgeWidth: style('.settings-card').borderTopWidth,
+          inner: style('.settings-card > .settings-item + .settings-item').borderTopColor,
+          ruledRows: [...document.querySelectorAll('.settings-card > .settings-item')].every(el => {
+            const css = getComputedStyle(el);
+            const card = el.parentElement!.getBoundingClientRect(), row = el.getBoundingClientRect();
+            return css.borderTopWidth === (el.previousElementSibling ? '1px' : '0px') && css.borderBottomWidth === '0px'
+              && Math.abs(row.width - (card.width - 2)) < 1;
+          }),
+          divider: style('.settings-navigation').borderRightColor,
+          menu: style('.more-tools-section-label:not(:first-child)', '::before').backgroundColor,
+          toolbar: style('.mode-toolbar .format-separator').backgroundColor
+        };
+      });
+      assert.ok(lines.sidebar === 'rgba(0, 0, 0, 0)' || lines.sidebar === lines.panel, profile.id + ': sidebar shares the panel surface');
+      assert.ok(lines.ruledRows, 'One full-width divider between adjacent rows, no double borders');
+      assert.equal(lines.edgeWidth, '1px');
+      for (const divider of [lines.menu, lines.toolbar]) {
+        assert.equal(divider, lines.divider, profile.id + ': all UI separators use the same color');
+      }
+      if (profile.kind.includes('contrast')) {
+        assert.equal(lines.divider, 'rgb(243, 133, 24)', 'High contrast retains the host contrast border');
+        assert.equal(lines.edge, lines.divider);
+        assert.equal(lines.inner, lines.divider);
+        assert.equal(lines.shadow, 'none');
+      } else {
+        assert.match(lines.shadow, /rgba\(0, 0, 0, 0\.05\) 0px 1px 2px 0px/, 'Only a small ambient shadow');
+        const alpha = (color: string) => Number(color.match(/\/\s*([\d.]+)\)/)?.[1] ?? 1);
+        assert.ok(alpha(lines.inner) > 0 && alpha(lines.inner) < alpha(lines.edge) && alpha(lines.edge) < 1,
+          `Card edges and inner dividers use different weights: ${lines.edge}, ${lines.inner}`);
+        const cardContrast = contrastRatio(lines.card, lines.panel);
+        assert.ok(cardContrast > 1 && cardContrast < 1.09, `${profile.id}: subtle card contrast ${cardContrast}`);
+        const ratio = contrastRatio(lines.divider, lines.panel);
+        const target = (profile.manual ?? appearance) === 'light' ? 1.17 : 1.5;
+        assert.ok(Math.abs(ratio - target) < 0.04, `${profile.id}: divider contrast ${ratio} should be near ${target}`);
+      }
       await screenshot(profile.id + '-settings.png');
       await page.click('.settings-close');
       await page.click('button[data-mode="live"]');

@@ -213,11 +213,11 @@ try {
   await page.mouse.move(0, 0);
   await checkSemanticColors('native dark');
   await checkPlaceholders('native dark');
-  assert.deepEqual(await page.$$eval('.settings-tab-label', elements => elements.map(e => e.textContent)), ['常规', '外观', '输入', '预览预设', '快捷键', '关于']);
+  assert.deepEqual(await page.$$eval('.settings-tab-label', elements => elements.map(e => e.textContent)), ['常规', '外观', '输入辅助', '图片保存', '预览预设', '快捷键', '关于']);
   assert.equal(await page.$('.settings-tab[data-tab="extensions"]'), null, 'Theme changes keep unpublished Extras hidden');
-  await page.click('[data-tab="general"]'); await page.keyboard.press('ArrowLeft');
+  await page.click('.settings-tab[data-tab="general"]'); await page.keyboard.press('ArrowUp');
   assert.equal(await page.$eval('.settings-tab[aria-selected="true"]', e => (e as HTMLElement).dataset.tab), 'about');
-  await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowRight');
   assert.equal(await page.$eval('.settings-tab[aria-selected="true"]', e => (e as HTMLElement).dataset.tab), 'appearance');
   assert.equal(await value('surface'), '');
   assert.equal(await page.$eval('[data-appearance-mode="auto"]', e => e.textContent), '自动');
@@ -252,35 +252,44 @@ try {
   };
   await checkControlLayout();
   await checkColorFocus();
-  assert.deepEqual(await page.$$eval('.settings-jump', elements => elements.map(e => e.textContent)), ['界面模式', '文档排版', '基础颜色', '高级颜色']);
+  assert.deepEqual(await page.$$eval('.settings-content .settings-section-title', elements => elements.map(e => e.textContent)), ['界面模式', '文档排版', '基础颜色', '高级颜色']);
   const screenshots = process.env.MEO_UI_COLORS_SCREENSHOT_DIR;
   if (screenshots) await fs.mkdir(screenshots, { recursive: true });
   assert.equal(await caret(), 'rgb(69, 209, 187)', 'Source follows the distinct native cursor color');
   assert.equal(await value('caret'), '', 'the theme cursor is not stored as an override');
   assert.equal(await page.$eval('[data-setting="caret"] .appearance-color-swatch', element => (element as HTMLInputElement).value), '#45d1bb');
-  for (const [index, tab] of ['general', 'appearance', 'typing', 'presets', 'shortcuts'].entries()) {
+  for (const [index, tab] of ['general', 'appearance', 'typing', 'presets', 'shortcuts', 'images'].entries()) {
     await page.click(`[data-tab="${tab}"]`);
     assert.deepEqual(await page.evaluate(() => {
       const navigation = document.querySelector('.settings-navigation')!;
       const content = document.querySelector('.settings-content')!;
-      const jumps = [...navigation.querySelectorAll<HTMLButtonElement>('.settings-jump')];
+      const selected = navigation.querySelector('.settings-tab[aria-selected="true"]')!;
+      const [red, green, blue] = getComputedStyle(selected).backgroundColor.match(/\d+/g)!;
       const sections = [...content.querySelectorAll<HTMLElement>('.settings-section')];
       return {
         twoColumns: navigation.getBoundingClientRect().width > 0 && navigation.getBoundingClientRect().right <= content.getBoundingClientRect().left,
-        matchingSections: jumps.length > 0 && jumps.length === sections.length && jumps.every((jump, index) => sections[index].id === 'meo-settings-' + jump.dataset.section)
+        neutralSelection: red === green && green === blue,
+        simpleTitle: !document.querySelector('.settings-titlebar details, .settings-titlebar [aria-haspopup]'),
+        grouped: sections.length > 0 && sections.every(section => {
+          const title = section.querySelector('.settings-section-title')!;
+          const card = section.querySelector(':scope > .settings-card');
+          if (!card) return !section.querySelector('.settings-item') && !!section.querySelector('[data-add-custom-shortcut]');
+          return title.getBoundingClientRect().bottom <= card.getBoundingClientRect().top
+            && parseFloat(getComputedStyle(card).borderRadius) > 0 && !card.querySelector('.settings-card');
+        })
       };
-    }), {twoColumns: true, matchingSections: true}, tab + ' shares the left navigation/right settings layout');
+    }), {twoColumns: true, neutralSelection: true, simpleTitle: true, grouped: true}, tab + ' uses a neutral category and a single card below each heading');
     if (screenshots) await page.screenshot({path: path.join(screenshots, `${String(53 + index).padStart(3, '0')}-${tab}-layout.png`)});
   }
   await page.click('[data-tab="appearance"]');
-  await page.click('[data-section="appearanceAdvanced"]');
-  assert.ok(await page.$eval('.settings-content', e => e.scrollTop > 0), 'advanced navigation scrolls the same settings surface');
-  await page.waitForFunction(() => document.querySelector('.settings-jump.is-active')?.getAttribute('data-section') === 'appearanceAdvanced');
-  assert.equal(await page.$eval('[data-setting="success"]', e => {const item = e.getBoundingClientRect(); const content = document.querySelector('.settings-content')!.getBoundingClientRect(); return item.top >= content.top && item.bottom <= content.bottom;}), true, 'advanced navigation reveals its settings');
+  await page.$eval('#meo-settings-appearanceAdvanced', section => section.scrollIntoView({ block: 'start' }));
+  assert.ok(await page.$eval('.settings-content', e => e.scrollTop > 0), 'advanced colors scroll within the same settings surface');
+  assert.equal(await page.$eval('[data-setting="success"]', e => {const item = e.getBoundingClientRect(); const content = document.querySelector('.settings-content')!.getBoundingClientRect(); return item.top >= content.top && item.bottom <= content.bottom;}), true, 'scrolling to advanced colors reveals its settings');
   if (screenshots) await page.screenshot({path: path.join(screenshots, '057-appearance-advanced.png')});
-  await page.click('[data-section="appearanceMode"]');
+  await page.$eval('#meo-settings-appearanceMode', section => section.scrollIntoView({ block: 'start' }));
   await page.click('.settings-search'); await page.keyboard.type('危险');
-  assert.deepEqual(await page.$$eval('.settings-jump', elements => elements.map(e => e.textContent)), ['高级颜色'], 'filtered navigation contains only matching sections');
+  assert.deepEqual(await page.$$eval('.settings-content .settings-section-title', elements => elements.map(e => e.textContent)), ['高级颜色'], 'search leaves only matching section headings');
+  assert.equal(await page.$$eval('.settings-content .settings-card', cards => cards.length), 1, 'Search keeps only the matching card');
   await page.click('.settings-search-clear');
   await page.click('.settings-search'); await page.keyboard.type('光标');
   assert.deepEqual(await page.$$eval('.appearance-item', elements => elements.map(e => (e as HTMLElement).dataset.setting)), ['caret']);
@@ -294,6 +303,7 @@ try {
   await checkColorFocus();
   if (screenshots) await page.screenshot({ path: path.join(screenshots, '058-appearance-english.png') });
   await page.setViewport({width: 360, height: 740});
+  assert.equal(await page.$('.settings-titlebar details'), null, 'The narrow header also has no menu');
   assert.equal(await page.$eval('.settings-content', e => e.scrollWidth <= e.clientWidth), true, 'English color controls fit a narrow window');
   assert.equal(await page.$$eval('.appearance-color-reset svg', elements => elements.every(e => e.getBoundingClientRect().width === 14)), true, 'reset icons remain legible inside compact buttons');
   await checkColorFocus();
@@ -324,9 +334,9 @@ try {
   await checkSemanticColors('default light');
   await checkPlaceholders('default light');
   if (screenshots) {
-    await page.click('[data-section="appearanceAdvanced"]');
+    await page.$eval('#meo-settings-appearanceAdvanced', section => section.scrollIntoView({ block: 'start' }));
     await page.screenshot({path: path.join(screenshots, '066-semantic-light.png')});
-    await page.click('[data-section="appearanceMode"]');
+    await page.$eval('#meo-settings-appearanceMode', section => section.scrollIntoView({ block: 'start' }));
   }
   await changeHost('dark', '#EE2266');
   assert.deepEqual(await uiRoles(), defaultLightRoles, 'all default light UI roles ignore opposite host inputs');
@@ -345,16 +355,16 @@ try {
   await checkSemanticColors('default dark');
   await checkPlaceholders('default dark');
   if (screenshots) {
-    await page.click('[data-section="appearanceAdvanced"]');
+    await page.$eval('#meo-settings-appearanceAdvanced', section => section.scrollIntoView({ block: 'start' }));
     await page.screenshot({path: path.join(screenshots, '067-semantic-dark.png')});
-    await page.click('[data-section="appearanceMode"]');
+    await page.$eval('#meo-settings-appearanceMode', section => section.scrollIntoView({ block: 'start' }));
   }
   await edit('danger', '#F48771');
   assert.notEqual(await role('danger'), defaultDarkRoles.find(([key]) => key === '--meo-ui-danger')![1], 'an explicit color matching the native input bypasses chroma enhancement and invalidates the palette cache');
   assert.equal(await page.$eval('[data-setting="danger"] .appearance-color-swatch', element => (element as HTMLInputElement).value), '#f48771', 'the color picker preserves the explicit user color');
   await page.click(resetColors);
   assert.deepEqual(await uiRoles(), defaultDarkRoles, 'reset restores the vivid defaults after a semantic override');
-  await page.click('[data-section="appearanceMode"]');
+  await page.$eval('#meo-settings-appearanceMode', section => section.scrollIntoView({ block: 'start' }));
   await changeHost('light', '#DD3355');
   assert.deepEqual(await uiRoles(), defaultDarkRoles, 'all default dark UI roles ignore opposite host inputs');
   assert.deepEqual(await source(), darkSource);

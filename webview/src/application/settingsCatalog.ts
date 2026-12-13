@@ -1,7 +1,17 @@
 import { insertCurrentTimeExampleId, insertCurrentTimeExampleName, type CustomShortcut, type CustomShortcutAction, type EditorCommandId, type InputAssistance } from '../../../src/foundation/editingPreferences';
 import { DEFAULT_EDITOR_CONTENT_WIDTH } from '../../../src/foundation/editorContentWidth';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
-export type SettingsTab = 'general' | 'appearance' | 'typing' | 'presets' | 'shortcuts' | 'extensions' | 'about';
+export const settingsCategories = {
+  general: ['常规', 'General'],
+  appearance: ['外观', 'Appearance'],
+  typing: ['输入辅助', 'Input assistance'],
+  images: ['图片保存', 'Image saving'],
+  presets: ['预览预设', 'Preview presets'],
+  shortcuts: ['快捷键', 'Shortcuts'],
+  extensions: ['扩展功能', 'Extensions'],
+  about: ['关于', 'About']
+} as const;
+export type SettingsTab = keyof typeof settingsCategories;
 
 export const aboutCatalog = [
   { id: 'project', section: 'aboutProject', title: ['项目主页', 'Project home'],
@@ -53,7 +63,8 @@ export function customShortcutActionTitle(action: CustomShortcutAction, language
   if (action.type === 'snippet') return settingsText(language, ...customShortcutActionTitles.snippet);
   return settingsText(language, '切换到 ', 'Switch to ') + shortcutTargetModeLabels[action.mode];
 }
-export const typingSections = ['symbols', 'structure', 'paste', 'candidates'] as const;
+export const generalSections = ['interface', 'display', 'opening', 'math'] as const;
+export const typingSections = ['candidates', 'symbols', 'structure', 'paste'] as const;
 export type TypingSection = typeof typingSections[number];
 export const sectionTitles = {
   customShortcuts: ['自定义动作', 'Custom actions'],

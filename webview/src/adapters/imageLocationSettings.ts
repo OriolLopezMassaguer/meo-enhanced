@@ -35,9 +35,10 @@ export function createImageLocationSettings(options: {
   let failure = '';
   const t = (zh: string, en: string) => language === 'zh-CN' ? zh : en;
   const element = node('div', 'settings-item image-location-settings'); element.dataset.setting = 'imageStorage';
-  const title = node('div', 'settings-item-title');
+  const title = node('h3', 'settings-section-title');
   const description = node('p', 'settings-description');
-  const heading = node('div', 'settings-item-text'); heading.append(title, description);
+  const location = node('section', 'settings-section');
+  const locationCard = node('div', 'settings-card');
   const preview = node('dl', 'image-location-preview');
   const documentLabel = node('dt', ''); const documentValue = node('dd', '');
   const targetLabel = node('dt', ''); const targetValue = node('dd', '');
@@ -88,7 +89,9 @@ export function createImageLocationSettings(options: {
 
   const advanced = node('div', 'image-location-advanced'); advanced.append(ruleLabel, ruleBox, advancedHint, variables);
   modeControls[2].details.append(advanced);
-  const namingTitle = node('div', 'image-location-field-label'); namingTitle.id = 'meo-image-naming-title';
+  const namingSection = node('section', 'settings-section');
+  const namingCard = node('div', 'settings-card');
+  const namingTitle = node('h3', 'settings-section-title'); namingTitle.id = 'meo-image-naming-title';
   const naming = node('div', 'settings-radio-group image-naming-modes');
   naming.setAttribute('role', 'radiogroup'); naming.setAttribute('aria-labelledby', namingTitle.id);
   const namingControls = imageNamingModes.map(mode => {
@@ -108,7 +111,11 @@ export function createImageLocationSettings(options: {
   const notice = node('p', 'settings-description image-location-note');
   const feedback = node('p', 'image-location-feedback'); feedback.setAttribute('role', 'status');
   const retry = node('button', 'settings-button image-location-retry'); retry.type = 'button'; retry.hidden = true;
-  element.append(heading, preview, modes, namingTitle, naming, example, legacy, notice, feedback, retry);
+  locationCard.append(description, preview, modes);
+  location.append(title, locationCard);
+  namingCard.append(naming, example);
+  namingSection.append(namingTitle, namingCard);
+  element.append(location, namingSection, legacy, notice, feedback, retry);
   folder.maxLength = rule.maxLength = 4096;
   basicHint.id = 'meo-image-folder-hint'; folder.setAttribute('aria-describedby', basicHint.id);
   advancedHint.id = 'meo-image-rule-hint'; rule.setAttribute('aria-describedby', advancedHint.id);
