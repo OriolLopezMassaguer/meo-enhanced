@@ -242,6 +242,8 @@ try {
   });
   const rewrite = (text: string, edits: readonly { from: number; to: number; insert: string }[]) =>
     [...edits].reverse().reduce((value, edit) => value.slice(0, edit.from) + edit.insert + value.slice(edit.to), text);
+  assert.deepEqual((await organize('[link](https://example.org/guide.pdf)')).attachmentEdits, []);
+  assert.equal(messages.length, 0, 'an empty scan needs no confirmation');
   assert.deepEqual((await organize(input)).attachmentEdits, []);
   await assert.rejects(fs.stat(target), { code: 'ENOENT' });
   assert.deepEqual(messages[0].missing, ['lost.jpg']);

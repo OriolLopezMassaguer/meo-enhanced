@@ -198,7 +198,8 @@ try {
               if (window.__holdOrganization) window.__finishOrganization=reply;
               else reply();
             };
-            if (window.__holdAttachmentScan) window.__finishScan=()=>preview(1);
+            if (window.__emptyAttachmentScan) respond({attachmentEdits:[]});
+            else if (window.__holdAttachmentScan) window.__finishScan=()=>preview(1);
             else preview(1);
             return;
           }
@@ -782,32 +783,53 @@ try {
       assert.equal(await page.$eval(pathInput, input => (input as HTMLInputElement).value), './assets/settings');
       assert.equal((await editor()).text, original, 'typing a destination never edits Markdown');
       await page.click('.meo-attachment-confirm');
-      await page.waitForSelector('.meo-attachment-result[role=status]');
-      assert.match(await page.$eval('.meo-attachment-result', el => el.textContent!), /2/);
-      assert.equal(await page.$('.meo-attachment-review-body > p'), null, 'success only shows the result');
-      const countdown = '.meo-attachment-review footer [role=timer]';
-      assert.equal(await page.$eval(countdown, el => el.textContent), large ? 'Closes in 3 seconds' : '3 秒后自动关闭');
+      const toast = '.meo-editor-toast[role=status] > span';
+      await page.waitForSelector(toast + '[data-kind=success]', { timeout: 1500 });
+      assert.equal(await page.$(modal), null, 'the result does not keep the review dialog open');
+      assert.ok((await editor()).focus);
+      await page.waitForFunction(selector => Number(getComputedStyle(document.querySelector(selector)!).opacity) > .95, {}, toast);
+      assert.ok(await page.$eval(toast, el => {
+        const surface = el.closest('.editor-surface')!.getBoundingClientRect();
+        const rect = el.getBoundingClientRect();
+        return Math.abs(rect.left + rect.right - surface.left - surface.right) <= 2 &&
+          Math.abs(surface.bottom - rect.bottom - 32) <= 1 && getComputedStyle(el).pointerEvents === 'none' &&
+          !el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+      }));
+      assert.equal(await page.$eval(toast, el => el.textContent), large ? 'Updated 2 references' : '已更新 2 处引用');
       await capture(large ? 'attachments-result-light' : 'attachments-result-dark');
-      for (const seconds of [2, 1]) {
-        const expected = large ? 'Closes in ' + seconds + (seconds === 1 ? ' second' : ' seconds') : seconds + ' 秒后自动关闭';
-        await page.waitForFunction((selector, label) => document.querySelector(selector)?.textContent === label,
-          { timeout: 2500 }, countdown, expected);
-      }
-      await page.waitForSelector(modal, { hidden: true, timeout: 4000 });
+      if (!large) await page.waitForSelector(toast, { hidden: true, timeout: 3000 });
       assert.equal(await page.$('.editor-notice:not([hidden])'), null);
       assert.deepEqual(await page.evaluate(() => (window as any).__messages.findLast((m: any) => m.action === 'reviewAttachments').decision),
         { choice: 'confirm', revision: 4, selected: [7], destination: './assets/settings' });
       assert.equal((await editor()).text, original.replaceAll('docs/manual.pdf', './assets/settings/manual.pdf'));
       await chord('z');
+      assert.equal(await page.$(toast), null, 'editor input clears any remaining feedback');
       assert.equal((await editor()).text, original, 'both attachment links undo as one edit');
       if (!large) {
+        await page.evaluate(() => { (window as any).__emptyAttachmentScan = true; });
+        await action('检查文档');
+        await page.waitForSelector('.meo-check:not([hidden])');
+        await action('整理文档附件');
+        await page.waitForSelector(toast + '[data-kind=info]');
+        assert.equal(await page.$(modal), null);
+        await page.setViewport({ width: 500, height: 550 });
+        await page.waitForFunction(selector => {
+          const box = document.querySelector(selector)?.getBoundingClientRect();
+          const check = document.querySelector('.meo-check:not([hidden])')?.getBoundingClientRect();
+          return box && check && check.width === innerWidth && box.bottom < check.top && box.left >= 0 && box.right <= innerWidth;
+        }, { timeout: 1500 }, toast);
+        await capture('attachments-check-panel');
+        await page.setViewport({ width: 1100, height: 780 });
+        await page.click('.meo-check-close');
+        await page.evaluate(() => { (window as any).__emptyAttachmentScan = false; });
         await page.evaluate(() => { (window as any).__attachmentWarning = '以下附件未能整理，保留原链接：report.pdf'; });
         await action('整理文档附件');
         await page.waitForSelector('.meo-attachment-confirm');
         await page.click('.meo-attachment-confirm');
         await page.waitForSelector('.meo-attachment-result[role=alert]');
-        assert.equal(await page.$(countdown), null);
+        assert.equal(await page.$(modal + ' [role=timer]'), null);
         await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 3200)));
+        assert.equal(await page.$(toast), null);
         assert.match(await page.$eval(modal, el => el.textContent!), /report\.pdf/);
         await capture('attachments-warning');
         await page.click(modal + ' footer button');

@@ -1,4 +1,4 @@
-import { ChevronRight, CircleCheck, createElement, File, Film, FolderInput, FolderOpen, Image, TriangleAlert } from 'lucide';
+import { ChevronRight, createElement, File, Film, FolderInput, FolderOpen, Image, TriangleAlert } from 'lucide';
 import { attachmentSelection } from '../../../src/foundation/attachmentSelection';
 import type { AttachmentDecision, AttachmentReview } from '../../../src/protocol/editorServices';
 import { createReviewDialog, reviewButton } from './reviewDialog';
@@ -176,50 +176,31 @@ export function createAttachmentReview(initial: AttachmentReview, textLength: nu
   };
 }
 
-export function showAttachmentResult(modal: ReturnType<typeof createReviewDialog>, t: Translate,
-  signal: AbortSignal, updated: number, warning?: string) {
+export function updatedReferenceLabel(updated: number, t: Translate) {
+  return t('已更新 ' + updated + ' 处引用', 'Updated ' + updated + (updated === 1 ? ' reference' : ' references'));
+}
+
+export function showAttachmentWarning(modal: ReturnType<typeof createReviewDialog>, t: Translate,
+  signal: AbortSignal, updated: number, warning: string) {
   const { dialog, body, footer } = modal;
   const closeLabel = t('关闭', 'Close');
   dialog.querySelector('header button')?.setAttribute('aria-label', closeLabel);
   const result = document.createElement('div');
   result.className = 'meo-attachment-result';
-  result.setAttribute('role', warning ? 'alert' : 'status');
+  result.setAttribute('role', 'alert');
   const title = document.createElement('strong');
-  title.textContent = updated
-    ? t('已更新 ' + updated + ' 处引用', 'Updated ' + updated + (updated === 1 ? ' reference' : ' references'))
-    : warning ? t('未更新引用', 'No links updated') : t('附件路径无需更新', 'Attachment paths are already up to date');
-  result.append(createElement(warning ? TriangleAlert : CircleCheck, { width: 19, height: 19, 'aria-hidden': 'true' }), title);
-  body.replaceChildren(result);
-  if (warning) {
-    const detail = document.createElement('p');
-    detail.textContent = warning;
-    body.append(detail);
-  }
+  title.textContent = updated ? updatedReferenceLabel(updated, t) : t('未更新引用', 'No links updated');
+  result.append(createElement(TriangleAlert, { width: 19, height: 19, 'aria-hidden': 'true' }), title);
+  const detail = document.createElement('p');
+  detail.textContent = warning;
+  body.replaceChildren(result, detail);
   body.scrollTop = 0;
   const done = reviewButton(closeLabel, 'meo-review-primary');
   footer.replaceChildren(done);
-  const countdown = document.createElement('small');
-  let seconds = 3;
-  function updateCountdown() {
-    countdown.textContent = t(seconds + ' 秒后自动关闭', 'Closes in ' + seconds + (seconds === 1 ? ' second' : ' seconds'));
-  }
-  if (!warning) {
-    countdown.className = 'meo-attachment-countdown';
-    countdown.id = 'meo-attachment-countdown';
-    countdown.setAttribute('role', 'timer');
-    done.setAttribute('aria-describedby', countdown.id);
-    updateCountdown();
-    footer.prepend(countdown);
-  }
   if (!dialog.open) modal.show();
   done.focus({ preventScroll: true });
   return new Promise<void>(resolve => {
-    const timer = warning ? undefined : window.setInterval(() => {
-      if (--seconds === 0) finish();
-      else updateCountdown();
-    }, 1000);
     function finish() {
-      window.clearInterval(timer);
       signal.removeEventListener('abort', finish);
       resolve();
     }

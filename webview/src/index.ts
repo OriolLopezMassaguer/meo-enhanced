@@ -32,6 +32,7 @@ import { createEditingPreferencesTransport } from './adapters/editingPreferences
 import { createPreviewFontsTransport } from './adapters/previewFontsTransport';
 import { createEditorServicesTransport } from './adapters/editorServicesTransport';
 import { createAttachmentOrganizer } from './adapters/organizeAttachments';
+import { createEditorToast } from './adapters/editorToast';
 import { defaultInputAssistance, isEditorCommandId, type EditingPreferences, type EditingPreferencesChange, type ViewCommandId } from '../../src/foundation/editingPreferences';
 import { createElement, Command, PanelTop, Heading, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, List, ListOrdered, SquareCheck, ListTree, Hash, Code, SquareCode, Terminal, Quote, Minus, Plus, Table2, Link, Unlink, Brackets, Sigma, Image, Bold, Italic, Strikethrough, Search, FileCode2, Undo2, Redo2, RotateCcw, Settings, Settings2, Check, ChevronRight, ChevronDown, Ellipsis, Sun, Moon, SunMoon, Languages, Type, SlidersHorizontal, CircleQuestionMark, Heart, History, Info } from 'lucide';
 import { createCodicon } from './helpers/codicons';
@@ -4019,7 +4020,9 @@ async function changeDisplayPreference(change: Extract<EditingPreferencesChange,
   } else failureNotice.clearFailureNotice('appearance-settings');
 }
 const editorServicesTransport = createEditorServicesTransport(request => vscode.postMessage(request));
+const editorToast = createEditorToast(editorSurface);
 const attachmentOrganizer = createAttachmentOrganizer({
+  toast: editorToast.show,
   language: () => activeUiLanguage,
   prepare: () => editor?.prepareAttachmentEdit() ?? null,
   focusEditor: () => editor?.focus(),
@@ -4689,6 +4692,7 @@ const terminateWebviewSession = () => {
   editingPreferencesTransport.dispose();
   uiColorsTransport.dispose();
   attachmentOrganizer.cancel();
+  editorToast.dispose();
   editorServicesTransport.dispose();
   documentStatistics.dispose();
   sidebarOutline?.dispose();

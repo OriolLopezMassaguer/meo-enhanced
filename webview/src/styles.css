@@ -386,6 +386,40 @@ html[data-meo-ui-contrast='high'] .document-scroll-top {
 /* #endregion */
 
 /* #region Editor notices and recovery actions */
+.meo-editor-toast {
+  position: absolute;
+  z-index: var(--meo-layer-document-status);
+  inset: auto 0 32px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  user-select: none;
+}
+.meo-editor-toast > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  max-width: min(420px, max(50%, 100% - 120px));
+  padding: 8px 13px;
+  border: 1px solid var(--meo-ui-border-float);
+  border-radius: 9px;
+  background: var(--meo-ui-surface-raised);
+  color: var(--meo-ui-text);
+  box-shadow: var(--meo-ui-shadow);
+  font: 13px/18px var(--vscode-font-family, system-ui);
+  overflow-wrap: anywhere;
+}
+.meo-editor-toast svg { flex: none; color: var(--meo-ui-accent-text); }
+.meo-editor-toast [data-kind=success] svg { color: var(--meo-ui-success); }
+@media (prefers-reduced-motion: no-preference) {
+  .meo-editor-toast > span { animation: meo-toast-fade 2s both; }
+}
+@keyframes meo-toast-fade {
+  0%, 100% { opacity: 0; }
+  6%, 92% { opacity: 1; }
+}
+
 .editor-notice {
   display: none;
   position: absolute;
@@ -10083,10 +10117,8 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 .meo-attachment-review .meo-attachment-change { flex: none; padding-inline: 13px; }
 .meo-attachment-target + p[role=alert] { margin: -6px 0 12px; }
 .meo-attachment-result { display: flex; gap: 8px; align-items: center; font-size: 14px; }
-.meo-attachment-result svg { color: var(--meo-ui-success); }
-.meo-attachment-result[role=alert] svg { color: var(--meo-ui-warning); }
+.meo-attachment-result svg { color: var(--meo-ui-warning); }
 .meo-attachment-result + p { margin: 6px 0 0 27px; white-space: pre-wrap; }
-.meo-attachment-countdown { margin-right: auto; font-variant-numeric: tabular-nums; }
 .meo-attachment-stats, .meo-attachment-stats span, .meo-attachment-review summary {
   display: flex; align-items: center; gap: 6px;
 }

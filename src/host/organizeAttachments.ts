@@ -175,6 +175,7 @@ export async function organizeDocumentAttachments(request: Request): Promise<Att
   const workspace = vscode.workspace.getWorkspaceFolder(document)?.uri;
   const { sources, skipped } = await collect(request, documentPath, workspace?.scheme === 'file' ? workspace.fsPath : undefined);
   signal.throwIfAborted();
+  if (!sources.length && !skipped.size) return { attachmentEdits: [] };
   let folder = resolveClipboardImageDirectory({ documentFsPath: documentPath,
     imageStorage: { ...defaultImageStorage, mode: 'perDocument' } }).targetDirectory;
   const items = sources.map<AttachmentItem>(source => ({
