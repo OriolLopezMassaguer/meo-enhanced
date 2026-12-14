@@ -30,7 +30,14 @@ assert.equal(
 );
 assert.equal((editorSource.match(/policy: tableColumnWidthPolicy/g) ?? []).length, 1);
 assert.equal((editorSource.match(/tableColumnWidthAdapter\.extension/g) ?? []).length, 1);
-assert.equal((editorSource.match(/tableColumnWidthAdapter\.adapter\.dispose\(\)/g) ?? []).length, 1);
+// The prepared editor either gets discarded before mount or owns a view until destroy.
+const disposal = 'tableColumnWidthAdapter.adapter.dispose();';
+const discard = editorSource.match(/yield \(\) => \{([^{}]*)\};/)?.[1] ?? '';
+const destroy = editorSource.slice(editorSource.indexOf('    destroy() {'), editorSource.indexOf('    setText(textValue:'));
+for (const [owner, body] of Object.entries({ discard, destroy })) {
+  assert.equal(body.split(disposal).length - 1, 1, owner + ' must dispose the column adapter once');
+}
+assert.equal(editorSource.split(disposal).length - 1, 2, 'no other owner may dispose the column adapter');
 assert.equal(editorSource.includes('tableColumnWidthsField'), false);
 assert.equal(tablesSource.includes('tableColumnWidthsField'), false);
 assert.equal(tablesSource.includes('setTableColumnWidthsEffect'), false);

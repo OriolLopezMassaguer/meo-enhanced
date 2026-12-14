@@ -127,7 +127,10 @@ try {
     await copyPalettePage.click(`[data-preview-appearance-choice="${appearance}"]`);
     await copyPalettePage.waitForFunction(({preset, appearance}) => {
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
-      return doc?.documentElement.dataset.meoPreviewPreset === preset && document.querySelector(`[data-preview-appearance-choice="${appearance}"]`)?.getAttribute('aria-pressed') === 'true' && !!doc.querySelector('.meo-preview-code-actions > .meo-copy-code-btn');
+      return doc?.documentElement.dataset.meoPreviewPreset === preset && !doc.documentElement.inert
+        && document.querySelector<HTMLElement>('.preview-host')?.inert === false
+        && document.querySelector(`[data-preview-appearance-choice="${appearance}"]`)?.getAttribute('aria-pressed') === 'true'
+        && !!doc.querySelector('.meo-preview-code-actions > .meo-copy-code-btn');
     }, {}, {preset, appearance});
     const frame = copyPalettePage.frames().find(frame => frame.parentFrame() === copyPalettePage.mainFrame())!;
     const selector = '.meo-preview-code-actions > .meo-copy-code-btn';
@@ -158,6 +161,7 @@ try {
     if (preset === copyOverride.id) assert.deepEqual(resting, { color: 'rgb(17, 34, 51)', bg: 'rgb(221, 238, 255)' }, 'Custom CSS retains its own copy control overrides');
     await frame.hover('.meo-export-code-block-wrap');
     await frame.hover(selector);
+    assert.equal(await frame.$eval(selector, button => button.matches(':hover')), true);
     const hover = await frame.$eval(selector, button => ({color: getComputedStyle(button).color, bg: getComputedStyle(button).backgroundColor}));
     assert.notEqual(hover.bg, 'rgba(0, 0, 0, 0)', `${preset}/${appearance}: hover has a visible carrier`);
     if (independent) {

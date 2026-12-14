@@ -38,7 +38,8 @@ const build = await Bun.build({ entrypoints: [path.join(root, 'scripts/test-live
         .replace(rangeBoundary, rangeBoundary + ' if ((globalThis as any).__windowBuildReads) (globalThis as any).__windowBuildReads.push(scope ? { ...scope } : null);') };
     });
     for (const [file, boundary, counter] of [
-      ['livePresentationWindow', 'function blockBounds(state: EditorState, block: LiveRenderedBlock): Bounds {', 'bounds'],
+      // indexRoots now seeks both ends with separate cursors. Count once per indexed root.
+      ['livePresentationWindow', 'const root = roots[start++]!;', 'bounds'],
       ['liveViewportPresentation', 'export function createLiveViewportPlaceholder(estimatedHeight: number, previous?: WidgetType, preview = false): WidgetType {', 'placeholders']
     ]) builder.onLoad({ filter: new RegExp(`webview[\\\\/]src[\\\\/]helpers[\\\\/]${file}\\.ts$`) }, async ({ path }) => {
       const source = await Bun.file(path).text();

@@ -455,13 +455,17 @@ try {
   await page.evaluate(() => { const g = window as any; g.editor.destroy(); g.editor = null; g.releaseLinks([{ label: 'old', insert: 'old', detail: '' }]); });
   await page.waitForFunction(() => document.querySelectorAll('.meo-input-suggestions').length === 0);
   await prepare('source', 'word', 0, 4); await page.keyboard.type('``'); assert.equal(await text(), '``word``');
-  assert.equal(await page.evaluate(() => document.querySelectorAll('.meo-input-suggestions').length), 1, 'destroyed editors remove their popup');
+  assert.equal(await page.evaluate(() => document.querySelectorAll('.meo-input-suggestions').length), 0,
+    'destroyed editors remove their popup and ordinary typing does not mount another');
   const candidates: readonly LinkCandidate[] = Array.from({ length: 25 }, (_, index) => ({
     label: index ? 'Note-' + index + '.md' : 'Note-' + '很长的文档标题'.repeat(8) + '.md',
     insert: 'docs/' + index + '/Note with space.md', detail: index === 23 ? '' : index === 24 ? 'Note-24.md' : 'project/docs/' + 'long-folder/'.repeat(8) + index + '/Note with space.md'
   }));
   const repeatedHeadings = '# Shared title\n\n'.repeat(25);
-  const openSuggestions = () => page.waitForSelector('.meo-input-suggestions:not([hidden])');
+  const openSuggestions = async () => {
+    await page.waitForSelector('.meo-input-suggestions:not([hidden])');
+    assert.equal(await page.$$eval('.meo-input-suggestions', nodes => nodes.length), 1, 'only the current editor owns a popup');
+  };
   const settleSuggestions = () => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   const surface = () => page.$eval('.meo-input-suggestions:not([hidden])', popup => {
     const style = getComputedStyle(popup), row = getComputedStyle(popup.querySelector('.meo-input-suggestion')!);

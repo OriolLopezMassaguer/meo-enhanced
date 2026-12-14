@@ -51,8 +51,9 @@ try {
       outlinePosition: 'right', outlineVisible: true, outlineWidth: 260,
       vscodeTheme: { name: 'fixture', type: editorAppearance, colors: {}, tokenColors: [] }
     } })), { text, editorAppearance });
+    // Live no longer renders a hidden Preview. Measure each surface once it is mounted.
     await page.waitForFunction(() => document.querySelectorAll('.outline-item').length === 35
-      && !!document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('.meo-export-doc'));
+      && document.querySelector<HTMLElement>('.editor-host')?.inert === false);
     const snapshot = () => page.evaluate(() => {
       const sidebar = document.querySelector<HTMLElement>('.outline-sidebar')!;
       const styles = getComputedStyle(sidebar);
@@ -85,7 +86,8 @@ try {
         editorBackground: normalize(getComputedStyle(document.querySelector('.editor-host')!).backgroundColor),
         editorForeground: normalize(getComputedStyle(document.querySelector('.cm-content')!).color),
         previewBackground: normalize(doc.defaultView!.getComputedStyle(doc.body).backgroundColor),
-        previewForeground: normalize(doc.defaultView!.getComputedStyle(doc.querySelector('.meo-export-doc')!).color),
+        previewForeground: doc.querySelector('.meo-export-doc')
+          ? normalize(doc.defaultView!.getComputedStyle(doc.querySelector('.meo-export-doc')!).color) : '',
         uiSurface: getComputedStyle(document.documentElement).getPropertyValue('--meo-ui-surface')
       };
     });
@@ -134,6 +136,7 @@ try {
       }
       if (view === 'preview' || view === 'source+preview') {
         await page.waitForFunction(() => !document.querySelector<HTMLElement>('.preview-host')!.inert
+          && !!document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('.meo-export-doc')
           && getComputedStyle(document.querySelector('.preview-host')!).visibility !== 'hidden'
           && document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.documentElement.inert === false
           && !document.querySelector('.editor-surface')!.hasAttribute('data-source-preview-preparing')

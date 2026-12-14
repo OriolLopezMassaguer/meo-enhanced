@@ -1,6 +1,8 @@
 import type { ImagePresentationFactory } from '../webview/src/editor/imagePresentation';
 
 class FakeClassList {
+  constructor(private readonly element: FakeElement) {}
+  contains(name: string) { return this.element.className.split(/\s+/).includes(name); }
   add() {}
   remove() {}
 }
@@ -10,7 +12,8 @@ const imageLoadsBySrc = new Map<string, number>();
 class FakeElement {
   private source = '';
   children: FakeElement[] = [];
-  classList = new FakeClassList();
+  classList = new FakeClassList(this);
+  get ownerDocument() { return document; }
   className = '';
   dataset: Record<string, string> = {};
   complete = false;
@@ -69,11 +72,18 @@ class FakeElement {
   replaceChildren(...children: FakeElement[]) {
     this.children = children;
   }
-  setAttribute() {}
-  removeAttribute() {}
+  setAttribute(name: string, value: string) {
+    this.removeAttribute(name);
+    this.attributes.push({ name, value });
+  }
+  getAttribute(name: string) { return this.attributes.find(attr => attr.name === name)?.value ?? null; }
+  removeAttribute(name: string) { this.attributes = this.attributes.filter(attr => attr.name !== name); }
 }
 
 (globalThis as any).document = {
+  head: { querySelector: () => null, append() {} },
+  importNode: (node: FakeElement) => node.cloneNode(),
+  defaultView: globalThis,
   createElement: (tagName: string) => new FakeElement(tagName),
   createElementNS: (_namespace: string, tagName: string) => new FakeElement(tagName),
   documentElement: { style: {} },

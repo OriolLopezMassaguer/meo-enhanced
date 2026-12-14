@@ -22,7 +22,23 @@ try {
     const page = await browser.newPage();
     await page.setContent('<!doctype html><body><div id="app"></div></body>');
     await page.addScriptTag({ content: `
-      window.acquireVsCodeApi = () => ({ postMessage() {}, getState() {}, setState() {} });
+      window.acquireVsCodeApi = () => ({
+        postMessage(message) {
+          if (message.type !== 'ready') return;
+          const text = '# Development styles';
+          window.postMessage({
+            type: 'init', pageId: message.pageId, documentId: 'file:///styles.md', text,
+            version: 1, savedRevision: { version: 1, text }, diagnostics: [], mode: 'live',
+            uiLanguage: 'en', sourceLineNumbers: 'on', previewAppearance: 'light',
+            previewFontFamily: '', previewSourceColoring: true, editorAppearance: 'light',
+            gitChangesGutter: false, gitDiffLineHighlights: false, gitDiffDetailsVisible: false,
+            diffBaselineMode: 'current-edit', fixedBaselinePinned: false, fixedBaselineActive: false,
+            contentMaxWidthEnabled: false, findOptions: { wholeWord: false, caseSensitive: false },
+            outlinePosition: 'right', outlineVisible: false, outlineWidth: 260, vscodeTheme: null
+          }, '*');
+        },
+        getState() {}, setState() {}
+      });
     ` });
     await page.addScriptTag({ path: path.join(tempDir, 'webview.js') });
     await page.waitForSelector('.mode-group');

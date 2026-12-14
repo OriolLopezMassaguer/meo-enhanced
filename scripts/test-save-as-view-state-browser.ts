@@ -18,7 +18,7 @@ const build = await Bun.build({ entrypoints: ['scripts/test-long-document-scroll
   plugins: [{ name: 'save-as-destination-presentation-barrier', setup(builder) {
     builder.onLoad({ filter: /webview[\\/]src[\\/]index\.ts$/ }, async ({ path: file }) => {
       const source = fs.readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
-      const anchor = '            await editor?.whenVisiblePresentationReady(LIVE_PRESENTATION_REVEAL_WAIT_MS);';
+      const anchor = '            await editor?.whenVisiblePresentationReady(LIVE_PRESENTATION_REVEAL_WAIT_MS,';
       assert.equal(source.split(anchor).length, 2);
       return { loader: 'ts', contents: source.replace(anchor,
         '            if ((globalThis as any).__saveAsPresentationGate) await (globalThis as any).__saveAsPresentationGate;\n' + anchor) };

@@ -41,15 +41,25 @@ assert.equal(importedCallCount(source, 'createEditorModeRuntime'), 1);
 assert.equal(importedInstanceMethodCallCount(source, 'createEditorModeApplication', 'dispatch'), 0);
 assert.equal(importedInstanceMethodCallCount(source, 'createEditorModeEffectAdapter', 'execute'), 0);
 assert.equal(
-  (source.match(/editor\.setMode\(mode, viewport, \{ deferViewportRestore \}\)/g) ?? []).length,
-  1,
-  'Editor mode application must apply its captured viewport through the injected Effect capability'
+  (source.match(/\b(?:editor|preparingEditor)\.setMode\(/g) ?? []).length,
+  2,
+  'Only early Live and its mutually exclusive normal path may apply the editor mode'
 );
-assert.equal(
-  /const deferViewportRestore = deferEditorViewportUntilPreviewExit[\s\S]*?pendingEditorViewportAfterPreviewExit === viewport;[\s\S]*?editor\.setMode\(mode, viewport, \{ deferViewportRestore \}\)/.test(source),
-  true,
-  'Deferred editor reveals must keep the captured Effect viewport current until final geometry'
-);
+const applyMode = source.slice(source.indexOf('async applyEditorMode(mode, viewport) {'));
+const applyViewport = '.setMode(mode, viewport, { deferViewportRestore, openingAtTop });';
+let cursor = 0;
+for (const step of [
+  'const preparingEditor = editor;',
+  'const deferViewportRestore = deferEditorViewportUntilPreviewExit',
+  'pendingEditorViewportAfterPreviewExit === viewport;',
+  'if (earlyLive) preparingEditor' + applyViewport,
+  'if (!isCurrent()) return;',
+  'if (!earlyLive) editor' + applyViewport
+]) {
+  const index = applyMode.indexOf(step, cursor);
+  assert.ok(index >= 0, 'Both mode paths must use the captured viewport in order: ' + step);
+  cursor = index + step.length;
+}
 assert.equal(
   (source.match(/restoreViewport\(viewport, owner\)\s*\{\s*editor\?\.restoreViewportAnchorToken\?\.\(viewport, owner\);\s*\}/g) ?? []).length,
   1,

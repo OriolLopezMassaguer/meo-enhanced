@@ -476,15 +476,16 @@ export async function checkMermaidEditingControlStability(browser: Browser, bund
         // The inline toolbar may be outside the viewport while its floating
         // counterpart is clickable. Hover the presented toolbar without scrolling.
         const hover = await page.evaluate(() => {
-          const button = document.querySelector('.meo-block-sticky-header:not([hidden]) .meo-mermaid-toolbar .meo-copy-code-btn')
-            ?? document.querySelector('.meo-mermaid-toolbar .meo-copy-code-btn');
+          const button = document.querySelector('.meo-block-sticky-header:not([hidden]) .meo-mermaid-toolbar .meo-block-more')
+            ?? document.querySelector('.meo-mermaid-toolbar .meo-block-more');
           const bounds = button?.getBoundingClientRect();
           return bounds && { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
         });
-        assert.ok(hover, label + ': source copy control must be mounted');
+        assert.ok(hover, label + ': Mermaid actions must be mounted');
         await page.mouse.move(hover.x, hover.y);
+        await page.mouse.click(hover.x, hover.y);
         const copyPoint = await page.waitForFunction(() => {
-          for (const button of document.querySelectorAll('.meo-mermaid-toolbar .meo-copy-code-btn')) {
+          for (const button of document.querySelectorAll('.meo-mermaid-toolbar .meo-block-menu:popover-open .meo-copy-code-btn')) {
             const bounds = button.getBoundingClientRect();
             const x = bounds.left + bounds.width / 2;
             const y = bounds.top + bounds.height / 2;
@@ -502,8 +503,12 @@ export async function checkMermaidEditingControlStability(browser: Browser, bund
       await page.evaluate(() => { const view = (window as any).controlsEditor.view, from = view.state.doc.toString().indexOf('Alpha');
         view.dispatch({ changes: { from, to: from + 5, insert: 'INVALID' }, userEvent: 'input.type' }); });
       await page.waitForSelector('.meo-mermaid-error-badge');
-      await page.waitForFunction(() => [...document.querySelectorAll('.meo-mermaid-toolbar .meo-copy-image-btn')].every(button =>
-        button.getAttribute('aria-disabled') === 'true' && getComputedStyle(button).opacity === '0.4'));
+      await page.waitForFunction(() => {
+        const actions = document.querySelectorAll('.meo-mermaid-toolbar .meo-block-menu > .meo-copy-image-btn');
+        return actions.length > 0 && [...actions].every(button =>
+          button.getAttribute('aria-disabled') === 'true' && !button.hasAttribute('data-meo-transient-unavailable')
+          && getComputedStyle(button).opacity === '0.45');
+      });
     } finally { await page.evaluate(() => (window as any).controlsEditor?.destroy()); await page.close(); }
   }
   console.log('Mermaid editing controls stayed stable across ordinary/optimized input, both layouts and sticky headers');

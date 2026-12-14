@@ -33,13 +33,14 @@ async function main(): Promise<void> {
   assert.equal(editorSource.includes('imagePresentationFactoryFacet.of(imagePresentationFactory)'), true);
   assert.equal(editorSource.includes('imagePresentationFactory.externalDocumentPresented()'), true);
   assert.equal(editorSource.includes('imagePresentationResourcePool.dispose()'), true);
-  const viewDisposeAt = editorSource.indexOf('view.destroy();');
-  const factoryDisposeAt = editorSource.indexOf('imagePresentationFactory.dispose();');
-  const poolDisposeAt = editorSource.indexOf('imagePresentationResourcePool.dispose();');
-  assert.ok(
-    viewDisposeAt >= 0 && viewDisposeAt < factoryDisposeAt && factoryDisposeAt < poolDisposeAt,
-    'Editor dispose must destroy Widgets, close the factory handles, then dispose the shared Pool'
-  );
+  const release = editorSource.match(/const releasePresentationResources = \(\) => \{([^{}]*)\};/)?.[1] ?? '';
+  assert.match(release, /imagePresentationFactory\.dispose\(\);\s*imagePresentationResourcePool\.dispose\(\);/,
+    'close the factory handles before disposing the shared Pool');
+  assert.match(editorSource, /yield \(\) => \{\s*releasePresentationResources\(\);/,
+    'discarding the unmounted editor must close its resources');
+  assert.match(editorSource, /view\.destroy\(\);\s*releasePresentationResources\(\);/,
+    'destroy mounted Widgets before closing their resources');
+  assert.equal(editorSource.split('releasePresentationResources();').length - 1, 2);
   assert.equal(
     tableSource.includes('disposeImagePresentations(previewEl)'),
     true,

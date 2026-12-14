@@ -185,7 +185,8 @@ for (const presetFontFamily of ['', 'Arial', 'invalid;font', 42]) {
   assert.equal(decoded?.result.ok === true, typeof presetFontFamily === 'string' && !presetFontFamily.includes(';'));
   if (decoded?.result.ok) assert.equal(decoded.result.value.presetFontFamily, presetFontFamily);
 }
-assert.ok(readFileSync('THIRD_PARTY_NOTICES.md', 'utf8').includes(readFileSync('src/preview/presets/github-readme/license', 'utf8').trim()));
+const licenseText = (file: string) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
+assert.ok(licenseText('THIRD_PARTY_NOTICES.md').includes(licenseText('src/preview/presets/github-readme/license').trim()));
 for (const preset of previewPresets) {
   const options = {
     readingSnapshot: { snapshotId: 'page-margins', text: readingText, appearance: 'light' as const, uiLanguage: 'en' as const, environment, preset: preset.id },

@@ -123,16 +123,22 @@ try {
                 const editorContent = Array.from(scroller.querySelectorAll<HTMLElement>('.cm-line'))
                   .some(line => { const lineRect = line.getBoundingClientRect();
                     return lineRect.height > 0 && lineRect.bottom >= rect.top && lineRect.top <= rect.bottom; });
-                const previewContent = Boolean(preview.querySelector<HTMLIFrameElement>('.preview-frame')
-                  ?.contentDocument?.body.textContent?.trim());
-                const previewReady = document.querySelector<HTMLElement>('.preview-status')?.hidden === true;
+                const previewDoc = preview.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
+                const previewContent = Boolean(previewDoc?.body?.textContent?.trim());
+                // An inert editor can still paint the old document above the new iframe.
+                const visible = (element: HTMLElement) => element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+                const editorPainted = editorContent && visible(editor) && (!editor.hidden || editor.hasAttribute('data-preview-cover'));
+                const previewPainted = previewContent && visible(preview) && !preview.hidden;
+                const previewReady = previewPainted && !preview.inert && previewDoc?.documentElement?.inert === false
+                  && !editor.hasAttribute('data-preview-cover')
+                  && document.querySelector<HTMLElement>('.preview-status')?.hidden === true;
                 const ready = root.dataset.mode === target && (target === 'preview'
                   ? !preview.hidden && previewReady
                   : !editor.hidden && !editor.inert && (target !== 'live' || preview.hidden)
                     && (target !== 'source' || !surface.hasAttribute('data-source-preview') || previewReady));
                 if (ready && firstReadyMs === null) firstReadyMs = performance.now() - start;
                 frames.push({
-                  blank: (editor.hidden || !editorContent) && (preview.hidden || !previewContent),
+                  blank: !editorPainted && !previewPainted,
                   ready, top: !editor.hidden && headingRect ? headingRect.top : null,
                   featureTop: !editor.hidden ? featureRect?.top ?? null : null,
                   featureHeight: !editor.hidden ? featureRect?.height ?? null : null,
