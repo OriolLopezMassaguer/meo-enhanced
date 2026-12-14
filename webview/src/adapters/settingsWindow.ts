@@ -21,6 +21,7 @@ export type GeneralSetting = {
   readonly id: keyof typeof generalSearchKeywords; readonly section: typeof generalSections[number]; readonly title: string; readonly description?: string;
   readonly control: { kind: 'switch'; get: () => boolean; set: (value: boolean) => void }
     | { kind: 'choice'; get: () => string; set: (value: string) => void; options: readonly { value: string; label: string }[] }
+    | { kind: 'action'; label: string; run(): void }
     | { kind: 'contentWidth'; get: () => number; set: (value: number) => void; enabled: () => boolean };
 };
 const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string) => {
@@ -191,7 +192,11 @@ export function createSettingsWindow(options: {
       valuePresenters.push(showState); showState();
     }
     if (control.kind === 'switch') row.append(makeSwitch(control.get, item.title, value => { control.set(value); renderContent(); }, disabled));
-    else if (control.kind === 'contentWidth') {
+    else if (control.kind === 'action') {
+      const action = button(control.label);
+      action.addEventListener('click', control.run);
+      row.append(action);
+    } else if (control.kind === 'contentWidth') {
       const width = createContentWidthControl({ ...control, language, reset: true, registerInput: options.registerInput });
       const presentWidth = () => { width.present(language); row.classList.toggle('is-disabled', !control.enabled()); };
       controlDisposers.push(width.dispose); valuePresenters.push(presentWidth); presentWidth(); row.append(width.element);

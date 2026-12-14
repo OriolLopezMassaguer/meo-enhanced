@@ -57,6 +57,7 @@
   "config.preview.codeFontFamily": "Default code font family for Preview and HTML/PDF exports. Applies to inline code and code blocks; leave empty to use the default font.",
   "config.disabledExtraFeatures": "Disabled optional features provided by MEO Extras. Manage these in the editor Settings > Extensions.",
   "config.documentCheck.writingSuggestions": "Check spacing, punctuation and unfinished text in Document check.",
+  "config.markdownlint.rules": "Global built-in rules for files without project configuration. Edit in MEO under Document check → Configure rules.",
   "config.markdownlint.run": "Run built-in markdownlint in MEO Document check. Auto checks after typing pauses and on save for large documents. Manual checks only when opening or refreshing the panel.",
   "config.markdownlint.fixOnSave": "With markdownlint enabled, only fix repeated blank lines, extra spaces after heading markers and the final newline on save. Fix large documents manually.",
   "config.math.latexDelimiters": "When enabled, recognize \\(...\\) as inline math and \\[...\\] as display math."

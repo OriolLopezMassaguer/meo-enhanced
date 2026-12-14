@@ -836,6 +836,12 @@
           "scope": "resource",
           "description": "%config.documentCheck.writingSuggestions%"
         },
+        "meoEnhanced.markdownlint.rules": {
+          "type": "object",
+          "default": {},
+          "scope": "application",
+          "description": "%config.markdownlint.rules%"
+        },
         "meoEnhanced.markdownlint.run": {
           "type": "string",
           "enum": ["off", "auto", "onType", "onSave", "manual"],

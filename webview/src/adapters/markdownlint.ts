@@ -163,8 +163,9 @@ export function createMarkdownlint(options: {
     configure: options.configure,
     accept(event: MarkdownlintEvent) {
       const changedMode = prefs.run !== event.run;
+      const changedRules = JSON.stringify(prefs.rules ?? {}) !== JSON.stringify(event.rules ?? {});
       prefs = event;
-      if (event.reason === 'settings' && !changedMode) {
+      if (event.reason === 'settings' && !changedMode && !changedRules) {
         if (!event.fixOnSave && pending?.saving) pending.controller.abort();
         return;
       }

@@ -10081,17 +10081,17 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   box-shadow: var(--meo-ui-shadow); border: 1px solid var(--meo-ui-border-float); border-radius: 8px;
   font-size: 12px;
 }
-.meo-check-toggle, .meo-check-quick .meo-check-timing-control {
+.meo-check-rule-link, .meo-check-toggle, .meo-check-quick .meo-check-timing-control {
   display: flex; align-items: center; justify-content: space-between; gap: 24px;
   box-sizing: border-box; width: 100%; min-height: 28px; padding: 2px 8px;
   background: transparent; color: inherit; font: inherit; border: 0; border-radius: 6px; cursor: pointer;
 }
-.meo-check-quick .meo-check-timing-control, .meo-check-subsetting .meo-check-toggle { padding-left: 22px; }
+.meo-check-rule-link, .meo-check-quick .meo-check-timing-control, .meo-check-subsetting .meo-check-toggle { padding-left: 22px; }
 /* Collapsed options still size the menu, keeping the switches in place. */
 .meo-check-quick .meo-check-subsetting[inert] {
   visibility: hidden; height: 0; min-height: 0; padding-block: 0; overflow: hidden;
 }
-.meo-check-toggle:hover { background: var(--meo-ui-surface-hover); }
+.meo-check-rule-link:hover, .meo-check-toggle:hover { background: var(--meo-ui-surface-hover); }
 .meo-check-toggle > span:first-child { display: inline-flex; align-items: center; gap: 5px; }
 .meo-check-quick .meo-check-timing-control { padding-block: 1px; cursor: default; }
 .meo-check-timing-control .preview-select-label { color: inherit; font: inherit; }
@@ -10229,6 +10229,87 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 .meo-check-batch:disabled { color: var(--meo-ui-text-disabled); cursor: default; }
 .meo-check .meo-check-batch[aria-busy=true], .meo-check.is-repairing .meo-lint-fix[aria-busy=true] {
   color: var(--meo-ui-text); opacity: 1; cursor: progress;
+}
+.meo-rule-menu {
+  position: fixed; z-index: var(--meo-layer-document-status); padding: 4px; width: max-content; min-width: 150px; max-width: calc(100vw - 12px);
+  max-height: calc(100dvh - 12px); overflow: auto; box-sizing: border-box;
+  border: 1px solid var(--meo-ui-border-float); background: var(--meo-ui-surface-raised);
+  color: var(--meo-ui-text); border-radius: 8px; box-shadow: var(--meo-ui-shadow); font: 12px/16px var(--vscode-font-family, system-ui);
+}
+.meo-rule-menu button {
+  width: 100%; text-align: left; border: 0; padding: 6px 10px; border-radius: 5px;
+  color: inherit; font: inherit; background: transparent; cursor: pointer;
+}
+.meo-rule-menu button:disabled { color: var(--meo-ui-text-muted-on-raised); cursor: default; }
+.meo-rule-menu button:enabled:hover { background: var(--meo-ui-surface-hover); }
+.meo-rules { width: min(690px, calc(100vw - 24px)); height: min(570px, calc(100dvh - 24px)); }
+.meo-rules .meo-rules-body {
+  display: flex; flex-direction: column; padding: 0; flex: 1; min-height: 0; overflow: hidden;
+}
+.meo-rules .settings-searchbox { margin: 0 18px 14px; width: auto; }
+.meo-rules :is(.meo-rule-heading, .meo-rule-name, .meo-rule-field, .meo-rule-help, .meo-rule-source, .meo-rules-nav button) {
+  display: flex; align-items: center; gap: 8px;
+}
+.meo-rules .meo-rules-body [hidden], .meo-rule-menu [hidden] { display: none; }
+.meo-rules .meo-rule-source {
+  padding: 5px 16px; flex-wrap: wrap; background: var(--meo-ui-surface-hover); font-size: 12px;
+  justify-content: space-between; max-height: 20%; overflow: auto;
+}
+.meo-rules-layout {
+  flex: 1; min-height: 0; display: grid; grid-template-columns: 161px minmax(0, 1fr);
+  border-top: 1px solid var(--meo-ui-separator);
+}
+.meo-rules :is(.meo-rules-nav, .meo-rules-list) { overflow: auto; overscroll-behavior: contain; padding: 8px; }
+.meo-rules-nav { border-right: 1px solid var(--meo-ui-separator); }
+.meo-rules .meo-rule-category-control { display: none; }
+.meo-rules .meo-rules-nav button {
+  width: 100%; padding: 5px 9px; border: 0; justify-content: space-between; text-align: start; margin-block: 1px;
+}
+.meo-rules .meo-rules-nav [aria-pressed=true] { background: var(--meo-ui-surface-selected); font-weight: 600; }
+.meo-rules .meo-rules-nav [data-category=headings] { margin-top: 12px; }
+.meo-rules .meo-rules-list { padding: 3px 14px 12px; }
+.meo-rule + .meo-rule { border-top: 1px solid var(--meo-ui-separator); }
+.meo-rule-heading { min-height: 44px; padding: 0 5px 0 0; }
+.meo-rules .meo-rule-name {
+  flex: 1; min-width: 0; padding: 6px 5px; border: 0; text-align: left; flex-wrap: wrap; gap: 3px 7px;
+}
+.meo-rule-name[aria-expanded=true] svg { transform: rotate(90deg); }
+.meo-rule-name[aria-expanded=true] span { font-weight: 600; }
+.meo-rule-name small { font-size: 11px; }
+.meo-rules .meo-rule-reset, .meo-rules .settings-switch, .meo-rules .meo-rule-help, .meo-rules .meo-rule-source button {
+  padding: 3px 5px; min-height: 24px; border: 0; font-size: 12px;
+}
+.meo-rules .meo-rule-reset { display: inline-flex; color: var(--meo-ui-text-muted-on-raised); }
+.meo-rule-details {
+  margin: 0 6px 12px 27px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  color: var(--meo-ui-text-muted-on-raised); font-size: 12px;
+}
+.meo-rule-fields { width: 100%; color: var(--meo-ui-text); }
+.meo-rule-fields[inert] { opacity: .55; }
+.meo-rules .meo-rule-field { min-height: 32px; justify-content: space-between; flex-wrap: wrap; }
+.meo-rules .meo-rule-field .preview-select-label { color: inherit; font: inherit; }
+.meo-rules .meo-rule-field input {
+  width: 74px; height: 26px; box-sizing: border-box; padding-inline: 6px;
+  color: inherit; font: inherit; border-radius: 5px; background: var(--meo-ui-surface-field); border: 1px solid var(--meo-ui-border-control);
+}
+.meo-rules .meo-rule-field input:invalid { border-color: var(--meo-ui-danger); }
+.meo-rules .meo-rule-empty { text-align: center; padding-top: 28px; }
+.meo-rules footer { padding: 11px 18px; }
+.meo-rules footer .meo-rules-reset { margin-right: auto; padding-inline: 6px; border-color: transparent; }
+.meo-rules footer [role=alert] { color: var(--meo-ui-danger); }
+@media (max-width: 540px) {
+  .meo-rules-layout { display: flex; flex-direction: column; }
+  .meo-rules .meo-rules-nav { display: none; }
+  .meo-rules .meo-rule-category-control {
+    display: flex; flex: none; padding: 6px 14px; justify-content: space-between;
+    border-bottom: 1px solid var(--meo-ui-separator);
+  }
+  .meo-rule-category-control .preview-select-label { font: inherit; color: inherit; }
+  .meo-rule-category-control .preview-toolbar-dropdown { min-width: 110px; }
+  .meo-rules .meo-rules-list { padding-inline: 7px; }
+  .meo-rules .meo-rule-details { margin-left: 8px; }
+  .meo-rules footer { gap: 4px; padding: 8px; }
+  .meo-rules footer button { padding-inline: 7px; }
 }
 .meo-lint-review-body label {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center;

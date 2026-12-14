@@ -1,3 +1,4 @@
+import { createRuleSettings } from './adapters/markdownlintSettings';
 import { checkSettings } from './adapters/documentCheckSettings';
 import { createMarkdownlint } from './adapters/markdownlint';
 import { createDocumentCheck } from './adapters/documentCheck';
@@ -4106,11 +4107,21 @@ const markdownlint = createMarkdownlint({
     documentCheck.lintChanged(refresh);
   }
 });
+const ruleSettings = createRuleSettings({
+  markdownlint, language: () => activeUiLanguage,
+  registerInput: input => editorFocusController.registerInput(input),
+  async inspect(open) {
+    const result = await editorServicesTransport.request({ action: 'inspectLintConfig', open });
+    return result && 'text' in result ? result.text : null;
+  },
+  toast: (message, kind) => editorToast.show(message, kind, root),
+  help: code => vscode.postMessage({ type: 'openLink', href: 'https://github.com/DavidAnson/markdownlint/blob/v0.42.2/doc/' + code.toLowerCase() + '.md' })
+});
 const documentCheck = createDocumentCheck({
   markdownlint,
   // The check sidebar can overlay the editor surface in a narrow split.
   toast: (message, kind) => editorToast.show(message, kind, root),
-  ruleHelp: code => vscode.postMessage({ type: 'openLink', href: 'https://github.com/DavidAnson/markdownlint/blob/v0.42.2/doc/' + code.toLowerCase() + '.md' }),
+  openRules: ruleSettings.open, ruleMenu: ruleSettings.menu,
   root,
   bindWidthResizer: outlineController.bindCheckResizer,
   bounded: () => editor.boundedEditorWork,
@@ -4265,7 +4276,7 @@ function getSettingsWindow(): ReturnType<typeof createSettingsWindow> {
         ...checkSettings(language, markdownlint, async change => {
           const saved = await markdownlint.configure(change);
           settingsWindow?.checkPreferenceSaved(saved);
-        })
+        }, ruleSettings.open)
       ];
     }
   });
@@ -4820,6 +4831,7 @@ const terminateWebviewSession = () => {
   attachmentOrganizer.cancel();
   document.removeEventListener(CODE_COPY_FAILED_EVENT, reportCopyFailure);
   editorToast.dispose();
+  ruleSettings.dispose();
   markdownlint.dispose();
   editorServicesTransport.dispose();
   documentStatistics.dispose();

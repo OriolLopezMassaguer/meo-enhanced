@@ -1,7 +1,7 @@
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import type { LintTarget } from '../../../src/foundation/documentIssues';
 
-const chinese: Record<string, readonly [title: string, guidance: string]> = {
+export const chinese: Record<string, readonly [title: string, guidance: string]> = {
   MD001: ['标题层级跳跃', '增加标题层级时，每次只加一级。'],
   MD003: ['标题样式不统一', '统一使用井号标题或下划线标题。'],
   MD004: ['无序列表标记不统一', '同级列表请使用相同的标记，如 -、+ 或 *。'],

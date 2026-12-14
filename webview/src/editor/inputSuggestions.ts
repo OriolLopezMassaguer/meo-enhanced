@@ -173,7 +173,6 @@ export function createInputSuggestions(options: {
     constructor(readonly view: EditorView) {
       this.popup.className = 'meo-input-suggestions'; this.popup.hidden = true; this.popup.setAttribute('role', 'group');
       this.popup.id = 'meo-input-suggestions-' + createRequestPrefix();
-      view.dom.ownerDocument.body.append(this.popup);
       for (const type of ['input', 'keydown', 'select', 'pointerup', 'click', 'compositionstart', 'compositionend', 'focusout']) view.dom.addEventListener(type, this.nativeEvent, type === 'keydown' || type.startsWith('composition'));
       view.dom.ownerDocument.addEventListener('scroll', this.reposition, true);
       view.dom.ownerDocument.defaultView?.addEventListener('resize', this.reposition);
@@ -443,6 +442,11 @@ export function createInputSuggestions(options: {
         if (this.reverseOrder) list.prepend(row); else list.append(row);
       });
       this.renderGuidance();
+      // The editor root isolates its stacking context. Keep suggestions below an
+      // overlapping document-check drawer even when the editor was mounted detached.
+      if (!this.popup.isConnected) {
+        (this.view.dom.closest('.editor-root') ?? this.view.dom.ownerDocument.body).append(this.popup);
+      }
       this.popup.hidden = false; this.ariaInput = this.cellInput ?? this.view.contentDOM;
       this.ariaInput.setAttribute('aria-controls', list.id); this.ariaInput.setAttribute('aria-activedescendant', this.popup.id + '-' + this.index);
       this.position();

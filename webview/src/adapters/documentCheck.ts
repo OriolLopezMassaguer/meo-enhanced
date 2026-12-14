@@ -1,7 +1,7 @@
 import type { ChangeDesc, Text } from '@codemirror/state';
 import {
   createElement, CircleAlert, Heading, ImageOff, Lightbulb, Link2Off, MessageSquareText,
-  RotateCw, TriangleAlert, X, BookOpen, Settings, ChevronLeft, ChevronRight
+  RotateCw, TriangleAlert, X, Ellipsis, Settings, ChevronLeft, ChevronRight
 } from 'lucide';
 import { maxCheckCharacters, maxDocumentIssues, type DocumentIssue, type LintTarget } from '../../../src/foundation/documentIssues';
 import type { ExportFileFormat } from '../../../src/protocol/exportSnapshot';
@@ -37,7 +37,8 @@ export function createDocumentCheck(options: {
   root: HTMLElement;
   markdownlint: ReturnType<typeof createMarkdownlint>;
   toast(message: string, kind: 'success' | 'info' | 'warning'): void;
-  ruleHelp(code: string): void;
+  openRules(): void;
+  ruleMenu(code: string, trigger: HTMLButtonElement): void;
   language(): UiLanguage;
   document(): Text;
   known(): Finding[];
@@ -266,7 +267,7 @@ export function createDocumentCheck(options: {
     const fix = row.fixButton;
     const help = row.element.querySelector<HTMLButtonElement>('.meo-lint-help');
     if (fix) presentFix(fix, repair?.trigger === fix);
-    if (help) setLabel(help, t('查看规则说明', 'View rule documentation'));
+    if (help) setLabel(help, t('规则操作', 'Rule actions'));
     updatePosition(row, doc);
   }
   function updateDetail(row: Row, doc: Text) {
@@ -310,7 +311,7 @@ export function createDocumentCheck(options: {
       const group = row.element = document.createElement('div');
       group.className = 'meo-lint-row';
       group.append(button);
-      const action = (name: string, icon: typeof BookOpen | undefined, run: (control: HTMLButtonElement) => void) => {
+      const action = (name: string, icon: typeof Ellipsis | undefined, run: (control: HTMLButtonElement) => void) => {
         const control = document.createElement('button');
         control.type = 'button'; control.className = 'format-button ' + name;
         if (icon) control.append(createElement(icon, { width: 15, height: 15 }));
@@ -322,7 +323,7 @@ export function createDocumentCheck(options: {
       if (issue.fixable && resultIndex !== undefined) row.fixButton = action('meo-lint-fix', undefined, control => {
         if (snapshot === options.document() && list.contains(group)) runRepair([{ code, from: row.from, to: row.to, resultIndex, fixSide }], control);
       });
-      action('meo-lint-help', BookOpen, () => options.ruleHelp(code));
+      action('meo-lint-help', Ellipsis, trigger => options.ruleMenu(code, trigger)).setAttribute('aria-haspopup', 'menu');
     }
     updateRowText(row, doc);
     button.addEventListener('click', () => {
@@ -436,7 +437,7 @@ export function createDocumentCheck(options: {
     // its last rows or remove actions for findings still marked in the editor.
     const builtin = !exporting && lint.mode !== 'off';
     const visible: readonly Finding[] = !builtin ? [] : lint.findings.length ? lint.findings
-      : (lint.state === 'checking' || lint.state === 'changed') && snapshot === options.document()
+      : lint.hasFindings && (lint.state === 'checking' || lint.state === 'changed') && snapshot === options.document()
         ? rows.filter(row => row.resultIndex !== undefined) : [];
     if (builtin) findings = findings.filter(item => !isMarkdownlint(item));
     const headingLines = builtin && lint.page ? new Set(lint.page.headingLines) : undefined;

@@ -1,3 +1,4 @@
+import { projectLintConfig } from './markdownlintConfig';
 import { parentPort } from 'node:worker_threads';
 import { promises as fs } from 'node:fs';
 import { callbackify } from 'node:util';
@@ -34,16 +35,18 @@ async function configReader(directory) {
 
 // Tabs and trailing spaces may encode code blocks and hard breaks.
 const saveRules = new Set(['MD012', 'MD019', 'MD047']);
-async function run({ directory, file, text, fix, page = 0 }) {
+async function run({ directory, file, text, fix, page = 0, rules }) {
   if (!validLintPage(page) || (fix === 'onSave' && page !== 0)) return null;
   if (fix !== undefined && !validFix(fix)) return null;
   const starts = [0];
   if (text.length > lintMaxCharacters) throw Error('Too large');
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10 && starts.push(i + 1) > lintMaxLines) throw Error('Too many lines');
   const key = file.replaceAll('\\', '/');
+  const useGlobal = rules && Object.keys(rules).length && !await projectLintConfig(directory, file);
   let hits;
   await main({
     directory, argv: [':' + key], fileContents: { [key]: text },
+    optionsDefault: useGlobal ? { config: rules } : undefined,
     noImport: true, noGlobs: true, fs: await configReader(directory),
     optionsOverride: { fix: false, outputFormatters: [[result => { hits = result.results; }]] }
   });

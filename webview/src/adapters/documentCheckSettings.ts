@@ -1,4 +1,4 @@
-import { createElement, Info } from 'lucide';
+import { createElement, ChevronRight, Info } from 'lucide';
 import { createToolbarDropdown, type ToolbarDropdown } from './toolbarDropdown';
 import { createTooltip } from './tooltip';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
@@ -10,10 +10,10 @@ import { createMenuSwitch } from './menuSwitch';
 
 // Quick and full settings share the same labels, values and host writes.
 type CheckSetting = Omit<GeneralSetting, 'control'> & {
-  control: Extract<GeneralSetting['control'], { kind: 'choice' | 'switch' }>;
+  control: Extract<GeneralSetting['control'], { kind: 'choice' | 'switch' | 'action' }>;
 };
 export function checkSettings(language: UiLanguage, markdownlint: ReturnType<typeof createMarkdownlint>,
-  save: (change: CheckPreference) => Promise<void>): CheckSetting[] {
+  save: (change: CheckPreference) => Promise<void>, openRules: () => void): CheckSetting[] {
   const t = (zh: string, en: string) => settingsText(language, zh, en);
   const lintEnabled = () => markdownlint.mode !== 'off';
   return [
@@ -29,6 +29,9 @@ export function checkSettings(language: UiLanguage, markdownlint: ReturnType<typ
     { id: 'lintOnSave', parent: 'markdownlint', section: 'checks', title: t('保存时自动修复', 'Fix on save'), enabled: lintEnabled,
       description: t('只整理连续空行、标题井号后的多余空格和文末换行。保留行尾空格和制表符。', 'Only fix repeated blank lines, extra spaces after heading markers and the final newline. Preserve trailing spaces and tabs.'),
       control: { kind: 'switch', get: () => markdownlint.preferences.fixOnSave, set: value => void save({ key: 'fixOnSave', value }) } },
+    { id: 'lintRules', parent: 'markdownlint', section: 'checks', title: t('全局规则', 'Global rules'),
+      description: t('没有项目配置时使用。', 'Used when there is no project configuration.'),
+      control: { kind: 'action', label: t('配置规则…', 'Configure rules…'), run: openRules } },
     { id: 'writingSuggestions', section: 'checks', title: t('写作建议', 'Writing suggestions'),
       description: t('提示中英文间距、标点和待办内容。', 'Check spacing, punctuation and unfinished text.'),
       control: { kind: 'switch', get: () => markdownlint.preferences.writing, set: value => void save({ key: 'writing', value }) } },
@@ -37,6 +40,7 @@ export function checkSettings(language: UiLanguage, markdownlint: ReturnType<typ
 
 export function createCheckSettings(trigger: HTMLButtonElement, options: {
   language(): UiLanguage;
+  openRules(): void;
   markdownlint: ReturnType<typeof createMarkdownlint>;
 }) {
   const box = document.createElement('section');
@@ -89,10 +93,17 @@ export function createCheckSettings(trigger: HTMLButtonElement, options: {
     box.setAttribute('aria-label', t('快捷设置', 'Quick settings'));
     box.replaceChildren();
     status.hidden = true;
-    for (const item of checkSettings(options.language(), options.markdownlint, save)) {
+    for (const item of checkSettings(options.language(), options.markdownlint, save, options.openRules)) {
       const { control, title, enabled } = item;
       let row: HTMLElement;
-      if (control.kind === 'choice') {
+      if (control.kind === 'action') {
+        const link = document.createElement('button');
+        link.type = 'button'; link.className = 'meo-check-rule-link';
+        link.append(control.label, createElement(ChevronRight, { width: 14, height: 14 }));
+        link.addEventListener('click', () => { close(true); control.run(); });
+        updates.push(() => { link.inert = options.markdownlint.mode === 'off'; });
+        row = link;
+      } else if (control.kind === 'choice') {
         const dropdown = timing = createToolbarDropdown('meo-check-timing-control', title);
         row = dropdown.element;
         row.lang = options.language();

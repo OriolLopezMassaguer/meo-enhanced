@@ -4,6 +4,8 @@ import { once } from 'node:events';
 import { Text } from '@codemirror/state';
 import { createMarkdownlint } from '../webview/src/adapters/markdownlint';
 import { chineseLintTooltip, groupFixes } from '../webview/src/application/markdownlintRules';
+import { ruleCodes, validGlobalRules } from '../src/protocol/markdownlintRules';
+import { projectLintConfig } from '../src/host/markdownlintConfig';
 import { decodeLintReport, decodeMarkdownlintEvent, lintMaxCharacters, lintMaxLines, type LintReport } from '../src/protocol/markdownlint';
 import { MarkdownParser } from '@lezer/markdown';
 import MarkdownIt from 'markdown-it';
@@ -28,10 +30,18 @@ class CancellationTokenSource {
   cancel() { this.cancelled = true; }
   dispose() { disposed++; }
 }
-mock.module('vscode', () => ({ version: '1.140.0', window: dialogs, CancellationTokenSource, FileType: { File: 1, Directory: 2 },
+let globalRules: unknown;
+const ruleWrites: unknown[] = [];
+mock.module('vscode', () => ({ ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 }, version: '1.140.0', window: dialogs, CancellationTokenSource, FileType: { File: 1, Directory: 2 },
   Uri: { file: URI.file, parse: URI.parse, joinPath: Utils.joinPath }, RelativePattern: class {},
   env: { appName: 'Visual Studio Code', remoteName: 'ssh-remote', clipboard: { readText: async () => clipboard, writeText: async (text: string) => { if (failWrite) throw new Error('Clipboard unavailable'); clipboard = text; } } },
-  workspace: { getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }),
+  workspace: { getConfiguration: () => ({
+      get: (_key: string, fallback: unknown) => fallback,
+      inspect: () => ({ globalValue: globalRules, workspaceValue: { MD013: false } }),
+      update: async (key: string, value: unknown, target: number) => {
+        ruleWrites.push({ key, value, target }); globalRules = value;
+      }
+    }), onDidChangeConfiguration: () => ({ dispose() {} }),
     findFiles: async () => uris, getWorkspaceFolder: () => ({ uri: workspace }),
     createFileSystemWatcher: () => ({ onDidCreate() {}, onDidDelete() {}, onDidChange() {}, dispose() {} }),
     fs: { readFile: async () => new TextEncoder().encode(file), stat: async (uri: URI) => {
@@ -409,14 +419,41 @@ try {
   const worker = new Worker(path.resolve('src/host/markdownlintWorker.mjs'));
   const filename = path.join(folder, 'draft [1].md');
   const original = '#  Title\n\n### Jump\n\nBody   \n';
-  async function lint(text: string, fix?: unknown, page = 0) {
+  async function lint(text: string, fix?: unknown, page = 0, rules?: unknown) {
     const result = once(worker, 'message', { signal: AbortSignal.timeout(8000) });
-    worker.postMessage({ text, fix, page, directory: folder, file: filename });
+    worker.postMessage({ text, fix, page, rules, directory: folder, file: filename });
     return decodeLintReport((await result)[0]);
   }
   try {
     await fs.writeFile(filename, 'Unrelated disk version');
+    const global = { MD019: false, MD013: { line_length: 12, strict: true } };
+    const changeRules = (value: unknown) => request({ action: 'configureDocumentCheck', change: { key: 'rules', base: {}, value } });
+    assert.ok(decodeEditorServiceRequest(changeRules(global)));
+    assert.equal(ruleCodes.length, new Set(ruleCodes).size);
+    const { createMarkdownlintSession } = await import('../src/host/markdownlint');
+    const responses: any[] = [];
+    const session = createMarkdownlintSession(URI.file(filename) as any, folder, {} as any,
+      async message => { responses.push(message); return true; }, () => {});
+    await Promise.all([session.handle(changeRules(global)), session.handle(changeRules({ MD003: false }))]);
+    assert.deepEqual(ruleWrites, [{ key: 'rules', value: global, target: 1 }], 'global write only, reject concurrent stale changes');
+    assert.deepEqual(responses.map(response => response.result.ok), [true, false]);
+    await session.handle(request({ action: 'configureDocumentCheck', change: { key: 'rules', base: global, value: {} } }));
+    assert.equal(globalRules, undefined, 'reset removes the user override');
+    session.dispose();
+    for (const invalid of [{ extends: 'script' }, { MD002: false }, { MD013: { strict: 1 } }, { MD013: { line_length: -1 } },
+      { MD003: { style: 'unknown' } }, { MD012: { constructor: false } }, { MD019: [] }]) {
+      assert.equal(validGlobalRules(invalid), false);
+      assert.equal(decodeEditorServiceRequest(changeRules(invalid)), null);
+    }
+    assert.equal(await projectLintConfig(folder, filename), undefined);
+    const sample = '#  Title\n\nLong line of words here\n';
+    assert.deepEqual((await lint(sample, undefined, 0, global))?.lint.map(item => item.code), ['MD013']);
+    assert.equal((await lint(sample, 'onSave', 0, global))?.fixed, undefined);
+    assert.deepEqual((await lint(sample + '\n<!-- markdownlint-disable-file MD013 -->\n', undefined, 0, global))?.lint, []);
+    assert.deepEqual((await lint(sample))?.lint.map(item => item.code), ['MD019']);
     await fs.writeFile(path.join(folder, '.markdownlint-cli2.jsonc'), '{"fix":true,"globs":["**/*.md"]}');
+    assert.equal(await projectLintConfig(folder, filename), path.join(folder, '.markdownlint-cli2.jsonc'));
+    assert.deepEqual((await lint(sample, undefined, 0, global))?.lint.map(item => item.code), ['MD019']);
     const report = await lint(original);
     assert.deepEqual(report?.lint.map(item => item.code), ['MD019', 'MD001', 'MD009']);
     assert.deepEqual(report!.lint.map(chineseLintTooltip), [
@@ -579,6 +616,7 @@ try {
     checks.accept({ ...event, reason: 'settings' });
     checks.mounted();
     checks.accept({ ...event, reason: 'rules' });
+    checks.accept({ ...event, reason: 'settings', rules: { MD013: false } });
     await Bun.sleep(350);
     assert.deepEqual(calls, [], 'on save waits for a save, including after rule changes');
     checks.accept({ ...event, reason: 'save' });

@@ -1,3 +1,5 @@
+import { validGlobalRules, type GlobalRules } from '../protocol/markdownlintRules';
+import { projectLintConfig } from './markdownlintConfig';
 import * as path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import * as vscode from 'vscode';
@@ -38,6 +40,18 @@ function dispatch(script: string, job: object, signal: AbortSignal): Promise<Lin
 }
 
 const section = 'meoEnhanced.markdownlint';
+// Serialize the compare-and-write across all open panels.
+let ruleWrite = Promise.resolve();
+function saveRules(base: GlobalRules, value: GlobalRules) {
+  const task = ruleWrite.then(async () => {
+    const config = vscode.workspace.getConfiguration(section);
+    const current = config.inspect('rules')?.globalValue ?? {};
+    if (JSON.stringify(current) !== JSON.stringify(base)) throw Error('Rules changed');
+    await config.update('rules', Object.keys(value).length ? value : undefined, vscode.ConfigurationTarget.Global);
+  });
+  ruleWrite = task.catch(() => {});
+  return task;
+}
 const writingSection = 'meoEnhanced.documentCheck';
 export function createMarkdownlintSession(uri: vscode.Uri, root: string | undefined, context: vscode.ExtensionContext,
   send: (event: MarkdownlintEvent | EditorServiceResponse) => Promise<boolean>, refreshDiagnostics: () => void) {
@@ -47,7 +61,8 @@ export function createMarkdownlintSession(uri: vscode.Uri, root: string | undefi
   const settings = (): LintPreferences => {
     const config = vscode.workspace.getConfiguration(section, uri);
     const run = config.get('run');
-    return { run: isLintMode(run) ? run : 'off', fixOnSave: config.get('fixOnSave') === true,
+    const rules = config.inspect('rules')?.globalValue;
+    return { rules: validGlobalRules(rules) ? rules : {}, run: isLintMode(run) ? run : 'off', fixOnSave: config.get('fixOnSave') === true,
       writing: vscode.workspace.getConfiguration(writingSection, uri).get('writingSuggestions') === true };
   };
   let prefs = settings();
@@ -65,7 +80,7 @@ export function createMarkdownlintSession(uri: vscode.Uri, root: string | undefi
       watcher?.dispose();
       watcher = undefined;
       cancel();
-      if (initial && !prefs.writing && !prefs.fixOnSave || reason === 'save') return;
+      if (initial && !prefs.writing && !Object.keys(prefs.rules ?? {}).length && !prefs.fixOnSave || reason === 'save') return;
     } else if (!watcher && uri.scheme === 'file') {
       const base = root ?? path.dirname(uri.fsPath);
       watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, '**/.markdownlint{,-cli2}.{json,jsonc,yml,yaml}'));
@@ -94,7 +109,21 @@ export function createMarkdownlintSession(uri: vscode.Uri, root: string | undefi
         return;
       }
       try {
+        if (request.action === 'inspectLintConfig') {
+          const file = uri.scheme === 'file' && await projectLintConfig(root ?? path.dirname(uri.fsPath), uri.fsPath);
+          if (request.open) {
+            if (!file) throw Error('Configuration no longer exists');
+            await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true });
+          }
+          await send({ type: 'editorServiceResult', requestId, result: { ok: true, value: { text: file ? path.basename(file) : '' } } });
+          return;
+        }
         if (request.action === 'configureDocumentCheck') {
+          if (request.change.key === 'rules') {
+            await saveRules(request.change.base, request.change.value);
+            await send({ type: 'editorServiceResult', requestId, result: { ok: true, value: { text: '' } } });
+            return;
+          }
           const { key, value } = request.change;
           const config = vscode.workspace.getConfiguration(key === 'writing' ? writingSection : section, uri);
           const name = key === 'writing' ? 'writingSuggestions' : key;
@@ -110,7 +139,7 @@ export function createMarkdownlintSession(uri: vscode.Uri, root: string | undefi
           const controller = new AbortController();
           active = { requestId, controller };
           const value = await dispatch(context.asAbsolutePath('dist/markdownlintWorker.js'), {
-            directory: root ?? path.dirname(uri.fsPath), file: uri.fsPath, text: request.text, page: request.page, fix: request.fix
+            directory: root ?? path.dirname(uri.fsPath), file: uri.fsPath, text: request.text, page: request.page, fix: request.fix, rules: prefs.rules
           }, controller.signal);
           if (controller.signal.aborted) return;
           active = undefined;

@@ -1,11 +1,12 @@
+import { validGlobalRules, type GlobalRules } from './markdownlintRules';
 import { maxDocumentIssues, type LintTarget } from '../foundation/documentIssues';
 import { decodeDiagnosticsChangedEvent, type SerializedDiagnostic } from './diagnostics';
 
 export const lintModes = ['off', 'auto', 'onType', 'onSave', 'manual'] as const;
 export type LintMode = typeof lintModes[number];
 export const isLintMode = (value: unknown): value is LintMode => lintModes.some(mode => value === mode);
-export type LintPreferences = { run: LintMode; fixOnSave: boolean; writing: boolean };
-export type CheckPreference = { key: 'run'; value: LintMode } | { key: 'fixOnSave' | 'writing'; value: boolean };
+export type LintPreferences = { run: LintMode; fixOnSave: boolean; writing: boolean; rules?: GlobalRules };
+export type CheckPreference = { key: 'rules'; value: GlobalRules; base: GlobalRules } | { key: 'run'; value: LintMode } | { key: 'fixOnSave' | 'writing'; value: boolean };
 export type MarkdownlintEvent = { type: 'markdownlintChanged'; reason: 'settings' | 'rules' | 'save' } & LintPreferences;
 export type LintFix = 'onSave' | readonly LintTarget[];
 export type LintFinding = SerializedDiagnostic & LintTarget & { source: 'markdownlint'; fixable: boolean };
@@ -17,6 +18,7 @@ export const lintMaxLines = 16_000;
 export function decodeMarkdownlintEvent(value: unknown): MarkdownlintEvent | null {
   const event = value as MarkdownlintEvent;
   return event?.type === 'markdownlintChanged' && isLintMode(event.run) && typeof event.fixOnSave === 'boolean' && typeof event.writing === 'boolean'
+    && (event.rules === undefined || validGlobalRules(event.rules))
     && ['settings', 'rules', 'save'].includes(event.reason) ? event : null;
 }
 export function validLintPage(index: unknown): index is number {
