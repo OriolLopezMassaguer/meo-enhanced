@@ -9,6 +9,38 @@ from settled interaction. Change one suspected source of work at a time. Keep
 the document hash, viewport, font, runtime version, and profiling mode with the
 results; CPU sampling changes timings and must not be mixed with unprofiled runs.
 
+## Opening and interaction targets
+
+Use the [editor performance contract](editor-performance-contracts.md#打开与交互性能目标)
+for changes to the editor and its controls. Budget **1,000 ms** for ordinary
+opens, including complex first screens, and **3,000 ms** for very large opens.
+Budget **400 ms** per ordinary action at both scales. Aim for a majority of
+frequent actions below **100 ms** in each case.
+
+Use the [native opening probe](#native-opening-through-the-first-edit-or-preview-scroll)
+with a production build in a running VS Code instance. Use disposable copies,
+record the fixture and build hashes, and separate first and subsequent opens,
+extension activation, and application launch. Sample simple prose and a short
+rich opening (`-OpeningContent leading -ShortOpening`), a large book with
+repeated sections, and a distinct-chapter `--unique-rich` book near 50 MiB.
+Include Live, Source and Preview. Keep content and viewport comparable.
+
+- Measure from `vscode.openWith` through the latest required milestone.
+  Report `readyMs`, `editableMs` (Preview `interactiveMs`), and `completeMs`
+  separately. A missing optional mark needs equivalent evidence, such as a
+  full parse before reveal or a verified complete Source document. Do not
+  substitute a missing value with zero. Keep immediate and `-WaitForFull`
+  samples distinct.
+- Verify the first uncovered frame and subsequent frames, actual input or
+  scrolling, and document integrity. An incomplete frame fails correctness
+  even if the final frame is fast. Full-document readiness permits offscreen
+  virtualization. Check distant navigation separately with `-CheckNavigation`.
+- The probe's success flag covers behavior. Compare every timing against its
+  budget separately and retain outliers. Report incomplete evidence explicitly.
+  For new UI, measure the user action through a visible, usable result, including
+  focus where needed. Report background completion separately. Core editor
+  measurements exclude shell and host costs.
+
 ## Built Webview startup
 
 For repeatable built-Webview loading measurements after a production build:
