@@ -160,7 +160,7 @@ export function commandTitle(command: EditorCommandId, language: UiLanguage): st
 type SearchKeywords = readonly [string, string];
 /** Search aliases belong to the setting, and are indexed in both languages. */
 export const generalSearchKeywords = {
-  markdownlint: ['规范 语法 格式 校验 检查文档', 'markdownlint Markdown lint rules style check document'],
+  markdownlint: ['Markdown 规范 语法 格式 校验 检查文档', 'markdownlint Markdown rules lint style check document'],
   lintTrigger: ['检查时机 输入 保存 手动 自动', 'markdownlint trigger on type save manual auto'],
   lintOnSave: ['保存时修复 自动修复 格式化', 'markdownlint fix on save automatic fixes'],
   writingSuggestions: ['写作建议 中英文 间距 标点 待办', 'writing suggestions spacing punctuation TODO'],

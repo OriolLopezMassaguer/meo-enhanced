@@ -57,6 +57,7 @@ export interface OutlineTreeNode {
 interface OutlineController {
   sidebar: HTMLElement;
   setVisible: (nextVisible: boolean) => void;
+  setCoveredByCheck: (covered: boolean) => void;
   refresh: () => void;
   refreshAppearance: () => void;
   /** Re-measures the current viewport after Preview layout changes, without rebuilding headings. */
@@ -176,6 +177,8 @@ export function createOutlineController({
   outlineSidebar.append(outlineHeader, outlineContent, outlineResizer);
 
   let visible = false;
+  let requestedVisible = false;
+  let coveredByCheck = false;
   let mode: OutlineMode = 'fixed';
   let position: OutlinePosition = 'left';
   let width = DEFAULT_OUTLINE_WIDTH;
@@ -698,7 +701,7 @@ export function createOutlineController({
     refreshAppearance();
   };
 
-  const setVisible = (nextVisible: boolean) => {
+  const presentVisibility = (nextVisible: boolean, preserve = true) => {
     if (!nextVisible) {
       pendingTreeProjection = null;
       cancelHeadingRefresh();
@@ -710,12 +713,17 @@ export function createOutlineController({
       visible = nextVisible === true;
       updateOutlineUI();
     };
-    if (changed && mode === 'fixed') mutateLayoutWithViewportPreserved(update);
+    if (preserve && changed && mode === 'fixed') mutateLayoutWithViewportPreserved(update);
     else update();
     if (visible && changed) {
       refresh();
       if (rowMetricsPending) renderTree({ preserveScroll: true });
     }
+  };
+
+  const setVisible = (nextVisible: boolean) => {
+    requestedVisible = nextVisible;
+    if (!coveredByCheck) presentVisibility(nextVisible);
   };
 
   const requestVisible = (nextVisible: boolean) => {
@@ -841,7 +849,8 @@ export function createOutlineController({
   document.addEventListener('pointerdown', (event) => {
     if (!visible || mode !== 'floating') return;
     const target = event.target instanceof Node ? event.target : null;
-    if (!target || outlineSidebar.contains(target) || outlineButton.contains(target)) return;
+    if (!target || outlineSidebar.contains(target) || outlineButton.contains(target) ||
+        target instanceof Element && target.closest('[data-action="checkDocument"]')) return;
     requestVisible(false);
   }, true);
 
@@ -873,6 +882,13 @@ export function createOutlineController({
   return {
     sidebar: outlineSidebar,
     setVisible,
+    setCoveredByCheck(covered) {
+      if (coveredByCheck === covered) return;
+      coveredByCheck = covered;
+      // Document check already owns the layout transaction. Keep the outline
+      // preference intact, including changes sent by the host while covered.
+      if (requestedVisible) presentVisibility(!covered, false);
+    },
     refresh,
     refreshAppearance,
     refreshViewport: scheduleActiveRefresh,

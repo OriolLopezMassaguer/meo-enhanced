@@ -551,6 +551,13 @@ export function createInputSuggestions(options: {
           else right = Math.min(right, bounds.left - 8);
         }
       }
+      // In a narrow editor the check sidebar overlays the scroller. Suggestions
+      // live on document.body, outside that sidebar's stacking context.
+      const check = this.view.dom.closest('.has-document-check')?.querySelector('.meo-check:not([hidden])');
+      if (check) {
+        right = Math.min(right, check.getBoundingClientRect().left - 8);
+        if (right - left < 148) { close(); return; }
+      }
       let visibleTop = top, visibleBottom = bottom, visibleLeft = left - 8, visibleRight = right + 8;
       // A cell can be clipped by its own scroll or by a horizontally scrolling table.
       // The menu still uses the editor viewport, so it can extend beyond the small cell.

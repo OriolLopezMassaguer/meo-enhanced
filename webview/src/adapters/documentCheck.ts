@@ -1,7 +1,7 @@
 import type { ChangeDesc, Text } from '@codemirror/state';
 import {
-  createElement, CircleAlert, FileCheck2, Heading, ImageOff, Lightbulb, Link2Off, MessageSquareText,
-  RotateCw, TriangleAlert, X, Wrench, BookOpen, Settings, ChevronRight
+  createElement, CircleAlert, Heading, ImageOff, Lightbulb, Link2Off, MessageSquareText,
+  RotateCw, TriangleAlert, X, BookOpen, Settings
 } from 'lucide';
 import { maxCheckCharacters, maxDocumentIssues, type DocumentIssue, type LintTarget } from '../../../src/foundation/documentIssues';
 import type { ExportFileFormat } from '../../../src/protocol/exportSnapshot';
@@ -9,9 +9,10 @@ import { askBeforeExport } from './exportReview';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import { checkCountLabel, settingsText } from '../application/settingsCatalog';
 import { ruleTitle } from '../application/markdownlintRules';
+import { createCheckSettings } from './documentCheckSettings';
+import { createCheckGroups, createRepairFeedback, type RepairState } from './documentCheckGroups';
 import { chooseFixes } from './markdownlintReview';
 import type { createMarkdownlint } from './markdownlint';
-import { bindPanelResize } from './panelResize';
 
 const labels: Record<DocumentIssue['kind'], [string, string]> = {
   missingImage: ['未找到图片', 'Image not found'], missingLink: ['本地链接失效', 'Local link not found'],
@@ -36,6 +37,7 @@ export function createDocumentCheck(options: {
   root: HTMLElement;
   markdownlint: ReturnType<typeof createMarkdownlint>;
   openSettings(): void;
+  undo(): void;
   ruleHelp(code: string): void;
   language(): UiLanguage;
   document(): Text;
@@ -63,13 +65,30 @@ export function createDocumentCheck(options: {
   const settings = document.createElement('button');
   settings.type = 'button'; settings.className = 'format-button meo-check-settings';
   settings.append(createElement(Settings, { width: 15, height: 15 }));
-  settings.addEventListener('click', options.openSettings);
-  header.append(createElement(FileCheck2, { width: 16, height: 16 }), title, count, retry, settings, dismiss);
+  const quick = createCheckSettings(settings, options);
+  header.append(title, count, retry, settings, dismiss);
   const status = document.createElement('div'); status.className = 'meo-check-status'; status.setAttribute('role', 'status');
-  const list = document.createElement('div'); list.className = 'meo-check-list';
+  const navigation = createCheckGroups(options.language, () => {
+    initialGroup = false;
+    body.scrollTop = 0;
+    summary();
+  });
+  const { list, content: body } = navigation;
+  let repair: { state: RepairState; size: number; doc: Text } | undefined;
+  const feedback = createRepairFeedback(() => {
+    if (repair?.state === 'applied' && repair.doc === options.document()) options.undo();
+  });
+  const empty = document.createElement('div'); empty.className = 'meo-check-empty';
+  const emptyTitle = document.createElement('strong'), emptyDetail = document.createElement('span');
+  const enable = document.createElement('button'); enable.type = 'button';
+  enable.addEventListener('click', () => quick.open(navigation.active === 2));
+  empty.append(emptyTitle, emptyDetail, enable);
+  const batchBar = document.createElement('div'); batchBar.className = 'meo-check-actions';
+  const available = document.createElement('span');
   const lint = options.markdownlint;
   const batch = document.createElement('button');
-  batch.className = 'meo-check-batch'; batch.type = 'button'; batch.hidden = true;
+  batch.className = 'meo-check-batch'; batch.type = 'button'; batchBar.hidden = true;
+  batchBar.append(available, batch);
   batch.setAttribute('aria-haspopup', 'dialog');
   let cancelReview: (() => void) | undefined;
   const visibleFixes = () => rows.filter((row): row is Row & LintTarget =>
@@ -80,23 +99,16 @@ export function createDocumentCheck(options: {
     if (batch.disabled || !doc || doc !== options.document() || !findings.length || cancelReview) return;
     cancelReview = chooseFixes(visibleFixes(), options.language(), selection => {
       cancelReview = undefined;
-      if (selection?.length && doc === options.document() && findings === lint.findings) void lint.fix(selection);
+      if (selection?.length && doc === options.document() && findings === lint.findings) runRepair(selection);
     });
   });
-  const sideHandle = document.createElement('div'), bottomHandle = document.createElement('div');
+  const sideHandle = document.createElement('div');
   sideHandle.className = 'meo-check-resizer meo-check-width';
-  bottomHandle.className = 'meo-check-resizer meo-check-height';
-  panel.append(header, status, list, batch, sideHandle, bottomHandle);
+  body.append(status, empty, list);
+  panel.append(header, feedback.box, navigation.container, batchBar, sideHandle, quick.box);
   options.root.append(panel);
   const finishWidth = options.bindWidthResizer(sideHandle);
-  const finishHeight = bindPanelResize(bottomHandle, 'y', 'check-height-resizing', () => {
-    const startHeight = panel.getBoundingClientRect().height;
-    const maxHeight = options.root.clientHeight - 100;
-    return delta => {
-      const height = Math.max(126, Math.min(maxHeight, startHeight - delta));
-      options.root.style.setProperty('--check-preferred-height', `${height}px`);
-    };
-  }, options.focusEditor);
+  const overlaysEditor = () => options.root.querySelector('.editor-wrapper')!.getBoundingClientRect().right > panel.getBoundingClientRect().left + 1;
 
   const lifecycle = new AbortController();
   let generation = 0;
@@ -105,11 +117,7 @@ export function createDocumentCheck(options: {
   let selected: Row | undefined;
   let state: CheckState = 'ready';
   let writing = false;
-  const sections = [
-    { title: () => t('文档问题', 'Document issues'), collapsed: false },
-    { title: () => t('Markdown 规范', 'Markdown rules'), collapsed: false },
-    { title: () => t('写作建议', 'Writing suggestions'), collapsed: false }
-  ];
+  let initialGroup = true;
   const groupOf = (row: Finding) => isMarkdownlint(row) ? 1 :
     row.kind === 'spacing' || row.kind === 'todo' || row.kind === 'punctuation' ? 2 : 0;
   let timer: number | undefined;
@@ -139,33 +147,80 @@ export function createDocumentCheck(options: {
       default: return '';
     }
   }
+  function runRepair(targets: LintTarget[]) {
+    if (repair?.state === 'working' || !targets.length || lint.state === 'checking' || !lint.findings.length) return;
+    body.scrollTop = 0;
+    const current = repair = { state: 'working' as const, size: targets.length, doc: options.document() };
+    summary();
+    void lint.fix(targets).then(() => {
+      if (repair !== current || options.document() !== current.doc) return;
+      repair = { ...current, state: lint.state === 'idle' || lint.state === 'partial' ? 'unchanged' : 'failed' };
+      summary();
+    });
+  }
+  function presentRepair() {
+    if (!repair) { feedback.box.hidden = true; return; }
+    const { state: result, size } = repair;
+    const chosen = t('已选 ' + size + ' 处', size + ' selected');
+    const remaining = lint.findings.length;
+    const after = lint.state === 'idle' ? t('剩余 ' + remaining + ' 项', remaining + ' remaining')
+      : lint.state === 'checking' ? t('正在复查…', 'Checking again…') : lintStatus();
+    const [heading, description] = result === 'working'
+      ? [t('正在修复…', 'Applying fixes…'), chosen]
+      : result === 'failed'
+      ? [t('未能修复', 'Could not apply fixes'), t('正文未修改，请重新检查后再试。', 'No changes made. Refresh and try again.')]
+      : result === 'unchanged'
+      ? [t('无需修改', 'No changes needed'), t('所选修复未改变正文。', 'The selected fixes left the text unchanged.')]
+      : [t('已应用修复', 'Fixes applied'), chosen + ' · ' + after];
+    feedback.present(result, heading, description, t('撤销', 'Undo'));
+  }
   function summary() {
-    batch.hidden = visibleFixes().length < 2;
-    batch.disabled = state === 'checking' || !lint.findings.length || lint.state === 'checking';
+    const active = navigation.active;
+    const rules = active === 1;
+    const fixes = rules ? visibleFixes().length : 0;
+    const busy = repair?.state === 'working';
+    panel.classList.toggle('is-repairing', busy);
+    batchBar.hidden = !navigation.expanded || fixes < 2;
+    batch.disabled = busy || state === 'checking' || !lint.findings.length || lint.state === 'checking';
+    available.textContent = t('可修复 ' + fixes + ' 处', fixes + ' fixable');
     const size = rows.length;
-    count.textContent = size ? checkCountLabel(size, options.language()) : '';
-    retry.disabled = state === 'checking';
+    count.textContent = size ? String(size) : '';
+    count.setAttribute('aria-label', checkCountLabel(size, options.language()));
+    retry.disabled = state === 'checking' || busy;
     panel.setAttribute('aria-busy', String(retry.disabled));
-    status.textContent = state === 'failed' ? warning(state)
-      : state === 'partial' ? lintStatus() || warning(state)
-      : state === 'checking' ? t('正在检查…', 'Checking…')
-      : state === 'changed' ? t('内容已更改，请重新检查。', 'Document changed. Check again.')
-      : lintStatus() || (!size ? t('未发现问题', 'No issues found') : '');
+    navigation.present([false, lint.mode === 'off', !writing], state === 'checking');
+    const hasRows = !!navigation.groups[active].body.childElementCount;
+    const off = !hasRows && (rules && lint.mode === 'off' || active === 2 && !writing);
+    presentRepair();
+    const showingRepair = rules && !feedback.box.hidden;
+    const ruleStatus = rules && !off && !showingRepair ? lintStatus() : '';
+    const issueStatus = warning(state);
+    const checking = state === 'checking' && !hasRows;
+    status.textContent = ruleStatus || (off || showingRepair ? '' :
+      checking ? t('正在检查…', 'Checking…') : state === 'changed' ? t('内容已更改，请重新检查。', 'Document changed. Check again.') : issueStatus);
     status.hidden = !status.textContent;
-    status.classList.toggle('is-empty', !size);
+    status.classList.toggle('is-empty', !hasRows);
+    empty.hidden = hasRows || !status.hidden || showingRepair;
+    if (!empty.hidden) {
+      emptyTitle.textContent = off ? rules ? t('未开启 markdownlint', 'markdownlint is off') : t('未开启写作建议', 'Writing suggestions are off')
+        : rules ? t('未发现格式问题', 'No formatting issues') : active === 2 ? t('暂无写作建议', 'No writing suggestions') : t('未发现文档问题', 'No document issues');
+      emptyDetail.textContent = rules ? t('检查标题、列表和空行等格式。', 'Check heading, list and whitespace formatting.')
+        : active === 2 ? t('检查中英文间距、标点和待办内容。', 'Check spacing, punctuation and unfinished text.') : '';
+      emptyDetail.hidden = !off;
+      enable.hidden = !off;
+      enable.textContent = t('快捷设置', 'Quick settings');
+    }
   }
   function localize() {
     title.textContent = t('文档检查', 'Document check');
     sideHandle.setAttribute('aria-label', t('拖动调整检查栏宽度', 'Drag to resize document check width'));
-    bottomHandle.setAttribute('aria-label', t('拖动调整检查栏高度', 'Drag to resize document check height'));
     setLabel(retry, t('重新检查', 'Check again'));
     setLabel(dismiss, t('关闭文档检查', 'Close document check'));
-    setLabel(settings, t('文档检查设置', 'Document check settings'));
+    setLabel(settings, t('快捷设置', 'Quick settings'));
+    quick.close();
     batch.textContent = t('批量操作…', 'Bulk actions…');
     batch.dataset.tooltip = t('先选择修复项，确认后才会修改正文', 'Choose fixes before making any changes');
-    for (const heading of list.querySelectorAll<HTMLElement>('[data-check-group]')) {
-      heading.textContent = sections[Number(heading.dataset.checkGroup)].title();
-    }
+    navigation.container.lang = options.language();
     if (snapshot) {
       for (const row of rows) updateRowText(row, snapshot);
       summary();
@@ -186,7 +241,10 @@ export function createDocumentCheck(options: {
     }
     const fix = row.element.querySelector<HTMLButtonElement>('.meo-lint-fix');
     const help = row.element.querySelector<HTMLButtonElement>('.meo-lint-help');
-    if (fix) setLabel(fix, t('修复此问题', 'Fix this issue'));
+    if (fix) {
+      setLabel(fix, t('修复此问题', 'Fix this issue'));
+      fix.textContent = t('修复', 'Fix');
+    }
     if (help) setLabel(help, t('查看规则说明', 'View rule documentation'));
     updatePosition(row, doc);
   }
@@ -231,15 +289,15 @@ export function createDocumentCheck(options: {
       const group = row.element = document.createElement('div');
       group.className = 'meo-lint-row';
       group.append(button);
-      const action = (name: string, icon: typeof Wrench, run: () => void) => {
+      const action = (name: string, icon: typeof BookOpen | undefined, run: () => void) => {
         const control = document.createElement('button');
         control.type = 'button'; control.className = 'format-button ' + name;
-        control.append(createElement(icon, { width: 14, height: 14 }));
+        if (icon) control.append(createElement(icon, { width: 15, height: 15 }));
         control.addEventListener('click', run);
         group.append(control);
       };
-      if (issue.fixable) action('meo-lint-fix', Wrench, () => {
-        if (snapshot === options.document() && list.contains(group)) void lint.fix([{ code, from: row.from, to: row.to }]);
+      if (issue.fixable) action('meo-lint-fix', undefined, () => {
+        if (snapshot === options.document() && list.contains(group)) runRepair([{ code, from: row.from, to: row.to }]);
       });
       action('meo-lint-help', BookOpen, () => options.ruleHelp(code));
     }
@@ -249,6 +307,7 @@ export function createDocumentCheck(options: {
       selected?.button.removeAttribute('aria-current');
       selected = row;
       button.setAttribute('aria-current', 'true');
+      if (overlaysEditor()) close();
       options.reveal(row.from, row.to);
     });
     return row;
@@ -272,25 +331,19 @@ export function createDocumentCheck(options: {
       selected = previous && rows.find(row => row.from === previous.from && row.kind === previous.kind && row.message === previous.message);
       selected?.button.setAttribute('aria-current', 'true');
       cancelReview?.();
-      const groups = sections.map((section, index) => {
-        const members = rows.filter(row => groupOf(row) === index);
-        if (!members.length) return null;
-        const details = document.createElement('details');
-        details.open = !section.collapsed;
-        details.addEventListener('toggle', () => { if (details.isConnected) section.collapsed = !details.open; });
-        const heading = document.createElement('summary');
-        const label = document.createElement('span');
-        label.dataset.checkGroup = String(index); label.textContent = section.title();
-        const size = document.createElement('small'); size.textContent = String(members.length);
-        heading.append(createElement(ChevronRight, { width: 14, height: 14 }), label, size);
-        details.append(heading, ...members.map(row => row.element));
-        return details;
+      navigation.groups.forEach(({ body }, index) => {
+        body.replaceChildren(...rows.filter(row => groupOf(row) === index).map(row => row.element));
       });
-      list.replaceChildren(...groups.filter((group): group is HTMLDetailsElement => !!group));
       list.scrollTop = oldScroll;
-      if (focused) (selected?.button ?? rows[0]?.button ?? dismiss).focus({ preventScroll: true });
+      if (focused) {
+        const row = selected && groupOf(selected) === navigation.active ? selected : rows.find(item => groupOf(item) === navigation.active);
+        (row?.button ?? navigation.groups[navigation.active].tab).focus({ preventScroll: true });
+      }
     }
-    summary();
+    if (initialGroup) {
+      initialGroup = false;
+      navigation.select(rows.some(isMarkdownlint) && lint.mode !== 'off' ? 1 : rows.length ? groupOf(rows[0]) : 0);
+    } else summary();
   }
 
   function cancelPending() {
@@ -307,7 +360,8 @@ export function createDocumentCheck(options: {
     cancelReview?.();
     completedScan = undefined;
     snapshot = null; rows = []; selected = undefined;
-    list.replaceChildren();
+    navigation.clear();
+    initialGroup = true; repair = undefined;
   }
   async function inspect(text: string | null, exporting = false, checkRules?: Promise<void>): Promise<Report> {
     // Style-only rules should never interrupt an export.
@@ -359,10 +413,13 @@ export function createDocumentCheck(options: {
   }
   function showPanel() {
     localize();
-    if (panel.hidden) options.layout(() => {
-      options.root.classList.add('has-document-check');
-      panel.hidden = false;
-    });
+    if (panel.hidden) {
+      options.layout(() => {
+        options.root.classList.add('has-document-check');
+        panel.hidden = false;
+      });
+      if (overlaysEditor()) dismiss.focus({ preventScroll: true });
+    }
     if (snapshot !== options.document()) clear();
   }
   async function reviewExport(text: string, format: ExportFileFormat, waiting: () => void): Promise<boolean> {
@@ -419,8 +476,7 @@ export function createDocumentCheck(options: {
         list.scrollTop = 0;
         if (rows.length) {
           const first = rows.find(row => !isMarkdownlint(row)) ?? rows[0];
-          const section = first.element.closest('details');
-          if (section) section.open = true;
+          navigation.select(groupOf(first));
           first.button.click();
         }
         else retry.focus({ preventScroll: true });
@@ -471,6 +527,7 @@ export function createDocumentCheck(options: {
     if (panel.hidden) return;
     const doc = options.document();
     cancelReview?.();
+    repair = undefined;
     completedScan = undefined;
     if (before !== snapshot) clear();
     // Keep untouched targets usable before rechecking, even for multi-cursor edits.
@@ -483,12 +540,7 @@ export function createDocumentCheck(options: {
           doc.sliceString(from, to) !== before.sliceString(row.from, row.to)));
       if (changed) {
         if (row === selected) selected = undefined;
-        const parent = row.element.parentElement;
         row.element.remove();
-        if (parent instanceof HTMLDetailsElement) {
-          if (parent.childElementCount === 1) parent.remove();
-          else parent.querySelector('summary small')!.textContent = String(parent.childElementCount - 1);
-        }
         return false;
       }
       row.from = from; row.to = to;
@@ -500,8 +552,8 @@ export function createDocumentCheck(options: {
   function close() {
     cancelPending();
     if (panel.hidden) return;
+    quick.close();
     finishWidth();
-    finishHeight();
     clear();
     options.layout(() => {
       panel.hidden = true;
@@ -511,13 +563,16 @@ export function createDocumentCheck(options: {
   function invalidate() {
     if (!panel.hidden) scheduleCheck();
   }
-  retry.addEventListener('click', () => { void refresh(true, true); });
+  retry.addEventListener('click', () => {
+    if (repair?.state !== 'applied') repair = undefined;
+    void refresh(true, true);
+  });
   dismiss.addEventListener('click', () => { close(); options.focusEditor(); });
   panel.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
       event.preventDefault(); event.stopPropagation(); close(); options.focusEditor();
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      const visible = rows.filter(row => row.element.closest('details')?.open);
+      const visible = rows.filter(row => groupOf(row) === navigation.active);
       const index = visible.findIndex(row => row.button === event.target);
       if (index < 0) return;
       event.preventDefault(); event.stopPropagation();
@@ -526,16 +581,29 @@ export function createDocumentCheck(options: {
   });
   return {
     open() { showPanel(); void refresh(true); },
+    presentSettings: quick.present,
     setWriting(value: boolean) {
       if (value === writing) return;
       writing = value;
       completedScan = undefined;
       void refresh();
     },
+    repaired(size: number) {
+      if (panel.hidden) return;
+      repair = { state: 'applied', size, doc: options.document() };
+      summary();
+    },
     lintChanged(refreshResults: boolean) {
       if (panel.hidden) return;
       if (!lint.findings.length) cancelReview?.();
+      if (lint.mode === 'off') repair = undefined;
       summary();
+      // A confirmed fix has already finished its own lint pass. Don't leave the list
+      // empty for the typing debounce while the summary shows the new count.
+      if (refreshResults && repair?.state === 'applied' && timer !== undefined) {
+        void refresh();
+        return;
+      }
       if (!refreshResults || running || timer !== undefined) return;
       // Rule results never invalidate the local file/anchor scan of the same immutable draft.
       if (completedScan?.doc === options.document() && completedScan.writing === writing) {
@@ -551,12 +619,11 @@ export function createDocumentCheck(options: {
       const focus = () => {
         const row = rows.find(item => item.from === finding.from && item.code === finding.code);
         if (!panel.hidden && row && snapshot === options.document()) {
-          const section = row.element.closest('details');
-          if (section) section.open = true;
+          navigation.select(groupOf(row));
           row.element.querySelector<HTMLButtonElement>('.format-button')?.focus();
         }
       };
-      if (snapshot && rows.length) focus();
+      if (snapshot && rows.some(row => row.from === finding.from && row.code === finding.code)) focus();
       else void refresh().then(focus);
       return true;
     },
@@ -565,10 +632,22 @@ export function createDocumentCheck(options: {
       if (!findings.length) return false;
       const target = previous ? [...findings].reverse().find(item => item.from < position) ?? findings[findings.length - 1]
         : findings.find(item => item.from > position) ?? findings[0];
+      if (!panel.hidden) {
+        navigation.select(1);
+        const row = rows.find(item => item.from === target.from && item.code === target.code);
+        if (row) {
+          selected?.button.removeAttribute('aria-current');
+          selected = row; row.button.setAttribute('aria-current', 'true');
+          const bounds = list.getBoundingClientRect(), rect = row.button.getBoundingClientRect();
+          if (rect.top < bounds.top) list.scrollTop += rect.top - bounds.top;
+          else if (rect.bottom > bounds.bottom) list.scrollTop += rect.bottom - bounds.bottom;
+        }
+      }
+      if (!panel.hidden && overlaysEditor()) close();
       options.reveal(target.from, target.to);
       return true;
     },
     reviewExport, edited, localize, reset: close, invalidate,
-    dispose() { lifecycle.abort(); finishWidth(); finishHeight(); cancelPending(); clear(); panel.hidden = true; panel.remove(); }
+    dispose() { lifecycle.abort(); quick.close(); finishWidth(); cancelPending(); clear(); panel.hidden = true; panel.remove(); }
   };
 }

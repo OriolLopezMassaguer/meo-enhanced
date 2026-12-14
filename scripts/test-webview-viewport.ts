@@ -494,14 +494,16 @@ async function main() {
       };
       return {
         left: Array.from(document.querySelectorAll<HTMLElement>('.mode-toolbar > :first-child, .format-group > *')).map(label),
+        checkVisible: !!document.querySelector('[data-action=checkDocument]')?.getClientRects().length,
         right: Array.from(document.querySelector<HTMLElement>('.right-group')!.children)
           .flatMap(element => (element as HTMLElement).style.display === 'contents' ? Array.from(element.children) : [element]).map(label),
         changes: Array.from(document.querySelector<HTMLElement>('.changes-controls')!.children).map(label)
       };
     });
     if (
+      toolbarLayout.checkVisible ||
       JSON.stringify(toolbarLayout.left.slice(0, 8)) !== JSON.stringify(['outline', 'line-jump', 'save', 'saveAs', 'undo', 'redo', 'discard', 'separator']) ||
-      JSON.stringify(toolbarLayout.right) !== JSON.stringify(['split-preview', 'changes', 'separator', 'quickActions', 'find', 'more']) ||
+      JSON.stringify(toolbarLayout.right) !== JSON.stringify(['split-preview', 'changes', 'checkDocument', 'separator', 'quickActions', 'find', 'more']) ||
       JSON.stringify(toolbarLayout.changes) !== JSON.stringify(['changes-review-trigger', 'changes-review-panel'])
     ) {
       throw new Error(`Unexpected toolbar layout: ${JSON.stringify(toolbarLayout)}`);

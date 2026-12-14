@@ -219,6 +219,11 @@ try {
                 lint.push({from:pos,to:pos+1,code,message:code+': whitespace',source:'markdownlint',severity:1,fixable:true});
               }
             }
+            if(message.fix && window.__holdFix){
+              window.__holdFix = false;
+              window.__failFix = () => window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:false,error:{code:'operation-failed',message:'fixture failure'}}}}));
+              return;
+            }
             let fixed;
             if(Array.isArray(message.fix)){
               fixed=message.text;
@@ -687,24 +692,82 @@ try {
     await page.click('.find-replace-row > button:nth-of-type(2)');
     assert.ok((await editor()).text.includes('发布说明'));
     await page.click('.find-close-button');
+    const checkButton = '[data-action=checkDocument]';
+    const groupTab = (index: number) => '#meo-check-tab-' + index;
+    const checkButtonVisible = () => page.$eval(checkButton, el => !!el.getClientRects().length);
+    assert.equal(await checkButtonVisible(), false, 'no standalone button before enabling markdownlint');
     await action('检查文档');
     await page.waitForSelector('.meo-check-issue', { timeout: 3000 });
     assert.equal(await page.$$eval('.meo-check-issue', rows => rows.length), 3);
+    assert.equal(await page.$eval(checkButton, el => el.getAttribute('aria-pressed')), 'true');
+    assert.deepEqual(await page.$$eval('.meo-check-heading > span', nodes => nodes.map(n => n.textContent)), ['文档问题', 'markdownlint', '写作建议']);
+    await page.click(groupTab(1));
+    assert.ok(await page.$('.meo-check-empty:not([hidden]) button:not([hidden])'));
+    await capture('checks-disabled');
     const scansBeforeRules = await checkRequests();
     const toggleCheck = async (id: string, enabled: boolean) => {
       await page.click('.meo-check-settings');
+      const quick = '.meo-check-quick:not([hidden])';
+      await page.waitForSelector(quick, { visible: true });
+      assert.equal(await page.$('.settings-window[open]'), null, 'gear opens local controls first');
+      const quickToggle = quick + ' [data-check-setting="' + id + '"] [role="switch"]';
+      assert.equal(await page.$eval(quickToggle, node => node.getAttribute('aria-checked')), String(!enabled));
+      if (enabled) {
+        if (id === 'markdownlint') {
+          assert.ok(await page.$(quick + ' select:disabled'));
+          assert.ok(await page.$(quick + ' [data-check-setting="lintOnSave"] button:disabled'));
+        }
+        await page.click(quickToggle);
+        await page.waitForSelector(quickToggle + '[aria-checked=true]');
+        if (id === 'markdownlint') {
+          await page.select(quick + ' select', 'onType');
+          await page.waitForFunction(() => (window as any).__checkPrefs.run === 'onType');
+          await capture('checks-quick');
+          await page.click(quick + ' .meo-check-all-settings');
+          await page.waitForSelector('#meo-settings-checks [value=onType]:checked');
+          assert.ok(await page.$('[data-setting=markdownlint] [aria-checked=true]'));
+          await capture('checks-settings');
+          await page.click('.settings-close');
+        } else {
+          await page.keyboard.press('Escape');
+          assert.ok(await page.$('.meo-check-quick[hidden]'));
+          assert.ok(await page.$('.meo-check:not([hidden])'));
+        }
+        return;
+      }
+      await page.click(quick + ' .meo-check-all-settings');
       const toggle = '[data-setting="' + id + '"] [role="switch"]';
       await page.waitForSelector(toggle, { visible: true });
       assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-checked')), String(!enabled));
       await page.click(toggle);
-      if (id === 'markdownlint' && enabled) await capture('checks-settings');
       await page.waitForSelector(toggle + '[aria-checked="' + enabled + '"]');
       await page.click('.settings-close');
     };
     await toggleCheck('markdownlint', true);
+    assert.ok(await page.$('.right-group > ' + checkButton + '[aria-pressed=true]'));
+    assert.equal(await checkButtonVisible(), true);
     await page.waitForSelector('.meo-check-issue[data-source="markdownlint"]');
     assert.equal(await page.$('.meo-check-issue[data-kind=headingLevel]'), null, 'same heading reported once');
     assert.equal(await checkRequests(), scansBeforeRules, 'changing rule settings reuses the current local reference scan');
+    await page.click(checkButton);
+    assert.ok(await page.$('.meo-check[hidden]'));
+    assert.ok(await page.$(checkButton + '.has-findings[aria-pressed=false]'), 'live checks remain discoverable without the panel');
+    await page.click(checkButton);
+    await page.waitForSelector('.meo-check-issue[data-source="markdownlint"]', { visible: true });
+    await capture('checks-rules');
+    await page.evaluate(() => { (window as any).__holdFix = true; });
+    const beforeFailure = (await editor()).text;
+    await page.click('.meo-lint-fix');
+    await page.waitForSelector('.meo-check-feedback[data-state=working]', { visible: true });
+    assert.ok(await page.$('.meo-check-batch:disabled'));
+    assert.equal(await page.$eval('.meo-check-undo', el => el.getClientRects().length), 0, 'undo stays hidden during repair');
+    await capture('checks-working');
+    await page.evaluate(() => (window as any).__failFix());
+    await page.waitForSelector('.meo-check-feedback[data-state=failed]', { visible: true });
+    assert.equal((await editor()).text, beforeFailure);
+    assert.equal(await page.$eval('.meo-check-undo[hidden]', el => el.getClientRects().length), 0);
+    await page.click('.meo-check-retry');
+    await page.waitForSelector('.meo-check[aria-busy=false] .meo-check-feedback[hidden]');
     await page.click('.meo-check-issue[data-source="markdownlint"]');
     await page.keyboard.press('F8');
     await page.keyboard.down('Control'); await page.keyboard.press('.'); await page.keyboard.up('Control');
@@ -735,9 +798,23 @@ try {
     await page.click(modal + ' .meo-review-primary');
     await page.waitForFunction(() => !document.querySelector('.meo-lint-review[open]'));
     assert.equal((await editor()).text, beforeBatch.replace(/\n{3}/g, '\n\n'), 'only selected visible findings are applied');
-    await page.click('[data-action="undo"]');
+    await page.waitForSelector('.meo-check-feedback[data-state=applied]', { visible: true });
+    await page.waitForFunction(() => document.querySelector('.meo-check-feedback')?.textContent?.includes('剩余 2'));
+    await page.waitForFunction(() => document.querySelectorAll('.meo-lint-row').length === 2);
+    assert.equal(await page.$eval(groupTab(1) + ' small', node => node.textContent), '2');
+    await capture('checks-applied');
+    await page.click(groupTab(0));
+    assert.ok(await page.$eval('.meo-check-header + .meo-check-feedback', el =>
+      el.getBoundingClientRect().bottom <= document.querySelector('.meo-check-heading')!.getBoundingClientRect().top && el.clientHeight > 0),
+    'repair feedback stays above all groups when switching');
+    await page.click(groupTab(1));
+    await page.click('.meo-check-undo');
+    await page.waitForFunction(text => (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.cm-editor')).state.doc.toString() === text, {}, beforeBatch);
     assert.equal((await editor()).text, beforeBatch, 'undo the full batch once');
+    assert.ok(await page.$('.meo-check-feedback[hidden]'));
     await toggleCheck('markdownlint', false);
+    assert.equal(await checkButtonVisible(), false);
+    await page.click(groupTab(0));
     await page.waitForSelector('.meo-check-issue[data-kind=headingLevel]');
     assert.equal(await page.$('.meo-lint-row'), null);
     const dockPosition = () => page.evaluate(() => {
@@ -775,24 +852,35 @@ try {
     assert.deepEqual(await savedWidths(), [...previousWidths, 320], 'only the final width is persisted');
     await capture('check-right-resized');
     await page.click('[data-action=outline]');
-    assert.equal(await dockPosition(), 'bottom');
+    assert.ok(await page.$('.meo-check[hidden]'), 'switching to the outline releases the side panel');
     assert.equal(await page.$eval('.outline-sidebar', el => el.getBoundingClientRect().width), 320);
-    const initialHeight = (await dockSize())[1];
-    await dragDivider('.meo-check-height', 0, -65);
-    assert.deepEqual(await dockSize(), [1060, initialHeight + 65]);
-    assert.deepEqual(await savedWidths(), [...previousWidths, 320], 'bottom drag leaves the shared width alone');
-    await capture('check-bottom-resized');
+    const outlineChanges = () => page.evaluate(() => (window as any).__messages.filter((m: any) => m.type === 'setOutlineVisible').length);
+    const originalChanges = await outlineChanges();
+    const coverOutline = async () => {
+      await action('检查文档');
+      await page.waitForSelector('.meo-check:not([hidden])[aria-busy=false]');
+      assert.equal(await dockPosition(), 'right');
+      assert.equal(await page.$eval('.outline-sidebar', el => el.getClientRects().length), 0);
+      assert.equal(await page.$('.meo-check-height'), null);
+      assert.equal(await page.$eval('.meo-check', el => el.getBoundingClientRect().top), 40);
+    };
+    await coverOutline();
+    await page.click('.meo-check-close');
+    assert.equal(await page.$eval('.outline-sidebar', el => el.getBoundingClientRect().width), 320);
     await dragDivider('.outline-resizer', 40, 0);
-    await page.click('[data-action=outline]');
-    assert.equal(await dockPosition(), 'right');
+    await coverOutline();
     assert.equal((await dockSize())[0], 280, 'the check panel follows the current outline width');
     await page.click('[data-action=outline]');
     await page.click('.outline-header [data-action=toggle-position]');
-    assert.equal(await dockPosition(), 'right');
     await dragDivider('.outline-resizer', 20, 0);
+    await coverOutline();
     assert.equal((await dockSize())[0], 300);
+    await page.click('.meo-check-close');
     assert.equal(await page.$eval('.outline-sidebar', el => el.getBoundingClientRect().width), 300);
+    assert.equal(await outlineChanges(), originalChanges, 'cover and restore never save a different outline preference');
     await page.click('[data-action=outline]');
+    await action('检查文档');
+    await page.waitForSelector('.meo-check:not([hidden])[aria-busy=false]');
     assert.deepEqual(await savedWidths(), [...previousWidths, 320, 280, 300]);
     const holdCheck = async () => {
       await page.evaluate(() => { (window as any).__holdCheck = true; (window as any).__finishCheck = null; });
@@ -813,8 +901,11 @@ try {
     await page.waitForFunction(() => document.querySelectorAll('.meo-check-issue').length >= 5, { timeout: 3000 });
     const total = await page.$$eval('.meo-check-issue', rows => rows.length);
     assert.ok(await page.$('.meo-check-issue[data-kind=spacing] mark'));
-    assert.equal(await page.$eval('.meo-check-count', el => el.textContent), total + ' 项结果');
+    assert.deepEqual(await page.$eval('.meo-check-count', el => [el.textContent, el.getAttribute('aria-label')]), [String(total), total + ' 项结果']);
+    await page.click(groupTab(2));
+    await page.waitForSelector('.meo-check-issue[data-kind=spacing]', { visible: true });
     await capture('check');
+    await page.click(groupTab(0));
     await holdCheck();
     await page.click('.meo-check-close');
     assert.ok(await page.evaluate(() => {
@@ -848,18 +939,29 @@ try {
     await page.keyboard.sendCharacter('#轻量编辑器');
     await page.waitForFunction(expected => document.querySelector('.meo-check[aria-busy=false]') &&
       document.querySelectorAll('.meo-check-issue').length === expected &&
-      document.querySelector('.meo-check-count')?.textContent === expected + ' 项结果',
+      document.querySelector('.meo-check-count')?.textContent === String(expected) &&
+      document.querySelector('.meo-check-count')?.getAttribute('aria-label') === expected + ' 项结果',
       { timeout: 4200 }, total - 2);
     assert.equal(await page.$('.meo-check-issue[data-kind=fragment], .meo-check-issue[data-kind=headingLevel]'), null);
     await page.setViewport({ width: 390, height: 600 });
-    assert.equal(await dockPosition(), 'bottom');
-    assert.deepEqual(await dockSize(), [390, initialHeight + 65], 'bottom height survives close and re-docking');
+    assert.equal(await dockPosition(), 'overlap');
+    assert.deepEqual(await dockSize(), [300, 560], 'narrow windows keep the same side panel below the toolbar');
+    assert.equal(await page.$eval('.meo-check', el => el.getBoundingClientRect().right), 390);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(await page.$eval('.meo-check', panel => {
+      const bounds = panel.getBoundingClientRect();
+      return panel.contains(document.elementFromPoint(bounds.left + 36, bounds.top + bounds.height * .6));
+    }), 'editor suggestions cannot cover the drawer');
+    await capture('checks-narrow');
     await page.click('.meo-check-issue[data-kind=footnote]');
     assert.match(await selectedText(), /注释/);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.equal(await page.$('.selection-inline-menu.is-visible'), null, 'checking a range does not request formatting');
     assert.ok((await editor()).focus);
+    assert.ok(await page.$('.meo-check[hidden]'), 'picking an issue reveals the editor behind the narrow overlay');
     await page.setViewport({ width: 1060, height: 630 });
+    await action('检查文档');
+    await page.waitForSelector('.meo-check:not([hidden])[aria-busy=false]');
     assert.equal((await dockSize())[0], 300);
     await page.click('.meo-check-close');
     assert.equal(await page.$('[data-action=quickActions][data-issues]'), null);
@@ -929,6 +1031,7 @@ try {
       })), language);
       for (const width of [681, 651, 568, 486, 426, 416, 386, 370, 320]) await assertToolbarAccess(width, 'source');
       await page.click('[data-action=settings]');
+      assert.equal(await checkButtonVisible(), false, 'disabled markdownlint stays hidden in the narrow menu');
       await page.click('.more-tools-panel [data-action=quickActions]');
       await page.waitForSelector('.meo-actions[open] input', { visible: true, timeout: 2500 });
       assert.equal(await page.$eval('.more-tools-panel', el => (el as HTMLElement).hidden), true);
@@ -964,7 +1067,7 @@ try {
         await page.click('.meo-export-edit');
         await waitExportReply(request, 'cancelled');
         await page.waitForSelector('.meo-mode-live .cm-line', { visible: true });
-        await page.waitForSelector('.meo-check:not([hidden]) details:first-child .meo-check-issue:first-of-type[aria-current=true]');
+        await page.waitForSelector('.meo-check:not([hidden]) .meo-check-group:not([hidden]) .meo-check-issue:first-of-type[aria-current=true]');
         assert.ok((await selectedText()).includes('draft-1.png'));
         assert.ok((await editor()).focus);
       } else {
@@ -1073,7 +1176,7 @@ try {
         await page.waitForFunction(selector => {
           const box = document.querySelector(selector)?.getBoundingClientRect();
           const check = document.querySelector('.meo-check:not([hidden])')?.getBoundingClientRect();
-          return box && check && check.width === innerWidth && box.bottom < check.top && box.left >= 0 && box.right <= innerWidth;
+          return box && check && check.right === innerWidth && check.top === 40 && check.bottom === innerHeight && box.left >= 0 && box.right <= check.left;
         }, { timeout: 1500 }, toast);
         await capture('attachments-check-panel');
         await page.setViewport({ width: 1100, height: 780 });
@@ -1183,6 +1286,66 @@ try {
     await page.keyboard.press('Enter');
     await assertFullToolbar();
     assert.equal((await editor()).text, largeSource);
+    for (const large of [false, true]) {
+      await page.close(); page = await browser.newPage(); page.on('pageerror', error => errors.push(String(error)));
+      const text = '# Test\n\n' + 'A line   \n'.repeat(55) + (large ? 'Paragraph.\n'.repeat(9000) : 'End');
+      assert.equal(assessLargeDocument(text).boundedEditorWork, large);
+      await openFixture(text, 'source', false, 'hidden', false, large);
+      await page.setViewport({width: large ? 628 : 1060, height: 650});
+      await page.waitForSelector('.cm-editor.meo-mode-source .cm-line');
+      await page.waitForFunction(() => !document.querySelector('.editor-host')?.hasAttribute('inert'));
+      assert.equal(await page.evaluate(() => {
+        const h = (window as any).EditingSettingsHarness;
+        return h.usesLargeDocumentDerivedWorkBudget(h.EditorView.findFromDOM(document.querySelector('.cm-editor')).state);
+      }), large);
+      await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {data: {
+        type:'markdownlintChanged', reason:'settings', run:'auto', writing:false, fixOnSave:false
+      }})));
+      if (!large) {
+        await page.waitForSelector('.has-findings[data-action=checkDocument]');
+        await page.setViewport({ width: 380, height: 650 });
+        await page.click('[data-action=settings]');
+        await page.waitForSelector('.more-tools-panel [data-action=checkDocument]', { visible: true });
+        await page.click('[data-action=settings]');
+        await page.waitForSelector('.more-tools-panel[hidden]');
+        await page.setViewport({ width: 1060, height: 650 });
+        await page.waitForSelector('.right-group > [data-action=checkDocument]', { visible: true });
+        await page.click('.more-tools-wrapper > .format-button');
+        await page.locator('.editor-appearance-button[data-editor-appearance=light]').click();
+        await page.keyboard.press('Escape');
+      }
+      assert.equal(await checkRequests(), 0, 'no extra reference scans when closed');
+      await page.click(checkButton);
+      await page.waitForSelector('.meo-lint-fix', { visible: true });
+      const scans = await checkRequests();
+      const headings = () => page.$$eval('.meo-check-heading', nodes => nodes.map(n => n.getBoundingClientRect().top));
+      const y = await headings();
+      const bounds = await page.$eval('.meo-check-list', el => [el.getBoundingClientRect().top, el.getBoundingClientRect().bottom]);
+      assert.ok(y.length === 3 && y[0] < y[1] && y[1] < bounds[0] && bounds[1] <= y[2], 'the list sits between its heading and the next group');
+      const scroll = await page.$eval('.meo-check-list', list => { list.scrollTop = 540; return list.scrollTop; });
+      assert.ok(scroll > 0);
+      assert.deepEqual(await headings(), y);
+      await page.click(groupTab(1));
+      assert.ok(await page.$('.meo-check-body[hidden]'));
+      assert.ok(await page.$('.meo-check-actions[hidden]'));
+      await page.click(groupTab(1));
+      assert.equal(await page.$eval('.meo-check-list', list => list.scrollTop), scroll);
+      await page.click(groupTab(2));
+      await page.keyboard.press('ArrowUp');
+      assert.ok(await page.$(groupTab(1) + '[aria-expanded=true]:focus'));
+      assert.equal(await page.$eval('.meo-check-list', list => list.scrollTop), scroll);
+      assert.equal(await checkRequests(), scans, 'switching groups reuses the current findings');
+      await page.click('.meo-lint-fix');
+      await page.waitForSelector('.meo-check-feedback[data-state=applied]', { visible: true });
+      await page.waitForFunction(() => document.querySelectorAll('.meo-lint-row').length === 54);
+      assert.equal((await editor()).text, text.replace('   ', '  '));
+      await capture(large ? 'checks-large' : 'checks-single');
+      await page.click('.meo-check-undo');
+      await page.waitForFunction(text => (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.cm-editor')).state.doc.toString() === text, {}, text);
+      assert.ok(await page.$('.meo-check-feedback[hidden]'));
+      await page.click(checkButton);
+      assert.equal((await editor()).text, text);
+    }
     assert.deepEqual(errors, []);
     console.log('Writing tools passed: toolbar, inserts, actions, navigation, regex and undo, checks, export review, custom slash, image drop, attachments');
     if (process.argv.includes('--writing-tools-only')) { await closeTestBrowser(browser); process.exit(0); }

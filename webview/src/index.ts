@@ -1,4 +1,4 @@
-import { isLintMode, type CheckPreference } from '../../src/protocol/markdownlint';
+import { checkSettings } from './adapters/documentCheckSettings';
 import { createMarkdownlint } from './adapters/markdownlint';
 import { createDocumentCheck } from './adapters/documentCheck';
 import { bindInsertMenu } from './adapters/insertMenu';
@@ -37,7 +37,7 @@ import { createAttachmentOrganizer } from './adapters/organizeAttachments';
 import { createEditorToast } from './adapters/editorToast';
 import { CODE_COPY_FAILED_EVENT } from './helpers/codeBlockControls';
 import { defaultInputAssistance, isEditorCommandId, type EditingPreferences, type EditingPreferencesChange, type ViewCommandId } from '../../src/foundation/editingPreferences';
-import { createElement, Command, PanelTop, Heading, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, List, ListOrdered, SquareCheck, ListTree, Hash, Code, SquareCode, Terminal, Quote, Minus, Plus, Table2, Link, Unlink, Brackets, Sigma, Image, Bold, Italic, Strikethrough, Search, FileCode2, Undo2, Redo2, RotateCcw, Settings, Settings2, Check, ChevronRight, ChevronDown, Ellipsis, Sun, Moon, SunMoon, Languages, Type, SlidersHorizontal, CircleQuestionMark, Heart, History, Info } from 'lucide';
+import { createElement, Command, FileCheck2, FileWarning, PanelTop, Heading, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, List, ListOrdered, SquareCheck, ListTree, Hash, Code, SquareCode, Terminal, Quote, Minus, Plus, Table2, Link, Unlink, Brackets, Sigma, Image, Bold, Italic, Strikethrough, Search, FileCode2, Undo2, Redo2, RotateCcw, Settings, Settings2, Check, ChevronRight, ChevronDown, Ellipsis, Sun, Moon, SunMoon, Languages, Type, SlidersHorizontal, CircleQuestionMark, Heart, History, Info } from 'lucide';
 import { createCodicon } from './helpers/codicons';
 import { DocumentWidth } from './helpers/documentWidthIcon';
 import { createSupportLinkIcon } from './helpers/supportLinkIcon';
@@ -667,6 +667,7 @@ const setRestoreReadingPositionOnOpen = (
 
 const setOutlineVisible = (visible: boolean, { post = true }: PostUpdateOptions = {}) => {
   const nextVisible = visible === true;
+  if (post && nextVisible && root.classList.contains('has-document-check')) documentCheck.reset();
   const changed = nextVisible !== outlineController.isVisible();
   outlineController.setVisible(nextVisible);
   if (post && changed) {
@@ -1021,6 +1022,18 @@ formatGroup.append(
 const rightGroup = document.createElement('div');
 rightGroup.className = 'right-group';
 
+const checkButton = document.createElement('button');
+checkButton.type = 'button';
+checkButton.hidden = true;
+checkButton.className = 'format-button toggle-button';
+checkButton.dataset.action = 'checkDocument';
+checkButton.dataset.tooltipCommand = 'checkDocument';
+checkButton.setAttribute('aria-pressed', 'false');
+const checkIcon = createElement(FileCheck2, { width: 18, height: 18 });
+const warningIcon = createElement(FileWarning, { width: 18, height: 18 });
+checkButton.append(checkIcon);
+const checkMenuLabel = document.createElement('span');
+checkMenuLabel.className = 'more-tools-option-label';
 const quickActionsButton = document.createElement('button');
 const quickActionsMenuLabel = document.createElement('span');
 quickActionsMenuLabel.className = 'more-tools-option-label';
@@ -1326,6 +1339,7 @@ const applyUiLanguage = (language: UiLanguage): void => {
   taskBtn.dataset.tooltip = strings.task;
   quickActions.localize();
   documentCheck.localize();
+  syncCheckButton();
   codeBlockBtn.dataset.tooltip = strings.codeBlock;
   quoteBtn.dataset.tooltip = strings.quote;
   hrBtn.dataset.tooltip = strings.horizontalRule;
@@ -1543,6 +1557,7 @@ document.addEventListener('pointerdown', (event) => {
 
 rightGroup.append(
   changesControls,
+  checkButton,
   rightToolsSeparator,
   quickActionsButton,
   findToggleBtn,
@@ -1750,7 +1765,23 @@ const moveToolbarItemToOverflow = (item: HTMLElement): void => {
 
 const syncToolbarOverflow = () => {
   // Keep mouse access to the same commands in a narrow VS Code split.
-  const inSettings = toolbar.clientWidth <= (root.dataset.mode === 'source' ? 425 : 398);
+  const narrow = root.dataset.mode === 'source' ? 425 : 398;
+  const moveChecks = toolbar.clientWidth <= narrow;
+  if (moveChecks !== (checkButton.parentElement === moreToolsPanel)) {
+    checkButton.classList.toggle('format-button', !moveChecks);
+    checkButton.classList.toggle('more-tools-option', moveChecks);
+    if (moveChecks) {
+      checkButton.setAttribute('role', 'menuitemcheckbox');
+      checkButton.append(checkMenuLabel);
+      quickSettingsHeading.after(checkButton);
+    } else {
+      checkMenuLabel.remove();
+      checkButton.removeAttribute('role');
+      rightToolsSeparator.before(checkButton);
+    }
+    syncCheckButton();
+  }
+  const inSettings = toolbar.clientWidth <= narrow + (checkButton.hidden || root.dataset.mode === 'preview' ? 0 : 34);
   if (inSettings !== (quickActionsButton.parentElement === moreToolsPanel)) {
     quickActionsButton.classList.toggle('format-button', !inSettings);
     quickActionsButton.classList.toggle('more-tools-option', inSettings);
@@ -3406,6 +3437,27 @@ const quickActions = createQuickActions({
     { icon: Settings, titles: ['打开设置', 'Open settings'], run: () => moreSettingsButton.click() }
   ]
 });
+function syncCheckButton() {
+  const label = settingsText(activeUiLanguage, '文档检查', 'Document check');
+  checkButton.dataset.tooltip = label;
+  checkButton.setAttribute('aria-label', label);
+  checkMenuLabel.textContent = label;
+  if (checkButton.classList.contains('has-findings')) {
+    checkButton.setAttribute('aria-description', settingsText(activeUiLanguage, 'markdownlint 发现格式问题', 'markdownlint found formatting issues'));
+  } else checkButton.removeAttribute('aria-description');
+  const menu = checkButton.parentElement === moreToolsPanel;
+  checkButton.removeAttribute(menu ? 'aria-pressed' : 'aria-checked');
+  checkButton.setAttribute(menu ? 'aria-checked' : 'aria-pressed', String(root.classList.contains('has-document-check')));
+}
+syncCheckButton();
+checkButton.addEventListener('mousedown', event => event.preventDefault());
+checkButton.addEventListener('click', () => {
+  setMoreToolsVisible(false);
+  if (root.classList.contains('has-document-check')) {
+    documentCheck.reset();
+    editor?.focus();
+  } else requestViewCommand('checkDocument');
+});
 quickActionsButton.addEventListener('mousedown', event => event.preventDefault());
 quickActionsButton.addEventListener('click', () => requestViewCommand('quickActions'));
 
@@ -4041,23 +4093,35 @@ const markdownlint = createMarkdownlint({
     return result && 'lint' in result ? result : null;
   },
   configure: async change => !!await editorServicesTransport.request({ action: 'configureDocumentCheck', change }),
-  applied: () => editorToast.show(settingsText(activeUiLanguage, '已应用所选修复，可一次撤销', 'Applied selected fixes. Undo in one step.'), 'success'),
+  applied: size => documentCheck.repaired(size),
   changed(refresh) {
     const mapped = editor?.diagnostics() ?? pendingDiagnostics;
     editor?.setDiagnostics(markdownlint.merge(markdownlint.mode === 'off' ? pendingDiagnostics : mapped));
+    const hasFindings = markdownlint.findings.length > 0;
+    if (checkButton.classList.contains('has-findings') !== hasFindings) {
+      checkButton.classList.toggle('has-findings', hasFindings);
+      checkButton.firstElementChild?.replaceWith(hasFindings ? warningIcon : checkIcon);
+      syncCheckButton();
+    }
     documentCheck.lintChanged(refresh);
   }
 });
 const documentCheck = createDocumentCheck({
   markdownlint,
+  undo: () => undoBtn.click(),
   openSettings: () => getSettingsWindow().openDocumentCheck(),
   ruleHelp: code => vscode.postMessage({ type: 'openLink', href: 'https://github.com/DavidAnson/markdownlint/blob/v0.42.2/doc/' + code.toLowerCase() + '.md' }),
   root,
   bindWidthResizer: outlineController.bindCheckResizer,
   bounded: () => editor.boundedEditorWork,
   layout: mutate => {
-    if (editor) editor.preserveViewportLayout(mutate);
-    else mutate();
+    const update = () => {
+      mutate();
+      outlineController.setCoveredByCheck(root.classList.contains('has-document-check'));
+    };
+    if (editor) editor.preserveViewportLayout(update);
+    else update();
+    syncCheckButton();
   },
   focusEditor: () => editor?.focus(),
   language: () => activeUiLanguage,
@@ -4181,12 +4245,6 @@ function getSettingsWindow(): ReturnType<typeof createSettingsWindow> {
     getPreferences: () => editingPreferences, update: change => editingPreferencesTransport.update(change), returnFocus: () => getActiveEditorMode() === 'preview' ? moreToolsButton : editor ?? moreToolsButton,
     getGeneral: language => {
       const strings = getUiStrings(language);
-      const checkLabel = (zh: string, en: string) => settingsText(language, zh, en);
-      const changeCheck = async (change: CheckPreference) => {
-        const saved = await markdownlint.configure(change);
-        settingsWindow?.checkPreferenceSaved(saved);
-      };
-      const lintEnabled = () => markdownlint.mode !== 'off';
       const switchItem = (id: GeneralSetting['id'], section: 'display' | 'math' | 'opening', title: string, get: () => boolean, set: (value: boolean) => void, description?: string): GeneralSetting => ({ id, section, title, description, control: { kind: 'switch', get, set } });
       return [
         { id: 'language', section: 'interface', title: strings.interfaceLanguage, control: { kind: 'choice', get: () => activeUiLanguagePreference, set: value => { activeUiLanguagePreference = value as UiLanguagePreference; uiLanguageControl.setActive(activeUiLanguagePreference); applyUiLanguage(value === 'auto' ? automaticUiLanguage : value as UiLanguage); vscode.postMessage({ type: 'setUiLanguagePreference', language: activeUiLanguagePreference }); }, options: [{ value: 'auto', label: strings.auto }, { value: 'zh-CN', label: '简体中文' }, { value: 'en', label: 'English' }] } },
@@ -4204,21 +4262,10 @@ function getSettingsWindow(): ReturnType<typeof createSettingsWindow> {
         switchItem('restorePosition', 'opening', strings.resumeReadingPositionLabel, () => restoreReadingPositionOnOpen, setRestoreReadingPositionOnOpen),
         switchItem('largeDocument', 'opening', strings.largeDocumentStartup, () => largeDocumentOptimizationEnabled, setLargeDocumentOptimizationEnabled, strings.largeDocumentStartupDescription),
         switchItem('latexDelimiters', 'math', strings.latexMathDelimiters, () => latexDelimiters, setLatexDelimiters, strings.latexMathDelimitersDescription),
-        { id: 'markdownlint', section: 'checks', title: checkLabel('Markdown 规范', 'Markdown rules'),
-          description: checkLabel('使用内置 markdownlint 检查当前文档，支持项目规则文件。', 'Check this document with built-in markdownlint and project rules.'),
-          control: { kind: 'switch', get: lintEnabled, set: on => void changeCheck({ key: 'run', value: on ? 'auto' : 'off' }) } },
-        { id: 'lintTrigger', parent: 'markdownlint', section: 'checks', title: checkLabel('检查时机', 'When to check'), enabled: lintEnabled,
-          description: checkLabel('自动模式在停笔后检查，大文档改为保存后检查。', 'Auto checks after typing pauses, or on save for large documents.'),
-          control: { kind: 'choice', get: () => lintEnabled() ? markdownlint.mode : 'auto',
-            set: value => { if (isLintMode(value)) void changeCheck({ key: 'run', value }); },
-            options: [{ value: 'auto', label: checkLabel('自动', 'Auto') }, { value: 'onType', label: checkLabel('输入后', 'After typing') },
-              { value: 'onSave', label: checkLabel('保存后', 'On save') }, { value: 'manual', label: checkLabel('手动', 'Manual') }] } },
-        { id: 'lintOnSave', parent: 'markdownlint', section: 'checks', title: checkLabel('保存时自动修复', 'Fix on save'), enabled: lintEnabled,
-          description: checkLabel('保存时自动应用所有可用的规范修复，可能改变列表等排版。', 'Apply all automatic fixes on save. This can change list formatting.'),
-          control: { kind: 'switch', get: () => markdownlint.preferences.fixOnSave, set: value => void changeCheck({ key: 'fixOnSave', value }) } },
-        { id: 'writingSuggestions', section: 'checks', title: checkLabel('写作建议', 'Writing suggestions'),
-          description: checkLabel('提示中英文间距、标点和待办内容。', 'Check spacing, punctuation and unfinished text.'),
-          control: { kind: 'switch', get: () => markdownlint.preferences.writing, set: value => void changeCheck({ key: 'writing', value }) } },
+        ...checkSettings(language, markdownlint, async change => {
+          const saved = await markdownlint.configure(change);
+          settingsWindow?.checkPreferenceSaved(saved);
+        })
       ];
     }
   });
@@ -4576,8 +4623,14 @@ window.addEventListener('message', (event) => {
 
   if (message.type === 'markdownlintChanged') {
     markdownlint.accept(message);
+    const hideCheck = markdownlint.mode === 'off';
+    if (checkButton.hidden !== hideCheck) {
+      checkButton.hidden = hideCheck;
+      syncToolbarOverflow();
+    }
     if (message.reason === 'settings') {
       documentCheck.setWriting(message.writing);
+      documentCheck.presentSettings();
       if (settingsWindow?.isOpen()) settingsWindow.present();
     }
     return;

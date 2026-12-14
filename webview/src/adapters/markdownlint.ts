@@ -13,7 +13,7 @@ export function createMarkdownlint(options: {
   prepare(): { text: string; applyText(next: string): boolean } | null;
   request(text: string, signal: AbortSignal, fix?: LintFix): Promise<LintReport | null>;
   configure(change: CheckPreference): Promise<boolean>;
-  applied?(): void;
+  applied?(count: number): void;
   changed(refresh: boolean): void;
 }) {
   let prefs: LintPreferences = { run: 'off', fixOnSave: false, writing: false };
@@ -88,7 +88,7 @@ export function createMarkdownlint(options: {
         else {
           cached = undefined;
           if (!saving) {
-            if (fix !== 'onSave' && fix.length > 1) options.applied?.();
+            if (fix !== 'onSave') options.applied?.(fix.length);
             void check(false, true);
           }
           return;
