@@ -550,7 +550,7 @@ globalThis.requestAnimationFrame = (callback: FrameRequestCallback) => {
   dragFrames.push(callback);
   return dragFrames.length;
 };
-const dragDocument = new FakeEventTarget();
+const dragDocument = Object.assign(new FakeEventTarget(), { activeElement: null as object | null });
 const dragDom = new FakeEventTarget();
 let dragLayoutTop = 2100;
 const dragScrollDOM = Object.assign(new FakeEventTarget(), {
@@ -570,6 +570,7 @@ const dragAnchorElement = {
 };
 const dragView = {
   dom: dragDom,
+  focus() { throw Error('Dragging must not steal the keyboard from a different control'); },
   scrollDOM: dragScrollDOM,
   contentDOM: { querySelectorAll: () => [dragAnchorElement] },
   posAtDOM: () => 42,
@@ -599,6 +600,28 @@ dragController.preserveLayoutChange(dragRegion, () => { dragLayoutTop += 100; })
 await flushFrames(dragFrames);
 checkViewport(dragScrollDOM.scrollTop === 2100,
   `Layout preservation did not resume after scrollbar release: ${dragScrollDOM.scrollTop}`);
+dragScrollDOM.dispatch('pointerdown', { button: 0, target: dragScrollDOM, clientX: 905, clientY: 180 });
+dragScrollDOM.scrollTop += 40;
+dragScrollDOM.dispatch('scroll', { target: dragScrollDOM });
+checkViewport(dragController.fastThumbPauseRemaining() === 0, 'Overlapping reading positions must present immediately');
+dragScrollDOM.scrollTop += 900;
+dragScrollDOM.dispatch('scroll', { target: dragScrollDOM });
+checkViewport(dragController.fastThumbPauseRemaining() > 0, 'A fast vertical thumb jump must coalesce presentation');
+dragDocument.dispatch('pointercancel', { type: 'pointercancel' });
+checkViewport(dragController.fastThumbPauseRemaining() === 0, 'Cancelled dragging must release presentation');
+dragScrollDOM.dispatch('pointerdown', { button: 0, target: dragScrollDOM, clientX: 210, clientY: 490 });
+dragScrollDOM.scrollTop = 2100;
+dragScrollDOM.dispatch('scroll', { target: dragScrollDOM });
+checkViewport(dragController.fastThumbPauseRemaining() === 0, 'A non-vertical pointer must not delay presentation');
+dragDocument.dispatch('pointerup', { type: 'pointerup', clientY: 490 });
+const otherControl = {};
+for (const [before, after] of [[otherControl, dragScrollDOM], [dragView.contentDOM, otherControl]]) {
+  dragDocument.activeElement = before;
+  dragScrollDOM.dispatch('pointerdown', { button: 0, target: dragScrollDOM, clientX: 905, clientY: 180 });
+  dragDocument.activeElement = after;
+  dragDocument.dispatch('pointerup', { type: 'pointerup', clientY: 250 });
+}
+dragDocument.activeElement = null;
 // Deferred row measurements can leave the actual thumb at the track edge while
 // scrollTop is short of the new range. Preserve that explicit navigation intent.
 dragScrollDOM.dispatch('pointerdown', { button: 0, target: dragScrollDOM, clientX: 905, clientY: 12 });

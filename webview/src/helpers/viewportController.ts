@@ -396,6 +396,9 @@ const REQUIRED_STABLE_FRAMES = 2;
 // variants cannot make the viewport oscillate by one pixel on every toggle.
 const POSITION_EPSILON = 1;
 const WHEEL_GESTURE_IDLE_MS = 250;
+// A jump of a screen per scroll event leaves no overlap to read. Allow a
+// short pause to present the destination even with the mouse still down.
+const FAST_THUMB_PAUSE_MS = 48;
 const controllerByDom = new WeakMap<HTMLElement, ViewportController>();
 
 export function getViewportController(view: Pick<EditorView, 'dom'>): ViewportController | null {
@@ -430,7 +433,7 @@ export class ViewportController {
   private anchorStabilizationGeneration: number | null = null;
   private lastTouchY: number | null = null;
   private scrollbarDragActive = false;
-  private scrollbarDragStartY: number | null = null;
+  private verticalDrag: { startY: number; top: number; fastUntil: number; bodyFocused: boolean } | null = null;
   private nativeScrollbarBoundary: 'top' | 'bottom' | null = null;
   private pendingHistoryShortcutViewport: ViewportHistorySnapshot | null = null;
   private linkedPreviewEnabled = false;
@@ -471,7 +474,15 @@ export class ViewportController {
   private documentChangeDepth = 0;
   private pendingAsyncAnchorTransactions = 0;
   private readonly onWheel = (event: WheelEvent) => this.handleWheel(event);
-  private readonly onScroll = () => {
+  private readonly onScroll = (event: Event) => {
+    const drag = this.verticalDrag;
+    if (drag && event.target === this.view.scrollDOM && this.getMode() === 'live') {
+      const scroll = this.view.scrollDOM, top = scroll.scrollTop;
+      if (Math.abs(top - drag.top) >= scroll.clientHeight) {
+        drag.fastUntil = this.readClock() + FAST_THUMB_PAUSE_MS;
+      }
+      drag.top = top;
+    }
     for (const state of this.activeNavigationReveals) {
       if (state.phase === 'idle' && state.settledScrollTop !== undefined &&
         Math.abs(this.view.scrollDOM.scrollTop - state.settledScrollTop) > POSITION_EPSILON) {
@@ -2923,8 +2934,11 @@ export class ViewportController {
       this.userScrollGeneration += 1;
       this.scrollbarDragActive = true;
       const scroll = this.view.scrollDOM, rect = scroll.getBoundingClientRect();
-      this.scrollbarDragStartY = event.clientX >= rect.left + scroll.clientLeft + scroll.clientWidth
-        && event.clientX < rect.right && Number.isFinite(event.clientY) ? event.clientY : null;
+      this.verticalDrag = event.clientX >= rect.left + scroll.clientLeft + scroll.clientWidth
+        && event.clientX < rect.right && Number.isFinite(event.clientY) ? {
+          startY: event.clientY, top: scroll.scrollTop, fastUntil: 0,
+          bodyFocused: this.getMode() === 'live' && scroll.ownerDocument.activeElement === this.view.contentDOM
+        } : null;
       return;
     }
     if (this.getMode() !== 'live' || event.button !== 0) return;
@@ -3726,12 +3740,13 @@ export class ViewportController {
 
   private finishScrollbarDrag(event?: PointerEvent): void {
     if (!this.scrollbarDragActive) return;
-    const startY = this.scrollbarDragStartY;
-    this.scrollbarDragStartY = null;
+    const drag = this.verticalDrag;
+    this.verticalDrag = null;
     this.scrollbarDragActive = false;
     this.markInteraction();
     this.scheduleScrollIdleCallbacks();
-    if (startY === null || !event) return;
+    if (!drag || !event) return;
+    const { startY } = drag;
     const scroll = this.view.scrollDOM, rect = scroll.getBoundingClientRect();
     const top = rect.top + scroll.clientTop;
     const inset = Math.max(3, scroll.offsetWidth - scroll.clientWidth);
@@ -3740,6 +3755,10 @@ export class ViewportController {
     // yet published the range Chromium used during the pointer gesture.
     this.nativeScrollbarBoundary = event.clientY < startY - 4 && event.clientY <= top + inset ? 'top'
       : event.clientY > startY + 4 && event.clientY >= top + scroll.clientHeight - inset ? 'bottom' : null;
+    // Chromium can leave the scroller handling Home/End instead of CodeMirror.
+    // Return only the body's borrowed focus, without scrolling to the caret.
+    if (drag.bodyFocused && Math.abs(event.clientY - startY) > 4 && this.getMode() === 'live'
+      && scroll.ownerDocument.activeElement === scroll) this.view.focus();
     this.restoreNativeScrollbarBoundary();
   }
 
@@ -4172,6 +4191,10 @@ export class ViewportController {
 
   isScrollbarDragging(): boolean {
     return this.scrollbarDragActive;
+  }
+
+  fastThumbPauseRemaining(): number {
+    return this.verticalDrag ? Math.max(0, this.verticalDrag.fastUntil - this.readClock()) : 0;
   }
 
   /** Distinguishes user scrolling from scroll writes that settle an edit or layout. */

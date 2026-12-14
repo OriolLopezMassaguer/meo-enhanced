@@ -98,9 +98,28 @@ export function liveViewportPresentationExtensions(initialViewport?: Band) {
     let disposed = false, queued = false;
     const readingConsumer = {};
     let compositionFrame: number | null = null;
+    let cancelThumbWait: (() => void) | undefined;
     const present = () => {
+      const viewport = getViewportController(view);
       if (disposed || view.composing || isLiveInputDerivedWorkPending(view.state)
-        || getViewportController(view)?.hasNativeInputViewportOwner()) return;
+        || viewport?.hasNativeInputViewportOwner()) return;
+      // Keep native scrolling and the existing height map live. Intermediate
+      // bands can be many screens apart; resume from the current viewport,
+      // never a captured range or revision. This also covers queued overscan.
+      const delay = viewport?.fastThumbPauseRemaining() ?? 0;
+      if (viewport && delay > 0) {
+        if (cancelThumbWait) return;
+        const resume = () => { cancelThumbWait?.(); schedule(); };
+        const cancelRelease = viewport.afterUserScroll(resume);
+        const timer = window.setTimeout(resume, Math.ceil(delay));
+        cancelThumbWait = () => {
+          window.clearTimeout(timer);
+          cancelRelease();
+          cancelThumbWait = undefined;
+        };
+        return;
+      }
+      cancelThumbWait?.();
       const band = getLivePresentationBand(view.state)!;
       const first = view.state.doc.lineAt(view.viewport.from).number, last = view.state.doc.lineAt(view.viewport.to).number;
       if (view.state.doc.line(Math.max(1, first - 20)).from >= band.from
@@ -164,6 +183,7 @@ export function liveViewportPresentationExtensions(initialViewport?: Band) {
     },
       destroy() {
         disposed = true;
+        cancelThumbWait?.();
         if (compositionFrame !== null) window.cancelAnimationFrame(compositionFrame);
         compositionFrame = null;
       } };
