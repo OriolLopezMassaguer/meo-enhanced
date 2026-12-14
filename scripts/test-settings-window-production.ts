@@ -713,6 +713,8 @@ try {
     await capture('checks-disabled');
     const scansBeforeRules = await checkRequests();
     const quick = '.meo-check-quick:not([hidden])';
+    const timingButton = quick + ' [data-check-setting=lintTrigger] [role=combobox]';
+    const timingMenu = '#meo-check-timing-options';
     const assertQuickLayout = async () => {
       await page.waitForSelector(quick, { visible: true });
       assert.equal(await page.$(quick + ' :is(header, .meo-check-all-settings)'), null);
@@ -721,14 +723,14 @@ try {
         const gear = document.querySelector('.meo-check-settings')!.getBoundingClientRect();
         const switches = Array.from(el.querySelectorAll('.menu-switch')).filter(toggle => getComputedStyle(toggle).visibility === 'visible')
           .map(toggle => toggle.getBoundingClientRect().right);
-        const timing = el.querySelector('select')!;
+        const timing = el.querySelector<HTMLButtonElement>('[role=combobox]')!;
         const on = el.querySelector('[data-check-setting=markdownlint] button')?.getAttribute('aria-checked') === 'true';
-        const gaps = Array.from(el.querySelectorAll('label, .meo-check-toggle'), row =>
+        const gaps = Array.from(el.querySelectorAll('[data-check-setting=lintTrigger], .meo-check-toggle'), row =>
           row.lastElementChild!.getBoundingClientRect().left - row.firstElementChild!.getBoundingClientRect().right);
         return !!el.getAttribute('aria-label') && Math.abs(Math.min(...gaps) - 24) < 1 &&
           box.left >= 7 && box.right <= innerWidth - 7 &&
           box.top >= gear.bottom && box.bottom <= innerHeight - 7 && el.scrollWidth <= el.clientWidth &&
-          !el.querySelector('.segmented-control, small') && timing.options.length === 4 &&
+          !el.querySelector('.segmented-control, small') && el.querySelector('select')?.options.length === 4 && !!el.querySelector('select[hidden]') &&
           timing.disabled === !on && (getComputedStyle(timing).visibility === 'visible') === on && box.height <= (on ? 140 : 84) &&
           switches.length === (on ? 3 : 2) && switches.every(x => Math.abs(x - switches[0]) < 1);
       }), 'the longest row sizes the menu, leaving only the intended control gap');
@@ -736,6 +738,7 @@ try {
     const openCheckPreferences = async () => {
       await page.keyboard.press('Escape');
       assert.ok(await page.$('.meo-check-settings[aria-expanded=false]:focus'));
+      assert.equal(await page.$(timingMenu), null);
       await page.click('.more-tools-wrapper > .format-button');
       await page.click('.more-tools-settings-button');
       await page.click('.settings-tab[data-tab="general"]');
@@ -765,7 +768,19 @@ try {
             el.getClientRects().length && el.textContent?.includes('可能改变列表等排版')));
           await page.click(info);
           assert.ok(await page.$(quick + ' [data-check-setting=lintOnSave] [aria-checked=false]'));
-          await page.select(quick + ' select', 'onType');
+          await page.click(timingButton);
+          await page.waitForSelector(timingMenu, { visible: true });
+          assert.deepEqual(await page.$$eval(timingMenu + ' [role=option]', options => options.map(o => o.textContent)),
+            ['自动', '输入后', '保存后', '手动']);
+          assert.ok(await page.$(timingMenu + ' [data-value=auto][aria-selected=true]'));
+          await capture('checks-timing');
+          await page.click(timingMenu + ' [data-value=onType]');
+          assert.ok(await page.$(timingButton + ':focus[aria-expanded=false]'));
+          assert.equal(await page.$eval(quick, el => el.getBoundingClientRect().width), width);
+          await page.keyboard.press('Enter');
+          assert.ok(await page.$(timingMenu + ':not([hidden]) [data-value=onType][aria-selected=true]'));
+          await page.keyboard.press('Escape');
+          assert.ok(await page.$(timingButton + ':focus[aria-expanded=false]'));
           await page.mouse.move(1, 1);
           await page.waitForFunction(() => (window as any).__checkPrefs.run === 'onType');
           await capture('checks-quick');
@@ -1462,7 +1477,16 @@ try {
         await page.click('.meo-check-settings');
         await assertQuickLayout();
         await capture('checks-quick-' + language + (large ? '-dark' : '-light'));
+        await page.click(timingButton);
+        await page.waitForSelector(timingMenu, { visible: true });
+        assert.ok(await page.$eval(timingMenu, menu => {
+          const rect = menu.getBoundingClientRect();
+          return rect.right <= innerWidth && rect.left >= 0 && rect.bottom <= innerHeight &&
+            menu.scrollWidth <= menu.clientWidth && menu.querySelectorAll('[role=option]').length === 4;
+        }));
+        await capture('checks-timing-' + language + (large ? '-dark' : '-light'));
         await page.click('.meo-check-settings');
+        assert.equal(await page.$(timingMenu), null);
         assert.ok(await page.$('.meo-check-quick[hidden]'));
         assert.equal(await page.$eval('.meo-check-list', list => list.scrollTop), scroll);
         await page.click('.meo-check-batch');

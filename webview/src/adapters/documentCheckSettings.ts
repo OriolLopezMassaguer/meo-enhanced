@@ -1,4 +1,5 @@
-import { ChevronDown, createElement, Info } from 'lucide';
+import { createElement, Info } from 'lucide';
+import { createToolbarDropdown, type ToolbarDropdown } from './toolbarDropdown';
 import { createTooltip } from './tooltip';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import { isLintMode, type CheckPreference } from '../../../src/protocol/markdownlint';
@@ -50,6 +51,7 @@ export function createCheckSettings(trigger: HTMLButtonElement, options: {
   status.setAttribute('role', 'alert'); status.hidden = true;
   const updates: (() => void)[] = [];
   let events: AbortController | undefined;
+  let timing: ToolbarDropdown | undefined;
   let saveHint: ReturnType<typeof createTooltip> | undefined;
   const pending = new Set<CheckPreference['key']>();
   function present() {
@@ -73,6 +75,9 @@ export function createCheckSettings(trigger: HTMLButtonElement, options: {
   function close(restore = false) {
     if (box.hidden) return;
     events?.abort();
+    timing?.dispose();
+    timing = undefined;
+    updates.length = 0;
     saveHint?.dispose();
     saveHint = undefined;
     box.hidden = true;
@@ -83,28 +88,27 @@ export function createCheckSettings(trigger: HTMLButtonElement, options: {
     if (!box.hidden) close();
     box.setAttribute('aria-label', t('快捷设置', 'Quick settings'));
     box.replaceChildren();
-    updates.length = 0;
     status.hidden = true;
     for (const item of checkSettings(options.language(), options.markdownlint, save)) {
       const { control, title, enabled } = item;
-      const row = document.createElement(control.kind === 'choice' ? 'label' : 'div');
-      row.dataset.checkSetting = item.id;
-      if (item.parent) row.className = 'meo-check-subsetting';
-      box.append(row);
-      let input: HTMLSelectElement | HTMLButtonElement;
+      let row: HTMLElement;
       if (control.kind === 'choice') {
-        const field = document.createElement('span');
-        field.className = 'meo-check-timing';
-        const select = document.createElement('select');
-        for (const choice of control.options) select.add(new Option(choice.label, choice.value));
-        select.addEventListener('change', () => control.set(select.value));
-        field.append(select, createElement(ChevronDown, { width: 13, height: 13, 'aria-hidden': 'true' }));
-        const label = document.createElement('span');
-        label.textContent = title;
-        row.append(label, field);
-        updates.push(() => { select.value = control.get(); });
-        input = select;
+        const dropdown = timing = createToolbarDropdown('meo-check-timing-control', title);
+        row = dropdown.element;
+        row.lang = options.language();
+        dropdown.panel.id = 'meo-check-timing-options';
+        dropdown.panel.setAttribute('aria-label', title);
+        dropdown.trigger.setAttribute('aria-controls', dropdown.panel.id);
+        for (const choice of control.options) dropdown.select.add(new Option(choice.label, choice.value));
+        dropdown.refreshOptions();
+        dropdown.select.addEventListener('change', () => control.set(dropdown.select.value));
+        updates.push(() => {
+          row.inert = dropdown.select.disabled = enabled?.() === false;
+          dropdown.select.value = control.get();
+          dropdown.syncFromSelect();
+        });
       } else {
+        row = document.createElement('div');
         const toggle = document.createElement('button');
         toggle.type = 'button';
         toggle.className = 'meo-check-toggle';
@@ -122,13 +126,15 @@ export function createCheckSettings(trigger: HTMLButtonElement, options: {
         toggle.append(label, createMenuSwitch());
         toggle.addEventListener('click', () => control.set(!control.get()));
         row.append(toggle);
-        updates.push(() => toggle.setAttribute('aria-checked', String(control.get())));
-        input = toggle;
+        toggle.setAttribute('aria-label', title);
+        updates.push(() => {
+          row.inert = toggle.disabled = enabled?.() === false;
+          toggle.setAttribute('aria-checked', String(control.get()));
+        });
       }
-      input.setAttribute('aria-label', title);
-      if (enabled) updates.push(() => {
-        row.inert = input.disabled = !enabled();
-      });
+      row.dataset.checkSetting = item.id;
+      if (item.parent) row.classList.add('meo-check-subsetting');
+      box.append(row);
     }
     box.append(status);
     box.hidden = false;
@@ -136,13 +142,21 @@ export function createCheckSettings(trigger: HTMLButtonElement, options: {
     present();
     events = new AbortController();
     const outside = (event: Event) => {
-      if (event.target instanceof Node && !box.contains(event.target) && !trigger.contains(event.target)) close();
+      const target = event.target;
+      // The shared listbox is attached to the document body, outside this popover.
+      if (!(target instanceof Node) || timing?.panel.contains(target)) return;
+      if (!box.contains(target) && !trigger.contains(target)) close();
+      else if (event.type === 'focusin' && target !== timing?.trigger) timing?.close();
     };
     for (const type of ['pointerdown', 'focusin']) document.addEventListener(type, outside, { signal: events.signal, capture: true });
     box.querySelector<HTMLButtonElement>(focusWriting ? '[data-check-setting=writingSuggestions] button' : '[data-check-setting=markdownlint] button')?.focus({ preventScroll: true });
   }
   box.addEventListener('keydown', event => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); }
+    if (event.key !== 'Escape') return;
+    event.stopPropagation();
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    close(true);
   });
   trigger.addEventListener('click', () => box.hidden ? open() : close(true));
   return { box, open, close, present };

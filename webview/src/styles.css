@@ -10080,26 +10080,23 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   box-shadow: var(--meo-ui-shadow); border: 1px solid var(--meo-ui-border-float); border-radius: 8px;
   font-size: 12px;
 }
-.meo-check-toggle, .meo-check-quick label {
+.meo-check-toggle, .meo-check-quick .meo-check-timing-control {
   display: flex; align-items: center; justify-content: space-between; gap: 24px;
   box-sizing: border-box; width: 100%; min-height: 28px; padding: 2px 8px;
   background: transparent; color: inherit; font: inherit; border: 0; border-radius: 6px; cursor: pointer;
 }
-.meo-check-quick label.meo-check-subsetting, .meo-check-subsetting .meo-check-toggle { padding-left: 22px; }
+.meo-check-quick .meo-check-timing-control, .meo-check-subsetting .meo-check-toggle { padding-left: 22px; }
 /* Collapsed options still size the menu, keeping the switches in place. */
 .meo-check-quick .meo-check-subsetting[inert] {
   visibility: hidden; height: 0; min-height: 0; padding-block: 0; overflow: hidden;
 }
-.meo-check-toggle:hover, .meo-check-quick label:hover { background: var(--meo-ui-surface-hover); }
+.meo-check-toggle:hover { background: var(--meo-ui-surface-hover); }
 .meo-check-toggle > span:first-child { display: inline-flex; align-items: center; gap: 5px; }
-.meo-check-timing { position: relative; display: flex; align-items: center; min-width: 0; }
-.meo-check-timing select {
-  appearance: none; min-width: 0; height: 24px; padding: 0 18px 0 4px; font: inherit; cursor: pointer;
-  text-align-last: right; color: inherit; background: transparent; border: 0; border-radius: 4px;
-}
-.meo-check-timing option { background: var(--meo-ui-surface-raised); color: var(--meo-ui-text); }
-.meo-check-timing svg { position: absolute; right: 0; color: var(--meo-ui-text-muted); pointer-events: none; }
-.meo-check-timing select:focus-visible { outline: 1px solid var(--meo-ui-focus); }
+.meo-check-quick .meo-check-timing-control { padding-block: 1px; cursor: default; }
+.meo-check-timing-control .preview-select-label { color: inherit; font: inherit; }
+/* Reserve the longest choice so switching modes doesn't resize the quick settings. */
+.meo-check-timing-control .meo-check-timing-dropdown { min-width: calc(3em + 34px); }
+.meo-check-timing-control:lang(en) .meo-check-timing-dropdown { min-width: calc(6em + 34px); }
 .meo-check-quick [data-check-setting=writingSuggestions]::before {
   content: ''; display: block; margin: 4px 8px; border-top: 1px solid var(--meo-ui-separator);
 }
