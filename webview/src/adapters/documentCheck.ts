@@ -10,7 +10,7 @@ import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import { checkCountLabel, settingsText } from '../application/settingsCatalog';
 import { ruleTitle } from '../application/markdownlintRules';
 import { createCheckSettings } from './documentCheckSettings';
-import { createCheckGroups, createRepairFeedback, type RepairState } from './documentCheckGroups';
+import { createCheckGroups } from './documentCheckGroups';
 import { chooseFixes } from './markdownlintReview';
 import type { createMarkdownlint } from './markdownlint';
 
@@ -37,7 +37,7 @@ export function createDocumentCheck(options: {
   root: HTMLElement;
   markdownlint: ReturnType<typeof createMarkdownlint>;
   openSettings(): void;
-  undo(): void;
+  toast(message: string, kind: 'success' | 'info' | 'warning'): void;
   ruleHelp(code: string): void;
   language(): UiLanguage;
   document(): Text;
@@ -74,21 +74,16 @@ export function createDocumentCheck(options: {
     summary();
   });
   const { list, content: body } = navigation;
-  let repair: { state: RepairState; size: number; doc: Text } | undefined;
-  const feedback = createRepairFeedback(() => {
-    if (repair?.state === 'applied' && repair.doc === options.document()) options.undo();
-  });
+  let repair: { state: 'working' | 'applied' | 'failed'; doc: Text } | undefined;
   const empty = document.createElement('div'); empty.className = 'meo-check-empty';
   const emptyTitle = document.createElement('strong'), emptyDetail = document.createElement('span');
   const enable = document.createElement('button'); enable.type = 'button';
   enable.addEventListener('click', () => quick.open(navigation.active === 2));
   empty.append(emptyTitle, emptyDetail, enable);
-  const batchBar = document.createElement('div'); batchBar.className = 'meo-check-actions';
-  const available = document.createElement('span');
   const lint = options.markdownlint;
   const batch = document.createElement('button');
-  batch.className = 'meo-check-batch'; batch.type = 'button'; batchBar.hidden = true;
-  batchBar.append(available, batch);
+  batch.className = 'meo-check-batch'; batch.type = 'button'; batch.hidden = true;
+  navigation.groups[1].header.append(batch);
   batch.setAttribute('aria-haspopup', 'dialog');
   let cancelReview: (() => void) | undefined;
   const visibleFixes = () => rows.filter((row): row is Row & LintTarget =>
@@ -105,7 +100,7 @@ export function createDocumentCheck(options: {
   const sideHandle = document.createElement('div');
   sideHandle.className = 'meo-check-resizer meo-check-width';
   body.append(status, empty, list);
-  panel.append(header, feedback.box, navigation.container, batchBar, sideHandle, quick.box);
+  panel.append(header, navigation.container, sideHandle, quick.box);
   options.root.append(panel);
   const finishWidth = options.bindWidthResizer(sideHandle);
   const overlaysEditor = () => options.root.querySelector('.editor-wrapper')!.getBoundingClientRect().right > panel.getBoundingClientRect().left + 1;
@@ -149,30 +144,16 @@ export function createDocumentCheck(options: {
   }
   function runRepair(targets: LintTarget[]) {
     if (repair?.state === 'working' || !targets.length || lint.state === 'checking' || !lint.findings.length) return;
-    body.scrollTop = 0;
-    const current = repair = { state: 'working' as const, size: targets.length, doc: options.document() };
+    const current = repair = { state: 'working' as const, doc: options.document() };
     summary();
     void lint.fix(targets).then(() => {
       if (repair !== current || options.document() !== current.doc) return;
-      repair = { ...current, state: lint.state === 'idle' || lint.state === 'partial' ? 'unchanged' : 'failed' };
+      const unchanged = lint.state === 'idle' || lint.state === 'partial';
+      repair = unchanged ? undefined : { state: 'failed', doc: current.doc };
+      if (unchanged) options.toast(t('正文无需修改', 'No changes needed'), 'info');
+      else options.toast(t('未能修复，请重新检查后再试', 'Fix failed. Check again and retry.'), 'warning');
       summary();
     });
-  }
-  function presentRepair() {
-    if (!repair) { feedback.box.hidden = true; return; }
-    const { state: result, size } = repair;
-    const chosen = t('已选 ' + size + ' 处', size + ' selected');
-    const remaining = lint.findings.length;
-    const after = lint.state === 'idle' ? t('剩余 ' + remaining + ' 项', remaining + ' remaining')
-      : lint.state === 'checking' ? t('正在复查…', 'Checking again…') : lintStatus();
-    const [heading, description] = result === 'working'
-      ? [t('正在修复…', 'Applying fixes…'), chosen]
-      : result === 'failed'
-      ? [t('未能修复', 'Could not apply fixes'), t('正文未修改，请重新检查后再试。', 'No changes made. Refresh and try again.')]
-      : result === 'unchanged'
-      ? [t('无需修改', 'No changes needed'), t('所选修复未改变正文。', 'The selected fixes left the text unchanged.')]
-      : [t('已应用修复', 'Fixes applied'), chosen + ' · ' + after];
-    feedback.present(result, heading, description, t('撤销', 'Undo'));
   }
   function summary() {
     const active = navigation.active;
@@ -180,9 +161,11 @@ export function createDocumentCheck(options: {
     const fixes = rules ? visibleFixes().length : 0;
     const busy = repair?.state === 'working';
     panel.classList.toggle('is-repairing', busy);
-    batchBar.hidden = !navigation.expanded || fixes < 2;
+    setLabel(retry, busy ? t('正在修复…', 'Applying fixes…') : t('重新检查', 'Check again'));
+    batch.hidden = !navigation.expanded || fixes < 2;
     batch.disabled = busy || state === 'checking' || !lint.findings.length || lint.state === 'checking';
-    available.textContent = t('可修复 ' + fixes + ' 处', fixes + ' fixable');
+    batch.dataset.tooltip = t('可修复 ' + fixes + ' 处，选择后确认修改', fixes + ' fixable. Choose fixes before applying.');
+    batch.setAttribute('aria-description', batch.dataset.tooltip);
     const size = rows.length;
     count.textContent = size ? String(size) : '';
     count.setAttribute('aria-label', checkCountLabel(size, options.language()));
@@ -191,16 +174,15 @@ export function createDocumentCheck(options: {
     navigation.present([false, lint.mode === 'off', !writing], state === 'checking');
     const hasRows = !!navigation.groups[active].body.childElementCount;
     const off = !hasRows && (rules && lint.mode === 'off' || active === 2 && !writing);
-    presentRepair();
-    const showingRepair = rules && !feedback.box.hidden;
-    const ruleStatus = rules && !off && !showingRepair ? lintStatus() : '';
+    const repairStatus = busy || (repair?.state === 'failed' && lint.state === 'failed');
+    const ruleStatus = rules && !off && !repairStatus ? lintStatus() : '';
     const issueStatus = warning(state);
     const checking = state === 'checking' && !hasRows;
-    status.textContent = ruleStatus || (off || showingRepair ? '' :
+    status.textContent = ruleStatus || (off ? '' :
       checking ? t('正在检查…', 'Checking…') : state === 'changed' ? t('内容已更改，请重新检查。', 'Document changed. Check again.') : issueStatus);
     status.hidden = !status.textContent;
     status.classList.toggle('is-empty', !hasRows);
-    empty.hidden = hasRows || !status.hidden || showingRepair;
+    empty.hidden = hasRows || !status.hidden;
     if (!empty.hidden) {
       emptyTitle.textContent = off ? rules ? t('未开启 markdownlint', 'markdownlint is off') : t('未开启写作建议', 'Writing suggestions are off')
         : rules ? t('未发现格式问题', 'No formatting issues') : active === 2 ? t('暂无写作建议', 'No writing suggestions') : t('未发现文档问题', 'No document issues');
@@ -214,12 +196,10 @@ export function createDocumentCheck(options: {
   function localize() {
     title.textContent = t('文档检查', 'Document check');
     sideHandle.setAttribute('aria-label', t('拖动调整检查栏宽度', 'Drag to resize document check width'));
-    setLabel(retry, t('重新检查', 'Check again'));
     setLabel(dismiss, t('关闭文档检查', 'Close document check'));
     setLabel(settings, t('快捷设置', 'Quick settings'));
     quick.close();
-    batch.textContent = t('批量操作…', 'Bulk actions…');
-    batch.dataset.tooltip = t('先选择修复项，确认后才会修改正文', 'Choose fixes before making any changes');
+    batch.textContent = t('批量修复…', 'Bulk fix…');
     navigation.container.lang = options.language();
     if (snapshot) {
       for (const row of rows) updateRowText(row, snapshot);
@@ -590,7 +570,8 @@ export function createDocumentCheck(options: {
     },
     repaired(size: number) {
       if (panel.hidden) return;
-      repair = { state: 'applied', size, doc: options.document() };
+      repair = { state: 'applied', doc: options.document() };
+      options.toast(size > 1 ? t('已应用批量修复', 'Batch fixes applied') : t('已应用修复', 'Fix applied'), 'success');
       summary();
     },
     lintChanged(refreshResults: boolean) {

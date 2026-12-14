@@ -754,20 +754,40 @@ try {
     assert.ok(await page.$(checkButton + '.has-findings[aria-pressed=false]'), 'live checks remain discoverable without the panel');
     await page.click(checkButton);
     await page.waitForSelector('.meo-check-issue[data-source="markdownlint"]', { visible: true });
+    const repairToast = '.editor-root > .meo-editor-toast[role=status] > span';
+    const checkToast = async (kind: 'success' | 'warning', message: string) => {
+      await page.waitForFunction(selector => {
+        const toast = document.querySelector(selector);
+        return toast && getComputedStyle(toast).opacity === '1';
+      }, { timeout: 3000 }, repairToast);
+      assert.deepEqual(await page.$$eval(repairToast, nodes => nodes.map(node =>
+        [node.getAttribute('data-kind'), node.textContent, getComputedStyle(node).pointerEvents])), [[kind, message, 'none']]);
+      await assertToastAppearance();
+      assert.equal(await page.$('.meo-check-feedback'), null);
+    };
+    const batch = '.meo-check-batch';
+    assert.ok(await page.$(groupTab(1) + ' + ' + batch + ':not([hidden])'));
+    assert.ok(await page.$eval(batch, node => node.getAttribute('aria-description')?.includes('可修复 3 处')));
+    assert.ok(await page.$$eval('.meo-check-section', sections => sections.length === 3 && sections.every(section =>
+      getComputedStyle(section).backgroundColor !== getComputedStyle(document.querySelector('.meo-check')!).backgroundColor &&
+      Number(getComputedStyle(section.querySelector('button')!).fontWeight) >= 600)));
     await capture('checks-rules');
     await page.evaluate(() => { (window as any).__holdFix = true; });
     const beforeFailure = (await editor()).text;
     await page.click('.meo-lint-fix');
-    await page.waitForSelector('.meo-check-feedback[data-state=working]', { visible: true });
+    await page.waitForSelector('.meo-check.is-repairing .meo-check-retry[aria-label="正在修复…"]', { visible: true });
+    assert.equal(await page.$(repairToast), null);
     assert.ok(await page.$('.meo-check-batch:disabled'));
-    assert.equal(await page.$eval('.meo-check-undo', el => el.getClientRects().length), 0, 'undo stays hidden during repair');
+    assert.equal(await page.$('.meo-check-undo'), null);
     await capture('checks-working');
     await page.evaluate(() => (window as any).__failFix());
-    await page.waitForSelector('.meo-check-feedback[data-state=failed]', { visible: true });
+    await checkToast('warning', '未能修复，请重新检查后再试');
+    await capture('checks-failed');
     assert.equal((await editor()).text, beforeFailure);
-    assert.equal(await page.$eval('.meo-check-undo[hidden]', el => el.getClientRects().length), 0);
+    assert.equal(await page.$('.meo-check-undo'), null);
     await page.click('.meo-check-retry');
-    await page.waitForSelector('.meo-check[aria-busy=false] .meo-check-feedback[hidden]');
+    await page.waitForSelector('.meo-check[aria-busy=false]:not(.is-repairing)');
+    assert.equal(await page.$(repairToast), null);
     await page.click('.meo-check-issue[data-source="markdownlint"]');
     await page.keyboard.press('F8');
     await page.keyboard.down('Control'); await page.keyboard.press('.'); await page.keyboard.up('Control');
@@ -777,41 +797,59 @@ try {
     await page.keyboard.down('Control'); await page.keyboard.press('.'); await page.keyboard.up('Control');
     assert.ok(await page.$('.meo-lint-help:focus'), 'rule keyboard actions stay in MEO');
     const beforeBatch = (await editor()).text;
-    const batch = '.meo-check-batch';
     const modal = '.meo-lint-review[open]';
-    assert.equal(await page.$eval(batch, node => node.textContent), '批量操作…');
+    assert.equal(await page.$eval(batch, node => node.textContent), '批量修复…');
     await page.click(batch);
     await page.waitForSelector(modal);
     assert.equal(await page.$eval(modal + ' .meo-review-primary', node => node.textContent), '修复选中项');
+    assert.ok(!await page.$eval(modal, node => node.textContent?.includes('撤销')));
     assert.equal(await page.$eval(modal + ' [role=status]', node => node.textContent), '已选 2 处');
     assert.equal((await editor()).text, beforeBatch);
     assert.ok(await page.$(modal + ' input[value=MD012]:checked'));
     assert.ok(await page.$(modal + ' input[value=MD009]:not(:checked)'));
-    assert.equal(await page.$$eval(modal + ' input', items => items.length), 2, 'one checkbox per rule');
+    const all = modal + ' .meo-lint-review-all input';
+    const ruleChecks = modal + ' input[value]';
+    assert.equal(await page.$$eval(ruleChecks, items => items.length), 2, 'one checkbox per rule');
+    assert.equal(await page.$eval(modal + ' .meo-lint-review-all', node => node.textContent), '全选');
+    assert.ok(await page.$(all + ':indeterminate:focus'));
     await capture('check-batch');
+    await page.keyboard.press('Space');
+    assert.ok(await page.$(all + ':checked:not(:indeterminate)'));
+    assert.equal(await page.$$eval(ruleChecks + ':checked', items => items.length), 2);
+    assert.equal(await page.$eval(modal + ' [role=status]', node => node.textContent), '已选 3 处');
+    assert.equal((await editor()).text, beforeBatch, 'selecting all does not edit the draft');
+    await page.click(all);
+    assert.equal(await page.$$eval(ruleChecks + ':checked', items => items.length), 0);
+    assert.ok(await page.$(modal + ' .meo-review-primary:disabled'));
     await page.click(modal + ' input[value=MD012]');
+    assert.ok(await page.$(all + ':indeterminate'));
+    await page.click(modal + ' input[value=MD009]');
+    assert.ok(await page.$(all + ':checked:not(:indeterminate)'));
+    await page.click(modal + ' input[value=MD009]');
+    await page.click(modal + ' input[value=MD012]');
+    assert.ok(await page.$(all + ':not(:checked):not(:indeterminate)'));
     assert.ok(await page.$(modal + ' .meo-review-primary:disabled'));
     assert.equal(await page.$eval(modal + ' [role=status]', node => node.textContent), '已选 0 处');
     await page.keyboard.press('Escape');
     assert.equal((await editor()).text, beforeBatch);
     await page.click(batch);
+    assert.ok(await page.$(all + ':indeterminate'), 'reopening restores the default rule selection');
     await page.click(modal + ' .meo-review-primary');
     await page.waitForFunction(() => !document.querySelector('.meo-lint-review[open]'));
     assert.equal((await editor()).text, beforeBatch.replace(/\n{3}/g, '\n\n'), 'only selected visible findings are applied');
-    await page.waitForSelector('.meo-check-feedback[data-state=applied]', { visible: true });
-    await page.waitForFunction(() => document.querySelector('.meo-check-feedback')?.textContent?.includes('剩余 2'));
+    await checkToast('success', '已应用批量修复');
     await page.waitForFunction(() => document.querySelectorAll('.meo-lint-row').length === 2);
     assert.equal(await page.$eval(groupTab(1) + ' small', node => node.textContent), '2');
     await capture('checks-applied');
     await page.click(groupTab(0));
-    assert.ok(await page.$eval('.meo-check-header + .meo-check-feedback', el =>
-      el.getBoundingClientRect().bottom <= document.querySelector('.meo-check-heading')!.getBoundingClientRect().top && el.clientHeight > 0),
-    'repair feedback stays above all groups when switching');
+    assert.equal(await page.$(repairToast), null, 'interaction dismisses the toast');
+    assert.equal(await page.$('.meo-check-undo'), null);
+    assert.ok(await page.$('[data-action=undo]:enabled'), 'the editor owns undo after a repair');
+    assert.ok(await page.$(batch + '[hidden]'));
     await page.click(groupTab(1));
-    await page.click('.meo-check-undo');
+    await page.click('[data-action=undo]');
     await page.waitForFunction(text => (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.cm-editor')).state.doc.toString() === text, {}, beforeBatch);
     assert.equal((await editor()).text, beforeBatch, 'undo the full batch once');
-    assert.ok(await page.$('.meo-check-feedback[hidden]'));
     await toggleCheck('markdownlint', false);
     assert.equal(await checkButtonVisible(), false);
     await page.click(groupTab(0));
@@ -1327,7 +1365,7 @@ try {
       assert.deepEqual(await headings(), y);
       await page.click(groupTab(1));
       assert.ok(await page.$('.meo-check-body[hidden]'));
-      assert.ok(await page.$('.meo-check-actions[hidden]'));
+      assert.ok(await page.$('.meo-check-batch[hidden]'));
       await page.click(groupTab(1));
       assert.equal(await page.$eval('.meo-check-list', list => list.scrollTop), scroll);
       await page.click(groupTab(2));
@@ -1335,14 +1373,38 @@ try {
       assert.ok(await page.$(groupTab(1) + '[aria-expanded=true]:focus'));
       assert.equal(await page.$eval('.meo-check-list', list => list.scrollTop), scroll);
       assert.equal(await checkRequests(), scans, 'switching groups reuses the current findings');
+      if (large) {
+        await page.setViewport({ width: 390, height: 650 });
+        await page.waitForFunction(() => document.querySelector('.editor-wrapper')!.getBoundingClientRect().right === innerWidth);
+      }
+      await page.click('.meo-check-batch');
+      const selectAll = '.meo-lint-review[open] .meo-lint-review-all input';
+      assert.ok(await page.$(selectAll + ':not(:checked):not(:indeterminate)'));
+      await page.click(selectAll);
+      assert.equal(await page.$eval('.meo-lint-review[open] [role=status]', el => el.textContent), '已选 55 处');
+      await page.keyboard.press('Escape');
+      assert.equal((await editor()).text, text);
+      const beforeRepair = await headings();
       await page.click('.meo-lint-fix');
-      await page.waitForSelector('.meo-check-feedback[data-state=applied]', { visible: true });
+      await checkToast('success', '已应用修复');
       await page.waitForFunction(() => document.querySelectorAll('.meo-lint-row').length === 54);
       assert.equal((await editor()).text, text.replace('   ', '  '));
+      assert.deepEqual(await headings(), beforeRepair, 'repair feedback does not move group headings');
+      assert.ok(await page.$eval(repairToast, node => {
+        const rect = node.getBoundingClientRect();
+        const editor = document.querySelector('.editor-wrapper')!.getBoundingClientRect();
+        return Math.abs(rect.left + rect.right - editor.left - editor.right) < 2 && rect.bottom === innerHeight - 32;
+      }), 'toast is centered above the bottom of the editor, even with the overlay');
       await capture(large ? 'checks-large' : 'checks-single');
-      await page.click('.meo-check-undo');
+      if (large) {
+        await page.waitForSelector(repairToast, { hidden: true, timeout: 3000 });
+        await page.setViewport({ width: 628, height: 650 });
+        await page.waitForSelector('.right-group > ' + checkButton, { visible: true });
+      }
+      await page.focus('.cm-editor .cm-content');
+      await page.keyboard.down('Control'); await page.keyboard.press('z'); await page.keyboard.up('Control');
       await page.waitForFunction(text => (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.cm-editor')).state.doc.toString() === text, {}, text);
-      assert.ok(await page.$('.meo-check-feedback[hidden]'));
+      assert.equal(await page.$(repairToast), null);
       await page.click(checkButton);
       assert.equal((await editor()).text, text);
     }

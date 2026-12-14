@@ -1,4 +1,4 @@
-import { createElement, CircleCheck, CircleAlert, LoaderCircle, Undo2, ChevronRight } from 'lucide';
+import { createElement, ChevronRight } from 'lucide';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import { settingsText } from '../application/settingsCatalog';
 
@@ -16,6 +16,8 @@ export function createCheckGroups(language: () => UiLanguage, changed: () => voi
     () => 'markdownlint',
     () => t('写作建议', 'Writing suggestions')
   ].map((title, index) => {
+    const header = document.createElement('div');
+    header.className = 'meo-check-section';
     const tab = document.createElement('button');
     tab.type = 'button';
     tab.id = 'meo-check-tab-' + index;
@@ -41,16 +43,17 @@ export function createCheckGroups(language: () => UiLanguage, changed: () => voi
       select(next);
       groups[next].tab.focus({ preventScroll: true });
     });
-    container.append(tab);
+    header.append(tab);
+    container.append(header);
     list.append(body);
-    return { tab, body, title, label, count, scroll: 0 };
+    return { header, tab, body, title, label, count, scroll: 0 };
   });
-  groups[active].tab.after(content);
+  groups[active].header.after(content);
   function select(index: number, open = true) {
     if (expanded) groups[active].scroll = list.scrollTop;
     active = index;
     expanded = open;
-    const heading = groups[index].tab;
+    const heading = groups[index].header;
     if (heading.nextElementSibling !== content) heading.after(content);
     content.hidden = !open;
     groups.forEach(({ tab, body }, i) => {
@@ -75,41 +78,6 @@ export function createCheckGroups(language: () => UiLanguage, changed: () => voi
     },
     clear() {
       for (const group of groups) { group.body.replaceChildren(); group.scroll = 0; }
-    }
-  };
-}
-
-export type RepairState = 'working' | 'applied' | 'failed' | 'unchanged';
-
-export function createRepairFeedback(undo: () => void) {
-  const box = document.createElement('div');
-  box.className = 'meo-check-feedback';
-  box.hidden = true;
-  const icon = document.createElement('span');
-  const message = document.createElement('div');
-  message.setAttribute('role', 'status');
-  message.setAttribute('aria-atomic', 'true');
-  const title = document.createElement('strong'), detail = document.createElement('span');
-  message.append(title, detail);
-  const button = document.createElement('button');
-  button.type = 'button'; button.className = 'meo-check-undo';
-  const label = document.createElement('span');
-  button.append(createElement(Undo2, { width: 14, height: 14 }), label);
-  button.addEventListener('click', undo);
-  box.append(icon, message, button);
-  return {
-    box,
-    present(state: RepairState, heading: string, description: string, undoLabel: string) {
-      if (box.dataset.state !== state) {
-        const symbol = state === 'working' ? LoaderCircle : state === 'failed' ? CircleAlert : CircleCheck;
-        icon.replaceChildren(createElement(symbol, { width: 18, height: 18 }));
-        box.dataset.state = state;
-      }
-      if (title.textContent !== heading) title.textContent = heading;
-      if (detail.textContent !== description) detail.textContent = description;
-      if (label.textContent !== undoLabel) label.textContent = undoLabel;
-      button.hidden = state !== 'applied';
-      box.hidden = false;
     }
   };
 }

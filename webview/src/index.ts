@@ -4108,7 +4108,8 @@ const markdownlint = createMarkdownlint({
 });
 const documentCheck = createDocumentCheck({
   markdownlint,
-  undo: () => undoBtn.click(),
+  // The check sidebar can overlay the editor surface in a narrow split.
+  toast: (message, kind) => editorToast.show(message, kind, root),
   openSettings: () => getSettingsWindow().openDocumentCheck(),
   ruleHelp: code => vscode.postMessage({ type: 'openLink', href: 'https://github.com/DavidAnson/markdownlint/blob/v0.42.2/doc/' + code.toLowerCase() + '.md' }),
   root,

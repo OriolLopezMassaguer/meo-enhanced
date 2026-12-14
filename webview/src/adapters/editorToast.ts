@@ -31,13 +31,14 @@ export function createEditorToast(
 
   return {
     clear,
-    show(message: string, kind: keyof typeof icons, dialog?: HTMLDialogElement | null) {
+    show(message: string, kind: keyof typeof icons, host?: HTMLElement | null) {
       if (!status.isConnected) return;
       clear();
-      if (dialog?.open) {
-        owner = dialog;
+      const dialog = host instanceof HTMLDialogElement ? host : null;
+      if (host && (!dialog || dialog.open)) {
+        owner = host;
         owner.append(status);
-        owner.addEventListener('close', clear);
+        dialog?.addEventListener('close', clear);
       }
       const duration = kind === 'warning' ? 3000 : 2000;
       const content = document.createElement('span');
