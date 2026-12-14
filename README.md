@@ -31,7 +31,7 @@ All three modes use the same content and preserve your reading position when swi
 
 Press **Alt+/** to search for commands and custom actions. In General settings, choose the full toolbar or a compact one with a single-column **Insert** menu. Click **# Line**, enter a line number, and press Enter to jump. Choose **Check document** in Quick actions to locate missing images, broken anchors and undefined footnotes. Select a result to edit the source text while keeping the list open. Live and Source also support regular expressions and replacement review in Find.
 
-For optional style checks, choose **Check document → markdownlint → Auto**. MEO runs the official engine on the current draft without requiring the VS Code markdownlint extension. Use the wrench beside a finding to fix it or the one beside the mode selector to apply all automatic fixes. Fix on save is opt-in under **More settings**.
+Turn on **Markdown rules** in **Settings → General → Document check** to check the current draft with the built-in markdownlint engine. No other extension is required. Use a finding’s wrench for a single fix. **Bulk actions…** lets you choose rules and see how many findings are selected. Only **Fix selected** changes the draft. You can undo the batch in one step. **Fix on save** is a separate option, off by default.
 
 To keep images, media, PDFs and other files alongside your document, press **Alt+/** and choose [Organize attachments](docs/image-storage.md#english). Review the destination and confirm to copy the files and switch to relative links. Originals stay in place.
 

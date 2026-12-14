@@ -201,9 +201,11 @@ try {
             window.__failNextEnvironment=window.__failNextClipboardWrite=window.__failNextClipboardRead=false;
             queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:false,error:{code:'operation-failed',message:'fixture failure'}}}}))); return;
           }
-          if (message.action==='configureMarkdownlint') {
+          if (message.action==='configureDocumentCheck') {
+            const prefs=window.__checkPrefs??={run:'off',fixOnSave:false,writing:false};
+            prefs[message.change.key]=message.change.value;
             queueMicrotask(()=>{
-              window.dispatchEvent(new MessageEvent('message',{data:{type:'markdownlintChanged',reason:'settings',run:message.run,fixOnSave:false}}));
+              window.dispatchEvent(new MessageEvent('message',{data:{type:'markdownlintChanged',reason:'settings',...prefs}}));
               window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value:{text:''}}}}));
             });
             return;
@@ -211,7 +213,18 @@ try {
           if (message.action==='markdownlint') {
             const from = message.text.indexOf('#### 待确认');
             const lint = from < 0 ? [] : [{from,to:from+4,code:'MD001',message:'MD001: Heading level',source:'markdownlint',severity:1,fixable:false}];
-            queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value:{lint,partial:false}}}})));
+            const lf=String.fromCharCode(10);
+            for(const [needle,code] of [[lf.repeat(3),'MD012'],['   '+lf,'MD009']]){
+              for(let pos=message.text.indexOf(needle);pos>=0;pos=message.text.indexOf(needle,pos+needle.length)){
+                lint.push({from:pos,to:pos+1,code,message:code+': whitespace',source:'markdownlint',severity:1,fixable:true});
+              }
+            }
+            let fixed;
+            if(Array.isArray(message.fix)){
+              fixed=message.text;
+              for(const {from,to} of message.fix.slice().sort((a,b)=>b.from-a.from))fixed=fixed.slice(0,from)+fixed.slice(to);
+            }
+            queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value:{lint,partial:false,fixed}}}})));
             return;
           }
           if (message.action==='checkDocument') {
@@ -662,7 +675,7 @@ try {
       view.dispatch({ changes: { from: end, insert: value }, selection: { anchor: end + value.length } });
       view.focus();
     }, value);
-    await appendText('\n\n' + 'a'.repeat(160) + '!\n\n> #### 待确认\n\n[缺少的章节](#missing) 和脚注[^注释]\n\nTODO 中文ABC\n\n');
+    await appendText('\n\n' + 'a'.repeat(160) + '!\n\n> #### 待确认\n\n[缺少的章节](#missing) 和脚注[^注释]\n\nTODO 中文ABC\n\n测试段落   \n\n\n后文\n\n\n末尾\n\n');
     await page.click('[data-action="find"]');
     await setQuery('(a+)+$');
     await page.waitForFunction(() => document.querySelector('.find-status')!.textContent!.includes('查找中'), { timeout: 1000 });
@@ -678,17 +691,53 @@ try {
     await page.waitForSelector('.meo-check-issue', { timeout: 3000 });
     assert.equal(await page.$$eval('.meo-check-issue', rows => rows.length), 3);
     const scansBeforeRules = await checkRequests();
-    await page.click('.meo-lint-dropdown');
-    await page.click('.meo-lint-dropdown-panel [data-value="auto"]');
+    const toggleCheck = async (id: string, enabled: boolean) => {
+      await page.click('.meo-check-settings');
+      const toggle = '[data-setting="' + id + '"] [role="switch"]';
+      await page.waitForSelector(toggle, { visible: true });
+      assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-checked')), String(!enabled));
+      await page.click(toggle);
+      if (id === 'markdownlint' && enabled) await capture('checks-settings');
+      await page.waitForSelector(toggle + '[aria-checked="' + enabled + '"]');
+      await page.click('.settings-close');
+    };
+    await toggleCheck('markdownlint', true);
     await page.waitForSelector('.meo-check-issue[data-source="markdownlint"]');
     assert.equal(await page.$('.meo-check-issue[data-kind=headingLevel]'), null, 'same heading reported once');
     assert.equal(await checkRequests(), scansBeforeRules, 'changing rule settings reuses the current local reference scan');
     await page.click('.meo-check-issue[data-source="markdownlint"]');
     await page.keyboard.press('F8');
     await page.keyboard.down('Control'); await page.keyboard.press('.'); await page.keyboard.up('Control');
+    assert.ok(await page.$('.meo-lint-fix:focus'), 'F8 moves to the next fixable finding');
+    await page.click('.meo-lint-row:has(.meo-lint-fix) .meo-check-issue');
+    await page.keyboard.down('Shift'); await page.keyboard.press('F8'); await page.keyboard.up('Shift');
+    await page.keyboard.down('Control'); await page.keyboard.press('.'); await page.keyboard.up('Control');
     assert.ok(await page.$('.meo-lint-help:focus'), 'rule keyboard actions stay in MEO');
-    await page.click('.meo-lint-dropdown');
-    await page.click('.meo-lint-dropdown-panel [data-value="off"]');
+    const beforeBatch = (await editor()).text;
+    const batch = '.meo-check-batch';
+    const modal = '.meo-lint-review[open]';
+    assert.equal(await page.$eval(batch, node => node.textContent), '批量操作…');
+    await page.click(batch);
+    await page.waitForSelector(modal);
+    assert.equal(await page.$eval(modal + ' .meo-review-primary', node => node.textContent), '修复选中项');
+    assert.equal(await page.$eval(modal + ' [role=status]', node => node.textContent), '已选 2 处');
+    assert.equal((await editor()).text, beforeBatch);
+    assert.ok(await page.$(modal + ' input[value=MD012]:checked'));
+    assert.ok(await page.$(modal + ' input[value=MD009]:not(:checked)'));
+    assert.equal(await page.$$eval(modal + ' input', items => items.length), 2, 'one checkbox per rule');
+    await capture('check-batch');
+    await page.click(modal + ' input[value=MD012]');
+    assert.ok(await page.$(modal + ' .meo-review-primary:disabled'));
+    assert.equal(await page.$eval(modal + ' [role=status]', node => node.textContent), '已选 0 处');
+    await page.keyboard.press('Escape');
+    assert.equal((await editor()).text, beforeBatch);
+    await page.click(batch);
+    await page.click(modal + ' .meo-review-primary');
+    await page.waitForFunction(() => !document.querySelector('.meo-lint-review[open]'));
+    assert.equal((await editor()).text, beforeBatch.replace(/\n{3}/g, '\n\n'), 'only selected visible findings are applied');
+    await page.click('[data-action="undo"]');
+    assert.equal((await editor()).text, beforeBatch, 'undo the full batch once');
+    await toggleCheck('markdownlint', false);
     await page.waitForSelector('.meo-check-issue[data-kind=headingLevel]');
     assert.equal(await page.$('.meo-lint-row'), null);
     const dockPosition = () => page.evaluate(() => {
@@ -760,7 +809,7 @@ try {
     await page.keyboard.press('Escape');
     await waitExportReply('shared-check', 'cancelled');
     await page.waitForSelector('.meo-check[aria-busy=false]:not([hidden])');
-    await page.click('.meo-check-suggestions');
+    await toggleCheck('writingSuggestions', true);
     await page.waitForFunction(() => document.querySelectorAll('.meo-check-issue').length >= 5, { timeout: 3000 });
     const total = await page.$$eval('.meo-check-issue', rows => rows.length);
     assert.ok(await page.$('.meo-check-issue[data-kind=spacing] mark'));
@@ -915,7 +964,7 @@ try {
         await page.click('.meo-export-edit');
         await waitExportReply(request, 'cancelled');
         await page.waitForSelector('.meo-mode-live .cm-line', { visible: true });
-        await page.waitForSelector('.meo-check:not([hidden]) .meo-check-issue:first-child[aria-current=true]');
+        await page.waitForSelector('.meo-check:not([hidden]) details:first-child .meo-check-issue:first-of-type[aria-current=true]');
         assert.ok((await selectedText()).includes('draft-1.png'));
         assert.ok((await editor()).focus);
       } else {
@@ -3102,7 +3151,8 @@ try {
   await page.click('.settings-tab[data-tab="general"]');
   assert.equal(await page.$eval('.settings-window', element => (element as HTMLDialogElement).open), true);
   const generalSettingIds = ['language', 'toolbarLayout', 'lineNumbers', 'foldCode', 'stickyHeader', 'boldHeadings',
-    'width', 'widthValue', 'restorePosition', 'largeDocument', 'latexDelimiters'];
+    'width', 'widthValue', 'restorePosition', 'largeDocument', 'latexDelimiters',
+    'markdownlint', 'lintTrigger', 'lintOnSave', 'writingSuggestions'];
   assert.equal(await page.$eval('.settings-content > :first-child', group => group.id), 'meo-settings-interface');
   assert.ok(await page.$eval('[data-setting="language"]', row => {
     const pane = row.closest('.settings-content')!.getBoundingClientRect(), bounds = row.getBoundingClientRect();

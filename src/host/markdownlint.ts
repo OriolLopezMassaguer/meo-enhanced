@@ -38,6 +38,7 @@ function dispatch(script: string, job: object, signal: AbortSignal): Promise<Lin
 }
 
 const section = 'meoEnhanced.markdownlint';
+const writingSection = 'meoEnhanced.documentCheck';
 export function createMarkdownlintSession(uri: vscode.Uri, root: string | undefined, context: vscode.ExtensionContext,
   send: (event: MarkdownlintEvent | EditorServiceResponse) => Promise<boolean>, refreshDiagnostics: () => void) {
   let active: { requestId: string; controller: AbortController } | undefined;
@@ -46,7 +47,8 @@ export function createMarkdownlintSession(uri: vscode.Uri, root: string | undefi
   const settings = (): LintPreferences => {
     const config = vscode.workspace.getConfiguration(section, uri);
     const run = config.get('run');
-    return { run: isLintMode(run) ? run : 'off', fixOnSave: config.get('fixOnSave') === true };
+    return { run: isLintMode(run) ? run : 'off', fixOnSave: config.get('fixOnSave') === true,
+      writing: vscode.workspace.getConfiguration(writingSection, uri).get('writingSuggestions') === true };
   };
   let prefs = settings();
   function cancel() {
@@ -63,7 +65,7 @@ export function createMarkdownlintSession(uri: vscode.Uri, root: string | undefi
       watcher?.dispose();
       watcher = undefined;
       cancel();
-      if (initial || reason === 'save') return;
+      if (initial && !prefs.writing && !prefs.fixOnSave || reason === 'save') return;
     } else if (!watcher && uri.scheme === 'file') {
       const base = root ?? path.dirname(uri.fsPath);
       watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, '**/.markdownlint{,-cli2}.{json,jsonc,yml,yaml}'));
@@ -78,7 +80,7 @@ export function createMarkdownlintSession(uri: vscode.Uri, root: string | undefi
     void send({ type: 'markdownlintChanged', reason, ...prefs });
   }
   const subscription = vscode.workspace.onDidChangeConfiguration(event => {
-    if (event.affectsConfiguration(section, uri)) publish('settings');
+    if (event.affectsConfiguration(section, uri) || event.affectsConfiguration(writingSection, uri)) publish('settings');
   });
   return {
     cancel,
@@ -92,18 +94,19 @@ export function createMarkdownlintSession(uri: vscode.Uri, root: string | undefi
         return;
       }
       try {
-        if (request.action === 'configureMarkdownlint') {
-          const config = vscode.workspace.getConfiguration(section, uri);
-          const scope = config.inspect('run');
+        if (request.action === 'configureDocumentCheck') {
+          const { key, value } = request.change;
+          const config = vscode.workspace.getConfiguration(key === 'writing' ? writingSection : section, uri);
+          const name = key === 'writing' ? 'writingSuggestions' : key;
+          const scope = config.inspect(name);
           const target = scope?.workspaceFolderValue !== undefined ? vscode.ConfigurationTarget.WorkspaceFolder
             : scope?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-          if (request.run === 'settings') await vscode.commands.executeCommand('workbench.action.openSettings', section);
-          else await config.update('run', request.run, target);
+          await config.update(name, value, target);
           await send({ type: 'editorServiceResult', requestId, result: { ok: true, value: { text: '' } } });
           return;
         }
         cancel();
-        if (prefs.run !== 'off' && uri.scheme === 'file') {
+        if (prefs.run !== 'off' && uri.scheme === 'file' && (request.fix !== 'onSave' || prefs.fixOnSave)) {
           const controller = new AbortController();
           active = { requestId, controller };
           const value = await dispatch(context.asAbsolutePath('dist/markdownlintWorker.js'), {

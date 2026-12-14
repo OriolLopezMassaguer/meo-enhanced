@@ -59,8 +59,21 @@ async function run({ directory, file, text, fix }) {
   const report = { lint, partial: hits.length > lint.length };
   if (fix) {
     // Recompute on the supplied draft. Never accept an edit or path from a rule configuration.
-    const index = lint.findIndex(item => item.code === fix.code && item.from === fix.from && item.to === fix.to);
-    const selected = fix === 'all' ? hits : index < 0 ? [] : [hits[index]];
+    let selected;
+    if (fix === 'onSave') {
+      if (report.partial) return null;
+      selected = hits;
+    } else {
+      // Reconcile exact visible targets, never expand a rule to hidden matches.
+      const indices = new Map();
+      const keyOf = item => [item.code, item.from, item.to].join(':');
+      lint.forEach((item, index) => {
+        const key = keyOf(item);
+        if (item.fixable) indices.set(key, indices.has(key) ? -1 : index);
+      });
+      selected = fix.map(item => hits[indices.get(keyOf(item))]);
+      if (selected.some(hit => !hit)) return null;
+    }
     if (selected.some(hit => hit.fixInfo)) report.fixed = applyFixes(text, selected).replace(/\r\n?/g, '\n');
   }
   return report;

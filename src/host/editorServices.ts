@@ -49,7 +49,7 @@ export function createEditorServiceSession(documentUri: vscode.Uri, scan?: Docum
   const recent = new Set<string>();
   return {
     async handle(request: EditorServiceMessage, imageExists: (target: string) => Promise<boolean>): Promise<EditorServiceResponse | null> {
-      if (request.action === 'markdownlint' || request.action === 'cancelMarkdownlint' || request.action === 'configureMarkdownlint') {
+      if (request.action === 'markdownlint' || request.action === 'cancelMarkdownlint' || request.action === 'configureDocumentCheck') {
         await markdownlint?.handle(request);
         return null;
       }

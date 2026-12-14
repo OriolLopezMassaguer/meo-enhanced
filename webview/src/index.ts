@@ -1,3 +1,4 @@
+import { isLintMode, type CheckPreference } from '../../src/protocol/markdownlint';
 import { createMarkdownlint } from './adapters/markdownlint';
 import { createDocumentCheck } from './adapters/documentCheck';
 import { bindInsertMenu } from './adapters/insertMenu';
@@ -4039,7 +4040,8 @@ const markdownlint = createMarkdownlint({
     const result = await editorServicesTransport.request({ action: 'markdownlint', text, fix }, signal);
     return result && 'lint' in result ? result : null;
   },
-  configure: async run => !!await editorServicesTransport.request({ action: 'configureMarkdownlint', run }),
+  configure: async change => !!await editorServicesTransport.request({ action: 'configureDocumentCheck', change }),
+  applied: () => editorToast.show(settingsText(activeUiLanguage, '已应用所选修复，可一次撤销', 'Applied selected fixes. Undo in one step.'), 'success'),
   changed(refresh) {
     const mapped = editor?.diagnostics() ?? pendingDiagnostics;
     editor?.setDiagnostics(markdownlint.merge(markdownlint.mode === 'off' ? pendingDiagnostics : mapped));
@@ -4048,7 +4050,7 @@ const markdownlint = createMarkdownlint({
 });
 const documentCheck = createDocumentCheck({
   markdownlint,
-  appearance: () => themeAdapter.getAppearance(),
+  openSettings: () => getSettingsWindow().openDocumentCheck(),
   ruleHelp: code => vscode.postMessage({ type: 'openLink', href: 'https://github.com/DavidAnson/markdownlint/blob/v0.42.2/doc/' + code.toLowerCase() + '.md' }),
   root,
   bindWidthResizer: outlineController.bindCheckResizer,
@@ -4179,6 +4181,12 @@ function getSettingsWindow(): ReturnType<typeof createSettingsWindow> {
     getPreferences: () => editingPreferences, update: change => editingPreferencesTransport.update(change), returnFocus: () => getActiveEditorMode() === 'preview' ? moreToolsButton : editor ?? moreToolsButton,
     getGeneral: language => {
       const strings = getUiStrings(language);
+      const checkLabel = (zh: string, en: string) => settingsText(language, zh, en);
+      const changeCheck = async (change: CheckPreference) => {
+        const saved = await markdownlint.configure(change);
+        settingsWindow?.checkPreferenceSaved(saved);
+      };
+      const lintEnabled = () => markdownlint.mode !== 'off';
       const switchItem = (id: GeneralSetting['id'], section: 'display' | 'math' | 'opening', title: string, get: () => boolean, set: (value: boolean) => void, description?: string): GeneralSetting => ({ id, section, title, description, control: { kind: 'switch', get, set } });
       return [
         { id: 'language', section: 'interface', title: strings.interfaceLanguage, control: { kind: 'choice', get: () => activeUiLanguagePreference, set: value => { activeUiLanguagePreference = value as UiLanguagePreference; uiLanguageControl.setActive(activeUiLanguagePreference); applyUiLanguage(value === 'auto' ? automaticUiLanguage : value as UiLanguage); vscode.postMessage({ type: 'setUiLanguagePreference', language: activeUiLanguagePreference }); }, options: [{ value: 'auto', label: strings.auto }, { value: 'zh-CN', label: '简体中文' }, { value: 'en', label: 'English' }] } },
@@ -4196,6 +4204,21 @@ function getSettingsWindow(): ReturnType<typeof createSettingsWindow> {
         switchItem('restorePosition', 'opening', strings.resumeReadingPositionLabel, () => restoreReadingPositionOnOpen, setRestoreReadingPositionOnOpen),
         switchItem('largeDocument', 'opening', strings.largeDocumentStartup, () => largeDocumentOptimizationEnabled, setLargeDocumentOptimizationEnabled, strings.largeDocumentStartupDescription),
         switchItem('latexDelimiters', 'math', strings.latexMathDelimiters, () => latexDelimiters, setLatexDelimiters, strings.latexMathDelimitersDescription),
+        { id: 'markdownlint', section: 'checks', title: checkLabel('Markdown 规范', 'Markdown rules'),
+          description: checkLabel('使用内置 markdownlint 检查当前文档，支持项目规则文件。', 'Check this document with built-in markdownlint and project rules.'),
+          control: { kind: 'switch', get: lintEnabled, set: on => void changeCheck({ key: 'run', value: on ? 'auto' : 'off' }) } },
+        { id: 'lintTrigger', parent: 'markdownlint', section: 'checks', title: checkLabel('检查时机', 'When to check'), enabled: lintEnabled,
+          description: checkLabel('自动模式在停笔后检查，大文档改为保存后检查。', 'Auto checks after typing pauses, or on save for large documents.'),
+          control: { kind: 'choice', get: () => lintEnabled() ? markdownlint.mode : 'auto',
+            set: value => { if (isLintMode(value)) void changeCheck({ key: 'run', value }); },
+            options: [{ value: 'auto', label: checkLabel('自动', 'Auto') }, { value: 'onType', label: checkLabel('输入后', 'After typing') },
+              { value: 'onSave', label: checkLabel('保存后', 'On save') }, { value: 'manual', label: checkLabel('手动', 'Manual') }] } },
+        { id: 'lintOnSave', parent: 'markdownlint', section: 'checks', title: checkLabel('保存时自动修复', 'Fix on save'), enabled: lintEnabled,
+          description: checkLabel('保存时自动应用所有可用的规范修复，可能改变列表等排版。', 'Apply all automatic fixes on save. This can change list formatting.'),
+          control: { kind: 'switch', get: () => markdownlint.preferences.fixOnSave, set: value => void changeCheck({ key: 'fixOnSave', value }) } },
+        { id: 'writingSuggestions', section: 'checks', title: checkLabel('写作建议', 'Writing suggestions'),
+          description: checkLabel('提示中英文间距、标点和待办内容。', 'Check spacing, punctuation and unfinished text.'),
+          control: { kind: 'switch', get: () => markdownlint.preferences.writing, set: value => void changeCheck({ key: 'writing', value }) } },
       ];
     }
   });
@@ -4551,7 +4574,14 @@ window.addEventListener('message', (event) => {
     return;
   }
 
-  if (message.type === 'markdownlintChanged') { markdownlint.accept(message); return; }
+  if (message.type === 'markdownlintChanged') {
+    markdownlint.accept(message);
+    if (message.reason === 'settings') {
+      documentCheck.setWriting(message.writing);
+      if (settingsWindow?.isOpen()) settingsWindow.present();
+    }
+    return;
+  }
   if (message.type === 'diagnosticsChanged') {
     applyDiagnosticsFromHost(message.diagnostics);
     return;

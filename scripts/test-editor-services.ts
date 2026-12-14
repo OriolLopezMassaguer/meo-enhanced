@@ -418,8 +418,20 @@ try {
     await fs.writeFile(path.join(folder, '.markdownlint-cli2.jsonc'), '{"fix":true,"globs":["**/*.md"]}');
     const report = await lint(original);
     assert.deepEqual(report?.lint.map(item => item.code), ['MD019', 'MD001', 'MD009']);
-    assert.equal((await lint(original, report!.lint[0]))?.fixed, '# Title\n\n### Jump\n\nBody   \n');
-    assert.equal((await lint(original, 'all'))?.fixed, '# Title\n\n### Jump\n\nBody\n');
+    assert.equal((await lint(original, [report!.lint[0]]))?.fixed, '# Title\n\n### Jump\n\nBody   \n');
+    assert.equal((await lint(original, 'onSave'))?.fixed, '# Title\n\n### Jump\n\nBody\n');
+    const dense = '#  Title\n\n' + 'item   \n'.repeat(205) + 'end\n';
+    const limited = await lint(dense);
+    assert.equal(limited?.partial, true);
+    const targets = limited!.lint.filter(item => item.code === 'MD009');
+    assert.equal(targets.length, 199);
+    assert.equal((await lint(dense, targets))?.fixed, '#  Title\n\n' + 'item\n'.repeat(199) + 'item   \n'.repeat(6) + 'end\n');
+    assert.equal(await lint(dense, 'onSave'), null, 'do not silently expand a truncated report on save');
+    assert.equal(await lint(original, [{ ...report!.lint[0], from: 0 }]), null, 'reject stale targets');
+    for (const fix of ['all', [], [targets[0], targets[0]], Array(201).fill(targets[0]), [{ code: 'MD009', from: 3, to: 2 }]]) {
+      assert.equal(decodeEditorServiceRequest(request({ action: 'markdownlint', text: dense, fix })), null);
+    }
+    assert.ok(decodeEditorServiceRequest(request({ action: 'markdownlint', text: dense, fix: targets })));
     assert.equal(await fs.readFile(filename, 'utf8'), 'Unrelated disk version');
     await fs.writeFile(path.join(folder, '.markdownlint.cjs'), 'throw Error("never execute this")');
     assert.equal((await lint(original))?.lint.length, 3);
@@ -430,7 +442,7 @@ try {
     assert.equal(await lint('\n'.repeat(lintMaxLines)), null);
     assert.equal(decodeEditorServiceRequest(request({ action: 'markdownlint', text: 'x'.repeat(lintMaxCharacters + 1) })), null);
     assert.equal(decodeEditorServiceRequest(request({ action: 'markdownlint', text: '', fix: { code: 'MD009', from: 3, to: 2 } })), null);
-    assert.equal(decodeMarkdownlintEvent({ type: 'markdownlintChanged', reason: 'save', run: 'auto', fixOnSave: 1 }), null);
+    assert.equal(decodeMarkdownlintEvent({ type: 'markdownlintChanged', reason: 'save', run: 'auto', writing: false, fixOnSave: 1 }), null);
     assert.equal(decodeLintReport({ ...report, fixed: 1 }), null);
     assert.equal(decodeLintReport({ ...report, lint: [{ ...report!.lint[0], code: '../unsafe' }] }), null);
   } finally {
@@ -447,7 +459,7 @@ try {
   });
   await controller.check(true);
   assert.equal(requests, 0);
-  controller.accept({ type: 'markdownlintChanged', reason: 'settings', run: 'manual', fixOnSave: false });
+  controller.accept({ type: 'markdownlintChanged', reason: 'settings', run: 'manual', writing: false, fixOnSave: false });
   const other = { source: 'other', from: 0, to: 1, severity: 1 as const, message: 'keep' };
   assert.deepEqual(controller.merge([other, { ...other, source: 'markdownlint' }]), [other]);
   const first = controller.check(true);
@@ -457,7 +469,7 @@ try {
   await controller.check(true);
   assert.equal(requests, 1);
   assert.equal(controller.beforeSave(), undefined);
-  controller.accept({ type: 'markdownlintChanged', reason: 'settings', run: 'manual', fixOnSave: true });
+  controller.accept({ type: 'markdownlintChanged', reason: 'settings', run: 'manual', writing: false, fixOnSave: true });
   const pendingFix = controller.beforeSave();
   doc = Text.of(['Newer draft']);
   controller.edited();

@@ -13,7 +13,7 @@ import { createEditingPreferencesTransport } from '../webview/src/adapters/editi
 import type { EditingPreferences } from '../src/foundation/editingPreferences';
 import type { UpdateEditingPreferencesRequest } from '../src/protocol/editingPreferences';
 
-assert.deepEqual(Object.keys(generalSearchKeywords).sort(), ['toolbarLayout', 'latexDelimiters', 'lineNumbers', 'foldCode', 'width', 'widthValue', 'boldHeadings', 'stickyHeader', 'restorePosition', 'largeDocument', 'language'].sort());
+assert.deepEqual(Object.keys(generalSearchKeywords).sort(), ['toolbarLayout', 'latexDelimiters', 'lineNumbers', 'foldCode', 'width', 'widthValue', 'boldHeadings', 'stickyHeader', 'restorePosition', 'largeDocument', 'language', 'markdownlint', 'lintTrigger', 'lintOnSave', 'writingSuggestions'].sort());
 assert.equal(isEditingPreferencesChange({ type: 'toolbarLayout', value: 'random' }), false);
 const display = normalizeEditingPreferences({ toolbarLayout: 'compact', writingStyle: 'technical' });
 assert.equal(display.toolbarLayout, 'compact');

@@ -1,6 +1,6 @@
 import { readDocumentTextProjection } from '../application/documentTextProjection';
 import type { Text } from '@codemirror/state';
-import { lintMaxCharacters, lintMaxLines, type LintFix, type LintMode, type LintPreferences,
+import { lintMaxCharacters, lintMaxLines, type LintFix, type CheckPreference, type LintPreferences,
   type LintReport, type MarkdownlintEvent } from '../../../src/protocol/markdownlint';
 import type { SerializedDiagnostic } from '../../../src/protocol/diagnostics';
 
@@ -12,10 +12,11 @@ export function createMarkdownlint(options: {
   bounded(): boolean;
   prepare(): { text: string; applyText(next: string): boolean } | null;
   request(text: string, signal: AbortSignal, fix?: LintFix): Promise<LintReport | null>;
-  configure(run: LintMode | 'settings'): Promise<boolean>;
+  configure(change: CheckPreference): Promise<boolean>;
+  applied?(): void;
   changed(refresh: boolean): void;
 }) {
-  let prefs: LintPreferences = { run: 'off', fixOnSave: false };
+  let prefs: LintPreferences = { run: 'off', fixOnSave: false, writing: false };
   let state: State = 'idle';
   let cached: { doc: Text; report: LintReport } | undefined;
   let pending: Job | undefined;
@@ -86,7 +87,10 @@ export function createMarkdownlint(options: {
         if (!draft.applyText(report.fixed)) state = 'changed';
         else {
           cached = undefined;
-          if (!saving) void check(false, true);
+          if (!saving) {
+            if (fix !== 'onSave' && fix.length > 1) options.applied?.();
+            void check(false, true);
+          }
           return;
         }
       } else {
@@ -102,6 +106,7 @@ export function createMarkdownlint(options: {
     return fixing ??= apply(target, saving).finally(() => { fixing = undefined; });
   }
   return {
+    get preferences() { return prefs; },
     get mode() { return prefs.run; },
     get state() { return state; },
     get findings() { return current()?.lint ?? []; },
@@ -109,11 +114,11 @@ export function createMarkdownlint(options: {
       if (!enabled()) return diagnostics;
       return [...diagnostics.filter(item => item.source !== 'markdownlint'), ...this.findings];
     },
-    async configure(run: LintMode | 'settings') {
-      if (!await options.configure(run)) { state = 'failed'; options.changed(false); }
-    },
+    configure: options.configure,
     accept(event: MarkdownlintEvent) {
+      const changedMode = prefs.run !== event.run;
       prefs = event;
+      if (event.reason === 'settings' && !changedMode) return;
       if (event.reason === 'save') {
         if (enabled() && prefs.run !== 'manual') void check(false);
         return;
@@ -138,7 +143,7 @@ export function createMarkdownlint(options: {
     },
     check, fix,
     beforeSave() {
-      if (enabled() && prefs.fixOnSave) return fix('all', true);
+      if (enabled() && prefs.fixOnSave) return fix('onSave', true);
     },
     dispose() { disposed = true; stop(); cached = undefined; }
   };

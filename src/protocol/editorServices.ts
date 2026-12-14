@@ -1,5 +1,5 @@
 import { isDocumentIssue, maxCheckCharacters, maxDocumentIssues, type DocumentIssue } from '../foundation/documentIssues';
-import { decodeLintReport, isLintMode, lintMaxCharacters, validFix, type LintFix, type LintMode, type LintReport } from './markdownlint';
+import { decodeLintReport, isLintMode, lintMaxCharacters, validFix, type LintFix, type CheckPreference, type LintReport } from './markdownlint';
 import { decodeRequestResult, type RequestResult } from './requestResult';
 import { maxAttachmentEdits, maxAttachmentEditCharacters, maxAttachmentFiles, type AttachmentItem } from '../foundation/attachmentSelection';
 
@@ -25,7 +25,7 @@ export type LinkCandidate = { readonly label: string; readonly insert: string; r
 export type EditorEnvironment = { readonly appName: string; readonly appVersion: string; readonly system: string; readonly architecture: string; readonly remoteName: string };
 export type MarkdownlintRequest = { readonly type: 'editorService'; readonly requestId: string } & (
   | { readonly action: 'markdownlint'; readonly text: string; readonly fix?: LintFix }
-  | { readonly action: 'configureMarkdownlint'; readonly run: LintMode | 'settings' }
+  | { readonly action: 'configureDocumentCheck'; readonly change: CheckPreference }
   | { readonly action: 'cancelMarkdownlint' }
 );
 export type EditorServiceRequest = { readonly type: 'editorService'; readonly requestId: string } & (
@@ -61,8 +61,13 @@ function isReview(value: unknown): value is AttachmentReview {
 export function decodeEditorServiceRequest(value: unknown): EditorServiceMessage | null {
   if (!record(value) || value.type !== 'editorService' || typeof value.requestId !== 'string' || !value.requestId || value.requestId.length > 100) return null;
   if (value.action === 'cancelMarkdownlint') return { type: value.type, requestId: value.requestId, action: value.action };
-  if (value.action === 'configureMarkdownlint' && (isLintMode(value.run) || value.run === 'settings'))
-    return { type: value.type, requestId: value.requestId, action: value.action, run: value.run };
+  if (value.action === 'configureDocumentCheck' && record(value.change)) {
+    const { key, value: next } = value.change;
+    const base = { type: value.type, requestId: value.requestId, action: value.action } as const;
+    if (key === 'run' && isLintMode(next)) return { ...base, change: { key, value: next } };
+    if ((key === 'fixOnSave' || key === 'writing') && typeof next === 'boolean') return { ...base, change: { key, value: next } };
+    return null;
+  }
   if (value.action === 'markdownlint' && typeof value.text === 'string' && value.text.length <= lintMaxCharacters
     && (value.fix === undefined || validFix(value.fix)))
     return { type: value.type, requestId: value.requestId, action: value.action, text: value.text, fix: value.fix };

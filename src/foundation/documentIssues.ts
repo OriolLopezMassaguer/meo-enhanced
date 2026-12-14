@@ -5,6 +5,7 @@ export type DocumentIssue = {
   to: number;
   detail: string;
 };
+export type LintTarget = { code: string; from: number; to: number };
 export const maxCheckCharacters = 2_000_000;
 export const documentCheckTimeoutMs = 20_000;
 export const maxDocumentIssues = 200;

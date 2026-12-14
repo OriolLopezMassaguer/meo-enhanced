@@ -63,12 +63,13 @@ export function customShortcutActionTitle(action: CustomShortcutAction, language
   if (action.type === 'snippet') return settingsText(language, ...customShortcutActionTitles.snippet);
   return settingsText(language, '切换到 ', 'Switch to ') + shortcutTargetModeLabels[action.mode];
 }
-export const generalSections = ['interface', 'display', 'opening', 'math'] as const;
+export const generalSections = ['interface', 'display', 'opening', 'math', 'checks'] as const;
 export const typingSections = ['candidates', 'symbols', 'structure', 'paste'] as const;
 export type TypingSection = typeof typingSections[number];
 export const sectionTitles = {
   customShortcuts: ['自定义动作', 'Custom actions'],
   appearanceMode: ['界面模式', 'Interface mode'], appearanceTypography: ['文档排版', 'Document typography'], appearanceColors: ['基础颜色', 'Basic colors'], appearanceAdvanced: ['高级颜色', 'Advanced colors'],
+  checks: ['文档检查', 'Document check'],
   math: ['公式语法', 'Math syntax'],
   display: ['文档设置', 'Document settings'], opening: ['打开文档时', 'Opening documents'], interface: ['界面设置', 'Interface'],
   presetList: ['预设列表', 'Preset list'], presetFiles: ['导入与制作', 'Import and authoring'],
@@ -159,6 +160,10 @@ export function commandTitle(command: EditorCommandId, language: UiLanguage): st
 type SearchKeywords = readonly [string, string];
 /** Search aliases belong to the setting, and are indexed in both languages. */
 export const generalSearchKeywords = {
+  markdownlint: ['规范 语法 格式 校验 检查文档', 'markdownlint Markdown lint rules style check document'],
+  lintTrigger: ['检查时机 输入 保存 手动 自动', 'markdownlint trigger on type save manual auto'],
+  lintOnSave: ['保存时修复 自动修复 格式化', 'markdownlint fix on save automatic fixes'],
+  writingSuggestions: ['写作建议 中英文 间距 标点 待办', 'writing suggestions spacing punctuation TODO'],
   latexDelimiters: ['公式 数学 LaTeX 定界符 分隔符 括号 反斜杠 ChatGPT', 'math formula LaTeX delimiters brackets backslash ChatGPT'],
   toolbarLayout: ['工具栏 菜单栏 完整 精简 插入', 'toolbar full compact insert'],
   lineNumbers: ['行号 行数 行编号 边栏', 'line numbers numbering gutter'],

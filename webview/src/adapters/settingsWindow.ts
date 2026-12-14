@@ -16,6 +16,7 @@ import { aboutCatalog, commandTitle, commandTitles, customShortcutTitle, general
 
 type Section = keyof typeof sectionTitles;
 export type GeneralSetting = {
+  readonly enabled?: () => boolean;
   readonly parent?: keyof typeof generalSearchKeywords;
   readonly id: keyof typeof generalSearchKeywords; readonly section: typeof generalSections[number]; readonly title: string; readonly description?: string;
   readonly control: { kind: 'switch'; get: () => boolean; set: (value: boolean) => void }
@@ -184,11 +185,29 @@ export function createSettingsWindow(options: {
     const row = settingRow(item.title, item.description); row.dataset.setting = item.id;
     if (item.parent) { row.classList.add('settings-item-dependent'); row.dataset.parentSetting = item.parent; }
     const control = item.control;
-    if (control.kind === 'switch') row.append(makeSwitch(control.get, item.title, value => { control.set(value); renderContent(); }));
+    const disabled = () => item.enabled?.() === false;
+    if (item.enabled) {
+      const showState = () => row.classList.toggle('is-disabled', disabled());
+      valuePresenters.push(showState); showState();
+    }
+    if (control.kind === 'switch') row.append(makeSwitch(control.get, item.title, value => { control.set(value); renderContent(); }, disabled));
     else if (control.kind === 'contentWidth') {
       const width = createContentWidthControl({ ...control, language, reset: true, registerInput: options.registerInput });
       const presentWidth = () => { width.present(language); row.classList.toggle('is-disabled', !control.enabled()); };
       controlDisposers.push(width.dispose); valuePresenters.push(presentWidth); presentWidth(); row.append(width.element);
+    } else if (control.options.length > 3) {
+      const choices = element('div', 'settings-radio-group settings-inline-radios');
+      choices.setAttribute('role', 'radiogroup'); choices.setAttribute('aria-label', item.title);
+      for (const choice of control.options) {
+        const label = element('label', 'settings-radio');
+        const input = element('input', 'settings-radio-input');
+        input.type = 'radio'; input.name = 'meo-' + item.id; input.value = choice.value;
+        const update = () => { input.checked = control.get() === choice.value; input.disabled = disabled(); };
+        valuePresenters.push(update); update();
+        input.addEventListener('change', () => control.set(choice.value));
+        label.append(input, element('span', '', choice.label)); choices.append(label);
+      }
+      row.classList.add('settings-item-expanded'); row.append(choices);
     } else {
       const slot = element('div', 'settings-choice');
       const choices = control.options;
@@ -433,6 +452,20 @@ export function createSettingsWindow(options: {
   present();
   function openWindow(next?: SettingsTab) { if (disposed) return; if (next) { search.value = ''; selectTab(next); } if (dialog.open) return; appearance.open(); present(); void options.imageLocation?.refresh(); options.extensionFeatures?.refresh(); dialog.showModal(); if (tab === 'about') about.open(); search.focus(); }
   return { open: openWindow, close: closeWindow,
+    openDocumentCheck() {
+      if (disposed) return;
+      openWindow('general');
+      const group = content.querySelector<HTMLElement>('#meo-settings-checks');
+      if (!group) return;
+      content.scrollTop += group.getBoundingClientRect().top - content.getBoundingClientRect().top - 16;
+      group.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+    },
+    checkPreferenceSaved(ok: boolean) {
+      if (disposed || !dialog.open) return;
+      status.hidden = ok;
+      if (!ok) status.textContent = t('文档检查设置未保存，请重试。', 'Could not save document check settings. Try again.');
+      renderContent();
+    },
     openTypingSetting(setting: InputSuggestionSetting) {
       if (disposed) return;
       clearRevealedSetting(); openWindow('typing'); revealedSetting = setting;
