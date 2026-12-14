@@ -12,7 +12,7 @@ import { builtinShortcutConflicts, canBindCommand, commandContext, effectiveShor
 import type { EditingPreferences, EditingPreferencesChange, EditorCommandId, InputSuggestionSetting } from '../../../src/foundation/editingPreferences';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import type { EditingPreferencesUpdateResult } from '../../../src/protocol/editingPreferences';
-import { aboutCatalog, commandTitle, commandTitles, customShortcutTitle, generalSearchKeywords, generalSections, imageLocationSearchKeywords, modeOptions, nativeShortcutLabels, normalizeSettingsSearch, sectionTitles, settingsCategories, settingsSearchMatches, settingsText, shortcutSearchKeywords, shortcutSections, shortcutDescriptions, tablePasteContexts, typingCatalog, typingSearchKeywords, typingSections, type SettingsTab } from '../application/settingsCatalog';
+import { aboutCatalog, commandTitle, commandTitles, customShortcutTitle, generalSearchKeywords, generalSections, imageLocationSearchKeywords, modeOptions, nativeShortcutLabels, normalizeSettingsSearch, sectionTitles, settingsCategories, settingsSearchMatches, settingsTabLabels, settingsText, shortcutSearchKeywords, shortcutSections, shortcutDescriptions, tablePasteContexts, typingCatalog, typingSearchKeywords, typingSections, type SettingsTab } from '../application/settingsCatalog';
 
 type Section = keyof typeof sectionTitles;
 export type GeneralSetting = {
@@ -116,6 +116,7 @@ export function createSettingsWindow(options: {
   dialog.append(layout); document.body.append(dialog);
   const disposeSearchFocus = options.registerInput?.(search);
   const t = (zh: string, en: string) => settingsText(language, zh, en);
+  const categoryTitle = (id: SettingsTab) => { const [zh, en] = settingsCategories[id]; return t(zh, en); };
   const query = () => normalizeSettingsSearch(search.value);
   const matches = (...parts: (string | undefined)[]) => settingsSearchMatches(query(), ...parts);
   const titleFor = (section: Section) => { const labels = sectionTitles[section]; return t(labels[0], labels[1]); };
@@ -318,7 +319,7 @@ export function createSettingsWindow(options: {
       control.button.id = `meo-settings-tab-${id}`;
     }
     content.setAttribute('aria-labelledby', `meo-settings-tab-${tab}`);
-    pageTitle.textContent = tabButtons.get(tab)!.label.textContent;
+    pageTitle.textContent = categoryTitle(tab);
     dialog.dataset.settingsTab = tab;
     clear.hidden = search.value.length === 0; footer.hidden = tab !== 'shortcuts';
     appearanceFooter.hidden = tab !== 'appearance'; appearance.present();
@@ -386,8 +387,7 @@ export function createSettingsWindow(options: {
       if (matchingTabs.length) {
         const links = element('div', 'settings-search-links');
         for (const id of matchingTabs) {
-          const [zh, en] = settingsCategories[id];
-          const link = button(t(zh, en));
+          const link = button(categoryTitle(id));
           link.addEventListener('click', () => { selectTab(id); tabButtons.get(id)!.button.focus(); });
           links.append(link);
         }
@@ -412,7 +412,7 @@ export function createSettingsWindow(options: {
     title.textContent = t('设置', 'Settings'); close.setAttribute('aria-label', t('关闭设置', 'Close settings'));
     tabs.setAttribute('aria-label', t('设置分类', 'Settings categories'));
     for (const [id, control] of tabButtons) {
-      const [zh, en] = settingsCategories[id]; control.label.textContent = t(zh, en);
+      const [zh, en] = settingsTabLabels[id]; control.label.textContent = t(zh, en);
     }
     search.placeholder = t('搜索设置', 'Search settings'); search.setAttribute('aria-label', search.placeholder); clear.setAttribute('aria-label', t('清除搜索', 'Clear search'));
     reset.textContent = t('恢复默认快捷键', 'Reset shortcuts'); reset.setAttribute('aria-expanded', String(resetOpen));

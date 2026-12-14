@@ -12,6 +12,10 @@ export const settingsCategories = {
   about: ['关于', 'About']
 } as const;
 export type SettingsTab = keyof typeof settingsCategories;
+export const settingsTabLabels = {
+  ...settingsCategories,
+  images: [settingsCategories.images[0], 'Images & files']
+} as const;
 
 export const aboutCatalog = [
   { id: 'project', section: 'aboutProject', title: ['项目主页', 'Project home'],
@@ -200,7 +204,7 @@ export const imageLocationSearchKeywords: SearchKeywords = [
   '附件保存位置 附件目录或路径规则 附件整理 整理当前文档附件 整理文档附件 整理附件 资源 存储 拖入 替换图片 图片保存 自动（默认） 按文档名分开（默认） 同目录文档共用 图片命名 自动重命名 文件名 日期时间 图片序号 文档名＋序号 文档名加序号 毫秒时间戳 保存示例 图片保存位置 图片存储 截图保存 自动保存图片 文档旁的文件夹 文档旁，按文档名分开 自定义路径（高级） 文件夹名称 图片目录或路径规则 选择文件夹… 图片目录 图片文件夹 自定义路径 高级路径 相对路径 绝对路径 文档旁 文档名 扩展名 路径变量 ${fileDirname} ${fileBasename} ${fileBasenameNoExtension} ${fileExtname} assets images '
     + imageLocationVariables.map(([, zh]) => zh).join(' '),
   'Attachment folder Attachment folder or path rule Organize attachments in this document resources drop drag replace image saving Separate by document (default) Shared folder Automatic (default) Image naming Date and time Image number Document name + number Timestamp in milliseconds Save example rename filename sequence Image save location Beside document (default) Beside document, by name Custom path (advanced) Folder name Image folder or path rule Choose folder… storage pasted screenshot save folder directory custom advanced path relative absolute beside document file name extension variables assets images '
-    + imageLocationVariables.map(([, , en]) => en).join(' ')
+    + settingsTabLabels.images[1] + ' ' + imageLocationVariables.map(([, , en]) => en).join(' ')
 ];
 export const shortcutSearchKeywords: Readonly<Record<EditorCommandId, SearchKeywords>> = {
   formatHtml: ['整理代码 排版 缩进 换行 HTML片段 块状公式 数学 LaTeX 源码 美化', 'format HTML fragment formula math LaTeX source code pretty print indentation line breaks'],

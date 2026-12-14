@@ -2879,6 +2879,15 @@ try {
           await page.screenshot({ path: path.join(directory, `extras-hidden-${language}-${appearance}.png`) });
         }
         await page.setViewport({ width: 1100, height: 780 });
+        await page.focus('.settings-tab[data-tab=typing]'); await page.keyboard.press('ArrowDown');
+        await page.hover('.settings-tab[data-tab=presets]');
+        assert.ok(await page.$eval('.settings-tab[data-tab=images]', tab => {
+          const label = tab.querySelector('.settings-tab-label')!.getBoundingClientRect();
+          return tab.matches('[aria-selected="true"]:focus-visible') && tab.getBoundingClientRect().right - label.right >= 16;
+        }), 'The selected image tab keeps its keyboard focus and room after the bold label');
+        if (process.env.MEO_SETTINGS_SCREENSHOTS) {
+          await (await page.$('.settings-tabs'))!.screenshot({ path: path.join(process.env.MEO_SETTINGS_SCREENSHOTS, `tabs-${language}-${appearance}.png`) });
+        }
       }
       assert.equal(await page.evaluate(() => (window as any).__messages.some((m: any) => m.type === 'extensionFeaturesRequest')), false,
         'Opening settings must not request the unpublished panel');
@@ -3744,6 +3753,7 @@ try {
     ['typing', 'html', '闭合标签', 'attribute'],
     ['typing', 'slash', '命令面板', 'command palette'], ['typing', 'emoji', '小黄脸', 'smiley'],
     ['images', 'imageStorage', '自定义路径', 'image storage'],
+    ['images', 'imageStorage', '图片与附件', 'Images & files'],
     ['images', 'imageStorage', '整理附件', 'organize attachments'], ['images', 'imageStorage', '拖入', 'drop'],
     ['shortcuts', 'save', '存盘', 'persist'], ['shortcuts', 'undo', '回退', 'rollback'],
     ['shortcuts', 'bold', '字重', 'strong'], ['shortcuts', 'plain', '无格式粘贴', 'unformatted'],
@@ -3823,8 +3833,12 @@ try {
     assert.equal(await page.$eval('.settings-search-links button', el => el.textContent), language === 'en' ? 'Images & attachments' : '图片与附件');
     await page.click('.settings-search-links button');
     assert.equal(await page.$eval('.settings-page-title', el => el.textContent), language === 'en' ? 'Images & attachments' : '图片与附件');
-    assert.ok(await page.$eval('.settings-tab[data-tab=images]', el => el.scrollWidth <= el.clientWidth + 1),
-      language + ': image and attachment category fits with its search count');
+    assert.equal(await page.$eval('.settings-tab[data-tab=images] .settings-tab-label', el => el.textContent), language === 'en' ? 'Images & files' : '图片与附件');
+    assert.ok(await page.$$eval('.settings-tab', tabs => tabs.every(tab => {
+      const label = tab.querySelector('.settings-tab-label')!.getBoundingClientRect();
+      const badge = tab.querySelector('.settings-tab-badge')!.getBoundingClientRect();
+      return tab.scrollWidth <= tab.clientWidth + 1 && badge.left - label.right >= 8 && tab.getBoundingClientRect().right - badge.right >= 9;
+    })), language + ': every category leaves space for its search count and trailing padding');
     assert.deepEqual(await page.$$eval('.settings-item', elements => elements.map(element => (element as HTMLElement).dataset.setting)), ['imageStorage']);
     await page.click('.settings-search-clear'); await page.keyboard.type('图片 theme');
     assert.deepEqual(await page.$$eval('.settings-tab-badge', elements => elements.map(element => element.textContent)), ['0', '0', '0', '0', '0', '0', '0']);
