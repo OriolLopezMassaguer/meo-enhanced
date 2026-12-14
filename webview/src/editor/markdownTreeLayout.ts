@@ -5,7 +5,12 @@ import { Tree } from '@lezer/common';
  * while retaining the relative positions and immutable per-node props.
  * Callers replace any child Trees, sharing only packed TreeBuffers. */
 export function copyMarkdownLayout(template: Tree, children = template.children): Tree {
-  const copy = Object.assign(Object.create(Tree.prototype) as Tree, template);
-  if (children !== template.children) Object.assign(copy, { children });
-  return copy;
+  const copy = new Tree(template.type, children, template.positions, template.length);
+  // The bundled Lezer stores immutable node properties in one own field.
+  // Keep the constructor's normal object shape on both sides of the wire.
+  if ('props' in template && 'props' in copy) {
+    copy.props = template.props;
+    return copy;
+  }
+  return new Tree(template.type, children, template.positions, template.length, template.propValues);
 }

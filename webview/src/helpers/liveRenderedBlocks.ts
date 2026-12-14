@@ -382,11 +382,11 @@ function discoverRenderedBlocks(state: EditorState, tree: Tree): DiscoveredBlock
     }
   });
 
-  // Table bounds cover complete lines. Plain rows contain no math openers,
-  // code fences or HTML tags, so excluding those lines cannot hide a formula.
-  // In that case block discovery and inline rendering can share one scan.
+  // Table bounds cover complete lines. Inline code alone cannot introduce
+  // math when the rows have no delimiters, fence markers or HTML. Share the
+  // full scan with inline rendering in that case, even for code-heavy tables.
   const source = readDocumentTextProjection(state.doc);
-  const mathTables = parsedTableRanges.some(({ from, to }) => /[$\\`~<]/.test(source.slice(from, to)));
+  const mathTables = parsedTableRanges.some(({ from, to }) => /[$\\<]|`{3}|~{3}/.test(source.slice(from, to)));
   const mathRanges = collectDocumentMathRanges(state, tree, mathTables ? parsedTableRanges : []);
   for (const mathRange of mathRanges) {
     if (mathRange.mode !== 'display' || mathRange.fencedDisplay !== true) {

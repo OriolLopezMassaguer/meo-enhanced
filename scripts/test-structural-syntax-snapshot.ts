@@ -351,6 +351,13 @@ const outerParser = (markdownLanguage.parser as MarkdownParser).configure([...in
   assert.ok(expected.notes.references.length > 2 && expected.code.length >= 2);
   assert.deepEqual(prepare(mixed + '\n'.repeat(8100)), expected,
     'The sparse worker index must preserve exact code, HTML, table, math and footnote facts');
+  for (const cell of ['`value`', '~~old~~ and H~2~O', '`$literal$` and $inline$']) {
+    const source = '$$\nbefore\n$$\n\n| Key | Value |\n| --- | --- |\n| a | ' + cell + ' |\n\n$$\nafter\n$$\n\n';
+    const value = prepare(source + '\n'.repeat(8100)).presentation;
+    assert.deepEqual(value.blocks.map(item => item.block.kind), ['math', 'table', 'math']);
+    assert.deepEqual(value.math.map(range => range.content), cell.includes('$inline$')
+      ? ['before', 'inline', 'after'] : ['before', 'after']);
+  }
 }
 for (const sample of [
   '    indented\n\nwww.example.org\n\nA ~sub~ and ^sup^, a@example.org.\n',
@@ -426,6 +433,22 @@ function sourceContext(source: string, tabSize: number): MarkdownSourceContext {
   return { doc, tree, tabSize, footnotes: prepared.footnotes, code: prepared.code, blocks: prepared.blocks() };
 }
 const facts = ({ footnotes, code, blocks }: MarkdownSourceContext) => ({ footnotes, code, blocks });
+{
+  const part = 'A `literal` and a [link](page.md).\n\n'.repeat(1030);
+  const source = part + 'Edit this paragraph.\n\n' + part + 'H~2~O and <code>literal</code>.';
+  const previous = sourceContext(source, 4);
+  assert.ok(previous.blocks!.literals.length >= 4096);
+  const changes = ChangeSet.of([{ from: part.length + 1, insert: '字' },
+    { from: part.length + 6, to: part.length + 8, insert: 'longer' }], source.length);
+  const doc = changes.apply(previous.doc);
+  const expected = sourceContext(doc.toString(), 4);
+  const projected = projectMarkdownDocumentContext(previous, doc, expected.tree, 4, changes);
+  assert.ok(projected);
+  assert.deepEqual(facts(projected), facts(expected), 'dense literal ranges retain script and HTML metadata across a composed edit');
+  const restored = projectMarkdownDocumentContext(projected, previous.doc, previous.tree, 4, changes.invert(previous.doc));
+  assert.ok(restored);
+  assert.deepEqual(facts(restored), facts(previous), 'dense literal ranges also shift back on undo');
+}
 for (const tabSize of [2, 4, 8]) {
   const previous = sourceContext(projectionSource, tabSize), original = structuredClone(facts(previous));
   for (const text of ['Heading', 'Editable intro.', '**Formatted** word with a [link](https://example.invalid).', 'Quoted body.', 'List body.',

@@ -69,9 +69,39 @@ class RangeIndex<T extends Bounds> {
   }
 }
 
-function blockBounds(state: EditorState, block: LiveRenderedBlock): Bounds {
-  // blockIndexes already retains these bounds for the accepted projection.
-  return { from: state.doc.line(block.startLine).from, to: state.doc.line(block.endLine).to };
+function indexRoots(doc: Text, blocks: readonly LiveRenderedBlock[]): Block[] {
+  const roots: Block[] = [];
+  for (const block of blocks.slice().sort((a, b) => a.startLine - b.startLine || b.endLine - a.endLine)) {
+    if (roots.length && block.endLine <= roots[roots.length - 1]!.block.endLine) continue;
+    roots.push({ block, from: 0, to: 0 });
+  }
+  // Both endpoints are monotone after removing contained blocks, even for
+  // crossing ranges. Seek each leaf once, skipping untouched subtrees. Use
+  // separate cursors because a block may end well after the next one starts.
+  let start = 0, end = 0;
+  function visit(text: Text, line: number, offset: number) {
+    const limit = line + text.lines;
+    if ((roots[start]?.block.startLine ?? Infinity) >= limit && (roots[end]?.block.endLine ?? Infinity) >= limit) return;
+    if (text.children) {
+      for (const child of text.children) {
+        visit(child, line, offset);
+        line += child.lines;
+        offset += child.length + 1;
+      }
+      return;
+    }
+    while (start < roots.length && roots[start]!.block.startLine < limit) {
+      const root = roots[start++]!;
+      root.from = offset + text.line(root.block.startLine - line + 1).from;
+    }
+    while (end < roots.length && roots[end]!.block.endLine < limit) {
+      const root = roots[end++]!;
+      root.to = offset + text.line(root.block.endLine - line + 1).to;
+    }
+  }
+  visit(doc, 1, 0);
+  if (end !== roots.length) throw new RangeError('Live block outside the document');
+  return roots;
 }
 
 /** Complete source context owns semantic blocks; the current window owns marks
@@ -82,13 +112,7 @@ export function livePresentationWindow(state: EditorState, tree: Tree): Presenta
   const blocks = getLiveRenderedBlocks(state, { includeSelectedMath: true, tree });
   let indexed = blockIndexes.get(blocks);
   if (!indexed || indexed.doc !== state.doc) {
-    const ordered = blocks.map(block => ({ block, ...blockBounds(state, block) }))
-      .sort((left, right) => left.from - right.from || right.to - left.to);
-    const roots: Block[] = [];
-    for (const block of ordered) {
-      if (roots.at(-1) && block.to <= roots.at(-1)!.to) continue;
-      roots.push(block);
-    }
+    const roots = indexRoots(state.doc, blocks);
     indexed = { doc: state.doc, roots, index: new RangeIndex(roots) };
     blockIndexes.set(blocks, indexed);
   }

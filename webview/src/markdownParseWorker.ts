@@ -107,12 +107,10 @@ self.onmessage = ({ data: request }: MessageEvent<MarkdownParseRequest>) => {
       tree: encoded.value, languageHosts, tabSize: request.tabSize, ...(projected ? { projectedFrom: request.base }
         : { footnotes: prepared!.footnotes, code: prepared!.code }) } satisfies MarkdownParseResponse,
       { transfer: [...encoded.transfers, languageHosts.buffer] });
-    const context: MarkdownSourceContext = projected ?? { doc: currentDocument(), tree, tabSize: request.tabSize,
-      footnotes: prepared!.footnotes, code: prepared!.code };
+    let blocks = projected?.blocks;
     if (request.blocks) {
-      const projectedBlocks = !!projected?.blocks;
-      context.blocks ??= (prepared ?? prepareMarkdownDocumentContext(context.doc, tree, request.tabSize, context, latexDelimiters)).blocks();
-      const value = projectedBlocks ? undefined : encodeBlockPayload(context.blocks);
+      blocks ??= (prepared ?? prepareMarkdownDocumentContext(currentDocument(), tree, request.tabSize, projected, latexDelimiters)).blocks();
+      const value = projected?.blocks ? undefined : encodeBlockPayload(blocks);
       const transfer: Transferable[] = [];
       if (value?.literals instanceof Uint32Array) transfer.push(value.literals.buffer);
       if (value?.blocks instanceof Uint32Array) transfer.push(value.blocks.buffer);
@@ -120,7 +118,11 @@ self.onmessage = ({ data: request }: MessageEvent<MarkdownParseRequest>) => {
         ...(value ? { value } : { projectedFrom: request.base }) } satisfies MarkdownParseResponse,
         { transfer });
     }
-    sourceContext = context;
+    // Both initial packets can leave before building the worker's editable
+    // Text. The next change cannot run until this synchronous handler returns.
+    sourceContext = projected ?? { doc: currentDocument(), tree, tabSize: request.tabSize,
+      footnotes: prepared!.footnotes, code: prepared!.code };
+    sourceContext.blocks = blocks;
   } catch (error) {
     independentHosts = undefined;
     sourceContext = undefined;

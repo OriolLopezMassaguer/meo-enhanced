@@ -64,6 +64,17 @@ export function independentMarkdownContext(root: Tree['type'], tabSize: number, 
   const code: MarkdownCodeFence[] = [];
   const footnotes: ParsedFootnotes = { references: [], definitions: [], numberByLabel: new Map(), referencesByContainerKey: new Map() };
   const hosts: number[] = [];
+  // Inline code and URLs can outnumber root blocks several times over.
+  // Keep only the sample and its origin until syntax has left the worker.
+  const literalLayouts: MarkdownPresentationContext['literals'][] = [], origins: number[] = [];
+  function blocks() {
+    for (let i = 0; i < origins.length; i++) {
+      const offset = origins[i]!;
+      for (const range of literalLayouts[i]!) facts.literals.push({ from: range.from + offset, to: range.to + offset });
+    }
+    literalLayouts.length = origins.length = 0;
+    return facts;
+  }
   const cache = new WeakMap<Tree, { lines: number; code: readonly MarkdownCodeFence[]; facts: MarkdownPresentationContext;
     hosts: ReturnType<typeof markdownLanguageHostRanges> }>();
   let lines = 0, supported = true;
@@ -85,7 +96,10 @@ export function independentMarkdownContext(root: Tree['type'], tabSize: number, 
       cache.set(sample, layout = { lines: doc.lines, code: local.code, facts: value, hosts: markdownLanguageHostRanges(sample) });
     }
     for (const range of layout.hosts) hosts.push(offset + range.from, offset + range.to);
-    for (const range of layout.facts.literals) facts.literals.push({ from: range.from + offset, to: range.to + offset });
+    if (layout.facts.literals.length) {
+      literalLayouts.push(layout.facts.literals);
+      origins.push(offset);
+    }
     for (const range of layout.facts.math) facts.math.push({ ...range, from: offset, to: offset + text.length,
       raw: text, content: text.slice(3, -3) });
     for (const { block } of layout.facts.blocks) {
@@ -100,7 +114,7 @@ export function independentMarkdownContext(root: Tree['type'], tabSize: number, 
       contentTo: fence.contentTo + offset, contentStartLine: fence.contentStartLine + lines });
     lines += layout.lines + 1;
   }
-  return { visit, result: () => supported ? { proseOnly: false, code, footnotes, blocks: () => facts,
+  return { visit, result: () => supported ? { proseOnly: false, code, footnotes, blocks,
     languageHosts: new Float64Array(hosts) } : undefined };
 }
 
