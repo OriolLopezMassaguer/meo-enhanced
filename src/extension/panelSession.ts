@@ -63,6 +63,7 @@ import {
   getCurrentVscodeCodeTheme
 } from '../shared/extensionConfig';
 import { selectInitialEditorMode } from '../application/largeDocumentPolicy';
+import { openingMermaidHints } from './webviewResourceHints';
 import {
   openImageExternally,
   openLink,
@@ -76,7 +77,7 @@ import { GitDocumentState } from '../git/documentState';
 import type { GitBaselinePayload } from '../git/types';
 import { SavedRevisionTracker } from '../diff/savedRevisionTracker';
 import type { ExportStyleEnvironment } from '../export/runtime';
-import type { PreviewAppearance, PreviewRenderResult } from '../shared/preview';
+import type { PreviewAppearance } from '../shared/preview';
 import { PREVIEW_PRESET_STATE_KEY } from '../shared/preview';
 import { isPreviewPresetId } from '../foundation/previewPresets';
 import type { EditorAppearance } from '../shared/editorAppearance';
@@ -84,7 +85,7 @@ import type { RawVscodeTheme } from '../shared/vscodeTheme';
 import type { EditorFontSizePreference } from '../foundation/editorFontSize';
 import type { UiColors } from '../foundation/uiColors';
 import type { OutlinePosition } from '../shared/extensionConfig';
-import type { InitMessage, SavedRevisionDto, SourceLineNumberMode } from '../protocol/readyInit';
+import { encodeInitMessage, prepareInitText, type InitMessage, type SourceLineNumberMode } from '../protocol/readyInit';
 import type {
   AppliedMessage,
   ApplyChangesMessage,
@@ -97,7 +98,8 @@ import type { ResolvedImageSrcResponse } from '../protocol/imageResolution';
 import type { ResolvedWikiLinksResponse } from '../protocol/wikiLinkResolution';
 import type { ResolvedLocalLinksResponse } from '../protocol/localLinkResolution';
 import type { SaveImageFromClipboardRequest, SavedImagePathResponse } from '../protocol/clipboardImageSave';
-import type { PreviewRenderResponse } from '../protocol/previewRender';
+import { openingPreviewSection } from '../foundation/openingMarkdown';
+import { openingPreviewKey, type PreviewRenderOptions, type PreviewRenderPayload, type PreviewRenderResponse } from '../protocol/previewRender';
 import type { PreviewDocumentResponse } from '../protocol/previewDocument';
 import type { PreviewDocumentOperation, PreviewDocumentResult } from '../foundation/previewDocument';
 import type { ExportFileFormat, ReadingSnapshot } from '../protocol/exportSnapshot';
@@ -175,6 +177,8 @@ type PanelSessionControllerParams = {
   managePreviewPresets?: () => Promise<void>;
   getDisabledPreviewPresets?: () => readonly import('../foundation/previewPresets').PreviewPresetId[];
   performPreviewPresetAction?: (request: import('../protocol/previewPresets').PreviewPresetRequest) => Promise<import('../protocol/previewPresets').PreviewPresetResponse>;
+  previewHint?: { options?: PreviewRenderOptions };
+  preparePreviewWindow?: (text: string, options: PreviewRenderOptions) => Promise<void>;
   renderPreview: (options: {
     markdownText: string;
     sourceDocumentPath: string;
@@ -186,7 +190,7 @@ type PanelSessionControllerParams = {
     contentWidth?: import('../foundation/previewPresets').PreviewContentWidth;
     layout?: 'side' | 'full';
     window?: { documentId: string; anchorLine: number };
-  }) => Promise<PreviewRenderResult>;
+  }) => Promise<PreviewRenderPayload>;
   renderDocumentContent?: (text: string) => Promise<{ html: string }>;
   scanDocument?: DocumentScanner;
   operatePreviewDocument?: (documentId: string, operation: PreviewDocumentOperation) => Promise<PreviewDocumentResult>;
@@ -241,11 +245,13 @@ export type PanelSession = {
 
 export type PanelSessionController = {
   session: PanelSession;
+  readonly preloadMermaid: boolean;
+  readonly prepareOpeningFlowchart: boolean;
   handleMessage: (raw: WebviewToHostMessage) => Promise<void>;
   dispose: () => void;
 };
 
-export function createPanelSessionController(params: PanelSessionControllerParams): PanelSessionController {
+export function createPanelSessionController(params: PanelSessionControllerParams, openingRevision?: DocumentRevisionDto): PanelSessionController {
   const {
     panel,
     document,
@@ -290,9 +296,31 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   const documentKey = document.uri.toString();
   const documentStatistics = params.documentStatistics;
   const sidebarOutline = params.sidebarOutline;
-  const saveAsViewState = params.saveAsViewStateHandoff?.take(documentKey, document.getText()) ?? null;
+  const saveAsViewState = params.saveAsViewStateHandoff?.take(documentKey, () => document.getText()) ?? null;
   const persistedMode = context.globalState.get(EDITOR_MODE_STATE_KEY);
   const persistedEditorMode: EditorMode | null = isEditorMode(persistedMode) ? persistedMode : null;
+  // Only remember style inputs, never a previous document or its HTML. Use
+  // the otherwise idle worker while the new page loads. A different page,
+  // version or set of options cannot consume the result.
+  let preparingPreview: Promise<void> | undefined;
+  let preparedPreview: InitMessage['openingPreview'];
+  const hint = params.previewHint?.options;
+  const openingVersion = openingRevision?.version;
+  if (persistedEditorMode === 'preview' && hint && !saveAsViewState && openingRevision
+    && openingRevision.text.length >= 1_000_000 && !getLargeDocumentOptimizationEnabled()) {
+    const section = openingPreviewSection(normalizeDocumentText(openingRevision.text));
+    if (section) {
+      preparingPreview = Promise.all([openingPreviewKey(section, hint), renderPreview({
+        markdownText: section, sourceDocumentPath: documentUri.fsPath, uiLanguage: hint.uiLanguage,
+        styleEnvironment: hint.environment, latexDelimiters: hint.latexDelimiters,
+        preset: 'default', contentWidth: hint.contentWidth, layout: 'full'
+      })]).then(([requestId, { document: manifest, ...value }]) => {
+        if (requestId && !manifest && !disposed && openingRevision && document.version === openingVersion) {
+          preparedPreview = { type: 'previewRenderResult', requestId, result: { ok: true, value } };
+        }
+      }).catch(() => { /* The normal render request owns error reporting. */ });
+    }
+  }
   let applyQueue: Promise<void> = Promise.resolve();
   // Flush responses wait only for preceding TextDocument I/O, never for a manual save
   // that may itself be inside applyQueue and awaiting VS Code's will-save lifecycle.
@@ -429,10 +457,12 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   };
 
   let notifySavedRevisionChanged = (): void => undefined;
+  const currentDocumentText = () => openingRevision?.version === document.version
+    ? openingRevision.text : document.getText();
   const savedRevisionLifecycle = createSavedRevisionLifecycle({
     file: savedRevisionFile,
     timer: savedRevisionRefreshTimer,
-    readDocumentRevision: () => ({ version: document.version, text: document.getText() }),
+    readDocumentRevision: () => ({ version: document.version, text: currentDocumentText() }),
     readDocumentVersion: () => document.version,
     saveDocument,
     onRefresh: async ({ result, previousUnavailableReason, recoveredFromUnavailable }) => {
@@ -452,9 +482,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       const changed = hadDiskRevision
         ? savedRevisionTracker.noteDiskRevision(result.text)
         : savedRevisionTracker.initialize(result.text);
-      const diskText = normalizeDocumentText(result.text);
-      const documentText = normalizeDocumentText(document.getText());
-      if (!document.isDirty || diskText === documentText) {
+      if (!document.isDirty || normalizeDocumentText(result.text) === normalizeDocumentText(currentDocumentText())) {
         publishExternalFileStatus('current');
       } else if ((hadDiskRevision && changed) || recoveredFromUnavailable) {
         publishExternalFileStatus('modified-while-dirty', true);
@@ -550,7 +578,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     });
   };
 
-  const readInitialSavedRevision = async (): Promise<SavedRevisionDto | null> => {
+  const readInitialSavedText = async (): Promise<string | null> => {
     let snapshot = savedRevisionTracker.getCurrentEditBaseline();
     if (snapshot === null) {
       const initial = await savedRevisionLifecycle.readInitial();
@@ -558,23 +586,53 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       savedRevisionTracker.initialize(initial.text);
       snapshot = savedRevisionTracker.getCurrentEditBaseline();
     }
-    if (snapshot === null) return null;
-    // Init associates a version only with the same logical text as its document.
-    const text = normalizeDocumentText(snapshot.text);
-    return {
-      version: text === normalizeDocumentText(document.getText()) ? document.version : null,
-      text
-    };
+    return snapshot === null ? null : normalizeDocumentText(snapshot.text);
   };
 
+  // Let VS Code receive the Webview HTML before doing the large text
+  // conversion. The live version, preferences and saved baseline are still
+  // captured together at send time. Never retain a payload across pages.
+  let preparedText: ReturnType<typeof prepareInitText>;
+  if (openingRevision && openingRevision.text.length >= 1_048_576 && panel.active) {
+    runBackground(new Promise<void>(resolve => setImmediate(resolve)).then(() => {
+      if (disposed || !openingRevision || openingRevision.version !== document.version || !panel.active) return;
+      preparedText = prepareInitText(normalizeDocumentText(openingRevision.text), text => {
+        // V8 can copy wide strings directly. Limit any IPC growth to 25%
+        // and never expose bytes from an unrelated pooled Node buffer.
+        if (text.length < 4_194_304 || text.length * 2 > Buffer.byteLength(text) * 1.25) return;
+        const data = Buffer.from(text, 'utf16le');
+        return data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data.buffer : undefined;
+      });
+    }), 'prepareInitText');
+  }
   const sendInit = async (pageId: string): Promise<boolean> => {
-    const savedRevision = await readInitialSavedRevision();
+    const savedText = await readInitialSavedText();
     // Finish asynchronous preparation before capturing the live text, version and mode.
     const previewPresetPreferences = await params.getPreviewPresetPreferences?.();
+    // Encoding a large, non-repeating UTF-8 payload can hold the event loop
+    // past the worker reply. Give it a bounded turn before capturing the live
+    // revision. A busy worker must never hold init for its full render timeout.
+    if (preparingPreview && !preparedPreview && openingRevision) {
+      const pending = preparingPreview;
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 40);
+        void pending.then(() => { clearTimeout(timer); resolve(); });
+      });
+    }
+    preparingPreview = undefined;
     const diffBaselineState = diffBaselineSelection.getState();
     const editorFontSizePreference = getEditorFontSizePreference();
     // Preview compares render responses with CodeMirror's LF-normalized text.
-    const initialText = normalizeDocumentText(document.getText());
+    // Resource discovery already flattened the Host document. Release that
+    // one-shot snapshot even when the version changed during initialization.
+    const currentOpening = openingRevision?.version === document.version ? openingRevision : undefined;
+    const payload = currentOpening ? preparedText : undefined;
+    const initialText = payload?.text ?? normalizeDocumentText(currentOpening?.text ?? document.getText());
+    preparedText = undefined;
+    openingRevision = undefined;
+    const savedRevision = savedText === null ? null : {
+      version: savedText === initialText ? document.version : null, text: savedText
+    };
     const initialMode = saveAsViewState?.mode ?? selectInitialEditorMode({
       text: initialText,
       persistedMode: persistedEditorMode,
@@ -587,6 +645,10 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       : null;
     const message: InitMessage = {
       type: 'init',
+      ...(initialText.length >= 262_144 && activePageRecovery?.pageId === pageId
+        && activePageRecovery.receiver.seed(document.version, initialText) ? { initialDraftCheckpoint: true } : {}),
+      ...(initialMode === 'preview' && preparedPreview && openingVersion === document.version && !readingPositionRestore
+        ? { openingPreview: preparedPreview } : {}),
       pageId,
       previewPreset: (() => {
         const stored = context.globalState.get(PREVIEW_PRESET_STATE_KEY);
@@ -649,7 +711,16 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       vscodeTheme: getCurrentVscodeCodeTheme(),
     };
     if (disposed || activePageId !== pageId) return false;
-    const posted = await postToWebview(message);
+    preparedPreview = undefined;
+    const posting = postToWebview(encodeInitMessage(message, payload));
+    // Start the full index after dispatching the small rendered section. The
+    // Host can be busy synchronizing Markdown before the Webview calls back.
+    if (message.openingPreview && hint && params.preparePreviewWindow
+      && (message.previewPreset ?? 'default') === 'default' && hint.uiLanguage === message.uiLanguage
+      && !!hint.latexDelimiters === !!message.latexDelimiters && !initialText.includes('[[')) {
+      void params.preparePreviewWindow(initialText, hint).catch(() => { /* Normal open retries independently. */ });
+    }
+    const posted = await posting;
     if (posted && activePageId === pageId) {
       await postToWebview({ type: 'hostWindowFocusChanged', focused: vscode.window.state.focused } satisfies HostEditorEvent);
     }
@@ -1265,7 +1336,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
             result: { ok: false, error: { code: 'stale-revision', message: 'Preview document revision is unavailable' } } } satisfies PreviewRenderResponse);
           return;
         }
-        let response: PreviewRenderResponse;
+        let response: PreviewRenderResponse<PreviewRenderPayload>;
         try {
           const rendered = await renderPreview({
             markdownText: raw.text ?? normalizeDocumentText(document.getText()),
@@ -1279,6 +1350,12 @@ export function createPanelSessionController(params: PanelSessionControllerParam
             layout: raw.layout,
             ...(raw.window ? { window: { documentId: raw.requestId, anchorLine: raw.window.anchorLine } } : {})
           });
+          if (params.previewHint && raw.preset === 'default' && raw.layout === 'full') {
+            params.previewHint.options = {
+              environment: raw.environment, uiLanguage: raw.uiLanguage, latexDelimiters: raw.latexDelimiters,
+              preset: raw.preset, contentWidth: raw.contentWidth, layout: raw.layout
+            };
+          }
           response = {
             type: 'previewRenderResult',
             requestId: raw.requestId,
@@ -1571,6 +1648,8 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       return;
     }
     disposed = true;
+    preparedText = undefined;
+    openingRevision = undefined;
     editorServices.close();
     if (pendingSourceSelection) settleSourceSelection(pendingSourceSelection.requestId, null);
     documentStatistics?.dispose();
@@ -1614,8 +1693,12 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     onPanelDisposed(panel);
   };
 
+  const hints = openingMermaidHints(openingRevision?.text ?? '', saveAsViewState?.mode ?? persistedEditorMode,
+    !saveAsViewState && getLargeDocumentOptimizationEnabled());
   return {
     session,
+    preloadMermaid: hints.preloadMermaid,
+    prepareOpeningFlowchart: !saveAsViewState && hints.prepareOpeningFlowchart,
     handleMessage,
     dispose
   };

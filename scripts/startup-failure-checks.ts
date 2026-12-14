@@ -13,12 +13,13 @@ export async function checkStartupFailureRecovery(browser: Browser): Promise<voi
   const text = '# Window failure\n\n' + Array.from({ length: 5000 }, (_, i) => `Short paragraph ${i}.\n\n`).join('');
   assert.equal(assessLargeDocument(text).windowedPreview, true);
   const dist = path.resolve('webview/dist');
+  const shared: string[] = JSON.parse(fs.readFileSync(path.join(dist, 'preload.json'), 'utf8'));
   const directory = '.local/test-artifacts/startup-failure';
   fs.mkdirSync(directory, { recursive: true });
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
     const relative = decodeURIComponent(new URL(request.url).pathname).slice(1);
     if (!relative) return new Response(`<!doctype html><style>${getWebviewPreloadShellCss()}</style><link rel="stylesheet" href="/index.css">`
-      + webviewPreloadModules(false).map(module => `<link rel="modulepreload" href="/${module}">`).join('')
+      + [...shared, ...webviewPreloadModules(false)].map(module => `<link rel="modulepreload" href="/${module}">`).join('')
       + `<body class="vscode-dark"><div id="app">${getWebviewPreloadShellMarkup()}</div><script type="module" src="/index.js"></script>`,
     { headers: { 'Content-Type': 'text/html' } });
     const file = path.resolve(dist, relative);

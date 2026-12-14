@@ -306,28 +306,35 @@ export function mapLiveInputDerivedDecorations(
   // Keep the accepted, bounded presentation provisionally, including distant
   // block heights. Rebase embedded source positions without certifying the old
   // semantics; the authoritative refresh still owns changed syntax/references.
-  let mapped = mapStableLiveDecorations(decorations, transaction.changes, transaction.state)?.decorations
+  if (!decorations.size) return decorations;
+  const mapped = mapStableLiveDecorations(decorations, transaction.changes, transaction.state)?.decorations
     ?? decorations.map(transaction.changes);
+  if (!mapped.size) return mapped;
   const affected: Array<{ from: number; to: number }> = [];
   transaction.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
     affected.push({ from: fromB, to: toB });
   });
-  for (const range of affected) {
-    const doc = transaction.newDoc;
-    const filterFrom = doc.lineAt(Math.min(range.from, doc.length)).from;
-    const filterTo = doc.lineAt(Math.min(range.to, doc.length)).to;
-    mapped = updateLivePresentationRanges(mapped, {
-      filterFrom,
-      filterTo,
-      filter: (from, to, decoration) => {
-        if (!decoration.spec.widget) return true;
-        return range.from === range.to
-          ? range.from < from || range.from > to
-          : range.to <= from || range.from >= to;
+  if (!affected.length) return mapped;
+  // Filter the prepared layers once, even for Replace All. RangeSet may
+  // revisit earlier positions in another layer, so use an ordered lookup.
+  return updateLivePresentationRanges(mapped, {
+    filterFrom: affected[0]!.from,
+    filterTo: affected[affected.length - 1]!.to,
+    filter: (from, to, decoration) => {
+      if (!decoration.spec.widget) return true;
+      let low = 0, high = affected.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        const range = affected[mid]!;
+        // A deletion touches both endpoints. An insertion or replacement
+        // removes a widget only when its new text overlaps the widget.
+        if (range.to < from || (range.to === from && range.from !== range.to)) low = mid + 1;
+        else high = mid;
       }
-    });
-  }
-  return mapped;
+      const range = affected[low];
+      return !range || (range.from === range.to ? range.from > to : range.from >= to);
+    }
+  });
 }
 
 function createCodeMirrorLiveInputDerivedWorkPlugin(view: EditorView) {

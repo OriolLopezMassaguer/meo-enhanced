@@ -1,4 +1,8 @@
-import type { DecorationSet } from '@codemirror/view';
+import { gutterLineClass, type DecorationSet } from '@codemirror/view';
+import { prepareOpeningMarkdown, cancelOpeningMarkdown } from '../webview/src/editor/openingMarkdownWorker';
+import { preloadClassicWorker } from '../webview/src/adapters/classicWorkerTransport';
+import { openingHighlightSource } from '../webview/src/helpers/shikiDecorations';
+import { setLivePointerSelectionActiveEffect } from '../webview/src/editor/livePointerSelection';
 import { EditorState, Transaction } from '@codemirror/state';
 import { createEditor } from './test-editor-factory';
 import { beginLiveInputComposition, completeLiveInputComposition, hasMappedLiveInputPresentation, isLiveInputDerivedWorkPending, usesLargeDocumentDerivedWorkBudget } from '../webview/src/editor/liveInputDerivedWork';
@@ -23,7 +27,18 @@ function footnoteSnapshot(state: EditorState) {
 }
 
 (window as any).__liveHistory = {
+  preloadClassicWorker, prepareOpeningMarkdown, cancelOpeningMarkdown,
   create: createEditor,
+  openingState(state: EditorState) { return state.facet(openingHighlightSource)[0]?.(state); },
+  pointerEffect: (active: boolean) => setLivePointerSelectionActiveEffect.of({ active, preservedLine: null }),
+  gutterClasses(editor: ReturnType<typeof createEditor>, line: number) {
+    const { state } = editor.view, from = state.doc.line(line).from;
+    const classes: string[] = [];
+    for (const markers of state.facet(gutterLineClass)) {
+      markers.between(from, from, (_from, _to, marker) => { classes.push(marker.elementClass); });
+    }
+    return classes;
+  },
   tableCellSourceRange: tableCellSourceRangeForInput,
   beginComposition: (editor: ReturnType<typeof createEditor>) => beginLiveInputComposition(editor.view),
   completeComposition: (editor: ReturnType<typeof createEditor>) => completeLiveInputComposition(editor.view),

@@ -27,7 +27,7 @@ type RenderedFrontmatterProperty = {
 type FrontmatterValueKind = 'string' | 'number' | 'literal' | 'link' | 'comment';
 
 export function extractExportFrontmatter(source: SourceMappedMarkdown, propertiesLabel: string): ExtractedExportFrontmatter {
-  const lines = String(source.markdown ?? '').split(/\r?\n/);
+  const lines = source.lines ?? String(source.markdown ?? '').split(/\r?\n/);
   const closingLineIndex = markdownFrontmatterLineCount(lines) - 1;
   if (closingLineIndex < 1) {
     return { frontmatterHtml: '', body: source };

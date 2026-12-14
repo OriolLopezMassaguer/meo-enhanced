@@ -10,9 +10,9 @@ export function createDocumentSaveAsViewStateHandoff() {
       pending.set(documentKey, entry);
       return () => { if (pending.get(documentKey) === entry) pending.delete(documentKey); };
     },
-    take(documentKey: string, text: string): DocumentViewState | null {
+    take(documentKey: string, text: string | (() => string)): DocumentViewState | null {
       const entry = pending.get(documentKey);
-      if (!entry || entry.text !== normalizeDocumentText(text)) return null;
+      if (!entry || entry.text !== normalizeDocumentText(typeof text === 'string' ? text : text())) return null;
       pending.delete(documentKey);
       return entry.state;
     }

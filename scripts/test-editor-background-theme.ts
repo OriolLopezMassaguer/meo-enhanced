@@ -45,6 +45,29 @@ try {
   await page.addScriptTag({ content: 'window.acquireVsCodeApi=()=>({getState(){return {}},setState(){},postMessage(message){window.__renderBackgroundPreview(message).then(response=>{if(response)window.dispatchEvent(new MessageEvent("message",{data:response}));});}});' });
   await installPackagedMermaid(page);
   await page.addScriptTag({ content: bundle });
+  const tintMismatch = await page.evaluate(() => {
+    const probe = document.body.appendChild(document.createElement('span'));
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+    try {
+      for (let i = 0; i < 256; i++) {
+        const link = [i, 255 - i, (i * 73) % 256];
+        probe.style.color = `color-mix(in srgb, rgb(${link.join(' ')}) 12%, transparent)`;
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = getComputedStyle(probe).color;
+        ctx.fillRect(0, 0, 1, 1);
+        const pixel = ctx.getImageData(0, 0, 1, 1).data, alpha = pixel[3]! / 255;
+        for (const background of [[0, 0, 0], [31, 45, 70], [255, 255, 255]]) {
+          const actual = (window as any).__footnoteLinkSurface(link, background);
+          const expected = background.map((c, j) => Math.round(pixel[j]! * alpha + c * (1 - alpha)));
+          if (expected.some((c, j) => c !== actual[j])) return { link, background, expected, actual };
+        }
+      }
+      return null;
+    } finally { probe.remove(); }
+  });
+  assert.equal(tintMismatch, null, 'Footnote link contrast must retain the browser canvas colors');
   const text = [
     '---', 'title: Document surfaces', 'tags: [theme, color]', 'summary: |', '  A continuation line.',
     'checks:', '  - primary', '  - secondary', 'version: 1', 'source: https://example.com', '---', '',

@@ -28,13 +28,13 @@ function paragraphAt(tree: Tree, position: number): SyntaxNode | undefined {
   for (const side of [1, -1] as const) {
     let paragraph: SyntaxNode | undefined;
     for (let node: SyntaxNode | null = tree.cursor(IterMode.IgnoreMounts).moveTo(position, side).node; node; node = node.parent) {
-      if (node.name === 'Paragraph') paragraph = node;
+      if (node.name === 'Paragraph' || node.name.startsWith('ATXHeading')) paragraph = node;
     }
     if (paragraph) return paragraph;
   }
 }
 
-/** Project only ordinary text inside one unchanged paragraph. Changed syntax,
+/** Project only ordinary text inside one unchanged paragraph or ATX heading. Changed syntax,
  * definition labels, line structure or an inconclusive outside proof use discovery.
  * No partial or different-grammar tree may be supplied by the worker owner. */
 export function projectMarkdownDocumentContext(before: MarkdownSourceContext, doc: Text, tree: Tree,
@@ -47,7 +47,7 @@ export function projectMarkdownDocumentContext(before: MarkdownSourceContext, do
   changes.iterChangedRanges((from, to, nextFrom, nextTo) => {
     if (!valid || !plainCharacters.test(before.doc.sliceString(from, to)) || !plainCharacters.test(doc.sliceString(nextFrom, nextTo))) { valid = false; return; }
     const previous = paragraphAt(before.tree, from), next = paragraphAt(tree, nextFrom);
-    if (!previous || !next || to > previous.to || nextTo > next.to
+    if (!previous || !next || previous.type !== next.type || to > previous.to || nextTo > next.to
       || paragraphs[0] && (paragraphs[0].previous.from !== previous.from || paragraphs[0].previous.to !== previous.to
         || paragraphs[0].next.from !== next.from || paragraphs[0].next.to !== next.to)) { valid = false; return; }
     paragraphs.push({ previous, next });

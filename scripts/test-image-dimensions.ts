@@ -39,6 +39,21 @@ try {
   canceled.dispose();
   await canceled.ready;
   assert.deepEqual(canceled.snapshot(), [], 'late reads cannot publish after disposal');
+  const deferred = createImageDimensionCatalog(async () => [{ src: 'late.svg', filePath }]);
+  assert.deepEqual(deferred.snapshot(), []);
+  await deferred.ready;
+  assert.deepEqual(deferred.snapshot(), [{ src: 'late.svg', width: 640, height: 360 }]);
+  deferred.dispose();
+  let sawDisposal = false;
+  const pending = createImageDimensionCatalog(async disposed => {
+    await Promise.resolve();
+    sawDisposal = disposed();
+    return [{ src: 'obsolete.svg', filePath }];
+  });
+  pending.dispose();
+  await pending.ready;
+  assert.ok(sawDisposal);
+  assert.deepEqual(pending.snapshot(), []);
   catalog.dispose();
   assert.deepEqual(catalog.snapshot(), []);
 } finally {

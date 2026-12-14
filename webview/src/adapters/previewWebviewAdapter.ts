@@ -3,7 +3,7 @@ import type {
   PreviewRenderResponse
 } from '../../../src/protocol/previewRender';
 import type { EditorAppearance as PreviewAppearance } from '../../../src/protocol/editorCommands';
-import { assessLargeDocument } from '../../../src/foundation/largeDocument';
+import { documentWorkLimits } from '../../../src/foundation/largeDocument';
 import type { PreviewPresetDefinition, PreviewPresetDiagnostic, PreviewPresetId } from '../../../src/foundation/previewPresets';
 import { readDocumentText, type DocumentText } from '../../../src/foundation/documentSnapshot';
 import type { PreviewDocumentResponse } from '../../../src/protocol/previewDocument';
@@ -148,7 +148,7 @@ export function createPreviewWebviewAdapter(
       // Full document preparation stays off expensive Source/Live startups.
       // Short complex documents preload their bounded reading window, keeping
       // the first Preview switch warm without constructing their complete DOM.
-      if (!input.active && !assessLargeDocument(input.text).preferSource) {
+      if (!input.active && !documentWorkLimits(input.text).preferSource) {
         trackBackgroundRender(surface.preload(input.text));
       }
     },

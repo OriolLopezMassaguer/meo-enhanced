@@ -1,5 +1,6 @@
 import { RangeSetBuilder, StateEffect, StateField, type Transaction } from '@codemirror/state';
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
+import { batchPositionMapper } from '../editor/changePositions';
 
 export type EditorDiagnostic = {
   from: number;
@@ -94,12 +95,13 @@ export const diagnosticDataField = StateField.define<EditorDiagnostic[]>({
     if (!tr.docChanged || diagnostics.length === 0) {
       return diagnostics;
     }
+    const map = batchPositionMapper(tr.changes, diagnostics.length);
     return normalizeDiagnostics(
       tr.state.doc.length,
       diagnostics.map((diagnostic) => ({
         ...diagnostic,
-        from: tr.changes.mapPos(diagnostic.from),
-        to: tr.changes.mapPos(diagnostic.to)
+        from: map(diagnostic.from),
+        to: map(diagnostic.to)
       }))
     );
   }

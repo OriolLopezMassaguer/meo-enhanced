@@ -14,7 +14,8 @@ import { createBackgroundPreviewRenderer } from './host/previewRenderWorker';
 import { createImageDimensionCatalog } from './host/imageDimensions';
 import { disposeWikiResources, invalidateWikiSearch, resolveDocumentWikiResources } from './host/wikiResources';
 import type { ResolvedWikiResources } from './foundation/wikiReference';
-import { shouldPreloadMermaid, webviewPreloadModules } from './extension/webviewResourceHints';
+import { webviewPreloadModules } from './extension/webviewResourceHints';
+import { exceedsLargeDocumentTextBudget } from './foundation/largeDocument';
 import { createGitApiWatcher, refreshRepositorySessions } from './git/gitApiWatch';
 import {
   AGENT_REVIEW_FILE_OVERRIDE_CLEANUP_DELAY_MS,
@@ -89,7 +90,7 @@ import {
   type AppearanceSettingsStore
 } from './host/appearanceSettings';
 import {
-  collectWebviewImageResources,
+  prepareOpeningImageResources,
   getDocumentFragmentHref,
   resolveImageSearchRoots,
   resolveLocalLinkTargetUri
@@ -448,6 +449,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Docume
 }
 
 class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
+  private readonly previewHint: { options?: import('./protocol/previewRender').PreviewRenderOptions } = {};
   private readonly previewRenderer: ReturnType<typeof createBackgroundPreviewRenderer>;
   private nextPreviewOwner = 0;
   private readonly previewFonts = createPreviewFonts(() => vscode.env.remoteName
@@ -456,6 +458,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
   private readonly activePanels = new Set<vscode.WebviewPanel>();
   private readonly workspaceDocuments: ReturnType<typeof createWorkspaceDocumentsHost>;
   private readonly panelSessions = new Map<vscode.WebviewPanel, PanelSession>();
+  private sharedWebviewModules?: readonly string[];
   private readonly saveAsViewStateHandoff = createDocumentSaveAsViewStateHandoff();
   private lastActivePanel: vscode.WebviewPanel | null = null;
   private readonly sidebarOutline: ReturnType<typeof createVscodeSidebarOutline>;
@@ -699,11 +702,13 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     panel: vscode.WebviewPanel,
     _token: vscode.CancellationToken
   ): Promise<void> {
+    const initialVersion = document.version;
+    const initialText = document.getText();
     const pendingReview = findLikelyAgentReviewState(
       document.uri,
       getComparableResourceKey,
       getOpenTextDocumentForUri,
-      document.getText()
+      initialText
     );
     if (pendingReview) {
       this.agentReviewHandoff.scheduleDeferredReopen(document.uri);
@@ -721,7 +726,9 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     const documentUri = resolveWorktreeUri(document);
     const distRoot = vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist');
     const developmentStylesRoot = vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'src');
-    const imageResources = collectWebviewImageResources(document.getText(), documentUri);
+    const openingVersion = document.version;
+    const openingText = openingVersion === initialVersion ? initialText : document.getText();
+    const imageResources = prepareOpeningImageResources(openingText, documentUri);
     const imageDimensions = createImageDimensionCatalog(imageResources.localImages);
     panel.webview.options = {
       enableScripts: true,
@@ -790,17 +797,27 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
       saveAsViewStateHandoff: this.saveAsViewStateHandoff,
       saveDocument: async () => document.save(),
       onExportDocument: (session, options) => this.exportSessionDocument(session, options),
+      previewHint: this.previewHint,
+      preparePreviewWindow: (markdownText, hint) => this.previewRenderer.prepare(previewOwner, {
+        markdownText, sourceDocumentPath: documentUri.fsPath, uiLanguage: hint.uiLanguage,
+        styleEnvironment: hint.environment, latexDelimiters: hint.latexDelimiters,
+        preset: 'default', presetDefinition: getPreviewPreset('default'), contentWidth: hint.contentWidth,
+        layout: 'full', wikiResources: {}
+      }),
       renderDocumentContent: text => this.previewRenderer.renderContent(text),
       scanDocument: this.previewRenderer.scanDocument,
       renderPreview: async (options) => {
         const definition = options.preset?.startsWith('user:') ? this.customPreviewPresets.get(options.preset) : getPreviewPreset(options.preset);
         if (!definition || definition.custom && definition.custom.revision !== options.presetRevision) throw new Error('Preview preset was removed or updated; select it again.');
-        const request = { ...options, presetDefinition: definition,
+        // Only content and presentation options belong to the parsed index.
+        // Window identity and custom revision validation stay with this request.
+        const { window, presetRevision: _revision, ...presentation } = options;
+        const request = { ...presentation, presetDefinition: definition,
           wikiResources: await resolveDocumentWikiResources(options.markdownText, documentUri)
         };
         if (!this.activePanels.has(panel)) throw new Error('Preview was closed');
         const [rendered, fontStyles] = await Promise.all([
-          options.window ? this.previewRenderer.open(previewOwner, options.window.documentId, request, options.window.anchorLine)
+          window ? this.previewRenderer.open(previewOwner, window.documentId, request, window.anchorLine)
             : this.previewRenderer.render(previewOwner, request),
           definition.controls.fontFamily.mode === 'editable' && !vscode.env.remoteName
             ? this.previewFonts.styles([options.styleEnvironment?.previewFontFamily ?? '', options.styleEnvironment?.previewCodeFontFamily ?? '']) : Promise.resolve('')
@@ -859,7 +876,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
         }
         this.updateActiveEditorContext();
       }
-    });
+    }, { version: openingVersion, text: openingText });
 
     const workspaceConnection = this.workspaceDocuments.attach(panel, document, () => controller.session.ensureInitDelivered(), this.documentViews.hasWorkspaceView);
     const workspaceCatalogSubscription = this.documentViews.onDidChange(() => workspaceConnection.refresh());
@@ -869,7 +886,8 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
 
     // A conservative hint preserves immediate diagram transitions without a
     // second Markdown parser. New diagrams can still load the runtime later.
-    panel.webview.html = this.getWebviewHtml(panel.webview, shouldPreloadMermaid(document.getText()));
+    panel.webview.html = this.getWebviewHtml(panel.webview, controller.preloadMermaid,
+      exceedsLargeDocumentTextBudget(openingText.length, document.lineCount), controller.prepareOpeningFlowchart);
     this.panelSessions.set(panel, controller.session);
     if (panel.active) {
       this.lastActivePanel = panel;
@@ -1185,13 +1203,30 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     panel.dispose();
   }
 
-  private getWebviewHtml(webview: vscode.Webview, preloadMermaid: boolean): string {
-    const modulePreloads = webviewPreloadModules(preloadMermaid).map(module =>
+  private getWebviewHtml(webview: vscode.Webview, preloadMermaid: boolean, preloadMarkdown: boolean, prepareFlowchart: boolean): string {
+    // Development rebuilds change chunk hashes while the Host stays alive.
+    if (!this.sharedWebviewModules || this.context.extensionMode === vscode.ExtensionMode.Development) {
+      try {
+        const modules: unknown = JSON.parse(readFileSync(
+          vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'preload.json').fsPath, 'utf8'
+        ));
+        if (!Array.isArray(modules) || !modules.every(name => typeof name === 'string' && /^[\w-]+\.js$/.test(name))) {
+          throw new Error('Invalid Webview preload manifest');
+        }
+        this.sharedWebviewModules = modules;
+      } catch (error) {
+        // A rebuild can temporarily remove the hint. Normal imports still work.
+        this.sharedWebviewModules = [];
+        console.warn('[MEO] Could not preload shared Webview modules.', error);
+      }
+    }
+    const modulePreloads = [...this.sharedWebviewModules, ...webviewPreloadModules(preloadMermaid)].map(module =>
       webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', module)).toString());
     const mermaidPreloads: string[] = preloadMermaid ? JSON.parse(readFileSync(
       vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'mermaid', 'preload.json').fsPath, 'utf8'
     )) : [];
     const logoUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'logo.png')).toString();
+    const bootstrapUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'bootstrap.js'));
     const scriptUri = webview
       .asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'index.js'))
       .toString();
@@ -1235,13 +1270,14 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     ].join('; ');
 
     return `<!DOCTYPE html>
-    <html lang="${this.getUiLanguage()}"${initialHtmlClass}>
+    <html lang="${this.getUiLanguage()}"${initialHtmlClass}${preloadMarkdown ? ' data-meo-preload-markdown' : ''}${prepareFlowchart ? ' data-meo-prepare-flowchart' : ''}>
       <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="meo-logo" content="${logoUri}" />
         <meta http-equiv="Content-Security-Policy" content="${csp};" />
         <title>MEO Enhanced</title>
+        <script type="module" nonce="${nonce}" src="${bootstrapUri}"></script>
         <style>${getWebviewPreloadShellCss()}</style>
         <link href="${katexStyleUri}" rel="stylesheet" />
         <link href="${styleUri}" rel="stylesheet" />

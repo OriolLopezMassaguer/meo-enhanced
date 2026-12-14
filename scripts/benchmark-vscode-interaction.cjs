@@ -54,18 +54,22 @@ exports.run = async () => {
     let openError;
     const opening = vscode.commands.executeCommand('vscode.openWith', uri, 'meoEnhanced.editor').catch(error => { openError = error; });
     if (!coldInput) await opening;
-    let frame;
-    await waitFor(async () => {
+    const findEditor = async () => {
       if (openError) throw openError;
       for (const page of await browser.pages()) for (const candidate of page.frames()) {
+        // The Webview wrapper can have no execution context during navigation.
+        // The editor lives in its child, including while VS Code renames it.
+        if (candidate.detached || !candidate.parentFrame()?.url().startsWith('vscode-webview:')) continue;
         try {
-          if (await candidate.evaluate(() => !!document.querySelector('.editor-host .cm-content'))) { frame = candidate; return true; }
+          if (await candidate.evaluate(() => !!document.querySelector('.editor-host .cm-content'))) return candidate;
         } catch (error) {
           if (!/detached|Execution context was destroyed|Cannot find context/i.test(String(error))) throw error;
         }
       }
-      return false;
-    }, 'editor');
+      return null;
+    };
+    let frame;
+    await waitFor(async () => (frame = await findEditor()), 'editor');
     const detectedAt = performance.now();
     report.openToEditorMs = detectedAt - openedAt;
     if (coldInput) {
@@ -141,6 +145,13 @@ exports.run = async () => {
       await wait(150);
     };
     await wait(1500);
+    // VS Code replaces the pending iframe at startup. Reattach to the settled
+    // frame tree before issuing trusted pointer events into nested editors.
+    if (!traceSession) {
+      browser.disconnect();
+      browser = await puppeteer.connect({ browserURL: process.env.MEO_PERF_BROWSER_URL, defaultViewport: null });
+      await waitFor(async () => (frame = await findEditor()), 'settled editor');
+    }
     for (const phase of ['prose', 'table', 'mermaid']) {
       if (phase === 'prose') {
         await jump(3);
@@ -164,11 +175,15 @@ exports.run = async () => {
         const button = '.meo-mermaid-mode-btn';
         await frame.waitForSelector(button);
         await frame.click(button);
-        await frame.waitForSelector('.meo-mermaid-editing-block .cm-content');
-        await frame.click('.meo-mermaid-editing-block .cm-content');
-        await frame.page().keyboard.down('Control');
+        // Mermaid source is now edited in the main CodeMirror document.
+        await frame.waitForSelector('.meo-mermaid-toolbar[data-meo-mermaid-mode="edit"]');
+        const line = await frame.waitForFunction(() => [...document.querySelectorAll('.editor-host .cm-content .cm-line')]
+          .find(row => row.textContent.trim() === 'A --> B'));
+        try {
+          assert.ok(line.asElement(), 'Missing editable diagram source');
+          await line.asElement().click();
+        } finally { await line.dispose(); }
         await frame.page().keyboard.press('End');
-        await frame.page().keyboard.up('Control');
         expected = expected.replace('  A --> B', '  A --> Bx');
       }
       await frame.evaluate(() => {

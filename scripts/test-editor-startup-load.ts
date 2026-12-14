@@ -14,16 +14,22 @@ async function checkEditorModulePreload(browser: Awaited<ReturnType<typeof launc
   assert.ok(fs.existsSync(path.join(dist, 'editor.js')), 'Build the production Webview before the startup contract');
   let releaseShell!: () => void;
   const shellHeld = new Promise<void>(resolve => { releaseShell = resolve; });
-  let sawEditor!: () => void;
-  const editorRequested = new Promise<void>(resolve => { sawEditor = resolve; });
-  let editorRequests = 0;
+  const shared: string[] = JSON.parse(fs.readFileSync(path.join(dist, 'preload.json'), 'utf8'));
+  assert.ok(shared.length > 0 && shared.every(name => /^chunk-[\w-]+\.js$/.test(name)));
+  const modules = [...shared, ...webviewPreloadModules(false)];
+  let sawModules!: () => void;
+  const modulesRequested = new Promise<void>(resolve => { sawModules = resolve; });
+  const requests = new Map<string, number>();
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     const relative = decodeURIComponent(new URL(request.url).pathname).slice(1);
-    if (!relative) return new Response(`<!doctype html><style>${getWebviewPreloadShellCss()}</style><link rel="stylesheet" href="/index.css">`
-      + webviewPreloadModules(false).map(module => `<link rel="modulepreload" href="/${module}">`).join('')
+    if (!relative) return new Response(`<!doctype html><script type="module" src="/bootstrap.js"></script><style>${getWebviewPreloadShellCss()}</style><link rel="stylesheet" href="/index.css">`
+      + modules.map(module => `<link rel="modulepreload" href="/${module}">`).join('')
       + `<body class="vscode-dark"><div id="app">${getWebviewPreloadShellMarkup()}</div><script type="module" src="/index.js"></script>`, { headers: { 'Content-Type': 'text/html' } });
-    if (relative === 'index.js') await shellHeld;
-    if (relative === 'editor.js') { editorRequests += 1; sawEditor(); }
+    if (modules.includes(relative)) {
+      requests.set(relative, (requests.get(relative) ?? 0) + 1);
+      if (requests.size === modules.length) sawModules();
+    }
+    if (relative === 'index.js' || relative === 'editor.js') await shellHeld;
     const file = path.resolve(dist, relative);
     return file.startsWith(dist + path.sep) && fs.existsSync(file) ? new Response(Bun.file(file)) : new Response('', { status: 404 });
   } });
@@ -42,16 +48,29 @@ async function checkEditorModulePreload(browser: Awaited<ReturnType<typeof launc
       } : null);
     await page.evaluateOnNewDocument(() => {
       const scope = window as any;
-      scope.acquireVsCodeApi = () => ({ getState() {}, setState() {}, postMessage(message: any) {
-        scope.__preloadHost(message).then((response: any) => {
-          if (response) window.dispatchEvent(new MessageEvent('message', { data: response }));
-        });
-      } });
+      scope.__acquisitions = scope.__readyCount = 0;
+      scope.acquireVsCodeApi = () => {
+        if (++scope.__acquisitions !== 1) throw new Error('Host API acquired more than once');
+        return { getState() {}, setState() {}, postMessage(message: any) {
+          if (message.type === 'ready') scope.__readyCount++;
+          scope.__preloadHost(message).then((response: any) => {
+            if (!response) return;
+            const deliver = (data: unknown) => window.dispatchEvent(new MessageEvent('message', { data }));
+            if (response.type !== 'init') { deliver(response); return; }
+            deliver({ ...response, pageId: 'page_previous', mode: 'preview' });
+            deliver(response);
+            deliver({ ...response, mode: 'live' });
+            deliver({ type: 'editorLineHeightChanged', value: 1.8 });
+            scope.__earlyInitDelivered = true;
+          });
+        } };
+      };
     });
     const navigation = page.goto(server.url.href, { waitUntil: 'load' });
     // Observe immediately so a failed navigation cannot become an unhandled rejection.
     void navigation.catch(() => {});
-    await Promise.race([editorRequested, new Promise((_, reject) => setTimeout(() => reject(new Error('Editor fetch waited for the held shell')), 5000))]);
+    await Promise.race([modulesRequested, new Promise((_, reject) => setTimeout(() => reject(new Error('Module fetch waited for the held entry points')), 5000))]);
+    await page.waitForFunction(() => (window as any).__earlyInitDelivered, { timeout: 5000 });
     assert.equal(await page.$('.cm-editor'), null, 'Module preparation must not construct an editor ahead of initialization');
     assert.equal(await page.$eval('.meo-startup-loading', element =>
       !!element.textContent?.trim() && getComputedStyle(element).display !== 'none'), true,
@@ -62,7 +81,9 @@ async function checkEditorModulePreload(browser: Awaited<ReturnType<typeof launc
       && document.querySelector('.cm-content')?.textContent?.includes('Startup content')
       && document.querySelector<HTMLElement>('.editor-loading')?.hidden === true
       && document.querySelector<HTMLElement>('.editor-host')?.inert === false, { timeout: 10000 });
-    assert.equal(editorRequests, 1, 'Mount must reuse the prepared module instead of fetching a second copy');
+    for (const name of modules) assert.equal(requests.get(name), 1, `Mount must reuse the prepared module ${name}`);
+    assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--meo-user-editor-line-height')), '1.8',
+      'A configuration message received after early init must be applied in order');
     assert.equal(await page.$('.meo-startup-loading'), null, 'Ready Source must retire the startup feedback');
     assert.equal(await page.$('.settings-window'), null, 'Startup must not construct a closed settings window');
     await page.click('.more-tools-wrapper > .format-button');
@@ -83,6 +104,7 @@ async function checkEditorModulePreload(browser: Awaited<ReturnType<typeof launc
     assert.equal(await page.$$eval('.settings-window', elements => elements.length), 1,
       'Every settings entry must reuse the same window');
     await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => (window as any).__readyCount), 1, 'Accepted early init must suppress retries');
     assert.deepEqual(errors, [], 'The separately emitted editor must retain the shell\'s shared runtime');
     console.log('Editor module prepared before shell execution and reused by Source mount');
   } finally { releaseShell(); await context.close(); server.stop(true); }

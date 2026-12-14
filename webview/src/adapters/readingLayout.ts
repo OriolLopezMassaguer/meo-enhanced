@@ -28,7 +28,8 @@ export function createReadingLayoutController(root: HTMLElement, post: (request:
   const options: IntersectionObserverInit & { trackVisibility: boolean; delay: number } = {
     trackVisibility: true, delay: 100
   };
-  const observer = new IntersectionObserver(entries => {
+  let observer: IntersectionObserver | undefined;
+  const handleVisibility: IntersectionObserverCallback = entries => {
     const entry = entries.at(-1);
     if (disposed || !entry?.isIntersecting || entry.intersectionRect.width <= 0 || entry.intersectionRect.height <= 0) return;
     const { width, height } = entry.boundingClientRect;
@@ -45,7 +46,7 @@ export function createReadingLayoutController(root: HTMLElement, post: (request:
     pending = { requestId, width, height, timer: setTimeout(clearPending, 2000) };
     try { post({ type: 'requestWebviewVisibility', requestId }); }
     catch { clearPending(); }
-  }, options);
+  };
   const refresh = () => {
     clearPending();
     if (disposed || refreshFrame !== null) return;
@@ -53,8 +54,14 @@ export function createReadingLayoutController(root: HTMLElement, post: (request:
     // callback can otherwise miss the final size of a continuous window resize.
     refreshFrame = requestAnimationFrame(() => {
       refreshFrame = null;
-      observer.disconnect();
-      observer.takeRecords();
+      observer?.disconnect();
+      observer?.takeRecords();
+      // An unchanged viewport needs no visibility decision. Tracking painted
+      // visibility in a newly positioned Webview can suppress its first click.
+      // innerWidth/Height round CSS pixels even at fractional display scales.
+      if (Math.round(parseFloat(root.style.minWidth)) === innerWidth
+        && Math.round(parseFloat(root.style.minHeight)) === innerHeight) return;
+      observer ??= new IntersectionObserver(handleVisibility, options);
       observer.observe(document.documentElement);
     });
   };
@@ -71,7 +78,7 @@ export function createReadingLayoutController(root: HTMLElement, post: (request:
       disposed = true;
       clearPending();
       if (refreshFrame !== null) cancelAnimationFrame(refreshFrame);
-      observer.disconnect();
+      observer?.disconnect();
     }
   };
 }

@@ -37,6 +37,17 @@ export function exceedsLargeDocumentTextBudget(minimumBytes: number, lines: numb
   return minimumBytes / REFERENCE_BYTES + lines / REFERENCE_LINES >= 1;
 }
 
+/** All four work limits are reached once the text budget alone is exhausted.
+ * In that case skip encoding, line counting and rich syntax scans. Consumers
+ * that need measured dimensions must still call assessLargeDocument. */
+export function documentWorkLimits(text: string, minimumLines = 1) {
+  if (exceedsLargeDocumentTextBudget(text.length, minimumLines)) {
+    return { preferSource: true, boundedEditorWork: true, lightweightSourceSyntax: true,
+      windowedPreview: true, dimensions: null, pressure: null };
+  }
+  return assessLargeDocument(text);
+}
+
 type FenceRange = { from: number; to: number };
 const countMatches = (text: string, pattern: RegExp, excluded: readonly FenceRange[]): number => {
   let count = 0, cursor = 0;

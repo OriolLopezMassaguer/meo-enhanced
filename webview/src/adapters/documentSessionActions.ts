@@ -60,13 +60,15 @@ const MAX_REVISION_REQUEST_ATTEMPTS = 2;
  * Application coordinator supplied through handleInput.
  */
 export function createDocumentSessionActionAdapter(
-  dependencies: DocumentSessionActionAdapterDependencies
+  dependencies: DocumentSessionActionAdapterDependencies,
+  initialDraft?: { version: number; text: DocumentText }
 ): DocumentSessionActionAdapter {
   let nextChangeId = 1;
   let failedPresentation: Extract<DocumentSessionAction, { readonly type: 'presentText' }> | null = null;
   // Compression checkpoints only. Draft truth and receipt allocation remain in
   // the coordinator; null recovery clears retain the last text checkpoint.
-  let recoveryCheckpoint: { text: DocumentText; receiptVersion: number } | null = null;
+  let recoveryCheckpoint: { text: DocumentText; receiptVersion: number; initialVersion?: number } | null =
+    initialDraft ? { text: initialDraft.text, receiptVersion: 0, initialVersion: initialDraft.version } : null;
   let latestRecovery: Extract<DocumentSessionAction, { readonly type: 'rememberDraft' }> | null = null;
   const postRecovery = (
     action: NonNullable<typeof latestRecovery>, forceSnapshot = false, terminal = false
@@ -76,7 +78,8 @@ export function createDocumentSessionActionAdapter(
       throw new Error('Draft recovery candidate is missing its Host base revision');
     }
     if (!forceSnapshot && !terminal && action.text !== null && action.conflictBaseText === undefined
-      && action.text.length >= 262_144 && recoveryCheckpoint) {
+      && action.text.length >= 262_144 && recoveryCheckpoint
+      && (recoveryCheckpoint.initialVersion === undefined || action.baseVersion === recoveryCheckpoint.initialVersion)) {
       const changes = action.edit && equalDocumentText(recoveryCheckpoint.text, action.edit.before)
         ? action.edit.changes
         : equalDocumentText(recoveryCheckpoint.text, action.text) ? []

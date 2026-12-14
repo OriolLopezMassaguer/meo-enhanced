@@ -13,6 +13,75 @@ const worker = await build('webview/src/markdownParseWorker.ts');
 const browser = await launchTestBrowser(undefined, dpr);
 let primaryError: unknown;
 try {
+  // At a distant scroll position a 21px line can measure 20.67px on a 150%
+  // display. Reproduce the rounding on mounted rows without changing layout.
+  const metricsPage = await browser.newPage();
+  try {
+    await metricsPage.setViewport({ width: 960, height: 660, deviceScaleFactor: 1.5 });
+    await metricsPage.setContent('<!doctype html><style>.cm-editor{height:600px}.cm-content>.cm-line:not([style]){transform:scaleY(0.984127)}</style>');
+    await metricsPage.addScriptTag({ content: bundle });
+    const heights = await metricsPage.evaluate(async () => {
+      const { EditorView } = (window as any).EditingFeaturesHarness;
+      const view = new EditorView({ parent: document.body, doc: 'short line\n'.repeat(600_000) });
+      try {
+        const samples = [];
+        for (const height of [21, 24]) {
+          view.contentDOM.style.lineHeight = height + 'px';
+          view.requestMeasure();
+          for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+          if (view.scrollDOM.scrollHeight >= height * view.state.doc.lines) throw new Error('Expected a scaled document');
+          const row = view.contentDOM.querySelector('.cm-line').getBoundingClientRect();
+          if (row.height >= height - 0.3) throw new Error('Expected fractional row bounds');
+          samples.push(view.defaultLineHeight);
+        }
+        return samples;
+      } finally { view.destroy(); }
+    });
+    assert.deepEqual(heights, [21, 24], 'Scaled line metrics must follow actual line spacing despite rounded row bounds');
+    // Large decoration receipts can span two unmeasured gaps separated by
+    // the reading position. Batching must preserve that measured island.
+    const geometry = await metricsPage.evaluate(async () => {
+      const { EditorView, Decoration, StateEffect, StateField } = (window as any).EditingFeaturesHarness;
+      const publish = StateEffect.define();
+      const blocks = StateField.define({
+        create: (state: any) => Decoration.set([
+          Decoration.line({ attributes: { style: 'height: 123px' } }).range(state.doc.line(1001).from)
+        ]),
+        update: (value: any, tr: any) => {
+          const receipt = tr.effects.find((effect: any) => effect.is(publish));
+          return receipt ? value.update({ add: receipt.value }) : value.map(tr.changes);
+        },
+        provide: (field: any) => EditorView.decorations.from(field)
+      });
+      const measure = async (batch: number) => {
+        const view = new EditorView({ parent: document.body, doc: 'one test line\n'.repeat(2000), extensions: [blocks] });
+        try {
+          const doc = view.state.doc, center = doc.line(1001).from;
+          view.dispatch({ effects: EditorView.scrollIntoView(center, { y: 'center' }) });
+          for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+          const measured = view.lineBlockAt(center).height;
+          const replacements = [];
+          for (let n = 4; n < 2000; n += 6) {
+            if (Math.abs(n - 1001) < 100) continue;
+            replacements.push(Decoration.replace({ block: true }).range(doc.line(n).from, doc.line(n + 2).to));
+          }
+          for (let i = 0; i < replacements.length; i += batch) {
+            view.dispatch({ effects: publish.of(replacements.slice(i, i + batch)) });
+          }
+          // Inspect the map before another measurement could repair it.
+          const lines = Array.from({ length: doc.lines }, (_, row) => {
+            const { from, to, top, height } = view.lineBlockAt(doc.line(row + 1).from);
+            return [from, to, Math.round(top * 100), Math.round(height * 100)];
+          });
+          return { measured, after: view.lineBlockAt(center).height, lines };
+        } finally { view.destroy(); }
+      };
+      return [await measure(32), await measure(1000)];
+    });
+    assert.equal(geometry[0]!.measured, 123);
+    assert.equal(geometry[1]!.after, 123);
+    assert.deepEqual(geometry[1], geometry[0], 'Bulk and incremental publication must agree on every line');
+  } finally { await metricsPage.close(); }
   for (const prefix of [40, 850_000]) {
     const page = await browser.newPage();
     const errors: string[] = [];

@@ -1,6 +1,7 @@
 import { mathDelimiterLength } from './math';
 import { readDocumentTextProjection } from '../application/documentTextProjection';
 import {
+  Facet,
   RangeSetBuilder,
   StateEffect,
   Prec,
@@ -33,13 +34,15 @@ import {
   shouldDeferLiveInputDerivedWork,
   usesLargeDocumentDerivedWorkBudget
 } from '../editor/liveInputDerivedWork';
-import { getFencedCodeBodyRange, getFencedCodeInfo, syntaxTreeChanged } from './markdownSyntax';
+import { getFencedCodeBodyRange, getFencedCodeInfo, resolvedSyntaxTree, syntaxTreeChanged } from './markdownSyntax';
+import { isBackgroundMarkdownPreparationPending } from '../editor/backgroundMarkdownStructure';
 import { getCodeBlockSourceLines } from './blockIndent';
 import { getViewportController } from './viewportController';
 import { isLivePointerSelectionActive } from '../editor/livePointerSelection';
 import { readMathRangesBetween, getDisplayMathCopySource, getDisplayMathSource, getMathCompletionBody } from './displayMathBlocks';
 
 export const shikiRefreshEffect = StateEffect.define<null>();
+export const openingHighlightSource = Facet.define<(state: EditorState) => EditorState | undefined>();
 
 const FONT_STYLE_ITALIC = 1;
 const FONT_STYLE_BOLD = 2;
@@ -527,8 +530,16 @@ function buildDecorations(
     // A fence that crosses a viewport edge still owns its entire source. Include
     // it in the query so a math body beyond the edge can suppress code styling.
     let { from, to } = view.viewport;
+    const state = view.state.facet(openingHighlightSource)[0]?.(view.state) ?? view.state;
+    // A skipping parser can publish an anonymous tree of full document
+    // length. It cannot prove which math delimiters are inside literals.
+    // The opening section and the eventual syntax update both refresh Shiki.
+    if (state === view.state && !previous.size && isBackgroundMarkdownPreparationPending(state)) return Decoration.none;
+    to = Math.min(to, state.doc.length);
+    if (from > to) return Decoration.none;
     const code: SyntaxNodeRef[] = [];
-    syntaxTree(view.state).iterate({
+    const tree = state === view.state ? syntaxTree(state) : resolvedSyntaxTree(state);
+    tree.iterate({
       from, to, mode: IterMode.IgnoreMounts,
       enter(node) {
         if (node.name === 'Paragraph' || node.name.startsWith('ATXHeading') || node.name.startsWith('SetextHeading')) return false;
@@ -538,17 +549,17 @@ function buildDecorations(
         return false;
       }
     });
-    const math = readMathRangesBetween(view.state, from, to);
+    const math = readMathRangesBetween(state, from, to);
     const bodies = math.map(range => {
-      const source = range.fencedDisplay ? getDisplayMathCopySource(view.state, range) : null;
+      const source = range.fencedDisplay ? getDisplayMathCopySource(state, range) : null;
       return { from: source?.from ?? range.from + mathDelimiterLength(range),
         to: source?.to ?? range.to - mathDelimiterLength(range),
-        prefix: range.fencedDisplay ? getDisplayMathSource(view.state, range)?.prefix ?? '' : '' };
+        prefix: range.fencedDisplay ? getDisplayMathSource(state, range)?.prefix ?? '' : '' };
     });
-    const head = view.state.selection.main.head;
-    const atHead = head < from || head > to ? readMathRangesBetween(view.state, head, head) : math;
+    const head = state.selection.main.head;
+    const atHead = head < from || head > to ? readMathRangesBetween(state, head, head) : math;
     if (!atHead.some(range => range.from <= head && range.to >= head)) {
-      const incomplete = getMathCompletionBody(view.state, head);
+      const incomplete = getMathCompletionBody(state, head);
       if (incomplete) bodies.push(incomplete);
     }
     const entries: Array<{ from: number; to: number; node?: SyntaxNodeRef; prefix?: string }> = bodies
@@ -708,6 +719,24 @@ export const liveShikiSession = ViewPlugin.define(() => ({
 }));
 
 export const shikiCodeHighlight = Prec.high(shikiPlugin);
+
+export function visibleCodeHighlightPending(view: EditorView): boolean {
+  const plugin = view.plugin(shikiPlugin);
+  if (!plugin || !view.contentDOM.querySelector('.meo-md-code-line-numbered')) return false;
+  if (!isShikiThemeReady()) return true;
+  const { top, bottom } = view.scrollDOM.getBoundingClientRect();
+  const origin = view.documentTop;
+  let pending = false;
+  plugin.decorations.between(view.viewport.from, view.viewport.to, (from, to, decoration) => {
+    const { shikiPending, shikiLanguage } = decoration.spec;
+    if (!shikiPending || shikiLanguage === 'mermaid' || shikiLanguage === 'meo-math') return;
+    if (origin + view.lineBlockAt(from).top < bottom && origin + view.lineBlockAt(to).bottom > top) {
+      pending = true;
+      return false;
+    }
+  });
+  return pending;
+}
 
 /** Projects the shared editor Shiki palette onto an editor whose whole document is one language. */
 export function shikiDocumentHighlight(language: string): Extension {

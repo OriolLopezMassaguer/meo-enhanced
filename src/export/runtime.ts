@@ -17,7 +17,7 @@ import { getPreviewPreset, getPreviewPresetCodeTheme, resolvePresetAppearance, r
 import { buildPresetPreviewStyles } from '../preview/presetStyles';
 import type { ResolvedWikiResources } from '../foundation/wikiReference';
 import { githubPictureMedia } from '../shared/githubPicture';
-import { assessLargeDocument } from '../foundation/largeDocument';
+import { documentWorkLimits } from '../foundation/largeDocument';
 import { resolveExportHtmlStyles } from './htmlStyles';
 import { buildPortableMermaidPayload } from './portableMermaidRuntime';
 
@@ -168,7 +168,7 @@ export function preparePreviewDocument(options: PreviewDocumentOptions, windowed
     showComments: environment.previewShowComments === true,
     deferImages: true,
     deferStyles: true,
-    deferDisplayMath: assessLargeDocument(options.markdownText).boundedEditorWork,
+    deferDisplayMath: documentWorkLimits(options.markdownText).boundedEditorWork,
     windowedPresentation: windowed,
     deferCodeHighlight: true,
     deferLocalLinks: true,

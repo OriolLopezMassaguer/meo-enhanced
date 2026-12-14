@@ -421,6 +421,21 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
       refresh();
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
       // Copy consumes the logical selection, including currently unmounted blocks.
+    } else if ((event.key === 'Home' || event.key === 'End') && !event.ctrlKey && !event.metaKey
+      && !event.shiftKey && !event.altKey && !event.defaultPrevented && !event.isComposing
+      && (event.target === document.body || event.target === document.documentElement || event.target === document)
+      && manifest.blocks.length && active) {
+      // Native smooth scrolling targets the old estimated height. Mount the
+      // destination first, then jump to the boundary of the measured range.
+      event.preventDefault(); logicalAll = false;
+      const end = event.key === 'End';
+      const intent = navigationGeneration, revision = documentGeneration;
+      const isCurrent = () => !disposed && active && intent === navigationGeneration && revision === documentGeneration;
+      void ensure({ block: end ? manifest.blocks.length - 1 : 0, scroll: false, isCurrent }).then(() => {
+        if (!isCurrent()) return;
+        scroll.scrollTo({ top: end ? scroll.scrollHeight : 0, behavior: 'instant' });
+        refresh();
+      }).catch(dependencies.error);
     } else if ((event.ctrlKey || event.metaKey) && ['Home', 'End'].includes(event.key)) {
       event.preventDefault(); logicalAll = false;
       const index = event.key === 'Home' ? 0 : manifest.blocks.length - 1;

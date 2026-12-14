@@ -12,6 +12,7 @@ import { measureFixedContainingBlockMapping } from '../editor/fixedChromeDomGeom
 import { projectFixedChromeGeometry, type FixedChromeRect } from '../editor/fixedChromeGeometry';
 import { getRenderedBlockPreviewControlsOwner, mountFloatingRenderedBlockPreviewControls } from './renderedBlockModeControls';
 import { isLiveInputDerivedWorkPending, usesLargeDocumentDerivedWorkBudget } from '../editor/liveInputDerivedWork';
+import { prepareBackgroundMarkdownPresentation } from '../editor/backgroundMarkdownStructure';
 
 const HEADER_HEIGHT = 30;
 const shellSelector = '.meo-rendered-block-preview, .meo-rendered-block-mode-shell';
@@ -73,6 +74,10 @@ function readBlockHeader(view: EditorView, position: number): BlockHeader | null
   // rich-block discovery, which otherwise scans the new document on each key.
   const node = codeNodeAt(view, position);
   if (!node) return null;
+  // Syntax can arrive a frame or more before its rich block index. A fence
+  // at the top must not trigger synchronous document discovery in measure().
+  // Publication of the prepared Live projection requests a new measurement.
+  if (!prepareBackgroundMarkdownPresentation(state)) return null;
   let quoted = false;
   for (let node: SyntaxNode | null = currentSyntaxTree(state).resolveInner(line.to, -1); node; node = node.parent) {
     if (node.name === 'Blockquote') { quoted = true; break; }

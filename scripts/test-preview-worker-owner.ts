@@ -17,10 +17,14 @@ try {
     const Module = require('node:module'), threads = require('node:worker_threads');
     const originalLoad = Module._load, originalTimer = global.setTimeout;
     const live = new Set(), readers = [], pause = ms => new Promise(resolve => originalTimer(resolve, ms));
-    let creates = 0, shortTimeout = false;
+    let creates = 0, shortTimeout = false, preparations = 0;
     Module._load = function(name, ...rest) {
       if (name === 'node:worker_threads') return { ...threads, Worker: class extends threads.Worker {
         constructor(...args) { super(...args); creates++; live.add(this); this.once('exit', () => live.delete(this)); }
+        postMessage(message, ...args) {
+          if (message.kind === 'prepare') preparations++;
+          return super.postMessage(message, ...args);
+        }
       } };
       return originalLoad.call(this, name, ...rest);
     };
@@ -35,10 +39,14 @@ try {
     (async () => {
       try {
         const reader = create(); assert.equal(creates, 0, 'creating a panel must not launch Preview early');
+        await reader.prepare('panel-a', options);
+        assert.equal(creates, 0, 'preparation alone never starts a worker');
         const [first, second] = await Promise.all([reader.render('panel-a', options), reader.render('panel-b', {
           ...options, markdownText: '| A | B |\\n| --- | --- |\\n| 1 | 2 |\\n\\n$$\\nx^2\\n$$\\n\\n' + '\\x60\\x60\\x60js\\nconst n = 42;\\n\\x60\\x60\\x60'
         })]);
         assert.match(first.html, /<strong>prose<\\/strong>/); assert.match(second.html, /<table/);
+        await reader.prepare('panel-a', options);
+        assert.equal(preparations, 0, 'do not compete with an open reader');
         const stopScan = new AbortController();
         const stale = reader.scanDocument('markdown content\\n\\n'.repeat(80000), true, stopScan.signal);
         stopScan.abort();
@@ -78,6 +86,35 @@ try {
         await pause(120); assert.equal(live.size, 1, 'logical and full readers retain the same lifetime policy');
         await reader.release('window'); await waitStopped();
 
+        const rich = { ...options, markdownText: '# Earlier\\n\\n' + bracketSource, latexDelimiters: false };
+        for (const variant of ['same', 'edited', 'settings', 'close']) {
+          const warmOwner = 'warm-' + variant;
+          const first = reader.render(warmOwner, options);
+          const count = preparations;
+          await reader.prepare(warmOwner, rich);
+          assert.equal(preparations, count, 'do not delay an active render');
+          await first;
+          const prepare = reader.prepare(warmOwner, rich);
+          assert.equal(preparations, count + 1);
+          if (variant === 'close') {
+            await Promise.all([prepare, reader.release(warmOwner)]);
+            await waitStopped();
+            continue;
+          }
+          const request = variant === 'edited' ? { ...rich, markdownText: '# Current' }
+            : variant === 'settings' ? { ...rich, latexDelimiters: true } : rich;
+          const result = await reader.open(warmOwner, 'actual-request', request, 3);
+          await prepare;
+          assert.equal(result.document.id, 'actual-request');
+          assert.equal(result.document.anchorLine, 3);
+          const html = result.document.chunks.map(chunk => chunk.html).join('');
+          assert.equal(html.includes('Earlier'), variant !== 'edited');
+          assert.equal(html.includes('Current'), variant === 'edited');
+          assert.equal(html.includes('class="katex"'), variant === 'settings');
+          const chunks = await reader.operate(warmOwner, result.document.id, { kind: 'blocks', indices: [0] });
+          assert.equal(chunks.chunks[0].html, result.document.chunks[0].html);
+          await reader.release(warmOwner); await waitStopped();
+        }
         const pending = reader.render('disposed', options); reader.dispose();
         await assert.rejects(pending, /closed/); await waitStopped();
         await assert.rejects(reader.render('after-dispose', options), /closed/);

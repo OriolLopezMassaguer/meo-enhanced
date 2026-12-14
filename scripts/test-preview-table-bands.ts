@@ -18,10 +18,61 @@ const text = '# Before\n\n| Name | Value |\n| --- | --- |\n'
   + Array.from({ length: rows }, (_, row) => `| ROW-${row} | **Value** ${row % 73 === 0 ? 'long content '.repeat(12) : row}<br>next |`).join('\n')
   + '\n\nAfter table.\n';
 const options = { markdownText: text, sourceDocumentPath: 'C:/fixture/table.md', uiLanguage: 'en' as const };
+{
+  const paragraphs = Array.from({ length: 800 }, (_, i) =>
+    `| Label | Value |\n| :--- | ---: |\n| **Record ${i}** | [link][ref] and $x$ |\n| extra | ${i} |`);
+  const markdownText = ['# Tables', ...paragraphs, '[ref]: https://example.test/path'].join('\n\n');
+  const input = { ...options, markdownText };
+  const proto = new MarkdownIt().block.State.prototype, push = proto.push;
+  let cells = 0;
+  proto.push = function(type, tag, nesting) {
+    if (type === 'td_open') cells++;
+    return push.call(this, type, tag, nesting);
+  };
+  try {
+    const reader = preparePreviewDocument(input, true);
+    const tables = reader.blocks.filter(block => block.kind === 'table_open');
+    assert.equal(tables.length, paragraphs.length);
+    const before = cells;
+    assert.equal(before, 0, 'No data cells are needed to index rectangular tables');
+    const last = reader.renderBlock(tables.at(-1)!.index).html;
+    assert.equal(cells - before, 4, 'Expand just the requested table on first access');
+    assert.equal(reader.renderBlock(tables.at(-1)!.index).html, last);
+    assert.equal(cells - before, 4, 'Keep prepared cells on repeated reads');
+    assert.match(last, /https:\/\/example\.test\/path/);
+    const eager = preparePreviewDocument(input);
+    assert.deepEqual(reader.blocks, eager.blocks);
+    assert.equal(last, eager.renderBlock(tables.at(-1)!.index).html);
+    assert.equal(reader.renderAll().html, eager.renderAll().html);
+  } finally { proto.push = push; }
+}
+{
+  // Mix eligible rows and cases requiring full parser context. Check both
+  // reading layouts, including late definitions, source map offsets and EOF.
+  const table = '| A | B |\n|:---|---:|\n| [a][ref] | ~~b~~ |';
+  const markdownText = ['# Start', 'text '.repeat(13_000), table,
+    table + '\nnot a pipe row', table + '\n| missing |', table + '\n| `b\\|c` | 4 |',
+    table + '\n| <span>word</span> | 5 |', table + '\n| ![img](local.png) | 6 |',
+    table.split('\n').map(row => '> ' + row).join('\n'), '<details>', table, '</details>',
+    '[ref]: https://example.test', table].join('\n\n').replaceAll('\n', '\r\n');
+  for (const layout of ['side', 'full'] as const) {
+    const input = { ...options, markdownText, layout };
+    const lazy = preparePreviewDocument(input, true), eager = preparePreviewDocument(input);
+    assert.deepEqual(lazy.blocks, eager.blocks);
+    for (const block of [...lazy.blocks].reverse()) {
+      assert.equal(lazy.renderBlock(block.index).html, eager.renderBlock(block.index).html);
+    }
+    assert.equal(lazy.renderAll().html, eager.renderAll().html);
+  }
+}
 const prepared = preparePreviewDocument(options, true);
 const tableBlocks = prepared.blocks.filter(block => block.kind === 'table_open');
 assert.ok(tableBlocks.length >= 25, `A giant table must expose bounded reading bands, got ${tableBlocks.length}`);
-for (const block of [...tableBlocks].reverse()) prepared.renderBlock(block.index);
+for (const block of [...tableBlocks].reverse()) {
+  const html = prepared.renderBlock(block.index).html;
+  assert.match(html, /data-meo-preview-table-origin="3"/,
+    'Opening a continuation before the header must still identify the original source table');
+}
 let mountedRows = 0;
 for (const block of tableBlocks) {
   const html = prepared.renderBlock(block.index).html;

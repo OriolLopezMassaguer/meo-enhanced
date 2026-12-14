@@ -51,6 +51,50 @@ establish a reliable p95. Complement these Webview measurements with the native
 probes below. This is a repeated performance campaign and requires explicit
 long-run authorization.
 
+## Paired interaction measurements
+
+Build the baseline with `bun run build:webview` and copy its complete
+`webview/dist` to a fresh directory such as `.local/before` before building
+the candidate. Run these probes sequentially from the candidate checkout
+with the same browser and dependencies, after long-run authorization.
+
+```powershell
+bun scripts/benchmark-mode-loading.ts --confirm-long-run --rounds 3 --compare-dist .local/before --label paired
+bun scripts/benchmark-mode-loading.ts --confirm-long-run --rounds 3 --compare-dist .local/before --fixture flowchart-large --startup-only --label graph
+bun scripts/benchmark-mode-loading.ts --confirm-long-run --rounds 2 --fixture flowchart-small --label graph-switch
+bun scripts/benchmark-mermaid-rendering.ts --confirm-long-run --rounds 5 --compare-dist .local/before
+```
+
+The two builds alternate within each pair and share the candidate driver
+and Host renderer. The graph fixture additionally records the first interactive
+frame with a visible, non-busy SVG in Live and Preview. The large graph has
+100 nodes. The four-node fixture also exercises hidden Preview preparation
+on a short Source document. Source may prefetch assets but must leave the
+diagram engine unloaded. For either graph fixture, switch timing waits for
+the expected node count in the destination SVG and a visible graph. Compare
+the first Source-to-Preview switch separately from visits with a warm engine.
+The standalone
+renderer measures SVG generation, starting with a cold two-node layout and
+reusing the engine for 12, 40 and 100 nodes. It checks node counts and matching
+view boxes. To isolate overlap with a slow Host, add `--host-delay-ms 100`
+to the mode probe. Report this simulated delay separately from local timings.
+
+For the core editor, run the same versions of the following scripts against
+each source revision, retaining the printed hashes and per-operation timings.
+
+```powershell
+bun scripts/benchmark-editor-interactions.ts
+bun scripts/benchmark-editor-projections.ts
+```
+
+The first probe checks Source and Live on 80 and 30,000 paragraphs. Response
+is the first animation frame observing the requested result. Completion also
+waits for the editor API to finish. It checks the final saved text, requires a
+majority of common actions under 100 ms per case and fails on any completion
+over 400 ms. The second isolates search and diagnostic position mapping.
+These internal timings exclude UI work and cannot establish an interaction
+speedup on their own.
+
 ## Saved modes and process restarts
 
 For native saved-mode and process-restart coverage, build first and create a JSON
@@ -100,6 +144,151 @@ infer whole-application speedups, foreground latency, installed-VSIX acceptance,
 or reliable percentiles from one development-window sample. The launcher requests
 Hidden, but Electron may show its own window; use the recorded focus/visibility
 state rather than assuming it stayed hidden.
+
+## Native opening through the first edit or Preview scroll
+
+Run a production build first. For synthetic files, the fixture generator prints
+two paths in a new local directory, targeting 50 MB ASCII and 50 MiB mixed CJK.
+For the four complex-opening commands below, use the separate `--unique-rich`
+output or a UTF-8 file containing a Mermaid diagram, display formula and table.
+For plain inputs, omit `-OpeningContent leading`.
+
+```powershell
+bun run build
+bun scripts/benchmark-opening-fixtures.ts
+bun scripts/benchmark-opening-fixtures.ts --unique-rich
+$env:ELECTRON_RUN_AS_NODE = $null
+pwsh -File scripts/benchmark-vscode-startup.ps1 -Scenario opening -OpeningMode live -OpeningContent leading -CheckNavigation -Document <markdown-path> -CodePath <Code.exe-path>
+pwsh -File scripts/benchmark-vscode-startup.ps1 -Scenario opening -OpeningMode source -OpeningContent leading -CheckNavigation -Document <markdown-path> -CodePath <Code.exe-path>
+pwsh -File scripts/benchmark-vscode-startup.ps1 -Scenario opening -OpeningMode source -RememberSource -OpeningContent leading -CheckNavigation -Document <markdown-path> -CodePath <Code.exe-path>
+pwsh -File scripts/benchmark-vscode-startup.ps1 -Scenario opening -OpeningMode preview -OpeningContent leading -CheckNavigation -Document <markdown-path> -CodePath <Code.exe-path>
+```
+
+Use `-ExtensionPath` to select another built checkout. Alternate runs with the
+same fixture, driver and viewport. Results in `.local/probes/opening-*/result.json`
+start at `vscode.openWith` in a fresh development window. The test changes
+only the isolated workspace, where a copy of the document remains after the run.
+Add `-ExistingOpening` to create the copy before VS Code launches. The driver
+verifies its bytes again before timing. Without this switch, the copy is created
+immediately before opening and file watchers can compete with the editor. Keep
+the two cases separate when comparing builds. Check `existingOpening`, `fixture`
+and `activeBeforeOpen` for each pair, and record the Preview worker build when
+it changes independently of the Webview.
+
+It selects the appropriate large-document preference for Live or Source. Files
+with an early plain heading and separate strong text can be copied verbatim
+(`exact`). Other fixtures get an opening marker and LF normalization. Check
+the recorded byte count and hash before comparing results. Use `-WaitForFull`
+with Live on a build emitting `meo.open.complete` to measure an untouched
+document first, then verify typing. Keep these runs separate from immediate input.
+
+Use `-OpeningContent rich` to place a display formula, Mermaid diagram and table
+from the supplied file above its full contents. Use `leading` to put Mermaid on
+line one, `cover` to include a self-contained GIF before the rich probe,
+`localcover` to load the same GIF from the disposable workspace,
+`code` for a TypeScript fence or `table` for a table. The cover check requires
+the decoded fixture image in view, excluding the transparent loading placeholder. Missing source
+blocks fail the test. Add `-ShortOpening` to retain the same probe and only the
+first 150 body lines. Use a window tall enough for all expected widgets to be
+visible. Each animation frame is sampled from startup through the first edit
+and Live publication, or up to the first Preview scroll. A visible wrong mode,
+pending widget or missing expected presentation fails the run. Source requires
+visible Markdown. Live and Preview require the rendered content.
+
+Add `-TailImage` to `-OpeningContent leading -CheckNavigation` to measure
+discovery of a local image after the entire document. The driver adds a GIF
+in the isolated workspace, a heading and image at the end of the body, and
+a link near the top. Live must show the decoded GIF after Ctrl+End. Source
+must show its Markdown. In Preview, End may land in relocated footnotes.
+After checking End and Home, the driver follows the link and records
+`tailImageMs` through the first visible decoded image. Compare only runs
+with matching fixture and driver hashes.
+
+Preview and small Source runs set the mode on a separate seed document in
+the isolated process. Add `-RememberSource` to exercise the same preference
+on giant files, separately from automatic large-document Source selection.
+Use `-OpeningContent leading` to require a trusted click on the target line
+immediately after the first stable frames, including at fractional display
+scales. Check `pointerReceived` and `pointerReadyMs`. Other rich fixtures
+place the caret directly and cannot catch a lost first click. In Source,
+`-WaitForFull` checks the active Host tab and entire line count before input.
+Keep this diagnostic separate from the immediate click test.
+Compare samples with the same `activeBeforeOpen` value.
+Preview records `readyMs` when the first rendered frame is usable and
+`interactiveMs` after PageDown advances the actual scrolling element. For a
+million characters or more, `completeMs` waits for the full window manifest.
+The driver checks that reading progress survives, returns to the top and
+checks the mixed widgets again. With `-WaitForFull`, the frame monitor stays
+on the opening band until the manifest is installed, before PageDown.
+
+Add `-OpeningSwitch live` or `-OpeningSwitch source` to a Preview run with
+`-OpeningContent leading` to click the mode button immediately after opening.
+`exitMs` measures the click through the first usable editing frame. Inspect
+`exitFrames` for incomplete frames and scroll position. Live also checks
+the visible widgets across full Markdown publication (`exitCompleteMs`).
+The probe then returns to Preview and performs the normal navigation checks.
+Keep these runs separate when comparing PageDown and full Preview timings.
+
+For Live and Source, `readyMs` requires the requested mode, editable visible text, matching formatting,
+no loading cover and two stable frames. `editableMs` also includes caret placement,
+a trusted keystroke and two animation frames. When Live shows an opening section
+early, `completeMs` separately waits for the edited revision's full Markdown
+structure and block context, subsequent frames and a check of the visible edit.
+The test saves and compares the entire file and verifies that the original bytes
+are unchanged. Add `-CheckNavigation` for Ctrl+End and Ctrl+Home after the edit.
+Giant files use one sample per process. Repeat with a fresh profile to measure
+dispersion. These timings exclude application launch and do not certify offscreen
+diagrams, embedded languages or images that mount only on scroll.
+
+For giant files with repeated rich blocks, combine `-OpeningContent leading`,
+`-CheckNavigation` and `-CheckRichNavigation` in Live and Preview. The probe
+visits ordinary and wide tables, display math and flowcharts in the middle
+and near the end, switches through Source and revisits a table. Check the
+saved screenshots and each target's `ink` range. A visible DOM rectangle
+can still produce a blank table at a large scroll offset. The target time
+measures the first matching layout. The separate pixel check follows
+settlement and does not measure the first painted frame.
+
+Record `documentMs` and `navigationMs` alongside these numbers. The first
+marks the matching VS Code document-open event in the extension host, when
+observed. The second includes both native document loading and editor setup
+before Webview navigation. Keep `-WaitForFull` interactions separate from
+immediate ones since the driver deliberately waits before sending input.
+Preview can initially scroll only within its rendered opening section. Distant
+navigation and whole-document search require the full manifest. Live edits
+already use the full text during the opening section.
+
+Compare generated books with non-repeating prose. A long run of identical
+sections can share immutable text nodes and use a compact initialization
+message. The parser separately verifies matching top-level headings before
+reusing structure. A timing for such a book cannot predict the cost of parsing
+the same number of distinct chapters. Preserve the fixture hash and test the
+saved file after editing across a section boundary.
+
+The opening probe records the eight longest frame gaps and main-thread tasks.
+Use `-Profile` on a separate opening run to save CPU profiles in the report
+directory. The extension host profile starts immediately before openWith.
+Use `profileStart` to align the Webview profile with its timeline. Keep
+profiled samples separate from ordinary timings. The `--unique-rich` fixture
+varies every chapter's paragraphs, links, tables, math and code. Compare it
+separately from generated reports that reuse identical sections.
+
+### Preview index and transport
+
+To compare production workers with the same multi-block input, build first
+and run the following from the checkout root. The optional second argument
+to the Node command selects a different locally built worker.
+
+```sh
+bun build scripts/benchmark-preview-index.ts --target=node --format=esm --outfile=.local/preview-index.mjs
+node .local/preview-index.mjs <markdown-path>
+```
+
+Alternate the builds in fresh processes. Compare `fixture`, `manifest` and
+`operations` hashes before comparing times. The last hash covers selected
+chunks, a cross-block copy, and a lookup. `prepareMs` includes worker startup
+and its first reply. `localRoundTripMs` estimates serialization and validation
+on the same machine. Use the native opening probe for actual IPC and paint.
 
 ## Native startup and scrolling
 
@@ -278,6 +467,13 @@ input, rendering, mode transitions, or native save scheduling. Optimize measured
 bottlenecks and recheck adjacent behavior so work is not merely moved to the
 next interaction. Preserve deterministic regression tests for excess work or
 incorrect scheduling; do not turn noisy millisecond samples into CI assertions.
+
+`bun scripts/test-large-document-scroll-geometry.ts` checks that fractional
+row bounds in a scaled document cannot change the editor's default line height.
+It also changes the actual spacing, checks distant navigation in Live and Source,
+and verifies that painted code backgrounds remain continuous. After changing
+the CodeMirror patch, verify the installed dependency and rebuild before timing
+Ctrl+End and Ctrl+Home with `-CheckNavigation` on the unique rich fixture.
 
 `bun scripts/test-scroll-style-budget.ts` drives trusted continuous wheel input
 in Live, Source, Source + Preview and Preview with ordinary and actually optimized

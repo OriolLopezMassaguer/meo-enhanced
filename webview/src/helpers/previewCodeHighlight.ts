@@ -79,6 +79,13 @@ export function isPreviewCodeHighlightReady(root: ParentNode, isCurrent: () => b
   return ready;
 }
 
+/** A token cache hit may precede the frame that installs the visible rows. */
+export function openingCodeRowsPending(code: HTMLElement, visible: (element: Element) => boolean): boolean {
+  if (!visible(code)) return false;
+  const request = getHighlightRequest(code);
+  return !!request && request.sources.some(row => row.dataset.meoShiki !== request.version && visible(row));
+}
+
 /** Whether a block has themed reading rows to preserve during an atomic update. */
 export function hasAppliedPreviewCodeHighlight(root: ParentNode): boolean {
   const requests = Array.from(root.querySelectorAll<HTMLElement>('code.hljs'))

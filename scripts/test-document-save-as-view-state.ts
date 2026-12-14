@@ -7,6 +7,9 @@ import { createPanelSessionControllerParams, createPanelSessionTestDocument,
 import { createDocumentSaveAsViewStateHandoff } from '../src/application/documentSaveAsViewState';
 import { createHostViewNavigationLifecycle } from '../src/application/hostViewNavigationLifecycle';
 const text = Array.from({ length: 500 }, (_, index) => `Reading line ${index + 1}`).join('\n');
+assert.equal(createDocumentSaveAsViewStateHandoff().take('ordinary-open', () => {
+  throw new Error('Opening without Save As must not read the document for handoff');
+}), null);
 const source = Object.assign(createPanelSessionTestDocument(URI.parse('file:///diagnostic/original.md') as never, text), { isUntitled: false, lineCount: 500 });
 const target = Object.assign(createPanelSessionTestDocument(URI.parse('file:///diagnostic/new.md') as never, text), { isUntitled: false, lineCount: 500 });
 class TabInputText { constructor(readonly uri: URI) {} }

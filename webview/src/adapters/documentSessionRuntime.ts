@@ -89,7 +89,7 @@ export function createDocumentSessionRuntime(
         showNotice: (notice, detail) => { if (!disposed) dependencies.showNotice(notice, detail); },
         clearNotice: kind => { if (!disposed) dependencies.clearNotice?.(kind); },
         handleInput: (input) => disposed ? [] : requireSession().coordinator.handle(input)
-      });
+      }, message.initialDraftCheckpoint ? { version: message.version, text: coordinator.currentText() } : undefined);
       return operation;
     },
     handle(input, onAccepted) {

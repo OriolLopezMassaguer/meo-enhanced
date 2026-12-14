@@ -1,4 +1,5 @@
 import { ChangeSet, Text } from '@codemirror/state';
+import { markdownText } from './markdownText';
 import { readDocumentTextProjection, rememberDocumentTextProjection } from '../application/documentTextProjection';
 import { normalizeDocumentText } from '../../../src/foundation/documentText';
 import type { DocumentText, DocumentTextChange, DocumentTextEdit, DocumentTextSnapshot } from '../../../src/foundation/documentSnapshot';
@@ -27,7 +28,7 @@ export function documentSnapshot(text: Text): DocumentTextSnapshot {
 
 export function documentSnapshotFromString(text: string): DocumentTextSnapshot {
   const normalized = normalizeDocumentText(text);
-  const value = Text.of(normalized.split('\n'));
+  const value = markdownText(normalized);
   rememberDocumentTextProjection(value, normalized);
   return documentSnapshot(value);
 }

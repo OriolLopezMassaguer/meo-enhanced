@@ -1,4 +1,6 @@
 import { mountGraphCanvasPointer } from './graphCanvasPointer';
+import { hasOpeningFlowchart, isDefaultFlowchart as canPrepareMermaidWhileScrolling } from '../../../src/foundation/mermaidFlowchart';
+import { abandonMermaidRuntimeLoadAttempt, nextMermaidRuntimeLoadUrl, preloadElkSource } from '../adapters/mermaidOpening';
 import { createGraphBlockControls } from './graphBlockControls';
 import { WidgetType, type EditorView } from '@codemirror/view';
 import type { EditorState } from '@codemirror/state';
@@ -76,11 +78,7 @@ type MermaidFullscreenSession = {
 };
 
 export const MERMAID_EDITOR_CONFIG_KEY = 'editor-v1';
-/** These use the pinned common DOM renderer and its off-thread default layout.
- * Explicit configuration and other engines keep their original gesture gate. */
-export function canPrepareMermaidWhileScrolling(source: string): boolean {
-  return source.length <= 32_768 && /^\s*(?:flowchart|graph)\b/i.test(source) && !/%%\{/.test(source);
-}
+export { canPrepareMermaidWhileScrolling };
 const MERMAID_MATH_CLASS = 'meoMath';
 const MERMAID_DIAGRAM_START_RE =
   /^(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|mindmap|timeline|gitGraph|quadrantChart|requirementDiagram|c4Context|xychart(?:-beta)?|sankey-beta|block-beta|packet-beta|radar-beta)\b/i;
@@ -128,7 +126,7 @@ export function getCachedMermaidPreviewHeight(
 ): number | null {
   const key = mermaidPreviewHeightKey(
     diagramText,
-    getMermaidThemeConfig().signature,
+    getMermaidThemeSignature(),
     startLine,
     mermaidLayoutSignature(view.contentDOM)
   );
@@ -258,6 +256,9 @@ function getThemeCssColor(
   if (!value) {
     return normalizeMermaidColor(fallback, '#ffffff');
   }
+  // The UI palette already writes resolved, opaque sRGB channels. Avoid
+  // inserting a probe into the document for every widget and cache lookup.
+  if (/^rgb\(\d{1,3} \d{1,3} \d{1,3}\)$/.test(value)) return normalizeMermaidColor(value, fallback);
   return normalizeMermaidColor(resolveCssColor(value, fallback, property), fallback);
 }
 
@@ -279,15 +280,20 @@ function isMermaidDarkTheme(background: string): boolean {
   return isProbablyDarkColor(background);
 }
 
-function getMermaidThemeConfig(): { signature: string; config: MermaidRuntimeConfig } {
+function readMermaidTheme() {
   const rootStyles = getComputedStyle(document.documentElement);
   const bodyStyles = getComputedStyle(document.body);
   const fontFamily = rootStyles.getPropertyValue('--meo-font-live').trim() || bodyStyles.fontFamily;
   const background = getThemeCssColor('--meo-code-background', bodyStyles.backgroundColor || '#ffffff');
   const darkMode = isMermaidDarkTheme(background);
+  return { fontFamily, background, darkMode };
+}
+
+function getMermaidThemeSignature(): string {
+  const { fontFamily, background, darkMode } = readMermaidTheme();
   const palette = getMermaidPalette(darkMode);
   const { nodeBackground, foreground, border } = palette;
-  const signature = [
+  return [
     background,
     nodeBackground,
     foreground,
@@ -301,44 +307,40 @@ function getMermaidThemeConfig(): { signature: string; config: MermaidRuntimeCon
     fontFamily,
     darkMode ? 'dark' : 'light'
   ].join('|');
+}
 
+function getMermaidThemeConfig(): MermaidRuntimeConfig {
+  const { fontFamily, background, darkMode } = readMermaidTheme();
+  const palette = getMermaidPalette(darkMode);
   return {
-    signature,
-    config: {
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: 'base',
-      look: 'classic',
+    startOnLoad: false,
+    securityLevel: 'strict',
+    theme: 'base',
+    look: 'classic',
+    fontFamily,
+    themeVariables: {
+      ...getMermaidColorVariables({ ...palette, background }),
+      sequenceNumberColor: darkMode ? palette.chartTextColor : '#ffffff',
+      ...Object.fromEntries(palette.chartColors.map((color, index) => [`pie${index + 1}`, color])),
+      pieOpacity: 1,
       fontFamily,
-      themeVariables: {
-        ...getMermaidColorVariables({ ...palette, background }),
-        sequenceNumberColor: darkMode ? palette.chartTextColor : '#ffffff',
-        ...Object.fromEntries(palette.chartColors.map((color, index) => [`pie${index + 1}`, color])),
-        pieOpacity: 1,
-        fontFamily,
-        darkMode
-      },
+      darkMode
+    },
+    htmlLabels: true,
+    markdownAutoWrap: true,
+    themeCSS: mermaidLabelThemeCss,
+    flowchart: {
       htmlLabels: true,
-      markdownAutoWrap: true,
-      themeCSS: mermaidLabelThemeCss,
-      flowchart: {
-        htmlLabels: true,
-        wrappingWidth: 200
-      },
-      // VS Code webviews can vary in MathML support, so force KaTeX-backed output.
-      legacyMathML: true,
-      forceLegacyMathML: true
-    }
+      wrappingWidth: 200
+    },
+    // VS Code webviews can vary in MathML support, so force KaTeX-backed output.
+    legacyMathML: true,
+    forceLegacyMathML: true
   };
 }
 
-function isCurrentMermaidLightTheme(): boolean {
-  const { config } = getMermaidThemeConfig();
-  return config?.themeVariables?.darkMode !== true;
-}
-
 function applyMermaidThemeClass(element: HTMLElement): void {
-  const lightTheme = isCurrentMermaidLightTheme();
+  const lightTheme = !readMermaidTheme().darkMode;
   element.classList.toggle('meo-mermaid-light-theme', lightTheme);
   element.classList.toggle('meo-mermaid-dark-theme', !lightTheme);
 }
@@ -360,24 +362,8 @@ type MermaidRuntimeLoader = {
 type MermaidRuntimeScript = HTMLScriptElement & MermaidRuntimeLoader;
 type MermaidRuntimeModule = HTMLMetaElement & MermaidRuntimeLoader;
 
-const MERMAID_RUNTIME_LOAD_ATTEMPT_DATASET = 'meoMermaidRuntimeLoadAttempt';
-
 function abortError(signal?: AbortSignal): unknown {
   return signal?.reason ?? new Error('Mermaid runtime load was abandoned');
-}
-
-function nextMermaidRuntimeLoadUrl(source: string): string {
-  const rawAttempt = Number(document.documentElement.dataset[MERMAID_RUNTIME_LOAD_ATTEMPT_DATASET] ?? '0');
-  const attempt = Number.isSafeInteger(rawAttempt) && rawAttempt > 0 ? rawAttempt : 0;
-  if (attempt === 0) return source;
-  const separator = source.includes('?') ? '&' : '?';
-  return `${source}${separator}meoMermaidLoadAttempt=${attempt}`;
-}
-
-function abandonMermaidRuntimeLoadAttempt(): void {
-  const rawAttempt = Number(document.documentElement.dataset[MERMAID_RUNTIME_LOAD_ATTEMPT_DATASET] ?? '0');
-  const attempt = Number.isSafeInteger(rawAttempt) && rawAttempt >= 0 ? rawAttempt : 0;
-  document.documentElement.dataset[MERMAID_RUNTIME_LOAD_ATTEMPT_DATASET] = String(attempt + 1);
 }
 
 function awaitMermaidRuntimeLoad(
@@ -416,6 +402,13 @@ function awaitMermaidRuntimeLoad(
       error => { release(false); signal.removeEventListener('abort', rejectForAbort); reject(error); }
     );
   });
+}
+
+/** A fence is only a download hint. The renderer still owns parsing, engine
+ * execution and the decision to start a worker for a selected ELK layout. */
+export function preloadOpeningFlowchart(text: string): void {
+  const moduleSrc = document.body.dataset.meoMermaidModuleSrc;
+  if (moduleSrc && !getMermaidRuntime() && hasOpeningFlowchart(text)) preloadElkSource(moduleSrc);
 }
 
 export function loadMermaidRuntime(signal?: AbortSignal): Promise<MermaidRuntime> {
@@ -510,7 +503,7 @@ export function getMermaidEditorPresentationIdentity(): {
   readonly configKey: string;
 } {
   return {
-    themeKey: getMermaidThemeConfig().signature,
+    themeKey: getMermaidThemeSignature(),
     configKey: MERMAID_EDITOR_CONFIG_KEY
   };
 }
@@ -522,7 +515,7 @@ export async function initializeMermaidEditorRuntime(
 ): Promise<void> {
   const runtime = await loadMermaidRuntime(signal);
   signal?.throwIfAborted();
-  const { config } = getMermaidThemeConfig();
+  const config = getMermaidThemeConfig();
   if (configKey !== MERMAID_EDITOR_CONFIG_KEY) throw new Error('Unsupported Mermaid editor config');
   runtime.initialize(config);
 }
@@ -570,7 +563,7 @@ export async function restoreMermaidEditorTheme(): Promise<void> {
   // An empty Preview never initialized Mermaid and has no theme to restore.
   const runtime = getMermaidRuntime();
   if (!runtime) return;
-  const { config } = getMermaidThemeConfig();
+  const config = getMermaidThemeConfig();
   runtime.initialize(config);
 }
 
@@ -1042,10 +1035,11 @@ export class MermaidDiagramWidget extends WidgetType {
           apply();
           if (!releaseBusyAfterLayout) return;
           releaseBusyAfterLayout = false;
-          releaseBusyWhenSettled(
-            presentationGeneration,
-            controller.whenPresentationSettled(MERMAID_VIEWPORT_SETTLE_TIMEOUT_MS)
-          );
+          const generation = presentationGeneration;
+          releaseBusyWhenSettled(generation, controller.whenWidgetLayoutSettled(
+            MERMAID_VIEWPORT_SETTLE_TIMEOUT_MS,
+            () => this.container === container && container.isConnected && presentationGeneration === generation
+          ));
         });
       }
     });

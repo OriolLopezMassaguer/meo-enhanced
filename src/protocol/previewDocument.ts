@@ -1,5 +1,5 @@
 import type { PreviewDocumentOperation, PreviewDocumentResult, PreviewDocumentPosition,
-  PreviewDocumentChunk, PreviewDocumentManifest } from '../foundation/previewDocument';
+  PreviewDocumentBlock, PreviewDocumentChunk, PreviewDocumentManifest } from '../foundation/previewDocument';
 import { decodeRequestResult, type RequestResult } from './requestResult';
 
 export type PreviewDocumentRequest = Readonly<{ type: 'requestPreviewDocument'; requestId: string;
@@ -14,7 +14,64 @@ const position = (value: unknown): value is PreviewDocumentPosition => record(va
 const chunk = (value: unknown): value is PreviewDocumentChunk => record(value) && integer(value.index)
   && typeof value.html === 'string' && typeof value.hasMermaid === 'boolean';
 
+// Large manifests cross two boundaries (render worker -> Host -> Webview).
+// Keep the Host out of the per-block allocation path. Row order is the block
+// index. Relocated footnotes retain their exact, potentially disjoint ranges.
+const rowBytes = 16;
+type PackedBlocks = {
+  rows: ArrayBuffer;
+  kinds: string[];
+  ranges: [number, NonNullable<PreviewDocumentBlock['sourceRanges']>][];
+};
+export type PreviewManifestPayload = Omit<PreviewDocumentManifest, 'blocks'> & {
+  blocks: PreviewDocumentManifest['blocks'] | PackedBlocks;
+};
+
+export function encodePreviewDocumentManifest(document: PreviewDocumentManifest): PreviewManifestPayload {
+  if (document.blocks.length < 4096) return document;
+  const rows = new DataView(new ArrayBuffer(rowBytes * document.blocks.length));
+  const kinds = new Map<string, number>(), ranges: PackedBlocks['ranges'] = [];
+  for (const [index, block] of document.blocks.entries()) {
+    const { sourceLine, sourceEndLine, sourceCharacters, kind, mayHaveResources, sourceRanges } = block;
+    if (index !== block.index || !integer(sourceLine) || !integer(sourceEndLine) || !integer(sourceCharacters)
+      || Math.max(sourceLine, sourceEndLine, sourceCharacters) > 0xffffffff) return document;
+    if (!kinds.has(kind)) kinds.set(kind, kinds.size);
+    const offset = index * rowBytes;
+    rows.setUint32(offset, sourceLine, true);
+    rows.setUint32(offset + 4, sourceEndLine, true);
+    rows.setUint32(offset + 8, sourceCharacters, true);
+    rows.setUint32(offset + 12, kinds.get(kind)! * 4 + (mayHaveResources === undefined ? 0 : mayHaveResources ? 1 : 2), true);
+    if (sourceRanges) ranges.push([index, sourceRanges]);
+  }
+  return { ...document, blocks: { rows: rows.buffer, kinds: [...kinds.keys()], ranges } };
+}
+
+function unpackBlocks(value: Record<string, unknown>) {
+  const { rows, kinds, ranges } = value;
+  if (!(rows instanceof ArrayBuffer) || rows.byteLength % rowBytes !== 0
+    || !Array.isArray(kinds) || !kinds.every(kind => typeof kind === 'string') || !Array.isArray(ranges)) return null;
+  const data = new DataView(rows);
+  const blocks: PreviewDocumentBlock[] = [];
+  for (let offset = 0; offset < data.byteLength; offset += rowBytes) {
+    const tag = data.getUint32(offset + 12, true), flag = tag & 3, kind = kinds[tag >>> 2];
+    if (flag === 3 || typeof kind !== 'string') return null;
+    blocks.push({ index: blocks.length, sourceLine: data.getUint32(offset, true),
+      sourceEndLine: data.getUint32(offset + 4, true), kind, sourceCharacters: data.getUint32(offset + 8, true),
+      ...(flag ? { mayHaveResources: flag === 1 } : {}) });
+  }
+  for (const pair of ranges) {
+    if (!Array.isArray(pair) || pair.length !== 2 || !integer(pair[0]) || !Array.isArray(pair[1])) return null;
+    const block = blocks[pair[0]];
+    if (!block || block.sourceRanges) return null;
+    blocks[pair[0]] = { ...block, sourceRanges: pair[1] };
+  }
+  return blocks;
+}
+
 export function decodePreviewDocumentManifest(value: unknown): PreviewDocumentManifest | null {
+  if (record(value) && !Array.isArray(value.blocks) && record(value.blocks)) {
+    value = { ...value, blocks: unpackBlocks(value.blocks) };
+  }
   if (!record(value) || !id(value.id) || !integer(value.anchorLine) || value.anchorLine < 1
     || !Array.isArray(value.blocks) || !Array.isArray(value.chunks)
     || !value.chunks.every(chunk) || !Array.isArray(value.headings)) return null;

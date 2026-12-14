@@ -85,10 +85,10 @@ const build = await Bun.build({ entrypoints: ['scripts/test-live-decoration-hist
     });
     builder.onLoad({ filter: /webview[\\/]src[\\/]editor[\\/]markdownLanguageHosts\.ts$/ }, async ({ path }) => {
       const source = await Bun.file(path).text();
-      const marker = '  const cached = hostRanges.get(tree);';
+      const marker = 'export function markdownLanguageHostRanges(tree: Tree | TreeBuffer): readonly { from: number; to: number }[] {';
       assert.equal(source.split(marker).length, 2);
-      return { loader: 'ts', contents: source.replace(marker,
-        '  if (tree.length > 100000) (globalThis as any).__foregroundLanguageHostScans = ((globalThis as any).__foregroundLanguageHostScans ?? 0) + 1;\n' + marker) };
+      return { loader: 'ts', contents: source.replace(marker, marker
+        + '\n  if (tree.length > 100000) (globalThis as any).__foregroundLanguageHostScans = ((globalThis as any).__foregroundLanguageHostScans ?? 0) + 1;') };
     });
     builder.onLoad({ filter: /node_modules[\\/]@lezer[\\/]markdown[\\/]dist[\\/]index\.js$/ }, async ({ path }) => {
       const source = await Bun.file(path).text(), marker = '    advance() {';
@@ -175,7 +175,8 @@ try {
         });
       }
       postMessage(message: any, ...rest: any[]) {
-        scope.__parseRequests.push({ initial: typeof message.text === 'string', units: message.text?.length,
+        scope.__parseRequests.push({ initial: typeof message.text === 'string' || message.binary?.bytes instanceof ArrayBuffer, units: message.text?.length,
+          binary: message.binary?.encoding,
           changesBytes: JSON.stringify(message.changes ?? null).length, base: message.base, id: message.id,
           blocks: message.blocks, tabSize: message.tabSize, changes: message.changes });
         super.postMessage(message, ...rest);
@@ -209,7 +210,17 @@ try {
     scope.__original = text;
     scope.__editOnInitial = true;
     scope.__editor = scope.__liveHistory.create({ parent: document.getElementById('editor'), text, initialMode: 'source' });
+    const content = scope.__editor.view.contentDOM as HTMLElement;
+    scope.__sourceOpening = {
+      pending: !scope.__liveHistory.markdownReady(scope.__editor),
+      embedded: [...content.querySelectorAll('.cm-line span')].some(span => span.textContent === 'const'),
+      bold: [...content.querySelectorAll('.cm-line span')].some(span => span.textContent?.includes('Paragraph')),
+      rows: content.querySelectorAll('.cm-line.meo-src-code-block').length
+    };
   });
+  assert.deepEqual(await page.evaluate(() => (window as any).__sourceOpening),
+    { pending: true, embedded: true, bold: true, rows: 3 },
+    'Source must paint visible Markdown, embedded syntax and code rows before the first worker reply');
   const ready = () => page.waitForFunction(() => (window as any).__liveHistory.markdownReady((window as any).__editor));
   const projectedReceipt = async () => {
     await page.waitForFunction(() => {
@@ -438,6 +449,89 @@ try {
     `following jobs transfer composed edits only: ${JSON.stringify(requests)}`);
   await page.evaluate(() => (window as any).__editor.destroy());
   assert.equal(await page.evaluate(() => (window as any).__workerStops), 1, 'destroy retires the owned parser worker');
+
+  stage = 'bulk history reuses only exact completed revisions';
+  const replay = await page.evaluate(async () => {
+    const scope = window as any, api = scope.__liveHistory;
+    const original = 'Before[^note]\n\n' + ('ordinary **text**\n\n'.repeat(500) + '## After\n\n').repeat(5)
+      + '[^note]: first\n\n[^new]: second\n';
+    const editor = api.create({ parent: document.getElementById('editor'), text: original, initialMode: 'live' });
+    const holdUpdate = async (edit: () => void) => {
+      scope.__holdParseReplies = true;
+      scope.__heldParseReplies = [];
+      edit();
+      const deadline = performance.now() + 3000;
+      while (!scope.__heldParseReplies.some((reply: any) => reply.data.kind === 'blocks')) {
+        if (performance.now() > deadline) throw new Error('Expected a pending parser result');
+        await new Promise(requestAnimationFrame);
+      }
+    };
+    const releaseUpdate = () => {
+      scope.__holdParseReplies = false;
+      for (const { worker, data } of scope.__heldParseReplies.splice(0)) worker.dispatchEvent(new MessageEvent('message', { data }));
+    };
+    try {
+      await editor.prepareLiveSyntax(() => true);
+      const initial = api.markdownIdentity(editor);
+      editor.replaceAll('ordinary', 'changed!');
+      await editor.prepareLiveSyntax(() => true);
+      const dense = scope.__parseRequests.at(-1);
+      if (!dense.initial || !dense.base || dense.units !== original.length || dense.changes !== undefined) {
+        throw new Error('Dense replacement should send one revision-checked text snapshot');
+      }
+      const changed = api.markdownIdentity(editor), requests = scope.__parseRequests.length;
+      await editor.undo();
+      const undo = api.markdownIdentity(editor) === initial && editor.getText() === original;
+      await editor.redo();
+      const redo = api.markdownIdentity(editor) === changed && editor.getText() === original.replaceAll('ordinary', 'changed!');
+      const newRequests = scope.__parseRequests.length - requests;
+      await editor.undo();
+      api.input(editor, 0, '[^new] ');
+      await editor.prepareLiveSyntax(() => true);
+      const afterEdit = { undo, redo, newRequests, exact: editor.getText() === '[^new] ' + original,
+        fresh: api.markdownIdentity(editor) !== initial, notes: api.footnotes(editor).numbers,
+      };
+      // Replay before the worker replies. Undo must not queue behind the
+      // replacement, and redo must consume that exact in-flight result.
+      const previous = api.markdownIdentity(editor);
+      const headings = editor.getHeadings();
+      await holdUpdate(() => editor.replaceAll('ordinary', 'longer text'));
+      const sent = scope.__parseRequests.length;
+      const mapped = editor.getHeadings();
+      const outline = editor.isOutlinePending() && mapped.length === 5 && mapped.every((h: any, i: number) =>
+        h.from === headings[i].from + (i + 1) * 1500 && h.line === headings[i].line);
+      await editor.undo();
+      const immediateUndo = api.markdownIdentity(editor) === previous && editor.getText() === '[^new] ' + original;
+      const pendingRedo = editor.redo();
+      await new Promise(requestAnimationFrame);
+      const unpublished = !api.markdownReady(editor) && editor.getText() === '[^new] ' + original.replaceAll('ordinary', 'longer text');
+      releaseUpdate();
+      await pendingRedo;
+      const ready = api.markdownReady(editor), redundantRequests = scope.__parseRequests.length - sent;
+      const typedBase = api.markdownIdentity(editor), text = editor.getText();
+      await holdUpdate(() => api.input(editor, 0, 'X'));
+      const typingUndo = await Promise.race([
+        editor.undo().then(() => api.markdownIdentity(editor) === typedBase && editor.getText() === text),
+        new Promise(resolve => setTimeout(() => resolve(false), 1000))
+      ]);
+      releaseUpdate();
+      await editor.redo();
+      const typingRedo = editor.getText() === 'X' + text && api.markdownReady(editor);
+      // A replay has a new Text identity. It must itself be a valid base for
+      // a subsequent batch even though the worker owns a different object.
+      const restored = api.markdownIdentity(editor);
+      editor.replaceAll('longer text', 'short');
+      await editor.prepareLiveSyntax(() => true);
+      const beforeUndo = scope.__parseRequests.length;
+      await editor.undo();
+      return { ...afterEdit, outline, immediateUndo, unpublished, ready, redundantRequests, typingUndo,
+        typingRedo, repeated: beforeUndo === scope.__parseRequests.length && api.markdownIdentity(editor) === restored
+          && editor.getText() === 'X' + text, failure: api.parseFailure(editor) };
+    } finally { scope.__holdParseReplies = false; editor.destroy(); }
+  });
+  assert.deepEqual(replay, { undo: true, redo: true, newRequests: 0, exact: true, outline: true, typingUndo: true, typingRedo: true,
+    fresh: true, notes: [['new', 1], ['note', 2]], immediateUndo: true, unpublished: true, ready: true,
+    redundantRequests: 0, repeated: true, failure: null });
 
   stage = 'mixed languages stay inside the reading viewport';
   await page.evaluate(() => {
@@ -760,6 +854,225 @@ try {
     scope.__coldEditor.destroy();
     return exact;
   }), 'authoritative cold Live publication retains exact source');
+  stage = 'leading fence geometry while rich blocks are in flight';
+  const scansBeforeFence = await page.evaluate(() => {
+    const scope = window as any;
+    scope.__holdBlockReplies = true; scope.__heldParseReplies = [];
+    const text = '~~~js\n' + 'let value = 1;\n'.repeat(30) + '~~~\n\n' + scope.__coldText;
+    const editor = scope.__fenceEditor = scope.__liveHistory.create({
+      parent: document.getElementById('editor'), text, initialMode: 'live'
+    });
+    scope.__fenceReady = editor.prepareLiveSyntax(() => true);
+    return scope.__foregroundBlockScans ?? 0;
+  });
+  await page.waitForFunction(() => {
+    const scope = window as any;
+    return scope.__heldParseReplies.length && scope.__liveHistory.markdownReady(scope.__fenceEditor);
+  });
+  assert.equal(await page.evaluate(async () => {
+    const scope = window as any, view = scope.__fenceEditor.view;
+    view.scrollDOM.scrollTop = 64;
+    view.scrollDOM.dispatchEvent(new Event('scroll'));
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    return scope.__foregroundBlockScans ?? 0;
+  }), scansBeforeFence, 'sticky geometry cannot rediscover all blocks between syntax and rich publication');
+  await page.evaluate(async () => {
+    const scope = window as any;
+    scope.__holdBlockReplies = false;
+    for (const { worker, data } of scope.__heldParseReplies.splice(0)) worker.dispatchEvent(new MessageEvent('message', { data }));
+    await scope.__fenceReady;
+    scope.__fenceEditor.view.scrollDOM.scrollTop = 96;
+    scope.__fenceEditor.view.scrollDOM.dispatchEvent(new Event('scroll'));
+  });
+  await page.waitForSelector('.meo-block-sticky-header:not([hidden]) .meo-code-block-actions');
+  await page.evaluate(() => (window as any).__fenceEditor.destroy());
+  stage = 'huge Live opening while the full worker is paused';
+  await page.evaluate(() => {
+    const scope = window as any;
+    scope.__holdParseReplies = true; scope.__heldParseReplies = [];
+    scope.__beforeOpeningScans = scope.__foregroundContextScans?.length ?? 0;
+    scope.__openingSource = '# Title\n\n**Opening** prose.\n\n$$\nx^2\n$$\n\n| Left | Right |\n|---|---|\n| one | two |\n\n'
+      + 'A paragraph of ordinary content.\n\n'.repeat(32_000)
+      + '| a | b |\n|---|---|\n| 1 | 2 |\n\nEnd.';
+    scope.__openingEditor = scope.__liveHistory.create({ parent: document.getElementById('editor'),
+      text: scope.__openingSource, initialMode: 'live', sourceLineNumbers: 'on' });
+  });
+  await page.waitForFunction(() => (window as any).__heldParseReplies.length === 2);
+  assert.deepEqual(await page.evaluate(() => {
+    const scope = window as any;
+    return (scope.__foregroundContextScans ?? []).slice(scope.__beforeOpeningScans);
+  }), [], 'a full-length placeholder must not trigger global math or literal discovery while opening');
+  assert.deepEqual(await page.evaluate(() => {
+    const scope = window as any, api = scope.__liveHistory, editor = scope.__openingEditor;
+    const started = editor.presentOpeningLiveSection();
+    const view = editor.view, before = api.openingState(view.state);
+    view.dispatch({ effects: api.pointerEffect(true) });
+    view.dispatch({ selection: { anchor: 13 } });
+    const held = api.openingState(view.state) === before;
+    view.dispatch({ effects: api.pointerEffect(false) });
+    const after = api.openingState(view.state);
+    const released = after?.selection.main.head === 13 && after.doc === before.doc;
+    view.dispatch({ selection: { anchor: 7 } });
+    const headingGutter = !!editor.view.dom.querySelector('.meo-md-heading-line-number-h1');
+    // The replacement widget owns the visible number. Its hidden source
+    // anchor belongs to gutterLineClass and need not have a DOM row.
+    const mathGutter = api.gutterClasses(editor, 5).includes('meo-rendered-block-preview-anchor-gutter')
+      && editor.view.dom.querySelector('.meo-rendered-block-preview-line-number')?.textContent === '5';
+    api.input(editor, 7, '字');
+    return { started, held, released, headingGutter, mathGutter, strong: editor.view.dom.querySelector('.meo-md-strong')?.textContent,
+      math: !!editor.view.dom.querySelector('.katex'), table: !!editor.view.dom.querySelector('.meo-md-html-table tbody td'),
+      exact: editor.getText() === scope.__openingSource.replace('Title', 'Title字'), complete: api.markdownReady(editor) };
+  }), { started: true, held: true, released: true, headingGutter: true, mathGutter: true, strong: 'Opening', math: true, table: true, exact: true, complete: false });
+  assert.deepEqual(await page.evaluate(async () => {
+    const scope = window as any, api = scope.__liveHistory, editor = scope.__openingEditor;
+    scope.__holdParseReplies = false;
+    for (const { worker, data } of scope.__heldParseReplies.splice(0)) worker.dispatchEvent(new MessageEvent('message', { data }));
+    await editor.prepareLiveSyntax(() => true);
+    const complete = api.markdownReady(editor), table = api.renderedBlocks(editor).some((block: any) =>
+      block.kind === 'table' && block.startLine > 32_000);
+    const exact = editor.getText() === scope.__openingSource.replace('Title', 'Title字');
+    await editor.undo();
+    const undone = editor.getText() === scope.__openingSource;
+    editor.destroy();
+    const notes = api.create({ parent: document.getElementById('editor'), initialMode: 'live',
+      text: 'Note[^n]\n\n' + scope.__openingSource + '\n\n[^n]: Remote' });
+    const unsafe = notes.presentOpeningLiveSection();
+    notes.destroy();
+    function presentImage(markdown: string) {
+      const book = api.create({ parent: document.getElementById('editor'), initialMode: 'live',
+        text: '# Cover\n\n' + markdown + '\n\n' + scope.__openingSource + '\n\n[cover]: remote.png' });
+      try { return book.presentOpeningLiveSection(); }
+      finally { book.destroy(); }
+    }
+    return { complete, exact, table, undone, unsafe, standalone: presentImage('![cover](cover.png)'),
+      reference: presentImage('![cover][cover]'), incomplete: presentImage('![cover](cover.png') };
+  }), { complete: true, exact: true, table: true, undone: true, unsafe: false,
+    standalone: true, reference: false, incomplete: false });
+  stage = 'reading a formula at the very beginning of a huge document';
+  assert.deepEqual(await page.evaluate(() => {
+    const scope = window as any;
+    const editor = scope.__liveHistory.create({ parent: document.getElementById('editor'), initialMode: 'live',
+      text: '$$\nx^2\n$$\n\n' + scope.__openingSource });
+    try {
+      const started = editor.presentOpeningLiveSection();
+      const first = editor.view.dom.querySelector('.meo-md-math-fenced-display[data-meo-math-anchor="0"]');
+      return { started, formula: !!first?.querySelector('.katex'), caret: editor.view.state.selection.main.head,
+        editing: !!editor.view.dom.querySelector('.meo-latex-math-editing-block') };
+    } finally { editor.destroy(); }
+  }), { started: true, formula: true, caret: 0, editing: false });
+  stage = 'leaving a newly opened Preview while the first formula is visible';
+  assert.deepEqual(await page.evaluate(async () => {
+    const scope = window as any, api = scope.__liveHistory;
+    const text = '$$\nx^2\n$$\n\n' + scope.__openingSource;
+    const editor = api.create({ parent: document.getElementById('editor'), initialMode: 'source', text });
+    try {
+      const possible = editor.canStartOpeningLiveSection();
+      editor.setMode('live', null, { openingAtTop: true });
+      const started = editor.presentOpeningLiveSection();
+      const visible = () => !!editor.view.dom.querySelector('.meo-md-math-fenced-display[data-meo-math-anchor="0"] .katex')
+        && !editor.view.dom.querySelector('.meo-latex-math-editing-block')
+        && !!editor.view.dom.querySelector('.meo-md-html-table tbody td');
+      const first = visible();
+      await editor.prepareLiveSyntax(() => true);
+      return { possible, started, first, complete: visible(), caret: editor.view.state.selection.main.head,
+        exact: editor.getText() === text };
+    } finally { editor.destroy(); }
+  }), { possible: true, started: true, first: true, complete: true, caret: 0, exact: true });
+  stage = 'opening parse handoff';
+  for (const edit of [false, true]) {
+    assert.deepEqual(await page.evaluate(async edit => {
+      const scope = window as any, api = scope.__liveHistory;
+      const text = scope.__original, bytes = new TextEncoder().encode(text).buffer;
+      const first = scope.__parseRequests.length;
+      await api.preloadClassicWorker('/worker.js');
+      api.prepareOpeningMarkdown('/worker.js', text, false, { bytes, encoding: 'utf-8' }, edit ? 'source' : 'preview');
+      const transferred = !bytes.byteLength && scope.__parseRequests.length === first + 1;
+      const editor = api.create({ parent: document.getElementById('editor'), text, initialMode: 'source' });
+      try {
+        await new Promise(requestAnimationFrame);
+        if (edit) api.input(editor, 4, 'change');
+        await editor.prepareLiveSyntax(() => true);
+        const requests = scope.__parseRequests.slice(first);
+        return { transferred, blocks: requests[0]?.blocks, initial: requests.filter((r: any) => r.initial).length,
+          binary: requests[0]?.binary ?? null, exact: editor.getText() === (edit ? 'EDITchange' + text.slice(4) : text),
+          ready: api.markdownReady(editor) };
+      } finally { editor.destroy(); api.cancelOpeningMarkdown(); }
+    }, edit), { transferred: true, blocks: false, initial: 1, binary: 'utf-8', exact: true, ready: true },
+    'Source and Preview must transfer the validated buffer only once and preserve edits before a Live switch');
+  }
+  assert.deepEqual(await page.evaluate(async () => {
+    const scope = window as any, api = scope.__liveHistory;
+    const starts = scope.__workerCreates, stops = scope.__workerStops, requests = scope.__parseRequests.length;
+    const pending = api.preloadClassicWorker('/worker.js');
+    api.cancelOpeningMarkdown();
+    await pending;
+    if (scope.__workerCreates !== starts) throw Error('Cancelled preloading created a worker');
+    await api.preloadClassicWorker('/worker.js');
+    api.cancelOpeningMarkdown();
+    return { starts: scope.__workerCreates - starts, stops: scope.__workerStops - stops,
+      messages: scope.__parseRequests.length - requests };
+  }), { starts: 1, stops: 1, messages: 0 }, 'preparing the parser never sends a document or retains an unused worker');
+  assert.deepEqual(await page.evaluate(async () => {
+    const scope = window as any, api = scope.__liveHistory;
+    const starts = scope.__workerCreates, stops = scope.__workerStops, requests = scope.__parseRequests.length;
+    await api.preloadClassicWorker('/bad-worker.js');
+    const deadline = performance.now() + 5000;
+    while (scope.__workerStops === stops && performance.now() < deadline) await new Promise(requestAnimationFrame);
+    return { starts: scope.__workerCreates - starts, stops: scope.__workerStops - stops,
+      messages: scope.__parseRequests.length - requests };
+  }), { starts: 1, stops: 1, messages: 0 }, 'a failed preload is retired before the next real document requests a parser');
+  assert.deepEqual(await page.evaluate(async () => {
+    const scope = window as any, api = scope.__liveHistory;
+    const section = 'Opening **text**.\n\n'.repeat(500);
+    const bytes = new TextEncoder().encode(section).buffer;
+    const requests = scope.__parseRequests.length, stops = scope.__workerStops;
+    await api.preloadClassicWorker('/worker.js');
+    api.prepareOpeningMarkdown('/worker.js', section.repeat(32), false,
+      { bytes, encoding: 'utf-8', repeat: { start: 0, period: section.length, count: 32 } });
+    api.cancelOpeningMarkdown();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return { retained: bytes.byteLength === section.length, stops: scope.__workerStops - stops,
+      messages: scope.__parseRequests.length - requests };
+  }), { retained: true, stops: 1, messages: 0 }, 'closing before the compact transfer releases the worker without sending text');
+  for (const kind of ['same', 'binary', 'wide', 'compact', 'changed', 'grammar', 'cancel'] as const) {
+    const counts = await page.evaluate(async kind => {
+      const scope = window as any, api = scope.__liveHistory;
+      const section = 'Opening **text**.\n\n'.repeat(500);
+      const text = '😀\n\n' + section.repeat(32) + 'End.';
+      const first = scope.__parseRequests.length, stops = scope.__workerStops;
+      const receipts = scope.__workerContextReceipts.length;
+      scope.__holdParseReplies = false;
+      const repeat = kind === 'compact' ? { start: 4, period: section.length, count: 32 } : undefined;
+      const bytes = kind === 'wide' ? Uint16Array.from({ length: text.length }, (_, i) => text.charCodeAt(i)).buffer
+        : repeat || kind === 'binary'
+        ? new TextEncoder().encode(repeat ? '😀\n\n' + section + 'End.' : text).buffer : undefined;
+      const created = scope.__workerCreates;
+      // Exercise the race where init arrives before the worker fetch resolves.
+      if (kind === 'same') void api.preloadClassicWorker('/worker.js');
+      if (bytes) await api.preloadClassicWorker('/worker.js');
+      api.prepareOpeningMarkdown('/worker.js', bytes ? text : text.replaceAll('\n', '\r\n'), kind === 'grammar',
+        bytes ? { bytes, encoding: kind === 'wide' ? 'utf-16le' : 'utf-8', repeat } : undefined);
+      if (bytes && ((repeat ? bytes.byteLength === 0 : bytes.byteLength !== 0) || scope.__workerCreates !== created + 1)) {
+        throw Error('Only compact text should yield the opening task before transferring the buffer');
+      }
+      const deadline = performance.now() + 10000;
+      while (scope.__workerContextReceipts.length < receipts + 2) {
+        if (performance.now() > deadline) throw Error('Initial parse did not complete before editor mount');
+        await new Promise(requestAnimationFrame);
+      }
+      if (bytes && bytes.byteLength !== 0) throw Error('The opening worker did not take ownership of the validated bytes');
+      if (kind === 'cancel') api.cancelOpeningMarkdown();
+      const actual = kind === 'changed' ? 'Changed' + text.slice(7) : text;
+      const editor = api.create({ parent: document.getElementById('editor'), text: actual, initialMode: 'live' });
+      const ready = await editor.prepareLiveSyntax(() => true);
+      const exact = editor.getText() === actual;
+      editor.destroy();
+      return { ready, exact, starts: scope.__parseRequests.slice(first).filter((r: any) => r.initial).length,
+        stops: scope.__workerStops - stops };
+    }, kind);
+    const expected = kind === 'same' || kind === 'binary' || kind === 'wide' || kind === 'compact' ? 1 : 2;
+    assert.deepEqual(counts, { ready: true, exact: true, starts: expected, stops: expected }, kind);
+  }
   stage = 'foreground parser retains its own deadline';
   await page.evaluate(() => {
     const scope = window as any;

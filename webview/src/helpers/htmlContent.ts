@@ -38,7 +38,7 @@ import { renderHtmlMarkdown } from '../../../src/shared/htmlMarkdown';
 import { mapHtmlStyleUrls } from '../../../src/shared/htmlStyleResources';
 import { createOpenLinkButton } from './linkOpenButton';
 import { isPrimaryModifierPointerClick } from '../editor/linkGesture';
-import { currentSyntaxTree, resolvedSyntaxTree, resolvedSyntaxTreeAt } from './markdownSyntax';
+import { currentSyntaxTree, resolvedSyntaxTree, resolvedSyntaxTreeAt, visitMarkdownBlocks } from './markdownSyntax';
 import { indexSourceRanges } from './sourceRangeIndex';
 import { getViewportController } from './viewportController';
 import { ImageWidget, disposeImagePresentations, resolveConfiguredImageSrc } from './images';
@@ -342,7 +342,7 @@ export function collectRenderableHtmlBlocks(state: EditorState, tree: Tree = res
   let detailsByAnchor: Map<number, ReturnType<typeof getDetailsBlocks>[number]> | undefined;
   const nodes: Array<{ from: number; to: number; standalone?: boolean; bridged?: boolean; tags?: string;
     parts?: Array<{ tagFrom: number; sourceFrom: number }> }> = [];
-  tree.iterate({ ...scope, enter(node: SyntaxNodeRef) {
+  visitMarkdownBlocks(state, tree, 'html', { ...scope, enter(node: SyntaxNodeRef) {
     if (node.name === 'HTMLBlock') nodes.push({ from: node.from, to: node.to });
     else if (node.name === 'Paragraph') {
       // A scoped tree walk can visit an entire multi-line paragraph. Reject
@@ -382,6 +382,7 @@ export function collectRenderableHtmlBlocks(state: EditorState, tree: Tree = res
     }
     groups.push({ ...node });
   }
+  const visibility = new Map<string, boolean>();
   for (const node of groups) {
     const parsedSource = state.doc.sliceString(node.from, node.to);
     const masked = maskHtmlComments(parsedSource);
@@ -418,7 +419,13 @@ export function collectRenderableHtmlBlocks(state: EditorState, tree: Tree = res
     for (const fragment of fragments) {
       const source = parsedSource.slice(fragment.from, fragment.to);
       if (!(node.standalone ? isSupportedHtmlSource : isSupportedHtmlBlockSource)(masked.source.slice(fragment.from, fragment.to))) continue;
-      const visible = htmlHasVisibleContent(renderHtmlMarkdown(source), Boolean(styles));
+      // Visibility is a pure function of the fragment and this scan's style
+      // environment. Repeated anchors and templates share the expensive parse.
+      let visible = visibility.get(source);
+      if (visible === undefined) {
+        visible = htmlHasVisibleContent(renderHtmlMarkdown(source), Boolean(styles));
+        if (visibility.size < 512 && source.length <= 4096) visibility.set(source, visible);
+      }
       // Inline tags retain ordinary line editing, even when alone in a
       // paragraph. Only an invisible standalone fragment needs a source row.
       if (node.standalone && visible && !supportedHtmlBlockTags.has(getHtmlRootTagName(source) ?? '')) continue;

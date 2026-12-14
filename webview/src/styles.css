@@ -6926,8 +6926,9 @@ body.outline-resizing .preview-frame {
   max-width: 100%;
   min-width: 0;
   margin-left: 0;
-  overflow-x: clip;
-  overflow-y: visible;
+  /* A one-axis clip can discard the entire table at deep Chromium scroll
+     offsets. Keep a finite clip on both axes, including the selection edge. */
+  overflow: clip;
   overflow-clip-margin: 1px;
   scrollbar-color: var(--meo-scrollbar-thumb) transparent;
   scrollbar-width: thin;
@@ -7559,7 +7560,7 @@ html[data-editor-appearance='dark'] body.vscode-dark
 }
 
 .cm-editor :is(.meo-md-html-table-cell-preview, .meo-md-html-table-cell-reading-preview):has(.meo-md-html-table-cell-list, .meo-md-table-active-source-line) {
-  overflow-x: clip;
+  overflow: clip;
 }
 
 .cm-editor .meo-md-html-table-cell-list > li {

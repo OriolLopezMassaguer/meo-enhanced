@@ -2,12 +2,22 @@ import type { PreviewDocumentBlock } from '../../../src/foundation/previewDocume
 
 const unscaled = { toDOM: (offset: number) => offset, fromDOM: (offset: number) => offset };
 
+// Window preparation, initial DOM projection and the active viewport use the
+// same immutable manifest. Share estimates until a viewport measures real DOM.
+const estimates = new WeakMap<readonly PreviewDocumentBlock[], {
+  columns: number; lineHeight: number; heights: Float64Array; sums: Float64Array;
+}>();
+
 /** Logical block heights remain available after their DOM and resources are released. */
 export function createPreviewBlockLayout(blocks: readonly PreviewDocumentBlock[], options: {
   width: number; fontSize: number; lineHeight: number;
 }) {
-  const heights = new Float64Array(blocks.length);
-  const sums = new Float64Array(blocks.length + 1);
+  const columns = Math.max(16, options.width / (options.fontSize * 0.55));
+  const saved = estimates.get(blocks);
+  const reusable = saved?.columns === columns && saved.lineHeight === options.lineHeight;
+  let heights = reusable ? saved.heights : new Float64Array(blocks.length);
+  let sums = reusable ? saved.sums : new Float64Array(blocks.length + 1);
+  let shared = reusable;
   const add = (index: number, delta: number) => {
     for (let cursor = index + 1; cursor < sums.length; cursor += cursor & -cursor) sums[cursor]! += delta;
   };
@@ -16,8 +26,7 @@ export function createPreviewBlockLayout(blocks: readonly PreviewDocumentBlock[]
     for (let cursor = Math.max(0, Math.min(blocks.length, index)); cursor > 0; cursor -= cursor & -cursor) value += sums[cursor]!;
     return value;
   };
-  const columns = Math.max(16, options.width / (options.fontSize * 0.55));
-  for (const block of blocks) {
+  if (!reusable) for (const block of blocks) {
     const lines = Math.max(1, block.sourceEndLine - block.sourceLine + 1);
     const visualLines = Math.max(1, Math.ceil(block.sourceCharacters / columns));
     const height = block.kind === 'code_band' ? Math.max(lines, visualLines) * options.lineHeight
@@ -26,7 +35,15 @@ export function createPreviewBlockLayout(blocks: readonly PreviewDocumentBlock[]
       : /(?:table|list|blockquote|html|footnotes|frontmatter)/.test(block.kind)
         ? Math.max(lines, visualLines) * options.lineHeight + 16 : visualLines * options.lineHeight + 16;
     heights[block.index] = height;
-    add(block.index, height);
+    // Build the Fenwick tree bottom up. Each completed interval contributes
+    // to its parent once. Later point measurements still use logarithmic add.
+    const cursor = block.index + 1, parent = cursor + (cursor & -cursor);
+    sums[cursor]! += height;
+    if (parent < sums.length) sums[parent]! += sums[cursor]!;
+  }
+  if (!reusable && blocks.length >= 4096) {
+    estimates.set(blocks, { columns, lineHeight: options.lineHeight, heights, sums });
+    shared = true;
   }
   const at = (offset: number): number => {
     if (!blocks.length) return 0;
@@ -81,6 +98,11 @@ export function createPreviewBlockLayout(blocks: readonly PreviewDocumentBlock[]
       height = Math.max(1, height);
       const delta = height - heights[index]!;
       if (Math.abs(delta) < 0.5) return false;
+      if (shared) {
+        heights = heights.slice();
+        sums = sums.slice();
+        shared = false;
+      }
       heights[index] = height;
       add(index, delta);
       return true;

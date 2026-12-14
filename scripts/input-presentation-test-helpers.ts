@@ -8,7 +8,7 @@ import exportRuntime from '../src/export/runtime';
 import { createPreviewDocument } from '../src/export/previewDocument';
 import type { SavedImagePath } from '../src/protocol/clipboardImageSave';
 import { decodePreviewRenderRequest } from '../src/protocol/previewRender';
-import { shouldPreloadMermaid, webviewPreloadModules } from '../src/extension/webviewResourceHints';
+import { openingMermaidHints, webviewPreloadModules } from '../src/extension/webviewResourceHints';
 import { readPreviewFixtureText } from './preview-render-fixture';
 
 // Keep production code splitting and Workers: an IIFE mounts the editor before
@@ -18,7 +18,10 @@ assert.ok(fs.existsSync(path.join(dist, 'index.js')), 'Build the production Webv
 const resourceHints = (url: URL): string => {
   if (!url.searchParams.has('productionResources')) return '';
   const mermaid = url.searchParams.get('productionResources') === 'mermaid';
-  const modules = webviewPreloadModules(mermaid).map(file => `<link rel="modulepreload" href="/${file}">`);
+  const manifest = path.join(dist, 'preload.json');
+  const shared: string[] = process.env.MEO_INPUT_TEST_DIST && !fs.existsSync(manifest)
+    ? [] : JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  const modules = [...shared, ...webviewPreloadModules(mermaid)].map(file => `<link rel="modulepreload" href="/${file}">`);
   const mermaidScripts: string[] = mermaid ? JSON.parse(fs.readFileSync(path.join(dist, 'mermaid/preload.json'), 'utf8')) : [];
   const scripts = mermaidScripts.map(file => `<link rel="preload" as="script" crossorigin="anonymous" href="/mermaid/${file}">`);
   return [...modules, ...scripts].join('');
@@ -261,7 +264,10 @@ async function open(page: Page, text: string, coldPreview = false, initialMode: 
       postMessage(message: unknown) { scope.__presentationHost(message).then((data: unknown) => { if (data) window.dispatchEvent(new MessageEvent('message', { data })); }); } });
   });
   const url = new URL(server.url);
-  if (testOptions.productionResourceLoading) url.searchParams.set('productionResources', shouldPreloadMermaid(text) ? 'mermaid' : 'editor');
+  if (testOptions.productionResourceLoading) {
+    const hints = openingMermaidHints(text, initialMode, false);
+    url.searchParams.set('productionResources', hints.preloadMermaid ? 'mermaid' : 'editor');
+  }
   await page.goto(url.href, { waitUntil: 'domcontentloaded' });
   await page.bringToFront();
   await page.waitForFunction(() => document.visibilityState === 'visible');

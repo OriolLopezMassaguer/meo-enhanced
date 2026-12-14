@@ -78,7 +78,7 @@ const adapter = createDocumentSessionWebviewAdapter({
 });
 adapter.start({
   type: 'init', pageId: 'transfer-budget-page', documentId: 'file:///transfer-budget.md', text: initial, version: 1,
-  savedRevision: { version: 1, text: initial }
+  initialDraftCheckpoint: true, savedRevision: { version: 1, text: initial }
 } as InitMessage);
 let text = initial;
 for (let index = 0; index < 32; index += 1) {
@@ -91,7 +91,9 @@ for (let index = 0; index < 32; index += 1) {
   await adapter.whenIdle();
 }
 const encodedCharacters = messages.reduce((sum, message) => sum + JSON.stringify(message).length, 0);
-assert.ok(encodedCharacters < initial.length * 2,
+const firstDraft = messages.find(message => message.type === 'draftPatched' || message.type === 'draftChanged');
+assert.ok(firstDraft?.type === 'draftPatched' && firstDraft.baseReceiptVersion === 0);
+assert.ok(encodedCharacters < initial.length / 10,
   `32 single-character edits serialized ${encodedCharacters} characters for a ${initial.length}-character document`);
 // A native table recovery projection is also delta-encoded, but intentionally
 // does not emit applyChanges before its normal CodeMirror commit boundary.
@@ -164,19 +166,19 @@ console.log(`Draft recovery transfer budget passed (${encodedCharacters} seriali
     reportUnexpectedError: (_context, error) => { throw error; }
   });
   session.start({ type: 'init', pageId: 'transaction-budget-page', documentId: 'file:///transaction-budget.md', text: initial,
-    version: 1, savedRevision: { version: 1, text: initial } } as InitMessage);
+    initialDraftCheckpoint: true, version: 1, savedRevision: { version: 1, text: initial } } as InitMessage);
   let fullReads = 0;
-  const edit = async (spec: Parameters<typeof ChangeSet.of>[0], allowCheckpoint = false) => {
+  const edit = async (spec: Parameters<typeof ChangeSet.of>[0]) => {
     const changes = ChangeSet.of(spec, value.length);
     const next = changes.apply(value);
     const transaction = documentEdit(changes, value, next);
     const read = transaction.after.toString.bind(transaction.after);
-    transaction.after.toString = () => { if (!allowCheckpoint) fullReads += 1; return read(); };
+    transaction.after.toString = () => { fullReads += 1; return read(); };
     value = next;
     session.localDraftChanged(transaction);
     await session.whenIdle();
   };
-  await edit({ from: 450_000, insert: 'a' }, true);
+  await edit({ from: 450_000, insert: 'a' });
   // Keep several local transactions ahead of the platform document.
   for (let index = 0; index < 24; index += 1) {
     await edit([{ from: 12, insert: 'x' }, { from: value.length - 12, insert: 'y' }]);
@@ -200,7 +202,7 @@ console.log(`Draft recovery transfer budget passed (${encodedCharacters} seriali
   }
   assert.equal(hostText, value.toString(), 'queued edits must compose against the acknowledged Host base');
   const size = emitted.reduce((sum, message) => sum + JSON.stringify(message).length, 0);
-  assert.ok(size < initial.length * 1.1, `incremental transactions serialized ${size} characters`);
+  assert.ok(size < initial.length / 10, `incremental transactions serialized ${size} characters`);
   session.dispose();
   console.log(`Transaction snapshot budget passed (${fullReads} full reads, ${size} serialized characters)`);
 }

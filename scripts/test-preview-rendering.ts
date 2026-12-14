@@ -388,6 +388,21 @@ for (const preset of ['default', 'github-readme'] as const) {
 }
 
 {
+  const blocks = Array.from({ length: 5000 }, (_, index) => ({ index, sourceLine: index + 1,
+    sourceEndLine: index + 1, kind: 'paragraph_open', sourceCharacters: 20 }));
+  const layout = createPreviewBlockLayout(blocks, { width: 800, fontSize: 16, lineHeight: 24 });
+  const sibling = createPreviewBlockLayout(blocks, { width: 800, fontSize: 16, lineHeight: 24 });
+  const initial = layout.total();
+  assert.equal(sibling.total(), initial);
+  assert.notEqual(createPreviewBlockLayout(blocks, { width: 800, fontSize: 80, lineHeight: 24 }).total(), initial);
+  assert.notEqual(createPreviewBlockLayout(blocks, { width: 800, fontSize: 16, lineHeight: 32 }).total(), initial);
+  assert.notEqual(createPreviewBlockLayout(blocks, { width: 100, fontSize: 16, lineHeight: 24 }).total(), initial);
+  layout.measure(7, 55);
+  assert.equal(sibling.total(), initial, 'a viewport must not modify the estimates in a sibling');
+  assert.notEqual(layout.total(), initial);
+}
+
+{
   const blocks = Array.from({ length: 1000 }, (_, index) => ({ index, sourceLine: index + 1,
     sourceEndLine: index + 1, kind: 'paragraph_open', sourceCharacters: 20 }));
   const layout = createPreviewBlockLayout(blocks, { width: 800, fontSize: 16, lineHeight: 24 });

@@ -6,6 +6,9 @@ import { Tree } from '@lezer/common';
 import { markdownLanguage } from '@codemirror/lang-markdown';
 import type { MarkdownParser } from '@lezer/markdown';
 import { markdownStructureIdentity } from '../webview/src/editor/markdownStructure';
+import { repeatedMarkdownSections } from '../webview/src/editor/repeatedMarkdownSections';
+import { parseIndependentBlocks, reparseIsolatedParagraph, withParagraphLayouts } from '../webview/src/editor/markdownParagraphLayouts';
+import { rememberDocumentTextProjection } from '../webview/src/application/documentTextProjection';
 import { hasSameLiveMarkdownSyntax } from '../webview/src/helpers/livePresentationSyntax';
 import { collectDocumentMathRanges } from '../webview/src/helpers/displayMathBlocks';
 import { collectMarkdownLiteralRanges } from '../webview/src/helpers/markdownLiteralRanges';
@@ -20,9 +23,18 @@ mock.module('@codemirror/language', () => ({ ...language,
 }));
 const { editorMarkdownLanguage } = await import('../webview/src/liveMode');
 const { longCodeBlockSessionUiExtension, codeEditingBlockAt, codeLineNumberSourceAt } = await import('../webview/src/helpers/longCodeBlocks');
-const { getLiveRenderedBlocks } = await import('../webview/src/helpers/liveRenderedBlocks');
+const { getLiveRenderedBlocks, fallbackTableCandidates } = await import('../webview/src/helpers/liveRenderedBlocks');
+for (const sample of [
+  '| first | second |\n| --- | --- |\n| a | b |\n\nlast | column\n--- | ---',
+  'Intro 😀\n\n> | quoted | x |\n> | :- | -: |\n> | 1 | 2 |\n\n| a | b |\n| -- | -- |\n',
+  '---\nplain\n\nno table |\n---\n\n\t|a|b|\n\t|--|--|'
+]) {
+  const state = EditorState.create({ doc: sample });
+  assert.deepEqual(fallbackTableCandidates(state), fallbackTableCandidates(state, { fromLine: 1, toLine: state.doc.lines }),
+    'Jumping between pipe lines preserves full line-walk repair candidates including nested and final delimiters');
+}
 const { parseFootnotes, projectUnchangedFootnotes } = await import('../webview/src/helpers/footnotes');
-const { prepareMarkdownDocumentContext, adoptMarkdownDocumentContext } = await import('../webview/src/markdownDocumentContext');
+const { prepareMarkdownDocumentContext, adoptMarkdownDocumentContext, independentMarkdownContext } = await import('../webview/src/markdownDocumentContext');
 const { inlineMarkdownExtensions } = await import('../webview/src/helpers/inlineMarkdownParser');
 const { htmlEditingRangeField, setHtmlEditingRangeEffect } = await import('../webview/src/helpers/htmlContent');
 const { extractDetailsBlocks } = await import('../webview/src/helpers/markdownSyntax');
@@ -92,6 +104,172 @@ try {
 
 const outerParser = (markdownLanguage.parser as MarkdownParser).configure([...inlineMarkdownExtensions, { remove: ['Emoji'] }]);
 {
+  const plain = '| A | B |\n| --- | --- |\n| first | second |';
+  const loose = '| A | B |\n| --- |\n| one | two |';
+  const formula = '$$\nx^2\n$$';
+  const code = '~~~ts\n' + loose + '\n~~~';
+  for (const parts of [[plain, formula, plain], [loose, plain, formula], [plain, loose, formula], [plain, formula, code]]) {
+    const text = parts.join('\n\n');
+    const tree = outerParser.parse(text);
+    const prepared = prepareMarkdownDocumentContext(Text.of(text.split('\n')), tree, 4);
+    const { blocks, math } = prepared.blocks();
+    assert.equal(blocks.filter(entry => entry.block.kind === 'table').length, parts.includes(code) ? 1 : 2,
+      'Unparsed pipe lines before or after accepted tables must retain repair, except inside literal code');
+    assert.equal(blocks.filter(entry => entry.block.kind === 'math').length, 1);
+    assert.deepEqual(math.map(range => range.content), ['x^2']);
+    if (parts.includes(loose)) assert.equal(tree.toString().match(/\bTable\(/g)?.length, 1,
+      'The mismatched delimiter must actually exercise repair');
+  }
+  const text = '~~~ts\nvalue\n~~~\n\n~~~js\n\n~~~\n\n~~~empty\n~~~\n\n~~~open\nlast';
+  const { code: fences } = prepareMarkdownDocumentContext(Text.of(text.split('\n')), outerParser.parse(text), 4);
+  assert.deepEqual(fences.map(fence => [fence.contentStartLine, fence.lineCount, text.slice(fence.contentFrom, fence.contentTo),
+    fence.indentColumns]), [ [2, 'value'], [6, ''], [13, 'last'] ].map(([line, value]) =>
+      [line, 1, value, { columns: 0, footnoteNumber: null }]), 'Closed, blank and unfinished fence lines keep exact bounds');
+}
+{
+  const text = 'First `local` words.\n\nLater `remote` words.\n\n[more](elsewhere)';
+  const tree = outerParser.parse(text), paragraph = tree.topNode.firstChild!;
+  const ranges = collectMarkdownLiteralRanges(EditorState.create({ doc: text }), tree, paragraph);
+  assert.deepEqual(ranges, [{ from: 6, to: 13 }], 'a Lezer paragraph scope ends before literals in following paragraphs');
+}
+{
+  const optimized = withParagraphLayouts(outerParser);
+  const rows = Array.from({ length: 9 }, (_, i) => `Row **${i}** datum \`${i}0\` [entry ${i}](#record-${i})`);
+  const text = rows.join('\n\n');
+  const tree = optimized.parse(text);
+  assert.deepEqual(tree, outerParser.parse(text), 'each paragraph retains its exact syntax, offsets and context');
+  const a = tree.children[1] as Tree, b = tree.children[2] as Tree;
+  assert.notEqual(a, b, 'different words require distinct Tree identities');
+  assert.equal(a.children[0], b.children[0], 'repeated numbering can share packed markup');
+  const parseOpening = (source: string) => {
+    const doc = Text.of(source.split('\n'));
+    rememberDocumentTextProjection(doc, source);
+    const actual = optimized.parse(new language.DocInput(doc));
+    assert.deepEqual(actual, outerParser.parse(new language.DocInput(doc)), source.slice(0, 80));
+    return actual;
+  };
+  const table = '| Item | Count |\n| --- | ---: |\n| 中文 1 | 1 |';
+  const report = Array.from({ length: 125 }, (_, index) => {
+    const n = String(index).padStart(3, '0');
+    return ['## Section ' + n, '$$\nx_{' + n + '}\n$$', table.replaceAll('1', n),
+      '```ts\nconst value = ' + n + ';\n```', '中文 **' + n + '** `' + n + '` [entry](#row-' + n + ')'].join('\n\n');
+  }).join('\n\n') + '\n\n';
+  const reference = outerParser.parse(report);
+  const collector = independentMarkdownContext(reference.type, 4, false);
+  const reportTree = parseIndependentBlocks(optimized, report, collector.visit);
+  assert.ok(reportTree);
+  assert.deepEqual(reportTree, reference, 'independent layouts preserve the full balanced tree and offsets');
+  const compared = prepareMarkdownDocumentContext(Text.of(report.split('\n')), reference, 4);
+  const collected = collector.result();
+  assert.ok(collected);
+  assert.deepEqual(collected.code, compared.code);
+  assert.deepEqual(collected.footnotes, compared.footnotes);
+  assert.deepEqual(collected.blocks(), compared.blocks(), 'table lines, formula contents and literals use the current values');
+  for (const tail of ['> quoted', '- list', '---', '[ref]: link', 'a\n---', '    indented', '<!--',
+    '```js\nopen', 'text\ncontinuation', '$$\nx', 'A [^note]', 'A [[page]]', 'A &amp; B']) {
+    assert.equal(parseIndependentBlocks(optimized, report + tail + '\n\n'), undefined, tail);
+  }
+  const tables = ['1', '2', '3'].map(n => table.replaceAll('1', n)).join('\n\n') + '\n\n';
+  const opened = parseOpening(tables);
+  const second = opened.children[1] as Tree, third = opened.children[2] as Tree;
+  assert.notEqual(second, third, 'different cell values require independent blocks');
+  assert.equal(second.children[0], third.children[0], 'a proven table layout can reuse its packed syntax');
+  for (const tail of [
+    table, table + '\ncontinuation', table + '\n---', table.replace('1 |', '\\| |'),
+    table.replace('中文', '**1**'), table.replace('---:', 'bad'), table + '\n| ' + 'a'.repeat(1100) + ' |',
+    '> ' + table.replaceAll('\n', '\n> '), '```\n' + tables + '```', '<!--\n' + tables + '-->',
+    rows[1] + '\nunderlined\n---', rows[1] + '\n---', rows[1] + '\nnext line'
+  ]) parseOpening(tables + text + '\n\n' + tail + '\n\nAfter');
+  for (const line of [
+    'Item **1**, `a1`, [1][id1] and *italic*', '中文 **1** 编号 [版本 1](#1) 😀',
+    'A **1** and *1*\ncontinuation `1`', 'A **1** and *1* heading\n---',
+    '> quoted **1** [link](#1)', '- Item 1 **bold** [link](#1)', 'A **1** | number 1\n---|---\nx|y',
+    'A **1** and [^ref1] and [[doc1]]', 'A **1** and $1$ and \\(1\\)', 'A **1** and www.test1.net',
+    'A *1* &amp; <code>1</code>', 'A **1** ========== **1**', 'A **1** ' + 'more '.repeat(110)
+  ]) {
+    const sample = ['1', '2', '9', 'X', '12', '0'].map(d => line.replaceAll('1', d)).join('\n\n');
+    assert.deepEqual(optimized.parse(sample), outerParser.parse(sample), line);
+  }
+}
+{
+  const parser = withParagraphLayouts(outerParser);
+  const rows = Array.from({ length: 4200 }, (_, i) => `Row **${i}** datum \`${i}0\` [entry ${i}](#record-${i})`);
+  {
+    const sample = [...rows, '😀 `keep` <code>open', 'next</code> and H~2~O and x^2^',
+      'Before `raw` <code>local</code>', '| A | B |', '| --- | --- |', '| `cell` | [link](#id) |'].join('\n\n')
+      .replaceAll('|\n\n|', '|\n|');
+    const state = EditorState.create({ doc: sample }), parsed = parser.parse(sample);
+    const expected = collectMarkdownLiteralRanges(state, parsed, { from: 0, to: sample.length });
+    assert.ok(expected.some(range => range.htmlCode) && expected.some(range => range.script));
+    let inlineVisits = 0;
+    parsed.iterate = spec => iterate.call(parsed, { ...spec, enter(node) {
+      if (node.name === 'InlineCode') inlineVisits++;
+      return spec.enter(node);
+    } });
+    assert.deepEqual(collectMarkdownLiteralRanges(state, parsed), expected,
+      'Packed paragraphs and tables preserve literal bounds and rich metadata without duplicate fallback ranges');
+    assert.ok(inlineVisits < 20, 'Large documents should skip individual cursor visits inside packed prose');
+  }
+  let doc = Text.of(rows.join('\n\n').split('\n')), tree = parser.parse(new language.DocInput(doc));
+  for (const [row, insert] of [[1, '字'], [4199, '*more*'], [8399, '😀'], [1, ' ']] as const) {
+    const from = doc.line(row).to, next = doc.replace(from, from, Text.of([insert]));
+    const replaced = reparseIsolatedParagraph(parser, tree, doc, next,
+      { fromA: from, toA: from, fromB: from, toB: from + insert.length });
+    assert.ok(replaced, 'isolated paragraph edits must reuse the surrounding structure');
+    assert.ok(tree.children.some((child, i) => replaced.children[i] === child), 'unaffected balancing groups survive');
+    assert.deepEqual(replaced, outerParser.parse(new language.DocInput(next)), 'complete syntax after isolated edit');
+    doc = next; tree = replaced;
+  }
+  for (const source of ['> before\n>\n> text', 'before\ntext', 'text\n---', '    text', '## text',
+    '```\n\ntext\n\n```', '<!--\n\ntext\n\n-->', 'text\n\n|a|\n|-|\n|b|']) {
+    const before = Text.of(source.split('\n')), pos = source.indexOf('text');
+    const insert = source.startsWith('text') ? '# ' : 'Z';
+    const next = before.replace(pos, pos, Text.of([insert]));
+    assert.equal(reparseIsolatedParagraph(parser, parser.parse(source), before, next,
+      { fromA: pos, toA: pos, fromB: pos, toB: pos + insert.length }), undefined, source);
+  }
+}
+{
+  const report = '# Repeated section\n\n**Introduction** ' + 'Some words in a long report. '.repeat(340)
+    + '\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n> quote\n\n```js\ntext\n```\n\nNote[^a].\n\n[^a]: Global\n\n';
+  const source = 'Preamble\n\n' + report.repeat(112) + '# Different ending\n\nEnd.';
+  const doc = Text.of(source.split('\n'));
+  const fragments = repeatedMarkdownSections(outerParser, doc, source);
+  assert.ok(fragments.length > 50);
+  const reused = outerParser.parse(new language.DocInput(doc), fragments);
+  const fresh = outerParser.parse(new language.DocInput(doc));
+  const positions = (tree: Tree) => {
+    const result: number[] = [];
+    tree.iterate({ enter(node) { result.push(node.type.id, node.from, node.to); } });
+    return result;
+  };
+  assert.deepEqual(positions(reused), positions(fresh));
+  const modified = source.slice(0, 700_000) + '**bold**!' + source.slice(700_009);
+  const changed = Text.of(modified.split('\n'));
+  const partial = repeatedMarkdownSections(outerParser, changed, modified);
+  assert.ok(partial.length && partial.every(fragment => fragment.to <= 700_000));
+  const after = outerParser.parse(new language.DocInput(changed), partial);
+  assert.deepEqual(positions(after), positions(outerParser.parse(new language.DocInput(changed))));
+  const fenced = '````\n' + source;
+  assert.deepEqual(repeatedMarkdownSections(outerParser, Text.of(fenced.split('\n')), fenced), []);
+  // Vary heading lengths and the intervening sections. Only complete equal
+  // sections with real root headings in the source tree may be offered.
+  const chapters = Array.from({ length: 510 }, (_, i) =>
+    '## Chapter ' + i + '\n\n' + (i === 310 ? '~~~~markdown\n\n' : '')
+      + (i === 185 ? report.replace('Introduction', 'Revised') : report)
+      + (i === 310 ? '# Inside fence\n\n~~~~\n\n' : '')
+      + '## Summary ' + i + '\n\n' + 'Notes. '.repeat(i % 17 + 2) + '\n\n');
+  const irregular = chapters.join(''), mixedDoc = Text.of(irregular.split('\n'));
+  const recurring = repeatedMarkdownSections(outerParser, mixedDoc, irregular);
+  assert.ok(recurring.length > 300);
+  const revised = irregular.indexOf('Revised');
+  assert.ok(!recurring.some(fragment => fragment.from <= revised && revised < fragment.to));
+  assert.deepEqual(positions(outerParser.parse(new language.DocInput(mixedDoc), recurring)),
+    positions(outerParser.parse(new language.DocInput(mixedDoc))), 'reuse must respect fenced destinations and changed inline text');
+  const unique = chapters.map((chapter, i) => chapter.replace('# Repeated', '# Series ' + i)).join('');
+  assert.deepEqual(repeatedMarkdownSections(outerParser, Text.of(unique.split('\n')), unique), []);
+}
+{
   const count = 512;
   const text = 'H~2~O and x^2^ with formula $x+1$.\n\n'.repeat(count);
   const state = EditorState.create({ doc: text }), tree = outerParser.parse(text);
@@ -115,21 +293,64 @@ const outerParser = (markdownLanguage.parser as MarkdownParser).configure([...in
   const prose = '一段纯正文。 Ordinary words and numbers 123.\n'.repeat(1_000);
   observed.parse(prose);
   assert.equal(probes, 0, 'unmarked prose must not dispatch inline syntax rules for every character');
+  observed.parse(prose + '**important**');
+  assert.ok(probes < 32, 'a trailing style must not force per-character dispatch over its prose prefix: ' + probes);
+  probes = 0;
+  observed.parse('**important** ' + prose + '`code` ' + prose);
+  assert.ok(probes < 32, 'resume skipping plain text after each inline style: ' + probes);
   const full = outerParser.configure({ remove: ['PlainInlineText'] });
   const ranges = (tree: Tree) => {
     const nodes: [string, number, number][] = [];
     tree.iterate({ enter(node) { nodes.push([node.name, node.from, node.to]); } });
     return nodes;
   };
+  const short = ['短句', '*x*', '**加粗**', '~~s~~', '==h==', '~i~', '^2^', 'x@y.test', 'www.a.cc',
+    'https://x.cn', 'a  \nb', 'a\\\nb', '[甲](#x)', '![x](a)', '&gt;', '`a`', '<i>', '$x$', '🙂', '1:2', '![[a]]'];
+  for (const left of short) for (const right of short) {
+    const sample = left + ' ' + right;
+    assert.deepEqual(ranges(outerParser.parse(sample)), ranges(full.parse(sample)), 'short mixed syntax: ' + sample);
+  }
   for (const suffix of ['', '**em** _x_ ~~strike~~ ~sub~ ^sup^ ==mark==', '[a](b) ![[asset]] &amp; <u>x</u>',
     'www.example.org', 'https://example.org', 'name@example.org', 'mailto:user@example.org',
-    'hard   \nbreak', 'escape\\* and `code`', '$x$ and <code>literal</code>']) {
+    'hard   \nbreak', 'escape\\* and `code`', '$x$ and <code>literal</code>',
+    'email_user@example.org **bold**', 'word    \nhard break', 'www.example.org/**x**']) {
     const sample = '> quoted prose with enough letters to exercise an inline paragraph.\n> ' + suffix + '\n\n'
-      + prose.slice(0, 300) + suffix;
+      + prose.slice(0, 300) + suffix + '\n\n**before** ' + prose.slice(0, 300) + suffix + ' plain after _end_';
     assert.deepEqual(ranges(observed.parse(sample)), ranges(full.parse(sample)), 'preserve syntax and offsets for ' + suffix);
   }
 }
+{
+  const text = 'Ordinary paragraph with **strong**, _emphasis_ and ~~strike~~.\n\n'.repeat(1000);
+  const doc = Text.of(text.split('\n')), tree = outerParser.parse(text);
+  traversals = 0;
+  Tree.prototype.iterate = function (...args) { traversals++; return iterate.apply(this, args); };
+  try {
+    const context = prepareMarkdownDocumentContext(doc, tree, 4);
+    assert.deepEqual(context.code, []);
+    assert.deepEqual(context.blocks(), { blocks: [], literals: [], math: [], details: [], htmlStyles: '' });
+    assert.ok(traversals <= 1, 'formatted prose must not require separate full scans for each absent feature: ' + traversals);
+  } finally { Tree.prototype.iterate = iterate; }
+}
+{
+  const mixed = [
+    '# Heading[^n]', 'References [^n][^m], [^n], [ordinary](url), `[^n]`, [^n](url).',
+    '> - item[^m]\n>\n>   ~~~mermaid\n>   graph TD; A-->B\n>   ~~~',
+    '    [^n]: literal', '| A | B |\n| --- | --- |\n| [^m] | $x$ |',
+    '<details>\n<summary>Fold</summary>\n\nInside.\n\n</details>',
+    '<span>Standalone</span>', '$$\nx^2\n$$', '~~~math\ny^2\n~~~',
+    '[^n]: First note', '[^m]: Second note', 'End.'
+  ].join('\n\n') + '\n\n';
+  const prepare = (text: string) => {
+    const snapshot = prepareMarkdownDocumentContext(Text.of(text.split('\n')), outerParser.parse(text), 4);
+    return { notes: snapshot.footnotes, code: snapshot.code, presentation: snapshot.blocks() };
+  };
+  const expected = prepare(mixed);
+  assert.ok(expected.notes.references.length > 2 && expected.code.length >= 2);
+  assert.deepEqual(prepare(mixed + '\n'.repeat(8100)), expected,
+    'The sparse worker index must preserve exact code, HTML, table, math and footnote facts');
+}
 for (const sample of [
+  '    indented\n\nwww.example.org\n\nA ~sub~ and ^sup^, a@example.org.\n',
   'Reference[^n], literal `[^unused]`.\n\n[^n]: **Definition**\n\n    continued\n\n    ```\n    literal[^unused]\n    ```\n\n[^unused]: Unused\n',
   'Formula[^n].\n\n[^n]: Definition\n\n    ```math\n    x^2\n    ```\n\n    $$\n    y^2\n    $$\n',
   '> | A | B |\n> | --- | --- |\n> | one | two |\n\n```mermaid\ngraph TD; A-->B\n```\n\n$$\nx^2\n$$\n\n<div>HTML</div>\n',
@@ -204,7 +425,7 @@ function sourceContext(source: string, tabSize: number): MarkdownSourceContext {
 const facts = ({ footnotes, code, blocks }: MarkdownSourceContext) => ({ footnotes, code, blocks });
 for (const tabSize of [2, 4, 8]) {
   const previous = sourceContext(projectionSource, tabSize), original = structuredClone(facts(previous));
-  for (const text of ['Editable intro.', '**Formatted** word with a [link](https://example.invalid).', 'Quoted body.', 'List body.',
+  for (const text of ['Heading', 'Editable intro.', '**Formatted** word with a [link](https://example.invalid).', 'Quoted body.', 'List body.',
     'Mixed **editable** H~2~O, $x+1$ with a [link](file.md) and $y$.',
     'Definition', 'continuation', 'Nested item.', 'Nested quote.', 'Continuation body.', 'Inside details.', 'Tail prose.']) {
     for (const edit of [{ from: projectionSource.indexOf(text), insert: 'New ' },

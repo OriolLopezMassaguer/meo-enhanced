@@ -194,6 +194,26 @@ try {
       const view = (window as any).scrollLayoutEditor.view;
       for (let n = 0; n < 12; n++) await new Promise(requestAnimationFrame);
       const block = view.contentDOM.querySelector(kind === 'table' ? '.meo-md-html-table-wrap' : '.meo-mermaid-block')!;
+      if (kind === 'mermaid') {
+        if (block.getAttribute('aria-busy') === 'true') throw new Error('A settled diagram is waiting for its own busy marker');
+        // A different visible resource must still hold the outer reveal.
+        const controller = (window as any).RenderedBlockScrollLayoutHarness.getViewportController(view);
+        block.setAttribute('aria-busy', 'true');
+        let revealed = false;
+        const ready = controller.whenPresentationSettled(5000).then(() => { revealed = true; });
+        for (let n = 0; n < 10; n++) await new Promise(requestAnimationFrame);
+        if (revealed) throw new Error('Viewport reveal ignored a pending resource');
+        block.removeAttribute('aria-busy');
+        await ready;
+        // A settled view needs one initial reading and two further stable
+        // frames. Budget one extra frame for a measurement already scheduled.
+        let frames = 0, done = false;
+        const count = () => { if (!done) { frames++; requestAnimationFrame(count); } };
+        requestAnimationFrame(count);
+        await controller.whenPresentationSettled(5000);
+        done = true;
+        if (frames < 3 || frames > 4) throw new Error('Unexpected stable viewport frame count: ' + frames);
+      }
       const scroller = view.scrollDOM;
       scroller.scrollTop += block.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 650;
       for (let n = 0; n < 8; n++) await new Promise(requestAnimationFrame);

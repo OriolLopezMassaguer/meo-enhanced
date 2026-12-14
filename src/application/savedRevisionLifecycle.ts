@@ -63,6 +63,7 @@ export function createSavedRevisionLifecycle(
 ): SavedRevisionLifecycle {
   let unavailableReason: SavedRevisionUnavailableReason | null = null;
   let generation = 0;
+  let oversizedRefresh: { generation: number; version: number } | undefined;
   let refreshPending = false;
   let refreshRunning: Promise<void> | null = null;
   let scheduled: { cancel(): void } | null = null;
@@ -86,9 +87,12 @@ export function createSavedRevisionLifecycle(
       while (refreshPending && !disposed) {
         refreshPending = false;
         const readGeneration = generation;
+        const version = dependencies.readDocumentVersion();
         const result = await readWithRecovery();
         if (disposed) return;
         if (readGeneration !== generation) continue;
+        oversizedRefresh = !result.ok && result.reason === 'too-large'
+          ? { generation: readGeneration, version } : undefined;
         const previousUnavailableReason = unavailableReason;
         const recoveredFromUnavailable = noteResult(result);
         await dependencies.onRefresh({ result, previousUnavailableReason, recoveredFromUnavailable });
@@ -110,6 +114,12 @@ export function createSavedRevisionLifecycle(
 
   return {
     async readInitial() {
+      // A startup refresh populates the tracker for readable files. Oversized
+      // files have no tracker entry, but the same size check is still valid
+      // until a watcher, save, explicit refresh or document edit intervenes.
+      const checked = oversizedRefresh;
+      oversizedRefresh = undefined;
+      if (checked?.generation === generation && checked.version === dependencies.readDocumentVersion()) return null;
       const result = await readWithRecovery();
       if (disposed) return null;
       noteResult(result);

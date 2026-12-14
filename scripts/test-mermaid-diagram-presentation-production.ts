@@ -194,7 +194,24 @@ async function main(): Promise<void> {
 
       editor.destroy();
       await settle(30);
+      const standalone = [];
+      for (const [text, selector] of [
+        ['```mermaid\ngraph TD\nA-->B\n```', '.meo-mermaid-svg-wrapper svg'],
+        ['$$\nx^2\n$$', '.katex'],
+        ['```math\nx^2\n```', '.katex']
+      ] as const) {
+        const opening = harness.createEditor({ parent: document.getElementById('app')!,
+          text, initialMode: 'live', onApplyChanges() {} });
+        await settle();
+        const rendered = !!opening.view.dom.querySelector(selector)
+          && !opening.view.dom.querySelector('.meo-mermaid-editing-preview') && opening.getText() === text;
+        opening.view.dispatch({ selection: { anchor: text.indexOf('\n') + 1 } });
+        await settle();
+        standalone.push({ rendered, editable: opening.view.contentDOM.textContent.includes(text.split('\n')[1]!) });
+        opening.destroy();
+      }
       return {
+        standalone,
         firstRenderYielded,
         shared,
         rawIsolation,
@@ -213,6 +230,7 @@ async function main(): Promise<void> {
     });
 
     assert.equal(result.firstRenderYielded, true, 'Initial diagram computation must yield beyond editor initialization');
+    assert.deepEqual(result.standalone, Array(3).fill({ rendered: true, editable: true }));
     assert.deepEqual(result.shared, {
       renderCalls: 1,
       calls: [{ source: 'graph TD\nA-->B', identity: result.shared.calls[0]?.identity }],

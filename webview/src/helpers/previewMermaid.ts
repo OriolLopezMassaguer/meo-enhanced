@@ -166,6 +166,7 @@ export function createPreviewMermaidRenderer(
 ) {
   let activeGroup: ReturnType<MermaidDiagramRenderResources['acquireGroup']> | null = null;
   let latestRenderGeneration = 0;
+  let yieldingToLive = false;
   let renderTail: Promise<void> = Promise.resolve();
   let paletteSnapshot: PreviewMermaidPaletteSnapshot | null = null;
   let active: { document: Document; key: string; styles: ChildNode | null; current(): boolean;
@@ -178,6 +179,7 @@ export function createPreviewMermaidRenderer(
     isCurrent: () => boolean = () => true,
     commit: PreviewMermaidCommit = (mutate) => mutate()
   ): Promise<void> => {
+    if (yieldingToLive) return Promise.resolve();
     const preset = frameDocument.documentElement.dataset.meoPreviewPreset ?? 'default';
     const revision = frameDocument.documentElement.dataset.meoPreviewPresetRevision ?? '';
     const contextKey = JSON.stringify([appearance, preset, revision]);
@@ -286,6 +288,14 @@ export function createPreviewMermaidRenderer(
 
   return {
     render,
+    setYieldingToLive(value: boolean): boolean {
+      if (yieldingToLive === value) return false;
+      yieldingToLive = value;
+      // The shared engine cannot switch themes mid-render. Invalidate the
+      // batch at its existing checkpoints and let the active lease unwind.
+      if (value) latestRenderGeneration++;
+      return true;
+    },
     dispose() {
       latestRenderGeneration += 1;
       activeGroup?.end();

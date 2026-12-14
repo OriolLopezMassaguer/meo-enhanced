@@ -14,6 +14,7 @@ import { installModeLoadingReadiness } from './mode-loading-readiness';
 /** Exercise the actual HTML shell, emitted modules and final-width outline together. */
 export async function checkStartupPresentation(browser: Browser): Promise<void> {
   const dist = path.resolve('webview/dist');
+  const shared: string[] = JSON.parse(fs.readFileSync(path.join(dist, 'preload.json'), 'utf8'));
   const directory = '.local/test-artifacts/startup-presentation';
   fs.mkdirSync(directory, { recursive: true });
   const large = createLargeDocumentFixtures().find(fixture => fixture.kind === 'lines-heavy')!.text;
@@ -27,7 +28,7 @@ export async function checkStartupPresentation(browser: Browser): Promise<void> 
         ? `<style>:root{--vscode-editor-background:${new URL(request.url).searchParams.has('alpha') ? 'rgba(241,243,245,.5)' : '#f1f3f5'};--vscode-editor-foreground:#24292f;--vscode-focusBorder:#0069cc}</style>`
         : `<style>:root{--vscode-editor-background:${new URL(request.url).searchParams.has('alpha') ? 'rgba(32,38,46,.5)' : '#20262e'};--vscode-editor-foreground:#e5e5e5;--vscode-focusBorder:#55aaff}</style>`)
       + '<link rel="stylesheet" href="/index.css"><link rel="stylesheet" href="/katex/katex-embedded.css">'
-      + webviewPreloadModules(false).map(module => `<link rel="modulepreload" href="/${module}">`).join('')
+      + [...shared, ...webviewPreloadModules(false)].map(module => `<link rel="modulepreload" href="/${module}">`).join('')
       + `<body class="vscode-${new URL(request.url).searchParams.get('appearance')}" data-meo-statistics-worker-src="/document-statistics-worker.js" data-meo-katex-src="/katex/katex-embedded.css" `
       + 'data-meo-shiki-worker-src="/shiki-highlight-worker.js" data-meo-markdown-worker-src="/markdown-parse-worker.js">'
       + `<div id="app">${getWebviewPreloadShellMarkup()}</div><script type="module" src="/index.js"></script>`,

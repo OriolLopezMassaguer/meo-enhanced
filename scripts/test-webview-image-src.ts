@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { mock } from 'bun:test';
 import { URI as TestUri } from 'vscode-uri';
+import { MarkdownParser, parser } from '@lezer/markdown';
 import { encodeMarkdownPath } from '../src/foundation/linkDestination';
 
 const existingFiles = new Map<string, Uint8Array>();
@@ -37,7 +38,9 @@ mock.module('vscode', () => ({
 }));
 
 const {
+  collectWebviewImageResources,
   collectWebviewImageResourceRoots,
+  prepareOpeningImageResources,
   resolveLocalLinkTargetUri,
   resolveWebviewImageSrc
 } = await import('../src/shared/documentLinks');
@@ -97,6 +100,86 @@ assert(missingResult === '', 'missing image was exposed as an authorized resourc
 assert(localWebview.optionsAssignments === 0, 'local image path variants changed webview options');
 assert(reads() === 0, 'local image path variants unnecessarily copied image bytes');
 
+const prose = 'Text with [links](file.md) and **formatting**.\n\n'.repeat(20_000);
+const withoutImages = collectWebviewImageResources(prose, documentUri as never);
+assert(!withoutImages.roots.length && !withoutImages.localImages.length, 'ordinary links must not grant image access');
+{
+  const prefix = prose + prose;
+  const tail = prefix + '![last](local.png)\n\n~~~md\n![hidden](hidden.png)\n~~~\n\n'
+    + '> ![nested](./images/test-2.png)\n\n`![example](demo.png)`\n\n\\![escaped](skip.png)';
+  const prepared = prepareOpeningImageResources(tail, documentUri as never);
+  assert(typeof prepared.localImages === 'function' && prepared.roots.length === 0,
+    'distant local images must not delay opening or grant additional roots');
+  const read = prepared.localImages;
+  let yielded = false;
+  const loading = read(() => { assert(yielded, 'parsing must yield to editor initialization'); return false; });
+  yielded = true;
+  const images = await loading;
+  assert(JSON.stringify(images) === JSON.stringify(collectWebviewImageResources(tail, documentUri as never).localImages)
+    && images.length === 2, 'deferred dimensions must use only actual Markdown images');
+  assert((await read(() => true)).length === 0, 'disposing before discovery cancels the scan');
+  for (const extra of [
+    '![external](../external.jpg)', '![encoded](%2e%2e/external.jpg)', '![absolute](/external.jpg)',
+    '![drive](C:/external.jpg)', '![slash](..\\external.jpg)', '![nested [x]](../other.jpg)',
+    '![line\nbreak](../other.jpg)', '![uri](file:///other.png)', '![title](../external.jpg "external")'
+  ]) {
+    const sample = tail + '\n\n' + extra;
+    const opening = prepareOpeningImageResources(sample, documentUri as never);
+    assert(Array.isArray(opening.localImages) && JSON.stringify(opening) === JSON.stringify(collectWebviewImageResources(sample, documentUri as never)),
+      'a potential external or complex path must keep exact initial permissions: ' + extra);
+  }
+  assert(Array.isArray(prepareOpeningImageResources('![cover](local.png)\n\n' + tail, documentUri as never).localImages),
+    'the cover must retain early image sizing even when the book has distant images');
+}
+{
+  const parseInline = MarkdownParser.prototype.parseInline;
+  let inlineCalls = 0;
+  MarkdownParser.prototype.parseInline = function (text, offset) {
+    inlineCalls++;
+    return parseInline.call(this, text, offset);
+  };
+  try {
+    const tail = collectWebviewImageResources(prose + '![last](local.png)', documentUri as never);
+    assert(tail.localImages.length === 1 && tail.localImages[0]?.filePath === localImage.fsPath,
+      'a distant image must be discovered even after skipping ordinary paragraphs');
+    assert(inlineCalls === 1, 'only the last of 20,001 paragraphs should require inline parsing');
+  } finally { MarkdownParser.prototype.parseInline = parseInline; }
+}
+const cover = collectWebviewImageResources(
+  '~~~md\n![ignored](ignored.png)\n~~~\n\n' +
+  `> ![nested\n> cover](${externalTarget}\n> "title")\n\n` + prose, documentUri as never);
+assert(cover.localImages.length === 1 && cover.localImages[0]?.filePath === externalImage.fsPath,
+  'complete the last multiline image block and exclude fenced examples before skipping the remaining prose');
+const trailingFence = collectWebviewImageResources(
+  `![first](${externalTarget})\n\n~~~\n![last](ignored.png)\n~~~\n\n` + prose, documentUri as never);
+assert(trailingFence.localImages.length === 1 && trailingFence.localImages[0]?.filePath === externalImage.fsPath,
+  'an image marker in a code fence must not grant resource access');
+{
+  const section = '# Chapter\n\n' + 'Ordinary **bold** and [links](read.md). '.repeat(300)
+    + '\n\n> ![nested\n> image](local.png\n> "title")\n\n~~~md\n![example](../example/hidden.png)\n~~~\n\n'
+    + 'Inline `![in code](../code/no.png)` and \\![escaped](../escaped/no.png).\n\n';
+  const repeated = section.repeat(90);
+  for (const sample of [
+    repeated, repeated + '# Tail\n\n[![linked](tail.png)](link.md)',
+    '~~~md\n' + repeated + '~~~\n\n![final](tail.png)',
+    '<!--\n' + repeated + '-->\n\n![final](tail.png)',
+    prose + prose + '## Last ![heading](tail.png)\n',
+    prose + prose + '    ![indented](../hidden/no.png)\n'
+  ]) {
+    const expected: string[] = [];
+    parser.parse(sample).iterate({ enter(node) {
+      if (node.name !== 'Image') return;
+      const url = node.node.getChild('URL');
+      if (url) expected.push(sample.slice(url.from, url.to));
+      return false;
+    } });
+    const actual = collectWebviewImageResources(sample, documentUri as never);
+    assert(JSON.stringify(actual.localImages.map(image => image.src)) === JSON.stringify(expected),
+      'Image discovery must match full Markdown parsing through the last candidate, including repeated blocks');
+    assert(actual.roots.length === Number(expected.length > 0)
+      && actual.roots.every(root => root.fsPath === documentDirectory), 'Ignored image examples cannot add resource roots');
+  }
+}
 const collectedRoots = collectWebviewImageResourceRoots(
   `![external](${externalTarget})`,
   documentUri as never

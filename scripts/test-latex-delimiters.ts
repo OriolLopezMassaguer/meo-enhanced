@@ -28,6 +28,9 @@ import { getPreviewPreset, previewPresets } from '../src/foundation/previewPrese
   grammar.parse(source).iterate({ enter(node) { if (node.name === 'InlineMath') formulas++; } });
   assert.equal(formulas, 1000);
   assert.equal(passes, 0, 'simple formulas should not reparse the entire mixed paragraph for exclusions');
+  const display = grammar.parse('$$\nS_{12} = \\sum_{j=1}^{12} x_j\n$$');
+  assert.equal(display.topNode.firstChild?.firstChild?.name, 'InlineMath');
+  assert.equal(passes, 0, 'plain display math has no literal candidates to parse');
   const nested = grammar.parse('$x [a](u$) + 1$ and $a [b](url) + c$');
   assert.equal(passes, 1, 'possible nested literals still use the shared full context once');
   assert.equal(nested.topNode.firstChild?.getChildren('InlineMath').length, 2);
@@ -105,6 +108,22 @@ for (const latexDelimiters of [false, true]) {
   }
 }
 for (const on of [false, true]) {
+  const distant = 'Ordinary words.\n\n' + 'More text.\n\n'.repeat(1000) + (on ? '\\[' : '$$') + '\n\\al';
+  const initial = EditorState.create({ doc: distant, extensions: [latexDelimitersFacet.of(on)] });
+  const initialTree = parser(on).parse(distant);
+  collectDocumentMathRanges(initial, initialTree);
+  let tail = initial.doc;
+  while (tail.children) tail = tail.children.at(-1)!;
+  assert.notEqual(tail, initial.doc);
+  let reads = 0;
+  const original = tail.sliceString;
+  tail.sliceString = function (...args) { reads++; return original.apply(this, args); };
+  try {
+    assert.equal(getMathCompletionBody(initial, 8, initialTree), null);
+    assert.equal(reads, 0, 'a first-line caret must not scan the distant tail for display markers');
+    assert.ok(getMathCompletionBody(initial, distant.length, initialTree)?.display,
+      'a negative local result must not hide a later unfinished display');
+  } finally { tail.sliceString = original; }
   const body = 'A [link](path) and $x$.\n\n$$\na+b\n$$\n\n' + (on ? '\\[\ny\n\\]\n\n' : '');
   const text = body.repeat(600) + 'Ordinary prose near the end.';
   const state = EditorState.create({ doc: text, extensions: [latexDelimitersFacet.of(on)] });

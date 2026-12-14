@@ -77,8 +77,8 @@ export function isUnindentedTopLevelFence(state: EditorState, node: SyntaxNode):
     && state.doc.lineAt(node.from).from === node.from;
 }
 
-/** Physical payload bounds, including container prefixes but excluding real fence rows. */
-export function getFencedCodeBodyRange(state: EditorState, node: SyntaxNode): { from: number; to: number } | null {
+/** Compute physical fence and payload lines once for all source descriptors. */
+export function getFencedCodeLines(state: EditorState, node: SyntaxNode) {
   const opening = state.doc.lineAt(node.from);
   const last = state.doc.lineAt(Math.max(node.from, node.to - 1));
   const closing = node.lastChild;
@@ -86,7 +86,14 @@ export function getFencedCodeBodyRange(state: EditorState, node: SyntaxNode): { 
   const firstContentLine = opening.number + 1;
   const lastContentLine = last.number - (hasClosingFence ? 1 : 0);
   if (firstContentLine > lastContentLine) return null;
-  return { from: state.doc.line(firstContentLine).from, to: state.doc.line(lastContentLine).to };
+  const first = state.doc.line(firstContentLine);
+  return { opening, last, first, final: firstContentLine === lastContentLine ? first : state.doc.line(lastContentLine) };
+}
+
+/** Physical payload bounds, including container prefixes but excluding real fence rows. */
+export function getFencedCodeBodyRange(state: EditorState, node: SyntaxNode): { from: number; to: number } | null {
+  const lines = getFencedCodeLines(state, node);
+  return lines && { from: lines.first.from, to: lines.final.to };
 }
 
 export function resolvedSyntaxTree(state: EditorState, timeout: number = 50): Tree {
@@ -99,6 +106,41 @@ export function resolvedSyntaxTreeAt(state: EditorState, upto: number, timeout: 
 export function headingLevelFromName(name: string): number | null {
   const match = /^(?:ATXHeading([1-6])|SetextHeading([12]))$/.exec(name);
   return match ? Number(match[1] ?? match[2]) : null;
+}
+
+/** Block-only walks need not visit individual styles, cells or code tokens. */
+export function markdownBlockLeaf(name: string): boolean {
+  return name === 'Paragraph' || name === 'Table' || name === 'CodeBlock' || name === 'FencedCode'
+    || name === 'HTMLBlock' || name.startsWith('ATXHeading') || name.startsWith('SetextHeading');
+}
+
+// A worker snapshot has a complete outer Markdown tree with no mounted
+// languages. Several independent readers need the same handful of blocks.
+// Keep only these nodes, owned by this snapshot, never by an editing view.
+const workerBlocks = new WeakMap<EditorState, { tree: Tree; blocks: SyntaxNode[]; html: SyntaxNode[] }>();
+
+export function indexWorkerMarkdownBlocks(state: EditorState, tree: Tree, source: string): void {
+  const blocks: SyntaxNode[] = [], html: SyntaxNode[] = [];
+  tree.iterate({ mode: IterMode.IgnoreMounts, enter(node) {
+    if (node.name === 'FencedCode' || node.name === 'CodeBlock' || node.name === 'Table') blocks.push(node.node);
+    else if (node.name === 'HTMLBlock' || node.name === 'Paragraph' && /[\s<]/.test(source.charAt(node.from))) {
+      html.push(node.node);
+    }
+    if (markdownBlockLeaf(node.name)) return false;
+  } });
+  workerBlocks.set(state, { tree, blocks, html });
+}
+
+/** Visits disjoint code/table blocks, or HTML blocks and candidate paragraphs.
+ * Scoped or mounted reads retain the caller's original traversal semantics. */
+export function visitMarkdownBlocks(state: EditorState, tree: Tree, kind: 'blocks' | 'html',
+  spec: Omit<Parameters<Tree['iterate']>[0], 'leave'>): void {
+  const index = workerBlocks.get(state);
+  if (!index || index.tree !== tree || spec.from !== undefined || spec.to !== undefined) {
+    tree.iterate(spec);
+    return;
+  }
+  for (const node of index[kind]) spec.enter(node);
 }
 
 /** Content bounds exclude heading markers, including the entire Setext underline line. */
@@ -244,6 +286,9 @@ export function extractDetailsBlocks(
   state: EditorState,
   tree: Tree = resolvedSyntaxTree(state)
 ): DetailsBlockInfo[] {
+  // A length-only parser placeholder has no HTML nodes. Do not replace
+  // the worker's cached details with an empty result for this document.
+  if (tree.type.isAnonymous && !tree.children.length) return [];
   const cached = detailsSourceCache.get(state.doc);
   if (cached?.tree === markdownStructureIdentity(tree) && cached.tabSize === state.tabSize) return cached.blocks.map(block => ({ ...block }));
   const detailsBlocks: DetailsBlockInfo[] = [];
@@ -257,11 +302,11 @@ export function extractDetailsBlocks(
     summaryText: string;
     defaultCollapsed: boolean;
   }> = [];
-  tree.iterate({
+  visitMarkdownBlocks(state, tree, 'html', {
     mode: IterMode.IgnoreMounts,
     enter(node: any) {
       if (node.name !== 'HTMLBlock') {
-        return;
+        return markdownBlockLeaf(node.name) ? false : undefined;
       }
 
       const rawText = state.doc.sliceString(node.from, node.to);

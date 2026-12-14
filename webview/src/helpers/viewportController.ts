@@ -2316,12 +2316,31 @@ export class ViewportController {
   }
 
   /** Waits for the post-reconfiguration height map, anchor projection, and visible block geometry. */
-  async whenPresentationSettled(timeoutMs: number, isCurrent: () => boolean = () => true): Promise<void> {
+  whenPresentationSettled(timeoutMs: number, isCurrent: () => boolean = () => true): Promise<void> {
+    return this.waitForStableViewport(timeoutMs, isCurrent, true);
+  }
+
+  // A widget owns its busy flag until layout settles. Waiting for all busy
+  // flags here would make it wait for itself and other widgets doing the same.
+  whenWidgetLayoutSettled(timeoutMs: number, isCurrent: () => boolean): Promise<void> {
+    return this.waitForStableViewport(timeoutMs, isCurrent, false);
+  }
+
+  private async waitForStableViewport(timeoutMs: number, isCurrent: () => boolean, waitForResources: boolean): Promise<void> {
     if (this.destroyed || timeoutMs <= 0 && !this.hasActiveDocumentAnchorStabilization()) return;
     const deadline = performance.now() + timeoutMs;
     let previousSignature: string | null = null;
     let stableFrames = 0;
     await new Promise<void>((resolve) => {
+      // CodeMirror schedules its own RAF. Reserve that pass alongside the
+      // frame checkpoint so the sample can join it, instead of spending two
+      // frames per reading. Leave the current measure/write cycle first.
+      const schedule = () => {
+        requestAnimationFrame(sample);
+        queueMicrotask(() => {
+          if (!this.destroyed && isCurrent()) this.view.requestMeasure();
+        });
+      };
       const sample = () => {
         if (this.destroyed || !isCurrent() || performance.now() >= deadline && !this.hasActiveDocumentAnchorStabilization()) {
           resolve();
@@ -2351,7 +2370,7 @@ export class ViewportController {
               const rect = line.getBoundingClientRect();
               return rect.height > 0 && rect.bottom >= scrollerRect.top && rect.top <= scrollerRect.bottom;
             });
-            const hasPendingPresentation = Array.from(
+            const hasPendingPresentation = waitForResources && Array.from(
               this.view.contentDOM.querySelectorAll<HTMLElement>('[aria-busy="true"]')
             ).some((element) => {
               const rect = element.getBoundingClientRect();
@@ -2392,11 +2411,11 @@ export class ViewportController {
               resolve();
               return;
             }
-            requestAnimationFrame(sample);
+            schedule();
           }
         });
       };
-      requestAnimationFrame(sample);
+      schedule();
     });
   }
 
