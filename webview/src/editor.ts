@@ -271,6 +271,7 @@ type CreateEditorOptions = {
   onViewportChange?: () => void;
   initialMode?: EditableEditorMode;
   initialGitGutter?: boolean;
+  initialGitBaseline?: GitBaselinePayload;
   initialLongCodeBlockFolding?: boolean;
   initialTableStickyHeaderEnabled?: boolean;
   initialLatexDelimiters?: boolean;
@@ -329,6 +330,7 @@ export function createEditor({
   onViewportChange,
   initialMode = 'source',
   initialGitGutter = true,
+  initialGitBaseline,
   initialLongCodeBlockFolding = true,
   initialTableStickyHeaderEnabled = true,
   initialScrollBeyondLastLine = false,
@@ -2636,7 +2638,7 @@ export function createEditor({
       tableTransactionProvenanceAdapter.extension,
       tableHistoryFocusAdapter.extension,
       tablePendingDraftProjectionReporterFacet.of(() => publishPendingTableRecovery(view.state.doc)),
-      ...gitDiffGutterBaselineExtensions(),
+      ...gitDiffGutterBaselineExtensions(initialGitBaseline),
       gitGutterCompartment.of(startMode === 'live' ? gitDiffGutterLiveRenderExtensions() : gitDiffGutterRenderExtensions()),
       highlightActiveLine(),
       EditorView.lineWrapping,
@@ -3870,7 +3872,7 @@ export function createEditor({
     },
     async prepareLiveSyntax(isCurrent: () => boolean) {
       const current = () => !editorDestroyed && isCurrent();
-      if (!boundedEditorWork) return current();
+      if (!boundedEditorWork) return prepareLiveSyntax(view, current);
       const prepared = await prepareLiveSyntax(view, current);
       if (!prepared || !current()) return false;
       if (currentMode === 'live') publishPreparedLivePresentation(view);

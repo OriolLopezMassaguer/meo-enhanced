@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mock } from 'bun:test';
 import * as language from '@codemirror/language';
 import { ChangeSet, EditorState, StateEffect, Text } from '@codemirror/state';
+import type { EditorView } from '@codemirror/view';
 import { Tree } from '@lezer/common';
 import { markdownLanguage } from '@codemirror/lang-markdown';
 import type { MarkdownParser } from '@lezer/markdown';
@@ -18,8 +19,11 @@ import { projectMarkdownDocumentContext } from '../webview/src/markdownContextPr
 import type { MarkdownSourceContext } from '../webview/src/editor/markdownSourceContext';
 
 const ensure = language.ensureSyntaxTree;
+const force = language.forceParsing;
 let ensureCalls = 0;
+let forceCalls = 0;
 mock.module('@codemirror/language', () => ({ ...language,
+  forceParsing: (...args: Parameters<typeof force>) => { forceCalls++; return force(...args); },
   ensureSyntaxTree: (...args: Parameters<typeof ensure>) => { ensureCalls++; return ensure(...args); }
 }));
 const { editorMarkdownLanguage } = await import('../webview/src/liveMode');
@@ -54,6 +58,12 @@ const blocks = getLiveRenderedBlocks(state);
 assert.equal(blocks.filter(block => block.kind === 'table').length, 80);
 assert.ok(ensureCalls <= 1, `one structural discovery must resolve at most one syntax snapshot; got ${ensureCalls}`);
 const tree = language.syntaxTree(state);
+const { refreshLiveSyntax } = await import('../webview/src/editor/liveSyntaxPreparation');
+for (const bounded of [false, true]) {
+  forceCalls = 0;
+  refreshLiveSyntax({ state } as EditorView, bounded);
+  assert.equal(forceCalls, 0, 'A layout refresh must not reopen a completed Markdown structure for embedded code');
+}
 const republished = new Tree(tree.type, tree.children, tree.positions, tree.length, tree.propValues);
 assert.notEqual(republished, tree);
 assert.equal(markdownStructureIdentity(republished), markdownStructureIdentity(tree));

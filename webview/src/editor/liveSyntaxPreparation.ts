@@ -10,6 +10,10 @@ const PREPARATION_DEADLINE_MS = 10_000;
 /** Layout/mode changes must not force every embedded language to finish after
  * structural preparation has already made the document ready to edit. */
 export function refreshLiveSyntax(view: EditorView, bounded: boolean): void {
+  // A focus or layout recovery can immediately follow the first Live frame.
+  // Reopening a completed outer tree for remote fences here forces a second
+  // synchronous publication even when no visible Markdown has changed.
+  if (isCompleteMarkdownStructure(syntaxTree(view.state), view.state.doc.length)) return;
   if (!bounded) { forceParsing(view, view.state.doc.length, 500); return; }
   if (markdownStructureAvailable(view.state)) return;
   withMarkdownPreparationViewport(view.state, view.viewport, () => forceParsing(view, view.state.doc.length, PARSE_SLICE_MS));

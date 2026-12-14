@@ -2421,7 +2421,6 @@ let pendingSourceLineNumbers: InitMessage['sourceLineNumbers'] = 'on';
 let scrollBeyondLastLine = false;
 let previousVisibleSourceLineNumbers: Exclude<InitMessage['sourceLineNumbers'], 'off'> = 'on';
 let longCodeBlockFoldingEnabled = true;
-let gitClient: any = null;
 let pendingEditorFocus = false;
 let pendingDiagnostics: any[] = [];
 let pendingRevealSelection: { anchor: number; head: number; focus?: boolean } | null = null;
@@ -2891,7 +2890,7 @@ const applyDiagnosticsFromHost = (diagnostics: unknown): void => {
   if (editor?.setDiagnostics?.(markdownlint.merge(nextDiagnostics))) documentCheck.invalidate();
 };
 
-gitClient = createGitClient();
+const gitClient = createGitClient();
 
 const discardConfirmationWindowMs = 3000;
 let discardConfirmationTimer: number | null = null;
@@ -3472,6 +3471,7 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
     requestLinkCandidates: async input => { const result = await editorServicesTransport.request({ action: 'links', ...input }); return result && 'candidates' in result ? result.candidates : []; },
     openInputSuggestionSettings: setting => getSettingsWindow().openTypingSetting(setting),
     initialGitGutter: gitChangesGutterVisible,
+    initialGitBaseline: gitChangesGutterVisible ? gitClient.baseline : undefined,
     initialLongCodeBlockFolding: longCodeBlockFoldingEnabled,
     initialTableStickyHeaderEnabled: tableStickyHeaderEnabled,
     initialLatexDelimiters: latexDelimiters,
@@ -3564,7 +3564,6 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
   markdownlint.mounted();
   editorScrollToTopController.setScrollElement(editor.view.scrollDOM);
   documentStatistics.schedule();
-  if (gitChangesGutterVisible) gitClient?.applyBaselineToEditor(editor);
   syncGitDiffDetails();
   syncGitDiffLineHighlights();
   if (initialEditorPresentationPending) editorFocusController.armInitialEditorFocus();
@@ -4649,7 +4648,7 @@ function receiveHostMessage(rawMessage: unknown): void {
     if (message.payload.mode === 'git-head') {
       gitBaselineState = message.payload;
     }
-    gitClient?.handleMessage(message, { editor: gitChangesGutterVisible ? editor : undefined });
+    gitClient.handleMessage(message, { editor: gitChangesGutterVisible ? editor : undefined });
     presentChangesReview();
     return;
   }
