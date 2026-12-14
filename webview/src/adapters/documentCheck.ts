@@ -36,7 +36,6 @@ type CheckState = 'ready' | 'checking' | 'changed' | 'failed' | 'partial';
 export function createDocumentCheck(options: {
   root: HTMLElement;
   markdownlint: ReturnType<typeof createMarkdownlint>;
-  openSettings(): void;
   toast(message: string, kind: 'success' | 'info' | 'warning'): void;
   ruleHelp(code: string): void;
   language(): UiLanguage;
@@ -66,7 +65,7 @@ export function createDocumentCheck(options: {
   settings.type = 'button'; settings.className = 'format-button meo-check-settings';
   settings.append(createElement(Settings, { width: 15, height: 15 }));
   const quick = createCheckSettings(settings, options);
-  header.append(title, count, retry, settings, dismiss);
+  header.append(title, count, retry, settings, dismiss, quick.box);
   const status = document.createElement('div'); status.className = 'meo-check-status'; status.setAttribute('role', 'status');
   const navigation = createCheckGroups(options.language, () => {
     initialGroup = false;
@@ -100,7 +99,7 @@ export function createDocumentCheck(options: {
   const sideHandle = document.createElement('div');
   sideHandle.className = 'meo-check-resizer meo-check-width';
   body.append(status, empty, list);
-  panel.append(header, navigation.container, sideHandle, quick.box);
+  panel.append(header, navigation.container, sideHandle);
   options.root.append(panel);
   const finishWidth = options.bindWidthResizer(sideHandle);
   const overlaysEditor = () => options.root.querySelector('.editor-wrapper')!.getBoundingClientRect().right > panel.getBoundingClientRect().left + 1;

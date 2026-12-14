@@ -10058,7 +10058,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 }
 .meo-check-width:hover::before, body.check-width-resizing .meo-check-width::before { background: var(--meo-ui-accent); }
 .meo-check-header {
-  display: flex; flex: none; align-items: center; gap: 7px;
+  position: relative; display: flex; flex: none; align-items: center; gap: 7px;
   min-height: 46px; padding: 0 9px 0 16px;
 }
 .meo-check-header strong { font-size: 14px; font-weight: 600; white-space: nowrap; }
@@ -10067,31 +10067,43 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   min-width: 0; overflow: hidden; text-overflow: ellipsis;
   font-size: 12px; font-variant-numeric: tabular-nums;
 }
-.meo-check-header button { flex: none; color: var(--meo-ui-text-muted); }
-.meo-check-header button + button { margin-left: -4px; }
+.meo-check-header > button { flex: none; color: var(--meo-ui-text-muted); }
+.meo-check-header > button + button { margin-left: -4px; }
+.meo-check-header > .meo-check-settings[aria-expanded=true] {
+  background: var(--meo-ui-surface-selected); color: var(--meo-ui-text-selected);
+}
 .meo-check-quick:not([hidden]) {
-  position: absolute; z-index: 2; top: 40px; right: 8px; width: min(280px, 100% - 16px);
-  max-height: calc(100% - 48px); box-sizing: border-box; padding: 6px 12px 8px; overflow: auto;
+  position: absolute; z-index: 2; top: calc(100% - 4px); right: 8px;
+  width: max-content; max-width: calc(100vw - 16px); max-height: calc(100cqh - 100% - 4px);
+  box-sizing: border-box; padding: 4px; overflow: auto; overscroll-behavior: contain;
   background: var(--meo-ui-surface-raised); color: var(--meo-ui-text); user-select: none;
-  box-shadow: var(--meo-ui-shadow); border: 1px solid var(--meo-ui-border-float); border-radius: 9px;
+  box-shadow: var(--meo-ui-shadow); border: 1px solid var(--meo-ui-border-float); border-radius: 8px;
+  font-size: 12px;
 }
-.meo-check-quick :is(header, label, .meo-check-all-settings) {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; min-height: 36px;
+.meo-check-toggle, .meo-check-quick label {
+  display: flex; align-items: center; justify-content: space-between; gap: 24px;
+  box-sizing: border-box; width: 100%; min-height: 28px; padding: 2px 8px;
+  background: transparent; color: inherit; font: inherit; border: 0; border-radius: 6px; cursor: pointer;
 }
-.meo-check-quick header strong { font-weight: 600; }
-.meo-check-quick label { padding-block: 3px; font-size: 12px; cursor: pointer; }
-.meo-check-quick label:has(:disabled) { color: var(--meo-ui-text-disabled); cursor: default; }
-.meo-check-quick select {
-  min-height: 26px; padding: 1px 5px; color: inherit; font: inherit; background: var(--meo-ui-surface-field);
-  border: 1px solid var(--meo-ui-border-control); border-radius: 5px; max-width: 100%;
+.meo-check-quick label.meo-check-subsetting, .meo-check-subsetting .meo-check-toggle { padding-left: 22px; }
+/* Collapsed options still size the menu, keeping the switches in place. */
+.meo-check-quick .meo-check-subsetting[inert] {
+  visibility: hidden; height: 0; min-height: 0; padding-block: 0; overflow: hidden;
 }
-.meo-check-quick small:not([hidden]) { display: block; font-size: 11px; line-height: 16px; color: var(--meo-ui-text-muted); margin: -2px 0 6px; }
-.meo-check-quick [role='alert'] { color: var(--meo-ui-danger); padding-block: 6px; }
-.meo-check-quick .meo-check-all-settings {
-  margin: 5px 0 0; padding: 6px 0 0; width: 100%; color: var(--meo-ui-text); border: 0;
-  border-top: 1px solid var(--meo-ui-separator); background: none; font: inherit; font-size: 12px; cursor: pointer;
+.meo-check-toggle:hover, .meo-check-quick label:hover { background: var(--meo-ui-surface-hover); }
+.meo-check-toggle > span:first-child { display: inline-flex; align-items: center; gap: 5px; }
+.meo-check-timing { position: relative; display: flex; align-items: center; min-width: 0; }
+.meo-check-timing select {
+  appearance: none; min-width: 0; height: 24px; padding: 0 18px 0 4px; font: inherit; cursor: pointer;
+  text-align-last: right; color: inherit; background: transparent; border: 0; border-radius: 4px;
 }
-.meo-check-quick .meo-check-all-settings:hover { text-decoration: underline; }
+.meo-check-timing option { background: var(--meo-ui-surface-raised); color: var(--meo-ui-text); }
+.meo-check-timing svg { position: absolute; right: 0; color: var(--meo-ui-text-muted); pointer-events: none; }
+.meo-check-timing select:focus-visible { outline: 1px solid var(--meo-ui-focus); }
+.meo-check-quick [data-check-setting=writingSuggestions]::before {
+  content: ''; display: block; margin: 4px 8px; border-top: 1px solid var(--meo-ui-separator);
+}
+.meo-check-quick [role='alert'] { color: var(--meo-ui-danger); padding: 4px 8px; }
 .meo-check-status {
   padding: 6px 14px; color: var(--meo-ui-text-muted); font-size: 12px; overflow-wrap: anywhere;
 }

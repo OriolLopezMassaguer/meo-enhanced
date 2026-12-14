@@ -1,4 +1,5 @@
-import { createElement, ChevronRight, X } from 'lucide';
+import { ChevronDown, createElement, Info } from 'lucide';
+import { createTooltip } from './tooltip';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import { isLintMode, type CheckPreference } from '../../../src/protocol/markdownlint';
 import { settingsText } from '../application/settingsCatalog';
@@ -36,7 +37,6 @@ export function checkSettings(language: UiLanguage, markdownlint: ReturnType<typ
 export function createCheckSettings(trigger: HTMLButtonElement, options: {
   language(): UiLanguage;
   markdownlint: ReturnType<typeof createMarkdownlint>;
-  openSettings(): void;
 }) {
   const box = document.createElement('section');
   box.className = 'meo-check-quick';
@@ -50,6 +50,7 @@ export function createCheckSettings(trigger: HTMLButtonElement, options: {
   status.setAttribute('role', 'alert'); status.hidden = true;
   const updates: (() => void)[] = [];
   let events: AbortController | undefined;
+  let saveHint: ReturnType<typeof createTooltip> | undefined;
   const pending = new Set<CheckPreference['key']>();
   function present() {
     if (box.hidden) return;
@@ -72,63 +73,64 @@ export function createCheckSettings(trigger: HTMLButtonElement, options: {
   function close(restore = false) {
     if (box.hidden) return;
     events?.abort();
+    saveHint?.dispose();
+    saveHint = undefined;
     box.hidden = true;
     trigger.setAttribute('aria-expanded', 'false');
     if (restore) trigger.focus({ preventScroll: true });
   }
   function open(focusWriting = false) {
     if (!box.hidden) close();
-    const heading = document.createElement('strong');
-    heading.textContent = t('快捷设置', 'Quick settings');
-    box.setAttribute('aria-label', heading.textContent);
-    const dismiss = document.createElement('button');
-    dismiss.className = 'format-button'; dismiss.type = 'button';
-    dismiss.setAttribute('aria-label', t('关闭快捷设置', 'Close quick settings'));
-    dismiss.append(createElement(X, { width: 15, height: 15 }));
-    dismiss.addEventListener('click', () => close(true));
-    const header = document.createElement('header');
-    header.append(heading, dismiss);
-    box.replaceChildren(header);
+    box.setAttribute('aria-label', t('快捷设置', 'Quick settings'));
+    box.replaceChildren();
     updates.length = 0;
     status.hidden = true;
     for (const item of checkSettings(options.language(), options.markdownlint, save)) {
       const { control, title, enabled } = item;
-      const row = document.createElement('label');
+      const row = document.createElement(control.kind === 'choice' ? 'label' : 'div');
       row.dataset.checkSetting = item.id;
-      const text = document.createElement('span');
-      text.textContent = title;
-      row.append(text);
+      if (item.parent) row.className = 'meo-check-subsetting';
+      box.append(row);
       let input: HTMLSelectElement | HTMLButtonElement;
       if (control.kind === 'choice') {
+        const field = document.createElement('span');
+        field.className = 'meo-check-timing';
         const select = document.createElement('select');
         for (const choice of control.options) select.add(new Option(choice.label, choice.value));
         select.addEventListener('change', () => control.set(select.value));
+        field.append(select, createElement(ChevronDown, { width: 13, height: 13, 'aria-hidden': 'true' }));
+        const label = document.createElement('span');
+        label.textContent = title;
+        row.append(label, field);
         updates.push(() => { select.value = control.get(); });
         input = select;
       } else {
         const toggle = document.createElement('button');
-        toggle.type = 'button'; toggle.className = 'settings-switch';
-        toggle.setAttribute('role', 'switch'); toggle.append(createMenuSwitch());
+        toggle.type = 'button';
+        toggle.className = 'meo-check-toggle';
+        toggle.setAttribute('role', 'switch');
+        const label = document.createElement('span');
+        label.textContent = title;
+        if (item.id === 'lintOnSave' && item.description) {
+          const info = document.createElement('span');
+          info.className = 'more-tools-option-info';
+          info.append(createElement(Info, { width: 13, height: 13, 'aria-hidden': 'true' }));
+          info.addEventListener('click', event => event.stopPropagation());
+          label.append(info);
+          saveHint = createTooltip(info, { focusTarget: toggle, content: { kind: 'description', text: item.description } });
+        }
+        toggle.append(label, createMenuSwitch());
         toggle.addEventListener('click', () => control.set(!control.get()));
+        row.append(toggle);
         updates.push(() => toggle.setAttribute('aria-checked', String(control.get())));
         input = toggle;
       }
       input.setAttribute('aria-label', title);
-      updates.push(() => { input.disabled = enabled?.() === false; });
-      row.append(input);
-      box.append(row);
-      if (item.id === 'lintOnSave') {
-        const hint = document.createElement('small');
-        hint.textContent = t('保存时应用全部可用修复，可能改变排版。', 'Applies all fixes on save. This can change formatting.');
-        box.append(hint);
-        updates.push(() => { hint.hidden = input.disabled; });
-      }
+      if (enabled) updates.push(() => {
+        row.inert = input.disabled = !enabled();
+      });
     }
-    const more = document.createElement('button');
-    more.type = 'button'; more.className = 'meo-check-all-settings';
-    more.append(t('全部设置', 'All settings'), createElement(ChevronRight, { width: 15, height: 15 }));
-    more.addEventListener('click', () => { close(); options.openSettings(); });
-    box.append(status, more);
+    box.append(status);
     box.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
     present();

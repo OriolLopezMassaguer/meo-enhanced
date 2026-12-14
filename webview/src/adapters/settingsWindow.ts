@@ -452,14 +452,6 @@ export function createSettingsWindow(options: {
   present();
   function openWindow(next?: SettingsTab) { if (disposed) return; if (next) { search.value = ''; selectTab(next); } if (dialog.open) return; appearance.open(); present(); void options.imageLocation?.refresh(); options.extensionFeatures?.refresh(); dialog.showModal(); if (tab === 'about') about.open(); search.focus(); }
   return { open: openWindow, close: closeWindow,
-    openDocumentCheck() {
-      if (disposed) return;
-      openWindow('general');
-      const group = content.querySelector<HTMLElement>('#meo-settings-checks');
-      if (!group) return;
-      content.scrollTop += group.getBoundingClientRect().top - content.getBoundingClientRect().top - 16;
-      group.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
-    },
     checkPreferenceSaved(ok: boolean) {
       if (disposed || !dialog.open) return;
       status.hidden = ok;
