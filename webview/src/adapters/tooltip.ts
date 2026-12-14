@@ -547,9 +547,9 @@ export function bindTooltips(root: HTMLElement, options: {
       ?? parentLink?.getAttribute('href') ?? editableHref)?.trim();
     if (href && !linkButton && element.closest('.cm-editor.meo-mode-source')) return null;
     if (live && href && !linkButton && !element.closest('.meo-md-image-linked') && !linkModifier) return null;
-    const description = element.dataset.tooltip?.trim();
-    const parentDescription = (parentLink?.getAttribute('title') ?? parentLink?.dataset.tooltip)?.trim();
     const language = doc.documentElement.dataset.meoTooltipLanguage ?? doc.documentElement.lang;
+    const description = (language === 'zh-CN' ? element.dataset.tooltipZh ?? element.dataset.tooltip : element.dataset.tooltip)?.trim();
+    const parentDescription = (parentLink?.getAttribute('title') ?? parentLink?.dataset.tooltip)?.trim();
     const displayHref = href ? formatLinkDestination(href) : '';
     const destination = displayHref ? getUiStrings(language === 'zh-CN' ? 'zh-CN' : 'en').linkDestination(displayHref) : '';
     const descriptions = [...new Set([parentDescription, description].filter(value => value && value !== href))];
@@ -680,7 +680,7 @@ export function bindTooltips(root: HTMLElement, options: {
     refreshCurrent();
     activeTooltip?.reposition();
   });
-  observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['title', 'data-tooltip', 'data-tooltip-link-href', 'data-tooltip-command', 'data-tooltip-shortcut', 'data-tooltip-kind', 'data-tooltip-placement', 'data-tooltip-positioning', 'data-tooltip-live-update', 'data-meo-link-href', 'data-meo-preview-href', 'href', 'hidden', 'open'] });
+  observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['title', 'data-tooltip', 'data-tooltip-zh', 'data-tooltip-link-href', 'data-tooltip-command', 'data-tooltip-shortcut', 'data-tooltip-kind', 'data-tooltip-placement', 'data-tooltip-positioning', 'data-tooltip-live-update', 'data-meo-link-href', 'data-meo-preview-href', 'href', 'hidden', 'open'] });
   const appearance = new view.MutationObserver(() => {
     for (const state of frames.values()) if (state.doc) {
       state.doc.documentElement.dataset.meoTooltipAppearance = doc.documentElement.dataset.meoTooltipAppearance ?? doc.documentElement.dataset.editorAppearance ?? 'light';

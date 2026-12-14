@@ -8,7 +8,7 @@ import type { ExportFileFormat } from '../../../src/protocol/exportSnapshot';
 import { askBeforeExport } from './exportReview';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import { checkCountLabel, settingsText } from '../application/settingsCatalog';
-import { ruleTitle } from '../application/markdownlintRules';
+import { chineseLintTooltip, ruleTitle } from '../application/markdownlintRules';
 import { createCheckSettings } from './documentCheckSettings';
 import { createCheckGroups } from './documentCheckGroups';
 import { chooseFixes } from './markdownlintReview';
@@ -227,7 +227,7 @@ export function createDocumentCheck(options: {
     name.textContent = row.kind ? t(...labels[row.kind]) : isMarkdownlint(row) && row.code
       ? ruleTitle({ code: row.code, message: row.message }, options.language(), row.fixSide) : diagnosticLabel(row);
     if (isMarkdownlint(row)) {
-      name.dataset.tooltip = row.message;
+      name.dataset.tooltip = options.language() === 'zh-CN' ? chineseLintTooltip(row) ?? row.message : row.message;
       name.dataset.tooltipKind = 'description';
     }
     const fix = row.element.querySelector<HTMLButtonElement>('.meo-lint-fix');

@@ -1,3 +1,4 @@
+import { chineseLintTooltip } from '../application/markdownlintRules';
 import type { LintTarget } from '../../../src/foundation/documentIssues';
 import { RangeSetBuilder, StateEffect, StateField, type Transaction } from '@codemirror/state';
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
@@ -23,7 +24,7 @@ const severityClasses = [
   'meo-diagnostic-hint'
 ];
 
-export function diagnosticTitle(diagnostic: EditorDiagnostic): string {
+function diagnosticTitle(diagnostic: EditorDiagnostic): string {
   const parts: string[] = [];
   if (diagnostic.source) {
     parts.push(diagnostic.source);
@@ -34,6 +35,14 @@ export function diagnosticTitle(diagnostic: EditorDiagnostic): string {
   }
   const prefix = parts.length ? `${parts.join(' ')}: ` : '';
   return `${prefix}${diagnostic.message}`;
+}
+
+// Keep both labels on the mark so language changes need no editor transaction or widget redraw.
+export function diagnosticTooltipAttributes(diagnostic: EditorDiagnostic): Record<string, string> {
+  const attributes: Record<string, string> = { 'data-tooltip': diagnosticTitle(diagnostic) };
+  const chinese = chineseLintTooltip(diagnostic);
+  if (chinese) attributes['data-tooltip-zh'] = chinese;
+  return attributes;
 }
 
 function buildDiagnosticDecorations(docLength: number, diagnostics: EditorDiagnostic[]): DecorationSet {
@@ -59,7 +68,7 @@ function buildDiagnosticDecorations(docLength: number, diagnostics: EditorDiagno
       Decoration.mark({
         class: `meo-diagnostic ${severityClass}`,
         attributes: {
-          'data-tooltip': diagnosticTitle(diagnostic),
+          ...diagnosticTooltipAttributes(diagnostic),
           'data-tooltip-kind': 'description'
         }
       })

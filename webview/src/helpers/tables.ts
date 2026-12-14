@@ -43,7 +43,7 @@ import { isPrimaryModifierPointerClick } from '../editor/linkGesture';
 import { wikiLinkScheme } from './wikiLinks';
 import { isWikiImageTarget, parseWikiReference, wikiImageSrc } from '../../../src/foundation/wikiReference';
 import { normalizeExplicitSourceHref, normalizeSourceHref } from './rawUrls';
-import { diagnosticTitle, type EditorDiagnostic } from './diagnostics';
+import { diagnosticTooltipAttributes, type EditorDiagnostic } from './diagnostics';
 import {
   handleBackspaceAtListContentStart,
   handleEnterInList,
@@ -309,13 +309,12 @@ function isPendingTableCommitDetail(value: unknown): value is PendingTableCommit
   );
 }
 
-interface TableCellDiagnostics {
-  from: number;
-  to: number;
-  severity: 0 | 1 | 2 | 3;
-  message: string;
-  source?: string;
-  code?: string;
+type TableCellDiagnostics = Pick<EditorDiagnostic, 'from' | 'to' | 'severity' | 'message' | 'source' | 'code' | 'fixSide'>;
+
+function setCellDiagnosticTooltip(element: HTMLElement, diagnostic: TableCellDiagnostics) {
+  const attributes = diagnosticTooltipAttributes(diagnostic);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  if (attributes['data-tooltip-zh']) element.dataset.tooltipKind = 'description';
 }
 
 interface TableCellRange {
@@ -1599,7 +1598,7 @@ function appendDiagnosticText(
     const span = document.createElement('span');
     const severityClass = tableDiagnosticSeverityClasses[diagnostic.severity] ?? tableDiagnosticSeverityClasses[0];
     span.className = `meo-diagnostic ${severityClass}`;
-    span.dataset.tooltip = diagnosticTitle(diagnostic);
+    setCellDiagnosticTooltip(span, diagnostic);
     appendSearchHighlightedText(
       span,
       text.slice(diagnosticFrom - from, diagnosticTo - from),
@@ -1946,7 +1945,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
         if (diagnostic) {
           const severityClass = tableDiagnosticSeverityClasses[diagnostic.severity] ?? tableDiagnosticSeverityClasses[0];
           mapped.classList.add('meo-diagnostic', severityClass);
-          mapped.dataset.tooltip = diagnosticTitle(diagnostic);
+          setCellDiagnosticTooltip(mapped, diagnostic);
         }
       }
       i += 2;
@@ -8442,7 +8441,8 @@ function collectCellDiagnostics(
       severity: diagnostic.severity,
       message: diagnostic.message,
       source: diagnostic.source,
-      code: diagnostic.code
+      code: diagnostic.code,
+      fixSide: diagnostic.fixSide
     }))
     .filter((diagnostic) => diagnostic.to > diagnostic.from);
 }

@@ -216,7 +216,7 @@ try {
             const lf=String.fromCharCode(10);
             for(const [needle,code] of [[lf.repeat(3),'MD012'],['   '+lf,'MD009']]){
               for(let pos=message.text.indexOf(needle);pos>=0;pos=message.text.indexOf(needle,pos+needle.length)){
-                lint.push({from:pos,to:pos+1,code,message:code+': whitespace',source:'markdownlint',severity:1,fixable:true});
+                lint.push({from:pos,to:pos+1,code,message:code === 'MD009' ? 'MD009: Trailing spaces · Expected: 0 or 2; Actual: 3' : code+': whitespace',source:'markdownlint',severity:1,fixable:true});
               }
             }
             const heading = message.text.indexOf('## 两侧空行');
@@ -403,6 +403,13 @@ try {
       const box = await dialog?.boundingBox();
       if (box) await page.screenshot({ path: '.local/writing-ui/' + name + '-detail.png',
         clip: { x: box.x - 24, y: box.y - 24, width: box.width + 48, height: box.height + 48 } });
+    };
+    const changeCheckLanguage = (language: string) => page.evaluate(language => window.dispatchEvent(new MessageEvent('message', {
+      data: { type: 'uiLanguageChanged', uiLanguagePreference: language, uiLanguage: language, automaticUiLanguage: language }
+    })), language);
+    const expectHint = async (text: string) => {
+      await page.waitForFunction(text => [...document.querySelectorAll('.meo-tooltip.is-visible .meo-tooltip-text')]
+        .some(label => label.textContent === text), { timeout: 3000 }, text);
     };
     const editor = () => page.evaluate(() => {
       const view = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
@@ -1441,6 +1448,19 @@ try {
       await page.click(checkButton);
       await page.waitForSelector('.meo-lint-fix', { visible: true });
       const scans = await checkRequests();
+      const hint = '行尾有多余空格（MD009）\n应保留 0 或 2 个空格，当前有 3 个。';
+      await page.hover('.cm-content .meo-diagnostic');
+      await expectHint(hint);
+      await capture(large ? 'lint-hover-dark' : 'lint-hover-light');
+      await changeCheckLanguage('en');
+      await expectHint('markdownlint: MD009: Trailing spaces · Expected: 0 or 2; Actual: 3');
+      await changeCheckLanguage('zh-CN');
+      await expectHint(hint);
+      await page.mouse.move(1, 1);
+      await page.waitForSelector('.meo-tooltip.is-visible', { hidden: true });
+      await page.hover('.meo-lint-row .meo-check-label');
+      await expectHint(hint);
+      await page.mouse.move(1, 1);
       const headings = () => page.$$eval('.meo-check-heading', nodes => nodes.map(n => n.getBoundingClientRect().top));
       const y = await headings();
       const bounds = await page.$eval('.meo-check-list', el => [el.getBoundingClientRect().top, el.getBoundingClientRect().bottom]);
@@ -1468,12 +1488,9 @@ try {
       await page.click(selectAll);
       assert.equal(await page.$eval('.meo-lint-review[open] [role=status]', el => el.textContent), '已选 55 处');
       await page.keyboard.press('Escape');
-      const languageForReview = (language: string) => page.evaluate(language => window.dispatchEvent(new MessageEvent('message', {
-        data: { type: 'uiLanguageChanged', uiLanguagePreference: language, uiLanguage: language, automaticUiLanguage: language }
-      })), language);
       await page.setViewport({ width: 320, height: 650 });
       for (const language of ['en', 'zh-CN']) {
-        await languageForReview(language);
+        await changeCheckLanguage(language);
         await page.click('.meo-check-settings');
         await assertQuickLayout();
         await capture('checks-quick-' + language + (large ? '-dark' : '-light'));
@@ -1546,6 +1563,20 @@ try {
     await page.keyboard.down('Control'); await page.keyboard.press('.'); await page.keyboard.up('Control');
     assert.ok(await page.$('.meo-lint-row:nth-child(2) .meo-lint-fix:focus'));
     await capture('checks-pair');
+
+    await page.close(); page = await browser.newPage(); page.on('pageerror', error => errors.push(String(error)));
+    const tableText = '# Test\n\n| Name | Value |\n| --- | --- |\n| javascript | 42 |';
+    await openFixture(tableText, 'live');
+    await page.waitForSelector('tbody .meo-md-html-table-cell-preview');
+    await page.evaluate(from => window.dispatchEvent(new MessageEvent('message', { data: {
+      type: 'diagnosticsChanged', diagnostics: [{ from, to: from + 10, source: 'markdownlint', severity: 1,
+        code: 'MD044/proper-names', message: 'Proper names [Expected: JavaScript; Actual: javascript]' }]
+    } })), tableText.indexOf('javascript'));
+    const cellMark = 'tbody .meo-diagnostic';
+    await page.waitForSelector(cellMark, { visible: true, timeout: 3000 });
+    await page.hover(cellMark);
+    await expectHint('专有名词拼写不符（MD044）\n应为“JavaScript”，当前是“javascript”。');
+    await capture('lint-hover-table');
     assert.deepEqual(errors, []);
     console.log('Writing tools passed: toolbar, inserts, actions, navigation, regex and undo, checks, export review, custom slash, image drop, attachments');
     if (process.argv.includes('--writing-tools-only')) { await closeTestBrowser(browser); process.exit(0); }

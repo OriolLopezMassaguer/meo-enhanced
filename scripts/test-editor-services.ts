@@ -3,7 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import { Text } from '@codemirror/state';
 import { createMarkdownlint } from '../webview/src/adapters/markdownlint';
-import { groupFixes } from '../webview/src/application/markdownlintRules';
+import { chineseLintTooltip, groupFixes } from '../webview/src/application/markdownlintRules';
 import { decodeLintReport, decodeMarkdownlintEvent, lintMaxCharacters, lintMaxLines, type LintReport } from '../src/protocol/markdownlint';
 import { MarkdownParser } from '@lezer/markdown';
 import MarkdownIt from 'markdown-it';
@@ -419,12 +419,29 @@ try {
     await fs.writeFile(path.join(folder, '.markdownlint-cli2.jsonc'), '{"fix":true,"globs":["**/*.md"]}');
     const report = await lint(original);
     assert.deepEqual(report?.lint.map(item => item.code), ['MD019', 'MD001', 'MD009']);
+    assert.deepEqual(report!.lint.map(chineseLintTooltip), [
+      '标题标记后有多余空格（MD019）\n在 # 和标题文字之间只留一个空格。',
+      '标题层级跳跃（MD001）\n这里应使用 2 级标题（##），当前是 3 级。',
+      '行尾有多余空格（MD009）\n应保留 0 或 2 个空格，当前有 3 个。'
+    ]);
+    const external = { source: 'markdownlint', code: 'MD013/line-length', message: 'Line length [Expected: 120; Actual: 132]' };
+    assert.match(chineseLintTooltip(external)!, /132 个字符.+120 个字符/);
+    assert.equal(chineseLintTooltip({ ...external, source: 'other' }), undefined);
+    assert.equal(chineseLintTooltip({ ...external, code: 'MD999' }), undefined);
+    const ruleHint = (code: string, detail: string) => chineseLintTooltip({ source: 'markdownlint', code, message: code + ': rule · ' + detail })!;
+    assert.match(ruleHint('MD004', 'Expected: dash; Actual: plus'), /应使用“-”，当前是“\+”/);
+    assert.match(ruleHint('MD050', 'Expected: asterisk; Actual: underscore'), /应使用“\*\*”，当前是“__”/);
+    assert.match(ruleHint('MD055', 'Expected: leading_and_trailing; Actual: leading_only; Missing trailing pipe'), /行尾补上竖线/);
+    assert.match(ruleHint('MD060', 'Table pipe is missing space to the left for style "compact"'), /竖线左侧应留一个空格/);
+    assert.match(ruleHint('MD053', 'Unused link or image reference definition: "Actual: dash"'), /没有引用“Actual: dash”/);
     assert.equal((await lint(original, [report!.lint[0]]))?.fixed, '# Title\n\n### Jump\n\nBody   \n');
     assert.equal((await lint(original, 'onSave'))?.fixed, '# Title\n\n### Jump\n\nBody\n');
     // A single heading can require two separate fixes at the same diagnostic range.
     const heading = '# Doc\n\nbefore\n## Heading\nafter\n';
     const pair = (await lint(heading))!.lint;
     assert.deepEqual(pair.map(({ code, from, to }) => [code, from, to]), [['MD022', 14, 24], ['MD022', 14, 24]]);
+    assert.match(chineseLintTooltip(pair[0])!, /标题上方缺少空行.*\n需要 1 个空行，当前有 0 个/);
+    assert.match(chineseLintTooltip(pair[1])!, /标题下方缺少空行/);
     const both = groupFixes(pair, 'en').get('MD022')!.targets;
     assert.deepEqual(both.map(item => item.fixSide), ['above', 'below']);
     assert.equal(await lint(heading, [{ ...both[0], fixSide: 'below' }]), null, 'do not switch sides when rules change');
