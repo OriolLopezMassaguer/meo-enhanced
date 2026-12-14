@@ -17,6 +17,10 @@ opens, including complex first screens, and **3,000 ms** for very large opens.
 Budget **400 ms** per ordinary action at both scales. Aim for a majority of
 frequent actions below **100 ms** in each case.
 
+Aim for **800 ms** on the first ordinary open in a fresh session, including
+the mixed diagram, math and table fixture. Report repeat opens separately.
+The ordinary opening budget remains 1,000 ms.
+
 Use the [native opening probe](#native-opening-through-the-first-edit-or-preview-scroll)
 with a production build in a running VS Code instance. Use disposable copies,
 record the fixture and build hashes, and separate first and subsequent opens,
