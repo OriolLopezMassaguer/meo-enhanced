@@ -90,6 +90,10 @@ export async function buildMermaidRuntime(root, dist) {
     const importModule = loader.import;
     loader.import = function(...args) {
       return importModule.apply(this, args).then(module => new Promise(resolve => {
+        if (loader.hasOpeningRenderBudget?.()) {
+          resolve(module);
+          return;
+        }
         // Preserve an input/paint opportunity at dynamic-import completion.
         // Immediate cached resolution merged rendering stages into a measured
         // 90ms foreground task; a posted task keeps those stages separate.
@@ -175,6 +179,7 @@ export async function buildMermaidRuntime(root, dist) {
      }
      const module = await globalThis.__meoMermaidSystem.import(new URL('./core.js', import.meta.url).href);
      export function prepareOpeningFlowchart() {
+       globalThis.__meoMermaidSystem.hasOpeningRenderBudget = module.hasOpeningRenderBudget;
        module.prepareMermaidElkLayoutWorker();
        for (const name of ${JSON.stringify(openingModules)}) {
          void globalThis.__meoMermaidSystem.import(new URL(name, import.meta.url).href).catch(() => {});

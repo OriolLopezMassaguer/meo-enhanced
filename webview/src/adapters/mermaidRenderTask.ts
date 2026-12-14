@@ -1,8 +1,25 @@
 /** Mermaid keeps its exclusive engine lease across these task boundaries.
  * Only detached measurement/painting is sliced; no partial SVG is published. */
 let deadline = 0;
+let openingDeadline = 0;
+
+// A mounted editor must yield between renderer stages. Before the first
+// Live mount, let cached module imports and label measurement share one
+// bounded turn so the ELK worker can run alongside editor construction.
+export function hasOpeningRenderBudget(): boolean {
+  const now = performance.now();
+  if (openingDeadline && now >= openingDeadline) return false;
+  const host = document.querySelector('#app[data-mode="live"] .editor-host[inert]');
+  if (!host || host.querySelector('.cm-editor')) return false;
+  openingDeadline ||= now + 48;
+  return true;
+}
 
 export async function yieldMermaidRenderTask(): Promise<void> {
+  if (openingDeadline && hasOpeningRenderBudget()) {
+    deadline = openingDeadline;
+    return;
+  }
   await new Promise<void>(resolve => {
     const channel = new MessageChannel();
     channel.port1.onmessage = () => {

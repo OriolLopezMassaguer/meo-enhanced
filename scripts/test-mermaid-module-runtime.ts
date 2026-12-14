@@ -314,6 +314,28 @@ try {
     'Opening preparation must not render content and the real renderer must reuse its worker');
     await opening.evaluate((text) => {
       const scope = window as any;
+      const app = document.createElement('div');
+      app.id = 'app';
+      app.dataset.mode = 'live';
+      const host = document.createElement('div');
+      host.className = 'editor-host';
+      app.append(host);
+      document.body.append(app);
+      const loader = scope.__meoMermaidSystem;
+      const budget = loader.hasOpeningRenderBudget;
+      if (budget()) throw new Error('An interactive surface must keep yielding');
+      host.inert = true;
+      const editor = document.createElement('div');
+      editor.className = 'cm-editor';
+      host.append(editor);
+      if (budget()) throw new Error('A mounted editor must keep yielding even under a cover');
+      editor.remove();
+      scope.__openingImports = 0;
+      loader.hasOpeningRenderBudget = () => {
+        const allowed = budget();
+        if (allowed) scope.__openingImports++;
+        return allowed;
+      };
       scope.__prepareLeadingLiveDiagram('~~~text\n' + text);
       scope.__prepareLeadingLiveDiagram(text.trimEnd() + 'unfinished');
       scope.__prepareLeadingLiveDiagram(text);
@@ -323,6 +345,10 @@ try {
     await opening.waitForFunction(() => !document.querySelector('div[aria-hidden="true"] svg'));
     assert.equal(await opening.evaluate(() => (window as any).__jobs), 2,
       'Only the closed leading Live fence starts layout and identical requests share it');
+    assert.ok(await opening.evaluate(() => (window as any).__openingImports > 0),
+      'The confirmed leading diagram must reuse the opening turn for cached imports');
+    await opening.waitForFunction(() => !(window as any).__meoMermaidSystem.hasOpeningRenderBudget(),
+      { timeout: 1000 });
   } finally { await opening.close(); }
   const retryBranch = await browser.newPage();
   try {
