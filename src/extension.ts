@@ -1222,10 +1222,11 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
         console.warn('[MEO] Could not preload shared Webview modules.', error);
       }
     }
-    const modulePreloads = [...this.sharedWebviewModules, ...webviewPreloadModules(preloadMermaid)].map(module =>
+    const modulePreloads = [...this.sharedWebviewModules, ...webviewPreloadModules(preloadMermaid, prepareFlowchart)].map(module =>
       webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', module)).toString());
     const mermaidPreloads: string[] = preloadMermaid ? JSON.parse(readFileSync(
-      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'mermaid', 'preload.json').fsPath, 'utf8'
+      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'mermaid',
+        prepareFlowchart ? 'flowchart-preload.json' : 'preload.json').fsPath, 'utf8'
     )) : [];
     const logoUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'logo.png')).toString();
     const bootstrapUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'bootstrap.js'));

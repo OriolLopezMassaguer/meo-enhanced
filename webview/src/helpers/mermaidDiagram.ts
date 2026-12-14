@@ -3,7 +3,8 @@ import { hasOpeningFlowchart, isDefaultFlowchart as canPrepareMermaidWhileScroll
 import { abandonMermaidRuntimeLoadAttempt, nextMermaidRuntimeLoadUrl, preloadElkSource } from '../adapters/mermaidOpening';
 import { createGraphBlockControls } from './graphBlockControls';
 import { WidgetType, type EditorView } from '@codemirror/view';
-import type { EditorState } from '@codemirror/state';
+import { EditorState } from '@codemirror/state';
+import { markdownLanguage } from '@codemirror/lang-markdown';
 import type { SyntaxNodeRef } from '@lezer/common';
 import type { MermaidConfig } from 'mermaid';
 import { getMermaidColorVariables, getMermaidPalette } from '../../../src/shared/mermaidPalette';
@@ -11,8 +12,8 @@ import { mermaidLabelThemeCss } from '../../../src/shared/mermaidLabelStyles';
 import { getViewportController } from './viewportController';
 import { observeReadingViewport, type ReadingViewportObserver } from '../editor/readingViewportObserver';
 import { applyLiveBlockIndent, getCodeBlockSourceLines } from './blockIndent';
-import { getFencedCodeBodyRange } from './markdownSyntax';
-import type { MermaidDiagramRenderRequest } from '../application/mermaidDiagramRenderResources';
+import { getFencedCodeBodyRange, getFencedCodeInfo } from './markdownSyntax';
+import type { MermaidDiagramRenderRequest, MermaidDiagramRenderResources } from '../application/mermaidDiagramRenderResources';
 import type {
   MermaidDiagramPresentationConsumer,
   MermaidDiagramPresentationHandle
@@ -411,6 +412,24 @@ export function preloadOpeningFlowchart(text: string): void {
   if (moduleSrc && !getMermaidRuntime() && hasOpeningFlowchart(text)) preloadElkSource(moduleSrc);
 }
 
+/** Only after accepting Live init and its theme. The first closed root
+ * fence can start layout before the editor loads. A widget joins by exact
+ * source/config/theme, never by the resource hint or document position. */
+export function prepareLeadingLiveDiagram(text: string, pool: MermaidDiagramRenderResources): void {
+  if (!hasOpeningFlowchart(text, true)) return;
+  const prefix = text.slice(0, 2048);
+  const state = EditorState.create({ doc: text.length > prefix.length
+    ? prefix.slice(0, prefix.lastIndexOf('\n') + 1) : prefix });
+  const node = markdownLanguage.parser.parse(state.doc.toString()).topNode.firstChild;
+  if (node?.name !== 'FencedCode' || node.from !== 0 || node.lastChild?.name !== 'CodeMark'
+    || getFencedCodeInfo(state, node) !== 'mermaid') return;
+  const source = getFencedCodeContent(state, node);
+  if (!canPrepareMermaidWhileScrolling(source)) return;
+  const request = mermaidRenderRequest(source, getMermaidThemeSignature());
+  const group = pool.acquireGroup();
+  void group.createLeaf().render(request).finally(() => group.end());
+}
+
 export function loadMermaidRuntime(signal?: AbortSignal): Promise<MermaidRuntime> {
   const existing = getMermaidRuntime();
   if (existing) {
@@ -547,7 +566,7 @@ export async function renderMermaidSvgInDocument(
   renderHost.setAttribute('aria-hidden', 'true');
   // Gantt and other width-dependent renderers measure this offscreen parent.
   // A stable layout width also keeps cached SVGs independent of the mounting pane.
-  renderHost.style.cssText = 'position:fixed;left:-100000px;top:0;width:1200px;visibility:hidden;pointer-events:none;';
+  renderHost.style.cssText = 'position:fixed;left:-100000px;top:0;width:1200px;contain:layout style;visibility:hidden;pointer-events:none;';
   renderDocument.body.appendChild(renderHost);
   try {
     const result = await runtime.render(renderId, source, renderHost);

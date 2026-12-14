@@ -5,6 +5,7 @@ import { setShikiTheme } from '../webview/src/helpers/shikiHighlighter';
 import { createEditor } from '../webview/src/editor';
 import {
   initializeMermaidEditorRuntime,
+  prepareLeadingLiveDiagram,
   getMermaidEditorPresentationIdentity,
   loadMermaidRuntime,
   preloadOpeningFlowchart,
@@ -32,6 +33,7 @@ const mermaidResources = createMermaidDiagramRenderPool({
   initialize: initializeMermaidEditorRuntime,
   render: renderMermaidRuntime
 });
+(window as any).__prepareLeadingLiveDiagram = (text: string) => prepareLeadingLiveDiagram(text, mermaidResources);
 (window as any).__probePreviewIdleCache = async () => {
   const runtime = await loadMermaidRuntime(), original = runtime.render;
   const frame = document.createElement('iframe'); frame.style.height = '400px'; document.body.append(frame);

@@ -22,6 +22,9 @@ assert.match(label, /^[a-z0-9-]+$/);
 function readBuild(dist: string, version: 'before' | 'after') {
   assert.ok(fs.existsSync(path.join(dist, 'index.js')), 'Build the production Webview first');
   const mermaidScripts: string[] = JSON.parse(fs.readFileSync(path.join(dist, 'mermaid/preload.json'), 'utf8'));
+  const openingManifest = path.join(dist, 'mermaid/flowchart-preload.json');
+  const flowchartScripts: string[] | undefined = version === 'before' && !fs.existsSync(openingManifest)
+    ? undefined : JSON.parse(fs.readFileSync(openingManifest, 'utf8'));
   const manifest = path.join(dist, 'preload.json');
   // Older production builds predate shared module hints.
   const sharedModules: string[] = version === 'before' && !fs.existsSync(manifest)
@@ -31,7 +34,7 @@ function readBuild(dist: string, version: 'before' | 'after') {
   const buildHash = createHash('sha256');
   for (const name of assets) buildHash.update(name).update(fs.readFileSync(path.join(dist, name)));
   const bootstrap = fs.existsSync(path.join(dist, 'bootstrap.js'));
-  return { dist, version, mermaidScripts, sharedModules, bootstrap, buildSha256: buildHash.digest('hex') };
+  return { dist, version, mermaidScripts, flowchartScripts, sharedModules, bootstrap, buildSha256: buildHash.digest('hex') };
 }
 const current = readBuild(path.resolve('webview/dist'), 'after');
 const baseline = process.argv.includes('--compare-dist') ? readBuild(path.resolve(option('--compare-dist', '')), 'before') : null;
@@ -70,12 +73,14 @@ let activeBuild = current;
 const server = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   fetch(request) {
-    const { dist, sharedModules, mermaidScripts } = activeBuild;
+    const { dist, sharedModules, flowchartScripts } = activeBuild;
     const pathname = new URL(request.url).pathname;
     if (pathname === '/') {
       const params = new URL(request.url).searchParams;
       const diagrams = params.has('preload');
-      const preloadModules = [...sharedModules, ...webviewPreloadModules(diagrams)];
+      const opening = params.has('flowchart') && !!flowchartScripts;
+      const mermaidScripts = opening ? flowchartScripts : activeBuild.mermaidScripts;
+      const preloadModules = [...sharedModules, ...webviewPreloadModules(diagrams, opening)];
       return new Response('<!doctype html><html' + (params.has('markdown') ? ' data-meo-preload-markdown' : '')
         + (params.has('flowchart') ? ' data-meo-prepare-flowchart' : '') + '>'
         + (activeBuild.bootstrap ? '<script type="module" src="/bootstrap.js"></script>' : '')
@@ -255,7 +260,7 @@ try {
   const report = {
     schemaVersion: baseline ? 3 : 2,
     ...(baseline ? { beforeBuildSha256: baseline.buildSha256, beforeSharedModules: baseline.sharedModules,
-      beforeMermaidScripts: baseline.mermaidScripts } : {}),
+      beforeMermaidScripts: baseline.mermaidScripts, beforeFlowchartScripts: baseline.flowchartScripts } : {}),
     driverSha256: createHash('sha256').update(fs.readFileSync(import.meta.path)).digest('hex'),
     readinessSha256: createHash('sha256').update(fs.readFileSync(path.resolve('scripts/mode-loading-readiness.ts'))).digest('hex'),
     shellSha256: createHash('sha256').update(getWebviewPreloadShellCss()).update(getWebviewPreloadShellMarkup()).digest('hex'),
@@ -264,7 +269,8 @@ try {
     earlyHandshake: current.bootstrap, ...(baseline ? { beforeEarlyHandshake: baseline.bootstrap } : {}),
     preloadPolicy: preloadMermaid ? 'legacy-word-match' : 'opening-mode-and-fence',
     preloadModules: { false: [...sharedModules, ...webviewPreloadModules(false)], true: [...sharedModules, ...webviewPreloadModules(true)] },
-    mermaidScripts, createdAt: new Date().toISOString(),
+    mermaidScripts, flowchartScripts: current.flowchartScripts,
+    flowchartModules: [...sharedModules, ...webviewPreloadModules(true, true)], createdAt: new Date().toISOString(),
     readiness: {
       ...(graphNodes ? {
         graphVisible: `First interactive Live or Preview frame with the ${graphNodes}-node SVG on screen and no busy ancestor. Switches also require this graph.`

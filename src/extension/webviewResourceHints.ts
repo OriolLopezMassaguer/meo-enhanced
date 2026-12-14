@@ -11,8 +11,9 @@ export function openingMermaidHints(text: string, persistedMode: InitialEditorMo
 }
 
 /** Fetch and compile the editor alongside the shell; construction stays lazy. */
-export function webviewPreloadModules(preloadMermaid: boolean): readonly string[] {
-  return ['editor.js', ...(preloadMermaid ? ['mermaid/mermaidRuntime.js'] : [])];
+export function webviewPreloadModules(preloadMermaid: boolean, prepareFlowchart = false): readonly string[] {
+  return ['editor.js', ...(preloadMermaid ? ['mermaid/mermaidRuntime.js'] : []),
+    ...(preloadMermaid && prepareFlowchart ? ['mermaid/loader.js'] : [])];
 }
 
 /** A conservative fetch hint, not a Markdown parser. Keep nested/unfinished fences warm. */

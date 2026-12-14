@@ -78,6 +78,7 @@ const requiredFiles = [
   'webview/dist/mermaid/core.js',
   'webview/dist/mermaid/loader.js',
   'webview/dist/mermaid/preload.json',
+  'webview/dist/mermaid/flowchart-preload.json',
   'webview/dist/mermaid/elk-worker-source.js',
   'webview/dist/mermaid/elk-LICENSE.md',
   'webview/dist/package.json',
@@ -96,10 +97,12 @@ if (!Array.isArray(sharedPreloads) || sharedPreloads.some(name =>
   typeof name !== 'string' || !/^[a-zA-Z0-9_-]+\.js$/.test(name) || !included.has(`webview/dist/${name}`))) {
   throw new Error('Shared preloads must reference packaged Webview modules');
 }
-const mermaidPreloads = JSON.parse((await readIncludedFile('webview/dist/mermaid/preload.json')).toString('utf8'));
-if (!Array.isArray(mermaidPreloads) || !mermaidPreloads.includes('core.js') || mermaidPreloads.some(name =>
-  typeof name !== 'string' || !/^[a-zA-Z0-9_-]+\.js$/.test(name) || !included.has(`webview/dist/mermaid/${name}`))) {
-  throw new Error('Mermaid preloads must reference existing local core modules');
+for (const manifest of ['preload.json', 'flowchart-preload.json']) {
+  const mermaidPreloads = JSON.parse((await readIncludedFile(`webview/dist/mermaid/${manifest}`)).toString('utf8'));
+  if (!Array.isArray(mermaidPreloads) || !mermaidPreloads.includes('core.js') || mermaidPreloads.some(name =>
+    typeof name !== 'string' || !/^[a-zA-Z0-9_-]+\.js$/.test(name) || !included.has(`webview/dist/mermaid/${name}`))) {
+    throw new Error(`Mermaid ${manifest} must reference existing local modules`);
+  }
 }
 if ((await readIncludedFile('webview/dist/mermaid.min.js')).length > 16_384
   || included.has('webview/dist/mermaid/elk-layout-worker.js')) {

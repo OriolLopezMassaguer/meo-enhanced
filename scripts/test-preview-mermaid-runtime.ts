@@ -262,12 +262,15 @@ async function assertPreviewRuntime() {
   if (!extensionSource.includes('data-meo-mermaid-src="${mermaidRuntimeUri}"')
     || !extensionSource.includes('data-meo-script-nonce="${nonce}"')
     || !extensionSource.includes('data-meo-mermaid-module-src="${mermaidModuleUri}"')
-    || !extensionSource.includes('webviewPreloadModules(preloadMermaid)')
+    || !extensionSource.includes('webviewPreloadModules(preloadMermaid, prepareFlowchart)')
+    || !extensionSource.includes("prepareFlowchart ? 'flowchart-preload.json' : 'preload.json'")
     || !extensionSource.includes('${modulePreloads.map(uri => `<link rel="modulepreload" href="${uri}" />`).join(\'\\n\')}')) {
     throw new Error('Mermaid must load diagram modules on demand and keep resource hints for existing diagrams');
   }
   assert.deepEqual(webviewPreloadModules(false), ['editor.js'], 'ordinary documents prepare the editor without diagram modules');
   assert.deepEqual(webviewPreloadModules(true), ['editor.js', 'mermaid/mermaidRuntime.js'], 'diagram documents retain both editor and Mermaid preloads');
+  assert.deepEqual(webviewPreloadModules(true, true), ['editor.js', 'mermaid/mermaidRuntime.js', 'mermaid/loader.js']);
+  assert.deepEqual(webviewPreloadModules(false, true), ['editor.js'], 'A disabled diagram hint must take precedence');
 
   const build = await Bun.build({
     entrypoints: [path.join(import.meta.dir, 'test-preview-mermaid-runtime-entry.ts')],

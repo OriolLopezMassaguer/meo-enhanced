@@ -66,6 +66,7 @@ import { createFindPanel, createFindPanelController, type FindPanelController } 
 import { createSelectionMenu, createSelectionMenuController, type SelectionMenuController } from './helpers/selectionMenu';
 import {
   initializeMermaidEditorRuntime,
+  prepareLeadingLiveDiagram,
   preloadOpeningFlowchart,
   normalizeMermaidDiagramText,
   renderMermaidRuntime
@@ -4386,6 +4387,9 @@ function receiveHostMessage(rawMessage: unknown): void {
       // Preview preload captures language and font settings synchronously.
       // Initialize them before its single accepted presentation is reusable.
       handleInit(message);
+      if (openingMode === 'live' && !message.saveAsViewState && !message.readingPositionRestore) {
+        prepareLeadingLiveDiagram(message.text, mermaidDiagramRenderPool);
+      }
       openingPreview = message.openingPreview;
       previewAdapter.start({
         text: message.text,

@@ -162,8 +162,17 @@ export async function buildMermaidRuntime(root, dist) {
     if (matches.length !== 1) throw new Error(`Expected one Mermaid ${branch} entry`);
     return path.basename(matches[0][0]);
   });
+  // Start the confirmed branch's static downloads alongside core.js. The
+  // renderer still owns worker admission and all document-dependent work.
+  const flowchart = new Set([...preloads, ...openingModules.flatMap(name => [...collect(name)])]);
+  await Bun.write(path.join(directory, 'flowchart-preload.json'), JSON.stringify([...flowchart]));
   await Bun.write(path.join(directory, 'mermaidRuntime.js'),
     `import './loader.js';
+     if (document.documentElement.hasAttribute('data-meo-prepare-flowchart')) {
+       // Start loading the packaged worker bytes before core evaluation.
+       // The shared client still owns worker creation, retries and disposal.
+       void globalThis.__meoMermaidSystem.import(new URL('./elk-worker-source.js', import.meta.url).href).catch(() => {});
+     }
      const module = await globalThis.__meoMermaidSystem.import(new URL('./core.js', import.meta.url).href);
      export function prepareOpeningFlowchart() {
        module.prepareMermaidElkLayoutWorker();

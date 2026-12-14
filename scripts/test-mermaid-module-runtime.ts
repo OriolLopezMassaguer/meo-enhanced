@@ -272,6 +272,9 @@ try {
         diagram: new URL(entries.find(([, module]) => module.diagram)![0]).pathname };
     });
     flowchartModules = modules.paths.sort();
+    const openingNames: string[] = JSON.parse(fs.readFileSync(path.join(dist, 'flowchart-preload.json'), 'utf8'));
+    assert.deepEqual([...openingNames, 'elk-worker-source.js'].sort(), flowchartModules.map(name => path.basename(name)).sort(),
+      'The opening manifest and the separately preloaded worker must cover exactly the rendered flowchart');
     diagramModule = modules.diagram;
   } finally { await warm.close(); }
   const opening = await browser.newPage();
@@ -309,6 +312,17 @@ try {
       return { before, workers: scope.__workers, jobs: scope.__jobs, rendered: svg.includes('<svg') };
     }), { before: { jobs: 0, initialized: false }, workers: 1, jobs: 1, rendered: true },
     'Opening preparation must not render content and the real renderer must reuse its worker');
+    await opening.evaluate((text) => {
+      const scope = window as any;
+      scope.__prepareLeadingLiveDiagram('~~~text\n' + text);
+      scope.__prepareLeadingLiveDiagram(text.trimEnd() + 'unfinished');
+      scope.__prepareLeadingLiveDiagram(text);
+      scope.__prepareLeadingLiveDiagram(text);
+    }, topFlowchart);
+    await opening.waitForFunction(() => (window as any).__jobs === 2);
+    await opening.waitForFunction(() => !document.querySelector('div[aria-hidden="true"] svg'));
+    assert.equal(await opening.evaluate(() => (window as any).__jobs), 2,
+      'Only the closed leading Live fence starts layout and identical requests share it');
   } finally { await opening.close(); }
   const retryBranch = await browser.newPage();
   try {
