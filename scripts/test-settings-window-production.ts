@@ -3754,6 +3754,7 @@ try {
     ['typing', 'slash', '命令面板', 'command palette'], ['typing', 'emoji', '小黄脸', 'smiley'],
     ['images', 'imageStorage', '自定义路径', 'image storage'],
     ['images', 'imageStorage', '图片与附件', 'Images & files'],
+    ['images', 'imageStorage', '附件保存位置', 'Images & attachments'],
     ['images', 'imageStorage', '整理附件', 'organize attachments'], ['images', 'imageStorage', '拖入', 'drop'],
     ['shortcuts', 'save', '存盘', 'persist'], ['shortcuts', 'undo', '回退', 'rollback'],
     ['shortcuts', 'bold', '字重', 'strong'], ['shortcuts', 'plain', '无格式粘贴', 'unformatted'],
@@ -3830,10 +3831,11 @@ try {
     await page.click('.settings-search-clear'); await page.click('.settings-tab[data-tab=appearance]');
     await page.click('.settings-search'); await page.keyboard.type('图片 path');
     assert.equal(await page.$eval('.settings-tab[data-tab=images] .settings-tab-badge', el => el.textContent), '1');
-    assert.equal(await page.$eval('.settings-search-links button', el => el.textContent), language === 'en' ? 'Images & attachments' : '图片与附件');
+    const imageCategory = language === 'en' ? 'Images & files' : '图片与附件';
+    assert.equal(await page.$eval('.settings-search-links button', el => el.textContent), imageCategory);
     await page.click('.settings-search-links button');
-    assert.equal(await page.$eval('.settings-page-title', el => el.textContent), language === 'en' ? 'Images & attachments' : '图片与附件');
-    assert.equal(await page.$eval('.settings-tab[data-tab=images] .settings-tab-label', el => el.textContent), language === 'en' ? 'Images & files' : '图片与附件');
+    assert.equal(await page.$eval('.settings-page-title', el => el.textContent), imageCategory);
+    assert.equal(await page.$eval('.settings-tab[data-tab=images] .settings-tab-label', el => el.textContent), imageCategory);
     assert.ok(await page.$$eval('.settings-tab', tabs => tabs.every(tab => {
       const label = tab.querySelector('.settings-tab-label')!.getBoundingClientRect();
       const badge = tab.querySelector('.settings-tab-badge')!.getBoundingClientRect();

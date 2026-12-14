@@ -182,7 +182,7 @@ export async function organizeDocumentAttachments(request: Request): Promise<Att
     folder = resolveClipboardImageDirectory({ ...request.readImageStorage(), documentFsPath: documentPath }).targetDirectory;
   } catch {
     return { attachmentEdits: [], warning: t('附件保存位置无效，请在“图片与附件”中检查路径。',
-      'Invalid attachment folder. Check the path in Images & attachments.') };
+      'Invalid attachment folder. Check the path in Images & files.') };
   }
   const itemsFor = (destination: string) => sources.map<AttachmentItem>(source => ({
     inPlace: identity(path.dirname(source.file)) === identity(destination),

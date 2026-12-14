@@ -12,7 +12,7 @@ import { builtinShortcutConflicts, canBindCommand, commandContext, effectiveShor
 import type { EditingPreferences, EditingPreferencesChange, EditorCommandId, InputSuggestionSetting } from '../../../src/foundation/editingPreferences';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import type { EditingPreferencesUpdateResult } from '../../../src/protocol/editingPreferences';
-import { aboutCatalog, commandTitle, commandTitles, customShortcutTitle, generalSearchKeywords, generalSections, imageLocationSearchKeywords, modeOptions, nativeShortcutLabels, normalizeSettingsSearch, sectionTitles, settingsCategories, settingsSearchMatches, settingsTabLabels, settingsText, shortcutSearchKeywords, shortcutSections, shortcutDescriptions, tablePasteContexts, typingCatalog, typingSearchKeywords, typingSections, type SettingsTab } from '../application/settingsCatalog';
+import { aboutCatalog, commandTitle, commandTitles, customShortcutTitle, generalSearchKeywords, generalSections, imageLocationSearchKeywords, modeOptions, nativeShortcutLabels, normalizeSettingsSearch, sectionTitles, settingsCategories, settingsSearchMatches, settingsText, shortcutSearchKeywords, shortcutSections, shortcutDescriptions, tablePasteContexts, typingCatalog, typingSearchKeywords, typingSections, type SettingsTab } from '../application/settingsCatalog';
 
 type Section = keyof typeof sectionTitles;
 export type GeneralSetting = {
@@ -411,9 +411,7 @@ export function createSettingsWindow(options: {
     options.imageLocation?.present(language);
     title.textContent = t('设置', 'Settings'); close.setAttribute('aria-label', t('关闭设置', 'Close settings'));
     tabs.setAttribute('aria-label', t('设置分类', 'Settings categories'));
-    for (const [id, control] of tabButtons) {
-      const [zh, en] = settingsTabLabels[id]; control.label.textContent = t(zh, en);
-    }
+    for (const [id, control] of tabButtons) control.label.textContent = categoryTitle(id);
     search.placeholder = t('搜索设置', 'Search settings'); search.setAttribute('aria-label', search.placeholder); clear.setAttribute('aria-label', t('清除搜索', 'Clear search'));
     reset.textContent = t('恢复默认快捷键', 'Reset shortcuts'); reset.setAttribute('aria-expanded', String(resetOpen));
     resetTitle.textContent = t('恢复默认按键？', 'Restore default keybindings?');

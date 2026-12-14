@@ -52,7 +52,7 @@
   "config.lineHighlights": "Show subtle line coloring for modified lines in Source mode.",
   "config.imageFolder": "Folder name to save pasted images (relative to workspace root).",
   "config.editing.preferences": "Typing assistance and editor shortcut preferences. Change these in the editor’s More settings window.",
-  "config.imageStorage": "Use Settings > Images & attachments to choose the folder for pasted, dropped and replacement images and for organizing attachments. New users start with per-document folders and automatic naming.",
+  "config.imageStorage": "Use Settings > Images & files to choose the folder for pasted, dropped and replacement images and for organizing attachments. New users start with per-document folders and automatic naming.",
   "config.imageFolderDeprecated": "Legacy folder settings keep their existing location. Choose a new image storage mode in the editor settings.",
   "config.preview.codeFontFamily": "Default code font family for Preview and HTML/PDF exports. Applies to inline code and code blocks; leave empty to use the default font.",
   "config.disabledExtraFeatures": "Disabled optional features provided by MEO Extras. Manage these in the editor Settings > Extensions.",
