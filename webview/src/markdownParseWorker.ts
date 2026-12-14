@@ -9,12 +9,12 @@ import { encodeBlockPayload, type MarkdownParseRequest, type MarkdownParseRespon
 import { independentMarkdownContext, prepareMarkdownDocumentContext } from './markdownDocumentContext';
 import { projectMarkdownDocumentContext } from './markdownContextProjection';
 import type { MarkdownSourceContext } from './editor/markdownSourceContext';
-import { encodeMarkdownLanguageHosts } from './editor/markdownLanguageHosts';
+import { encodeMarkdownLanguageHosts, mapUnchangedLanguageHosts } from './editor/markdownLanguageHosts';
 import { repeatedMarkdownSections } from './editor/repeatedMarkdownSections';
 import { parseIndependentBlocks, reparseIsolatedParagraph, withParagraphLayouts } from './editor/markdownParagraphLayouts';
 import { rememberDocumentTextProjection } from './application/documentTextProjection';
 import { markdownText } from './adapters/markdownText';
-import { decodeOpeningText } from '../../src/foundation/repeatedText';
+import { decodeOpeningText, repeatedTextCandidate } from '../../src/foundation/repeatedText';
 
 // Bootstrap the existing shared grammar exactly as the editing surface does.
 // Node IDs are verified on receipt; palette props remain surface-owned.
@@ -28,13 +28,25 @@ const markdownStructureGrammarIdentity = markdownStructureGrammar.nodeSet.types.
 let doc: Text | undefined, revision = 0;
 let completed: Tree | undefined;
 let sourceContext: MarkdownSourceContext | undefined;
+let independentHosts: Float64Array | undefined;
 let fragments: readonly TreeFragment[] = [];
 const encoder = createMarkdownTreeEncoder();
 
 self.onmessage = ({ data: request }: MessageEvent<MarkdownParseRequest>) => {
   try {
     let update: ChangeSet | undefined;
-    let independent: ReturnType<typeof prepareMarkdownDocumentContext> | undefined;
+    let initialText: string | undefined;
+    // Independent blocks already supply all initial facts from the string.
+    // Build the worker's editable Text while the receiver unpacks syntax.
+    function currentDocument(): Text {
+      if (!doc) {
+        if (initialText === undefined) throw new Error('Markdown parser needs its initial document');
+        doc = markdownText(initialText);
+        rememberDocumentTextProjection(doc, initialText);
+      }
+      return doc;
+    }
+    let independent: (ReturnType<typeof prepareMarkdownDocumentContext> & { languageHosts: Float64Array }) | undefined;
     if (!Number.isSafeInteger(request.id) || request.id <= revision || request.base !== revision) throw new Error('Markdown parser revision mismatch');
     if (!Number.isSafeInteger(request.tabSize) || request.tabSize <= 0 || typeof request.blocks !== 'boolean') throw new Error('Invalid Markdown context request');
     if (request.latexDelimiters !== undefined && typeof request.latexDelimiters !== 'boolean') throw new Error('Invalid math syntax preference');
@@ -47,18 +59,19 @@ self.onmessage = ({ data: request }: MessageEvent<MarkdownParseRequest>) => {
       // Discard all old parse spans but preserve the revision and tree codec.
       if (doc && request.binary !== undefined) throw new Error('Unexpected binary parser reset');
       sourceContext = undefined;
-      const text = request.text ?? decodeOpeningText(request.binary, request.textLength);
-      doc = markdownText(text);
-      rememberDocumentTextProjection(doc, text);
-      fragments = repeatedMarkdownSections(markdownStructureGrammar, doc, text);
+      const text = initialText = request.text ?? decodeOpeningText(request.binary, request.textLength);
+      doc = undefined;
       completed = undefined;
-      if (!fragments.length && doc.lines >= 8000) {
+      // Prefer exact periodic fragments for repeated books. For dense reports
+      // avoid building an index of irregular sections unless layout reuse fails.
+      if (!repeatedTextCandidate(text) && (text.length >= 4_194_304 || currentDocument().lines >= 8000)) {
         const collector = request.blocks
           ? independentMarkdownContext(markdownStructureGrammar.nodeSet.types.find(type => type.isTop)!, request.tabSize, latexDelimiters)
           : undefined;
         completed = parseIndependentBlocks(markdownStructureGrammar, text, collector?.visit);
         if (completed) independent = collector?.result();
       }
+      fragments = completed ? [] : repeatedMarkdownSections(markdownStructureGrammar, currentDocument(), text);
     } else {
       if (!doc) throw new Error('Markdown parser needs its initial document');
       const changes = ChangeSet.fromJSON(request.changes), ranges: Array<{ fromA: number; toA: number; fromB: number; toB: number }> = [];
@@ -77,30 +90,39 @@ self.onmessage = ({ data: request }: MessageEvent<MarkdownParseRequest>) => {
       // still has a time budget; yielding here only adds nested timer delays.
       // Disposal and timeout terminate it externally; the owner still validates
       // the exact revision before publication and queues intervening edits.
-      completed = reuseMarkdownTreeGroups(markdownStructureGrammar.parse(new DocInput(doc), fragments), sourceContext?.tree);
+      completed = reuseMarkdownTreeGroups(markdownStructureGrammar.parse(new DocInput(currentDocument()), fragments), sourceContext?.tree);
     }
     const tree = completed;
-    if (tree.length !== doc.length || tree.type.name !== 'Document') throw new Error('Markdown parser produced incomplete structure');
+    if (tree.length !== (initialText?.length ?? currentDocument().length) || tree.type.name !== 'Document') throw new Error('Markdown parser produced incomplete structure');
     fragments = TreeFragment.addTree(tree, fragments); revision = request.id;
-    const projected = sourceContext && update && projectMarkdownDocumentContext(sourceContext, doc, tree, request.tabSize, update);
-    const prepared = projected ? undefined : independent ?? prepareMarkdownDocumentContext(doc, tree, request.tabSize, undefined, latexDelimiters);
-    const context: MarkdownSourceContext = projected ?? { doc, tree, tabSize: request.tabSize, footnotes: prepared!.footnotes, code: prepared!.code };
+    const projected = sourceContext && update && projectMarkdownDocumentContext(sourceContext, currentDocument(), tree, request.tabSize, update);
+    const prepared = projected ? undefined : independent ?? prepareMarkdownDocumentContext(currentDocument(), tree, request.tabSize, undefined, latexDelimiters);
     const encoded = encoder.encode(tree);
-    const languageHosts = prepared?.proseOnly ? new Float64Array(0) : encodeMarkdownLanguageHosts(tree);
-    self.postMessage({ id: request.id, kind: 'syntax', grammar: markdownStructureGrammarIdentity, length: doc.length,
+    // Independent layouts bypass the ordinary per-branch host cache. Keep
+    // their compact index across proven prose edits, never across a reparse.
+    independentHosts = independent?.languageHosts ?? (projected && update && independentHosts
+      ? mapUnchangedLanguageHosts(independentHosts, update) : undefined);
+    const languageHosts = independentHosts?.slice() ?? (prepared?.proseOnly ? new Float64Array(0) : encodeMarkdownLanguageHosts(tree));
+    self.postMessage({ id: request.id, kind: 'syntax', grammar: markdownStructureGrammarIdentity, length: tree.length,
       tree: encoded.value, languageHosts, tabSize: request.tabSize, ...(projected ? { projectedFrom: request.base }
-        : { footnotes: context.footnotes, code: context.code }) } satisfies MarkdownParseResponse,
+        : { footnotes: prepared!.footnotes, code: prepared!.code }) } satisfies MarkdownParseResponse,
       { transfer: [...encoded.transfers, languageHosts.buffer] });
+    const context: MarkdownSourceContext = projected ?? { doc: currentDocument(), tree, tabSize: request.tabSize,
+      footnotes: prepared!.footnotes, code: prepared!.code };
     if (request.blocks) {
       const projectedBlocks = !!projected?.blocks;
-      context.blocks ??= (prepared ?? prepareMarkdownDocumentContext(doc, tree, request.tabSize, context, latexDelimiters)).blocks();
+      context.blocks ??= (prepared ?? prepareMarkdownDocumentContext(context.doc, tree, request.tabSize, context, latexDelimiters)).blocks();
       const value = projectedBlocks ? undefined : encodeBlockPayload(context.blocks);
+      const transfer: Transferable[] = [];
+      if (value?.literals instanceof Uint32Array) transfer.push(value.literals.buffer);
+      if (value?.blocks instanceof Uint32Array) transfer.push(value.blocks.buffer);
       self.postMessage({ id: request.id, kind: 'blocks', tabSize: request.tabSize,
         ...(value ? { value } : { projectedFrom: request.base }) } satisfies MarkdownParseResponse,
-        { transfer: value?.literals instanceof Uint32Array ? [value.literals.buffer] : [] });
+        { transfer });
     }
     sourceContext = context;
   } catch (error) {
+    independentHosts = undefined;
     sourceContext = undefined;
     encoder.clear();
     self.postMessage({ id: request.id, error: error instanceof Error ? error.message : String(error) } satisfies MarkdownParseResponse);

@@ -1,5 +1,6 @@
 import { EditorState, Text } from '@codemirror/state';
 import { Tree, type Parser } from '@lezer/common';
+import { markdownLanguageHostRanges } from './editor/markdownLanguageHosts';
 import type { MarkdownCodeFence, MarkdownContextPart, MarkdownPresentationContext, ParsedFootnotes } from '../../src/foundation/markdownDocumentContext';
 import { adoptFootnoteContext, parseFootnotes } from './helpers/footnotes';
 import { adoptLiveBlockContext, prepareLiveBlockContext } from './helpers/liveRenderedBlocks';
@@ -62,7 +63,9 @@ export function independentMarkdownContext(root: Tree['type'], tabSize: number, 
   const facts: Required<MarkdownPresentationContext> = { blocks: [], literals: [], math: [], details: [], htmlStyles: '' };
   const code: MarkdownCodeFence[] = [];
   const footnotes: ParsedFootnotes = { references: [], definitions: [], numberByLabel: new Map(), referencesByContainerKey: new Map() };
-  const cache = new WeakMap<Tree, { lines: number; code: readonly MarkdownCodeFence[]; facts: MarkdownPresentationContext }>();
+  const hosts: number[] = [];
+  const cache = new WeakMap<Tree, { lines: number; code: readonly MarkdownCodeFence[]; facts: MarkdownPresentationContext;
+    hosts: ReturnType<typeof markdownLanguageHostRanges> }>();
   let lines = 0, supported = true;
   function visit(sample: Tree, text: string, offset: number) {
     if (!supported) return;
@@ -79,8 +82,9 @@ export function independentMarkdownContext(root: Tree['type'], tabSize: number, 
         supported = false;
         return;
       }
-      cache.set(sample, layout = { lines: doc.lines, code: local.code, facts: value });
+      cache.set(sample, layout = { lines: doc.lines, code: local.code, facts: value, hosts: markdownLanguageHostRanges(sample) });
     }
+    for (const range of layout.hosts) hosts.push(offset + range.from, offset + range.to);
     for (const range of layout.facts.literals) facts.literals.push({ from: range.from + offset, to: range.to + offset });
     for (const range of layout.facts.math) facts.math.push({ ...range, from: offset, to: offset + text.length,
       raw: text, content: text.slice(3, -3) });
@@ -96,7 +100,8 @@ export function independentMarkdownContext(root: Tree['type'], tabSize: number, 
       contentTo: fence.contentTo + offset, contentStartLine: fence.contentStartLine + lines });
     lines += layout.lines + 1;
   }
-  return { visit, result: () => supported ? { proseOnly: false, code, footnotes, blocks: () => facts } : undefined };
+  return { visit, result: () => supported ? { proseOnly: false, code, footnotes, blocks: () => facts,
+    languageHosts: new Float64Array(hosts) } : undefined };
 }
 
 /** Revision/grammar validation belongs to the worker owner. These source caches

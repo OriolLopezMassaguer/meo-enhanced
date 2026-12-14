@@ -1,4 +1,5 @@
 import { TreeBuffer, type Tree } from '@lezer/common';
+import type { ChangeDesc } from '@codemirror/state';
 import type { MarkdownLanguageViewport } from './markdownStructure';
 
 const hostNames = new Set(['FencedCode', 'CodeBlock', 'HTMLBlock', 'HTMLTag', 'CommentBlock']);
@@ -73,6 +74,17 @@ export function encodeMarkdownLanguageHosts(tree: Tree): Float64Array {
     packed[index * 2 + 1] = ranges[index]!.to;
   }
   return packed;
+}
+
+/** The worker's plain-paragraph projection excludes HTML in the changed
+ * paragraph and proves unchanged syntax outside it, including every host. */
+export function mapUnchangedLanguageHosts(previous: Float64Array, changes: ChangeDesc): Float64Array {
+  const result = new Float64Array(previous.length);
+  for (let i = 0; i < previous.length; i += 2) {
+    result[i] = changes.mapPos(previous[i]!, 1);
+    result[i + 1] = changes.mapPos(previous[i + 1]!, -1);
+  }
+  return result;
 }
 
 export function validateMarkdownLanguageHosts(value: unknown, length: number): asserts value is Float64Array {

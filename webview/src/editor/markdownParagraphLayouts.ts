@@ -3,8 +3,9 @@ import type { Text } from '@codemirror/state';
 import { NodeProp, NodeType, Tree, TreeBuffer, type PartialParse } from '@lezer/common';
 import type { MarkdownParser } from '@lezer/markdown';
 import { cachedDocumentTextProjection } from '../application/documentTextProjection';
+import { copyMarkdownLayout } from './markdownTreeLayout';
 
-type Sample = { text: string; block?: Tree | null; props?: Tree['propValues'] };
+type Sample = { text: string; block?: Tree | null };
 type Layouts = { source?: string; samples: Sample[] };
 
 // Equal-length decimal substitutions preserve the character classes used by
@@ -47,9 +48,7 @@ export function parseIndependentBlocks(parser: MarkdownParser, source: string,
     let block: Tree;
     if (prior?.block && matches(text, prior.text)) {
       const p = prior.block, child = p.children[0];
-      const content = child instanceof Tree
-        ? [new Tree(child.type, [], [], child.length, child.propValues)] : p.children;
-      block = new Tree(p.type, content, p.positions, p.length, prior.props);
+      block = copyMarkdownLayout(p, child instanceof Tree ? [copyMarkdownLayout(child)] : p.children);
     } else {
       if (++misses > 128 + children.length / 32 || !independentBlock(text)) return;
       const root = parser.parse(text), node = root.children[0];
@@ -57,7 +56,7 @@ export function parseIndependentBlocks(parser: MarkdownParser, source: string,
         || node.length !== text.length || node.children.length > 1
         || node.children[0] instanceof Tree && node.children[0].children.length
         || !/^(?:Paragraph|Table|ATXHeading[1-6]|FencedCode)$/.test(node.type.name)) return;
-      samples[slot] = { text, block: node, props: node.propValues };
+      samples[slot] = { text, block: node };
       block = node;
     }
     visit?.(samples[slot]!.block!, text, from);
@@ -122,11 +121,9 @@ export function withParagraphLayouts(parser: MarkdownParser): MarkdownParser {
             return false;
           }
           prior.block = block;
-          prior.props = block.propValues;
         }
         // A distinct Tree keeps text-dependent caches independent of the sample.
-        const p = prior.block;
-        context.addElement(context.elt(new Tree(p.type, p.children, p.positions, p.length, prior.props), start));
+        context.addElement(context.elt(copyMarkdownLayout(prior.block), start));
         do { context.nextLine(); } while (context.lineStart < start + text.length);
         return true;
       }

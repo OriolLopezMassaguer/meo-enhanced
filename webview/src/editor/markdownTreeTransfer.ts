@@ -1,4 +1,5 @@
 import { NodeProp, Tree, TreeBuffer, type NodeSet } from '@lezer/common';
+import { copyMarkdownLayout } from './markdownTreeLayout';
 
 type SyntaxObject = Tree | TreeBuffer;
 type TreeRecord = { readonly id: number; readonly node: Tree; readonly branches: readonly number[] };
@@ -209,18 +210,15 @@ export function createMarkdownTreeReceiver(nodeSet: NodeSet) {
         || !Number.isSafeInteger(value.root) || value.root <= 0) throw new Error('Invalid Markdown syntax packet');
       let cursor = 0, count = 0, bufferOffset = 0;
       const fields = value.records;
-      const layoutProps = new Map<number, Tree['propValues']>();
       let work = 0;
       function copyLayout(id: number, allowGroup: boolean): Tree {
         const entry = retained.entries.get(-id);
         if (!entry || id >= 0) throw new Error('Invalid Markdown syntax layout');
         const layout = entry.node;
-        let props = layoutProps.get(id);
-        if (!props) layoutProps.set(id, props = layout.propValues);
         work++;
         if (allowGroup && layout.type.isAnonymous && entry.children.length >= 2
           && entry.children.length <= maxLayoutGroup && entry.children.length === layout.children.length) {
-          return new Tree(layout.type, entry.children.map(child => copyLayout(child, false)), layout.positions, layout.length, props);
+          return copyMarkdownLayout(layout, entry.children.map(child => copyLayout(child, false)));
         }
         const leaf = layout.children[0];
         if (layout.children.length !== 1 || !leaf || leaf instanceof Tree && leaf.children.length) {
@@ -228,9 +226,7 @@ export function createMarkdownTreeReceiver(nodeSet: NodeSet) {
         }
         // Text-dependent caches use Tree identity. Only packed syntax and
         // relative positions may be shared between different blocks.
-        const content = leaf instanceof TreeBuffer ? layout.children
-          : [new Tree(leaf.type, [], [], leaf.length, leaf.propValues)];
-        return new Tree(layout.type, content, layout.positions, layout.length, props);
+        return copyMarkdownLayout(layout, leaf instanceof TreeBuffer ? layout.children : [copyMarkdownLayout(leaf)]);
       }
       while (cursor < fields.length) {
         if (fields.length - cursor < 6) throw new Error('Truncated Markdown syntax record');

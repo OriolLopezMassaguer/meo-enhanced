@@ -27,6 +27,25 @@ import type { MarkdownPresentationContext } from '../src/foundation/markdownDocu
   }
 }
 
+{
+  const source: MarkdownPresentationContext = { literals: [], math: [], details: [],
+    blocks: Array.from({ length: 5000 }, (_, i) => {
+      const startLine = i * 5 + 1, kind = (['table', 'mermaid', 'math', 'html'] as const)[i % 4]!;
+      return { block: { kind, startLine, endLine: startLine + 3,
+        delimiterLine: kind === 'table' ? startLine + 1 : null,
+        lineNumberHiddenFrom: kind === 'table' ? 1 : startLine + 1,
+        lineNumberHiddenTo: kind === 'table' ? 0 : startLine + 2 },
+        htmlFrom: kind === 'html' ? i * 10 : undefined };
+    }) };
+  const packet = encodeBlockPayload(source);
+  assert.ok(packet.blocks instanceof Uint32Array);
+  const copy = structuredClone(packet, { transfer: [packet.blocks.buffer] });
+  assert.deepEqual(decodeBlockPayload(copy, 50_000), source);
+  for (const fields of [[1], [4, 1, 2, 0, 1, 0, 0], [1, 4, 2, 0, 1, 0, 0], [3, 1, 2, 0, 1, 0, 50002]]) {
+    assert.throws(() => decodeBlockPayload({ ...copy, blocks: Uint32Array.from(fields) }, 50_000), /Invalid Markdown block/);
+  }
+}
+
 const parser = markdownLanguage.parser.configure([...inlineMarkdownExtensions, { remove: ['Emoji'] }]);
 const encoder = createMarkdownTreeEncoder(), receiver = createMarkdownTreeReceiver(parser.nodeSet);
 let doc = Text.of(('# Heading\n\nParagraph **bold** and [a link](https://example.test).\n\n'

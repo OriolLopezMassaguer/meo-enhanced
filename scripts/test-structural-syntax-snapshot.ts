@@ -7,6 +7,7 @@ import { markdownLanguage } from '@codemirror/lang-markdown';
 import type { MarkdownParser } from '@lezer/markdown';
 import { markdownStructureIdentity } from '../webview/src/editor/markdownStructure';
 import { repeatedMarkdownSections } from '../webview/src/editor/repeatedMarkdownSections';
+import { encodeMarkdownLanguageHosts, mapUnchangedLanguageHosts } from '../webview/src/editor/markdownLanguageHosts';
 import { parseIndependentBlocks, reparseIsolatedParagraph, withParagraphLayouts } from '../webview/src/editor/markdownParagraphLayouts';
 import { rememberDocumentTextProjection } from '../webview/src/application/documentTextProjection';
 import { hasSameLiveMarkdownSyntax } from '../webview/src/helpers/livePresentationSyntax';
@@ -163,6 +164,8 @@ const outerParser = (markdownLanguage.parser as MarkdownParser).configure([...in
   const collected = collector.result();
   assert.ok(collected);
   assert.deepEqual(collected.code, compared.code);
+  assert.deepEqual(collected.languageHosts, encodeMarkdownLanguageHosts(reference),
+    'cached block layouts must project every embedded language range to its current offset');
   assert.deepEqual(collected.footnotes, compared.footnotes);
   assert.deepEqual(collected.blocks(), compared.blocks(), 'table lines, formula contents and literals use the current values');
   for (const tail of ['> quoted', '- list', '---', '[ref]: link', 'a\n---', '    indented', '<!--',
@@ -435,6 +438,8 @@ for (const tabSize of [2, 4, 8]) {
       const changes = ChangeSet.of(edit, previous.doc.length), doc = changes.apply(previous.doc), tree = outerParser.parse(doc.toString());
       const projected = projectMarkdownDocumentContext(previous, doc, tree, tabSize, changes);
       assert.ok(projected, `ordinary prose must project at ${text}, tabs ${tabSize}`);
+      assert.deepEqual(mapUnchangedLanguageHosts(encodeMarkdownLanguageHosts(previous.tree), changes),
+        encodeMarkdownLanguageHosts(tree), 'projected host ranges agree with a fresh parse');
       assert.deepEqual(facts(projected), facts(sourceContext(doc.toString(), tabSize)), 'projected facts match fresh complete discovery');
       assert.deepEqual(facts(previous), original, 'source projection cannot mutate the preceding revision');
       for (const reference of projected.footnotes.references) if (reference.definition) {
