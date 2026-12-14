@@ -1,10 +1,11 @@
 import { readDocumentTextProjection } from '../application/documentTextProjection';
 import type { Text } from '@codemirror/state';
-import { lintMaxCharacters, lintMaxLines, type LintFix, type CheckPreference, type LintPreferences,
+import { lintMaxCharacters, lintMaxLines, validFix, type LintFix, type CheckPreference, type LintPreferences,
   type LintReport, type MarkdownlintEvent } from '../../../src/protocol/markdownlint';
 import type { SerializedDiagnostic } from '../../../src/protocol/diagnostics';
 
 type State = 'idle' | 'checking' | 'failed' | 'limited' | 'partial' | 'changed' | 'skipped';
+type FixResult = 'applied' | 'unchanged' | 'stale' | 'blocked' | 'failed';
 type Job = { doc: Text; controller: AbortController; promise: Promise<void> };
 
 export function createMarkdownlint(options: {
@@ -67,33 +68,42 @@ export function createMarkdownlint(options: {
     return promise;
   }
 
-  let fixing: Promise<void> | undefined;
-  async function apply(fix: LintFix, saving: boolean) {
+  let fixing: Promise<FixResult> | undefined;
+  async function apply(fix: LintFix): Promise<FixResult> {
+    const saving = fix === 'onSave';
     const doc = options.document();
-    if (!enabled() || !doc || tooLarge(doc) || disposed || (saving && bounded(doc))) return;
-    if (!saving && !current()) return;
+    if (!enabled() || !doc || tooLarge(doc) || disposed || (saving && bounded(doc))) return 'blocked';
+    if (!saving && (!current() || !validFix(fix))) return 'stale';
     const draft = options.prepare();
-    if (!draft || options.document() !== doc) return;
+    if (!draft) return 'blocked';
+    if (options.document() !== doc) return 'stale';
+    let outcome: FixResult = 'stale';
     stop();
     const controller = new AbortController();
     const timeout = saving ? setTimeout(() => controller.abort(), 400) : undefined;
     state = 'checking';
     options.changed(false);
-    const promise = options.request(draft.text, controller.signal, fix).then(report => {
+    const promise = options.request(draft.text, controller.signal, fix).catch(() => null).then(report => {
       if (disposed || doc !== options.document() || controller !== pending?.controller) return;
       pending = undefined;
-      if (!report || controller.signal.aborted) state = saving ? 'skipped' : 'failed';
-      else if (report.fixed !== undefined && report.fixed !== draft.text) {
-        if (!draft.applyText(report.fixed)) state = 'changed';
-        else {
+      if (!report || controller.signal.aborted) {
+        outcome = 'failed';
+        state = saving ? 'skipped' : 'failed';
+      } else if (report.fixed !== undefined && report.fixed !== draft.text) {
+        if (!draft.applyText(report.fixed)) {
+          outcome = 'blocked';
+          state = 'changed';
+        } else {
+          outcome = 'applied';
           cached = undefined;
           if (!saving) {
-            if (fix !== 'onSave') options.applied?.(fix.length);
+            options.applied?.(fix.length);
             void check(false, true);
           }
           return;
         }
       } else {
+        outcome = 'unchanged';
         cached = { doc, report };
         state = report.partial ? 'partial' : 'idle';
       }
@@ -101,9 +111,10 @@ export function createMarkdownlint(options: {
     }).finally(() => clearTimeout(timeout));
     pending = { doc, controller, promise };
     await promise;
+    return outcome;
   }
-  function fix(target: LintFix, saving = false) {
-    return fixing ??= apply(target, saving).finally(() => { fixing = undefined; });
+  function fix(target: LintFix) {
+    return fixing ??= apply(target).finally(() => { fixing = undefined; });
   }
   return {
     get preferences() { return prefs; },
@@ -143,7 +154,7 @@ export function createMarkdownlint(options: {
     },
     check, fix,
     beforeSave() {
-      if (enabled() && prefs.fixOnSave) return fix('onSave', true);
+      if (enabled() && prefs.fixOnSave) return fix('onSave').then(() => {});
     },
     dispose() { disposed = true; stop(); cached = undefined; }
   };

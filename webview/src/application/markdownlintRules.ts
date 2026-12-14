@@ -18,7 +18,12 @@ const chinese: Record<string, string> = {
   MD056: '表格列数不一致', MD058: '表格前后缺少空行', MD059: '链接文字缺少说明', MD060: '表格列格式不符合规范'
 };
 
-export function ruleTitle(item: { code: string; message: string }, language: UiLanguage) {
+export function ruleTitle(item: { code: string; message: string }, language: UiLanguage, side?: LintTarget['fixSide']) {
+  if (side && (item.code === 'MD022' || item.code === 'MD032')) {
+    const heading = item.code === 'MD022';
+    return language === 'zh-CN' ? (heading ? '标题' : '列表') + (side === 'above' ? '上方' : '下方') + '缺少空行'
+      : 'Missing blank line ' + side + (heading ? ' heading' : ' list');
+  }
   const description = item.message.replace(/^MD\d{3}(?:\/[^:]+)?:\s*/, '').split(' · ')[0];
   return (language === 'zh-CN' && chinese[item.code]) || description || item.code;
 }
@@ -28,9 +33,9 @@ const preselected = new Set(['MD012', 'MD019', 'MD047']);
 export function groupFixes(items: readonly (LintTarget & { message: string })[], language: UiLanguage) {
   const groups = new Map<string, { title: string; selected: boolean; targets: LintTarget[] }>();
   for (const item of items) {
-    const { code, from, to } = item;
+    const { code, from, to, resultIndex, fixSide } = item;
     const group = groups.get(code) ?? { title: ruleTitle(item, language), selected: preselected.has(code), targets: [] };
-    group.targets.push({ code, from, to });
+    group.targets.push({ code, from, to, resultIndex, fixSide });
     groups.set(code, group);
   }
   return groups;

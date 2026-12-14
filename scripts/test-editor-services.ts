@@ -3,6 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import { Text } from '@codemirror/state';
 import { createMarkdownlint } from '../webview/src/adapters/markdownlint';
+import { groupFixes } from '../webview/src/application/markdownlintRules';
 import { decodeLintReport, decodeMarkdownlintEvent, lintMaxCharacters, lintMaxLines, type LintReport } from '../src/protocol/markdownlint';
 import { MarkdownParser } from '@lezer/markdown';
 import MarkdownIt from 'markdown-it';
@@ -420,6 +421,30 @@ try {
     assert.deepEqual(report?.lint.map(item => item.code), ['MD019', 'MD001', 'MD009']);
     assert.equal((await lint(original, [report!.lint[0]]))?.fixed, '# Title\n\n### Jump\n\nBody   \n');
     assert.equal((await lint(original, 'onSave'))?.fixed, '# Title\n\n### Jump\n\nBody\n');
+    // A single heading can require two separate fixes at the same diagnostic range.
+    const heading = '# Doc\n\nbefore\n## Heading\nafter\n';
+    const pair = (await lint(heading))!.lint;
+    assert.deepEqual(pair.map(({ code, from, to }) => [code, from, to]), [['MD022', 14, 24], ['MD022', 14, 24]]);
+    const both = groupFixes(pair, 'en').get('MD022')!.targets;
+    assert.deepEqual(both.map(item => item.fixSide), ['above', 'below']);
+    assert.equal(await lint(heading, [{ ...both[0], fixSide: 'below' }]), null, 'do not switch sides when rules change');
+    assert.ok(decodeEditorServiceRequest(request({ action: 'markdownlint', text: heading, fix: both })), 'allow both sides of one heading');
+    assert.equal((await lint(heading, [both[0]]))?.fixed, '# Doc\n\nbefore\n\n## Heading\nafter\n');
+    assert.equal((await lint(heading, [both[1]]))?.fixed, '# Doc\n\nbefore\n## Heading\n\nafter\n');
+    assert.equal((await lint(heading, both))?.fixed, '# Doc\n\nbefore\n\n## Heading\n\nafter\n');
+    assert.equal((await lint(heading, 'onSave'))?.fixed, '# Doc\n\nbefore\n\n## Heading\n\nafter\n');
+    assert.equal(await lint(heading, [both[0], both[0]]), null, 'reject duplicate edits in the worker too');
+    assert.equal(await lint(heading, [{ ...both[0], resultIndex: 2 }]), null);
+    assert.equal(await lint(heading, [{ ...both[0], code: 'MD032' }]), null);
+    assert.equal(decodeLintReport({ lint: pair.slice().reverse(), partial: false }), null);
+    for (const resultIndex of [undefined, -1, 0.5, 200]) {
+      const fix = [{ ...both[0], resultIndex }];
+      assert.equal(decodeEditorServiceRequest(request({ action: 'markdownlint', text: heading, fix })), null);
+    }
+    const lists = '- a\n1. b\n- c\n';
+    const listFixes = groupFixes((await lint(lists))!.lint, 'en').get('MD032')!.targets;
+    assert.ok(listFixes.some(item => item.fixSide === 'above') && listFixes.some(item => item.fixSide === 'below'));
+    assert.equal((await lint(lists, listFixes))?.fixed, '- a\n\n1. b\n\n- c\n');
     const dense = '#  Title\n\n' + 'item   \n'.repeat(205) + 'end\n';
     const limited = await lint(dense);
     assert.equal(limited?.partial, true);
@@ -448,6 +473,56 @@ try {
   } finally {
     await worker.terminate();
     await fs.rm(folder, { recursive: true, force: true });
+  }
+
+  // A failed or superseded operation must never report a successful no-op or write a stale draft.
+  {
+    let doc = Text.of(['#  Title']), writable = true, writes = 0, calls = 0;
+    const finding = { resultIndex: 0, source: 'markdownlint' as const, code: 'MD019', from: 1, to: 3,
+      fixable: true, severity: 1 as const, message: 'heading' };
+    const report = { lint: [finding], partial: false };
+    let finish!: (value: LintReport | null) => void;
+    const controller = createMarkdownlint({
+      document: () => doc, bounded: () => false, changed() {}, configure: async () => true,
+      prepare: () => writable ? { text: doc.toString(), applyText: () => { writes++; return true; } } : null,
+      request: async (_, signal, fix) => {
+        if (!fix) return report;
+        calls++;
+        return new Promise(resolve => {
+          finish = resolve;
+          signal.addEventListener('abort', () => resolve(null), { once: true });
+        });
+      }
+    });
+    const preferences = { type: 'markdownlintChanged' as const, run: 'manual' as const, writing: false, fixOnSave: true };
+    controller.accept({ ...preferences, reason: 'settings' });
+    await controller.check(true);
+    writable = false;
+    assert.equal(await controller.fix([finding]), 'blocked');
+    writable = true;
+    assert.equal(await controller.fix([finding, finding]), 'stale');
+    assert.equal(calls, 0);
+    const failed = controller.fix([finding]);
+    assert.equal(controller.fix([finding]), failed);
+    assert.equal(calls, 1);
+    finish(null);
+    assert.equal(await failed, 'failed');
+    const retry = controller.fix([finding]);
+    finish({ ...report, fixed: doc.toString() });
+    assert.equal(await retry, 'unchanged');
+    const rules = controller.fix([finding]);
+    controller.accept({ ...preferences, reason: 'rules' });
+    assert.equal(await rules, 'stale');
+    await controller.check(true);
+    const editing = controller.fix([finding]);
+    doc = Text.of(['new draft']);
+    controller.edited();
+    finish({ ...report, fixed: '# Title' });
+    assert.equal(await editing, 'stale');
+    await controller.beforeSave();
+    assert.equal(controller.state, 'skipped');
+    assert.equal(writes, 0);
+    controller.dispose();
   }
 
   let doc = Text.of(original.split('\n')), writes = 0, requests = 0;

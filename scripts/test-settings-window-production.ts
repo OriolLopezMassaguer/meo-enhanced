@@ -219,17 +219,24 @@ try {
                 lint.push({from:pos,to:pos+1,code,message:code+': whitespace',source:'markdownlint',severity:1,fixable:true});
               }
             }
-            if(message.fix && window.__holdFix){
-              window.__holdFix = false;
-              window.__failFix = () => window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:false,error:{code:'operation-failed',message:'fixture failure'}}}}));
-              return;
+            const heading = message.text.indexOf('## 两侧空行');
+            if (heading >= 0) for (const fixSide of ['above','below']) {
+              lint.push({from:heading,to:heading+7,code:'MD022',message:'MD022: Blank lines',source:'markdownlint',severity:1,fixable:true,fixSide});
             }
+            lint.forEach((item, resultIndex) => { item.resultIndex = resultIndex; });
             let fixed;
             if(Array.isArray(message.fix)){
               fixed=message.text;
               for(const {from,to} of message.fix.slice().sort((a,b)=>b.from-a.from))fixed=fixed.slice(0,from)+fixed.slice(to);
             }
-            queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value:{lint,partial:false,fixed}}}})));
+            const finishFix = ()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value:{lint,partial:false,fixed}}}}));
+            if(message.fix && window.__holdFix){
+              window.__holdFix = false;
+              window.__finishFix = finishFix;
+              window.__failFix = () => window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:false,error:{code:'operation-failed',message:'fixture failure'}}}}));
+              return;
+            }
+            queueMicrotask(finishFix);
             return;
           }
           if (message.action==='checkDocument') {
@@ -771,6 +778,20 @@ try {
     assert.ok(await page.$$eval('.meo-check-section', sections => sections.length === 3 && sections.every(section =>
       getComputedStyle(section).backgroundColor !== getComputedStyle(document.querySelector('.meo-check')!).backgroundColor &&
       Number(getComputedStyle(section.querySelector('button')!).fontWeight) >= 600)));
+    await page.mouse.move(1, 1);
+    const section = '.meo-check-section:has(.meo-check-batch)';
+    const sectionColor = () => page.$eval(section, node => getComputedStyle(node).backgroundColor);
+    const restingColor = await sectionColor();
+    await page.hover(groupTab(1));
+    const hoverColor = await sectionColor();
+    assert.notEqual(hoverColor, restingColor);
+    const gutter = await page.$eval(section, node => {
+      const box = node.getBoundingClientRect();
+      return { x: box.right - 3, y: box.top + box.height / 2 };
+    });
+    await page.mouse.move(gutter.x, gutter.y);
+    assert.equal(await sectionColor(), hoverColor);
+    assert.ok(await page.$(groupTab(1) + ':hover'), 'the gap beside bulk fix belongs to the heading');
     await capture('checks-rules');
     await page.evaluate(() => { (window as any).__holdFix = true; });
     const beforeFailure = (await editor()).text;
@@ -779,6 +800,7 @@ try {
     assert.equal(await page.$(repairToast), null);
     assert.ok(await page.$('.meo-check-batch:disabled'));
     assert.equal(await page.$('.meo-check-undo'), null);
+    assert.equal(await page.$eval('.meo-lint-fix[aria-busy=true]:disabled', el => el.textContent), '修复中');
     await capture('checks-working');
     await page.evaluate(() => (window as any).__failFix());
     await checkToast('warning', '未能修复，请重新检查后再试');
@@ -835,8 +857,16 @@ try {
     assert.equal((await editor()).text, beforeBatch);
     await page.click(batch);
     assert.ok(await page.$(all + ':indeterminate'), 'reopening restores the default rule selection');
+    await page.evaluate(() => { (window as any).__holdFix = true; });
     await page.click(modal + ' .meo-review-primary');
     await page.waitForFunction(() => !document.querySelector('.meo-lint-review[open]'));
+    await page.waitForSelector(batch + '[aria-busy=true]:disabled', { visible: true });
+    assert.equal(await page.$eval(batch, el => el.textContent), '正在修复…');
+    assert.equal((await editor()).text, beforeBatch);
+    assert.equal(await page.$(repairToast), null);
+    await capture('checks-batch-working');
+    await page.evaluate(() => (window as any).__finishFix());
+    await page.waitForSelector(batch + '[aria-busy=false]');
     assert.equal((await editor()).text, beforeBatch.replace(/\n{3}/g, '\n\n'), 'only selected visible findings are applied');
     await checkToast('success', '已应用批量修复');
     await page.waitForFunction(() => document.querySelectorAll('.meo-lint-row').length === 2);
@@ -940,7 +970,7 @@ try {
     await page.waitForFunction(() => document.querySelectorAll('.meo-check-issue').length >= 5, { timeout: 3000 });
     const total = await page.$$eval('.meo-check-issue', rows => rows.length);
     assert.ok(await page.$('.meo-check-issue[data-kind=spacing] mark'));
-    assert.deepEqual(await page.$eval('.meo-check-count', el => [el.textContent, el.getAttribute('aria-label')]), [String(total), total + ' 项结果']);
+    assert.deepEqual(await page.$eval('.meo-check-count', el => [el.textContent, el.getAttribute('aria-label')]), ['共 ' + total + ' 项', total + ' 项结果']);
     await page.click(groupTab(2));
     await page.waitForSelector('.meo-check-issue[data-kind=spacing]', { visible: true });
     await capture('check');
@@ -978,7 +1008,7 @@ try {
     await page.keyboard.sendCharacter('#轻量编辑器');
     await page.waitForFunction(expected => document.querySelector('.meo-check[aria-busy=false]') &&
       document.querySelectorAll('.meo-check-issue').length === expected &&
-      document.querySelector('.meo-check-count')?.textContent === String(expected) &&
+      document.querySelector('.meo-check-count')?.textContent === '共 ' + expected + ' 项' &&
       document.querySelector('.meo-check-count')?.getAttribute('aria-label') === expected + ' 项结果',
       { timeout: 4200 }, total - 2);
     assert.equal(await page.$('.meo-check-issue[data-kind=fragment], .meo-check-issue[data-kind=headingLevel]'), null);
@@ -1430,6 +1460,23 @@ try {
       await page.click(checkButton);
       assert.equal((await editor()).text, text);
     }
+    await page.close(); page = await browser.newPage(); page.on('pageerror', error => errors.push(String(error)));
+    await openFixture('# Title\n\nbefore\n## 两侧空行\nafter\n', 'source', false, 'hidden', false, false);
+    await page.setViewport({ width: 1060, height: 650 });
+    await page.waitForSelector('.cm-editor.meo-mode-source .cm-line');
+    await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: {
+      type: 'markdownlintChanged', reason: 'settings', run: 'manual', writing: false, fixOnSave: false
+    } })));
+    await page.click(checkButton);
+    await page.waitForSelector('.meo-lint-fix', { visible: true });
+    assert.deepEqual(await page.$$eval('.meo-lint-row .meo-check-label', labels => labels.map(el => el.textContent)),
+      ['标题上方缺少空行', '标题下方缺少空行']);
+    await page.click('.meo-lint-row .meo-check-issue');
+    await page.keyboard.press('F8');
+    assert.ok(await page.$('.meo-lint-row:nth-child(2) [aria-current=true]'));
+    await page.keyboard.down('Control'); await page.keyboard.press('.'); await page.keyboard.up('Control');
+    assert.ok(await page.$('.meo-lint-row:nth-child(2) .meo-lint-fix:focus'));
+    await capture('checks-pair');
     assert.deepEqual(errors, []);
     console.log('Writing tools passed: toolbar, inserts, actions, navigation, regex and undo, checks, export review, custom slash, image drop, attachments');
     if (process.argv.includes('--writing-tools-only')) { await closeTestBrowser(browser); process.exit(0); }

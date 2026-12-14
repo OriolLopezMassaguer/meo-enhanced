@@ -5,7 +5,8 @@ export type DocumentIssue = {
   to: number;
   detail: string;
 };
-export type LintTarget = { code: string; from: number; to: number };
+// Index in the original, bounded lint report, before the UI sorts or groups results.
+export type LintTarget = { code: string; from: number; to: number; resultIndex: number; fixSide?: 'above' | 'below' };
 export const maxCheckCharacters = 2_000_000;
 export const documentCheckTimeoutMs = 20_000;
 export const maxDocumentIssues = 200;

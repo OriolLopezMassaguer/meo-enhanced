@@ -26,7 +26,7 @@ const icons: Partial<Record<DocumentIssue['kind'], typeof CircleAlert>> = {
   todo: Lightbulb, spacing: Lightbulb, punctuation: Lightbulb
 };
 
-type Finding = { from: number; to: number; message: string; severity: number; kind?: DocumentIssue['kind']; source?: string; code?: string; fixable?: boolean };
+type Finding = { from: number; to: number; message: string; severity: number; kind?: DocumentIssue['kind']; source?: string; code?: string; fixable?: boolean; resultIndex?: number; fixSide?: LintTarget['fixSide'] };
 const isMarkdownlint = (item: Finding) => item.source === 'markdownlint';
 const diagnosticLabel = (item: Finding) => isMarkdownlint(item) ? 'markdownlint · ' + item.message : item.message;
 type Row = Finding & { button: HTMLButtonElement; line: HTMLElement; element: HTMLElement };
@@ -74,7 +74,7 @@ export function createDocumentCheck(options: {
     summary();
   });
   const { list, content: body } = navigation;
-  let repair: { state: 'working' | 'applied' | 'failed'; doc: Text } | undefined;
+  let repair: { state: 'working' | 'applied' | 'failed'; doc: Text; trigger?: HTMLButtonElement } | undefined;
   const empty = document.createElement('div'); empty.className = 'meo-check-empty';
   const emptyTitle = document.createElement('strong'), emptyDetail = document.createElement('span');
   const enable = document.createElement('button'); enable.type = 'button';
@@ -87,7 +87,7 @@ export function createDocumentCheck(options: {
   batch.setAttribute('aria-haspopup', 'dialog');
   let cancelReview: (() => void) | undefined;
   const visibleFixes = () => rows.filter((row): row is Row & LintTarget =>
-    isMarkdownlint(row) && !!row.code && row.fixable === true);
+    isMarkdownlint(row) && !!row.code && row.fixable === true && row.resultIndex !== undefined);
   batch.addEventListener('click', () => {
     const doc = snapshot;
     const findings = lint.findings;
@@ -110,6 +110,7 @@ export function createDocumentCheck(options: {
   let snapshot: Text | null = null;
   let rows: Row[] = [];
   let selected: Row | undefined;
+  let currentFinding: typeof lint.findings[number] | undefined;
   let state: CheckState = 'ready';
   let writing = false;
   let initialGroup = true;
@@ -142,18 +143,27 @@ export function createDocumentCheck(options: {
       default: return '';
     }
   }
-  function runRepair(targets: LintTarget[]) {
+  function runRepair(targets: LintTarget[], trigger = batch) {
     if (repair?.state === 'working' || !targets.length || lint.state === 'checking' || !lint.findings.length) return;
-    const current = repair = { state: 'working' as const, doc: options.document() };
+    const current = repair = { state: 'working' as const, doc: options.document(), trigger };
+    if (trigger !== batch) presentFix(trigger, true);
     summary();
-    void lint.fix(targets).then(() => {
+    void lint.fix(targets).then(result => {
+      if (trigger !== batch) presentFix(trigger, false);
       if (repair !== current || options.document() !== current.doc) return;
-      const unchanged = lint.state === 'idle' || lint.state === 'partial';
-      repair = unchanged ? undefined : { state: 'failed', doc: current.doc };
-      if (unchanged) options.toast(t('正文无需修改', 'No changes needed'), 'info');
+      repair = result === 'failed' ? { state: 'failed', doc: current.doc } : undefined;
+      if (result === 'unchanged') options.toast(t('本次修复未产生改动', 'No changes applied'), 'info');
+      else if (result === 'blocked') options.toast(t('请在正文可编辑且输入完成后重试', 'Finish typing in an editable document and retry.'), 'warning');
+      else if (result === 'stale') options.toast(t('检查结果已过期，请重新检查', 'Results are out of date. Check again.'), 'info');
       else options.toast(t('未能修复，请重新检查后再试', 'Fix failed. Check again and retry.'), 'warning');
       summary();
     });
+  }
+  function presentFix(button: HTMLButtonElement, busy: boolean) {
+    button.disabled = busy;
+    button.setAttribute('aria-busy', String(busy));
+    setLabel(button, busy ? t('正在修复…', 'Applying fix…') : t('修复此问题', 'Fix this issue'));
+    button.textContent = busy ? t('修复中', 'Fixing') : t('修复', 'Fix');
   }
   function summary() {
     const active = navigation.active;
@@ -164,10 +174,13 @@ export function createDocumentCheck(options: {
     setLabel(retry, busy ? t('正在修复…', 'Applying fixes…') : t('重新检查', 'Check again'));
     batch.hidden = !navigation.expanded || fixes < 2;
     batch.disabled = busy || state === 'checking' || !lint.findings.length || lint.state === 'checking';
-    batch.dataset.tooltip = t('可修复 ' + fixes + ' 处，选择后确认修改', fixes + ' fixable. Choose fixes before applying.');
+    const batchBusy = busy && repair?.trigger === batch;
+    batch.setAttribute('aria-busy', String(batchBusy));
+    batch.textContent = batchBusy ? t('正在修复…', 'Fixing…') : t('批量修复…', 'Bulk fix…');
+    batch.dataset.tooltip = batchBusy ? batch.textContent : t('可修复 ' + fixes + ' 处，选择后确认修改', fixes + ' fixable. Choose fixes before applying.');
     batch.setAttribute('aria-description', batch.dataset.tooltip);
     const size = rows.length;
-    count.textContent = size ? String(size) : '';
+    count.textContent = size ? t('共 ' + size + ' 项', size + ' total') : '';
     count.setAttribute('aria-label', checkCountLabel(size, options.language()));
     retry.disabled = state === 'checking' || busy;
     panel.setAttribute('aria-busy', String(retry.disabled));
@@ -199,7 +212,6 @@ export function createDocumentCheck(options: {
     setLabel(dismiss, t('关闭文档检查', 'Close document check'));
     setLabel(settings, t('快捷设置', 'Quick settings'));
     quick.close();
-    batch.textContent = t('批量修复…', 'Bulk fix…');
     navigation.container.lang = options.language();
     if (snapshot) {
       for (const row of rows) updateRowText(row, snapshot);
@@ -214,17 +226,14 @@ export function createDocumentCheck(options: {
   function updateRowText(row: Row, doc: Text) {
     const name = row.button.querySelector<HTMLElement>('.meo-check-label')!;
     name.textContent = row.kind ? t(...labels[row.kind]) : isMarkdownlint(row) && row.code
-      ? ruleTitle({ code: row.code, message: row.message }, options.language()) : diagnosticLabel(row);
+      ? ruleTitle({ code: row.code, message: row.message }, options.language(), row.fixSide) : diagnosticLabel(row);
     if (isMarkdownlint(row)) {
       name.dataset.tooltip = row.message;
       name.dataset.tooltipKind = 'description';
     }
     const fix = row.element.querySelector<HTMLButtonElement>('.meo-lint-fix');
     const help = row.element.querySelector<HTMLButtonElement>('.meo-lint-help');
-    if (fix) {
-      setLabel(fix, t('修复此问题', 'Fix this issue'));
-      fix.textContent = t('修复', 'Fix');
-    }
+    if (fix) presentFix(fix, repair?.trigger === fix);
     if (help) setLabel(help, t('查看规则说明', 'View rule documentation'));
     updatePosition(row, doc);
   }
@@ -269,15 +278,16 @@ export function createDocumentCheck(options: {
       const group = row.element = document.createElement('div');
       group.className = 'meo-lint-row';
       group.append(button);
-      const action = (name: string, icon: typeof BookOpen | undefined, run: () => void) => {
+      const action = (name: string, icon: typeof BookOpen | undefined, run: (control: HTMLButtonElement) => void) => {
         const control = document.createElement('button');
         control.type = 'button'; control.className = 'format-button ' + name;
         if (icon) control.append(createElement(icon, { width: 15, height: 15 }));
-        control.addEventListener('click', run);
+        control.addEventListener('click', () => run(control));
         group.append(control);
       };
-      if (issue.fixable) action('meo-lint-fix', undefined, () => {
-        if (snapshot === options.document() && list.contains(group)) runRepair([{ code, from: row.from, to: row.to }]);
+      const { resultIndex, fixSide } = issue;
+      if (issue.fixable && resultIndex !== undefined) action('meo-lint-fix', undefined, control => {
+        if (snapshot === options.document() && list.contains(group)) runRepair([{ code, from: row.from, to: row.to, resultIndex, fixSide }], control);
       });
       action('meo-lint-help', BookOpen, () => options.ruleHelp(code));
     }
@@ -286,6 +296,7 @@ export function createDocumentCheck(options: {
       if (snapshot !== options.document() || !list.contains(button)) return;
       selected?.button.removeAttribute('aria-current');
       selected = row;
+      currentFinding = row.resultIndex === undefined ? undefined : lint.findings[row.resultIndex];
       button.setAttribute('aria-current', 'true');
       if (overlaysEditor()) close();
       options.reveal(row.from, row.to);
@@ -300,7 +311,8 @@ export function createDocumentCheck(options: {
       const old = rows[index];
       if (old && old.from === finding.from && old.to === finding.to && old.kind === finding.kind &&
           old.message === finding.message && old.severity === finding.severity &&
-          old.source === finding.source && old.code === finding.code && old.fixable === finding.fixable) {
+          old.source === finding.source && old.code === finding.code && old.fixable === finding.fixable &&
+          old.resultIndex === finding.resultIndex && old.fixSide === finding.fixSide) {
         if (old.kind === 'headingLevel' || old.severity === 2) updateDetail(old, doc);
         return old;
       }
@@ -308,7 +320,7 @@ export function createDocumentCheck(options: {
     });
     if (next.length !== rows.length || next.some((row, index) => row !== rows[index])) {
       rows = next;
-      selected = previous && rows.find(row => row.from === previous.from && row.kind === previous.kind && row.message === previous.message);
+      selected = previous && rows.find(row => row.from === previous.from && row.kind === previous.kind && row.message === previous.message && row.resultIndex === previous.resultIndex);
       selected?.button.setAttribute('aria-current', 'true');
       cancelReview?.();
       navigation.groups.forEach(({ body }, index) => {
@@ -594,28 +606,33 @@ export function createDocumentCheck(options: {
       } else void refresh();
     },
     showRuleActions(position: number) {
-      const finding = lint.findings.find(item => item.from <= position && item.to >= position);
+      const finding = currentFinding?.from === position && lint.findings[currentFinding.resultIndex] === currentFinding
+        ? currentFinding : lint.findings.find(item => item.from <= position && item.to >= position);
       if (!finding) return false;
       showPanel();
       const focus = () => {
-        const row = rows.find(item => item.from === finding.from && item.code === finding.code);
+        const row = rows.find(item => item.from === finding.from && item.code === finding.code && item.resultIndex === finding.resultIndex);
         if (!panel.hidden && row && snapshot === options.document()) {
           navigation.select(groupOf(row));
           row.element.querySelector<HTMLButtonElement>('.format-button')?.focus();
         }
       };
-      if (snapshot && rows.some(row => row.from === finding.from && row.code === finding.code)) focus();
+      if (snapshot && rows.some(row => row.resultIndex === finding.resultIndex)) focus();
       else void refresh().then(focus);
       return true;
     },
     navigate(position: number, previous: boolean) {
       const findings = [...lint.findings].sort((a, b) => a.from - b.from);
       if (!findings.length) return false;
-      const target = previous ? [...findings].reverse().find(item => item.from < position) ?? findings[findings.length - 1]
+      // Different fixes can share the same editor selection, including with the dock closed.
+      const index = currentFinding?.from === position ? findings.indexOf(currentFinding) : -1;
+      const target = index >= 0 ? findings[(index + (previous ? -1 : 1) + findings.length) % findings.length]
+        : previous ? [...findings].reverse().find(item => item.from < position) ?? findings[findings.length - 1]
         : findings.find(item => item.from > position) ?? findings[0];
+      currentFinding = target;
       if (!panel.hidden) {
         navigation.select(1);
-        const row = rows.find(item => item.from === target.from && item.code === target.code);
+        const row = rows.find(item => item.from === target.from && item.code === target.code && item.resultIndex === target.resultIndex);
         if (row) {
           selected?.button.removeAttribute('aria-current');
           selected = row; row.button.setAttribute('aria-current', 'true');

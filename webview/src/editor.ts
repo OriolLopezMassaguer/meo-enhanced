@@ -5066,7 +5066,8 @@ export function createEditor({
         const next = currentDiagnostics[index];
         return diagnostic.from === next.from && diagnostic.to === next.to
           && diagnostic.severity === next.severity && diagnostic.message === next.message
-          && diagnostic.source === next.source && diagnostic.code === next.code && diagnostic.fixable === next.fixable;
+          && diagnostic.source === next.source && diagnostic.code === next.code && diagnostic.fixable === next.fixable
+          && diagnostic.resultIndex === next.resultIndex && diagnostic.fixSide === next.fixSide;
       })) return false;
       view.dispatch({ effects: setDiagnosticsEffect.of(currentDiagnostics) });
       return true;

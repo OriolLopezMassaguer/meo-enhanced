@@ -10067,9 +10067,6 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   min-width: 0; overflow: hidden; text-overflow: ellipsis;
   font-size: 12px; font-variant-numeric: tabular-nums;
 }
-.meo-check-count:not(:empty) {
-  padding: 1px 6px; border-radius: 6px; background: var(--meo-ui-surface-hover);
-}
 .meo-check-header button { flex: none; color: var(--meo-ui-text-muted); }
 .meo-check-header button + button { margin-left: -4px; }
 .meo-check-quick:not([hidden]) {
@@ -10141,7 +10138,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   display: flex; flex-direction: column; flex: 1; min-height: 0;
 }
 .meo-check-section {
-  display: flex; flex: none; align-items: center; flex-wrap: wrap;
+  position: relative; display: flex; flex: none; align-items: center; flex-wrap: wrap;
   background: color-mix(in srgb, var(--meo-ui-text) 9%, var(--meo-ui-surface));
   border-top: 1px solid var(--meo-ui-separator);
 }
@@ -10159,7 +10156,8 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 }
 .meo-check-heading.is-off small { margin-left: auto; padding: 0 5px; background: transparent; color: var(--meo-ui-text-muted); }
 .meo-check-heading[aria-expanded='true'] svg { transform: rotate(90deg); }
-.meo-check-heading:hover { background: color-mix(in srgb, var(--meo-ui-text) 5%, transparent); }
+.meo-check-section:hover { background: color-mix(in srgb, var(--meo-ui-text) 14%, var(--meo-ui-surface)); }
+.meo-check-heading::after { content: ''; position: absolute; inset: 0; }
 .meo-check-empty button:hover { background: var(--meo-ui-surface-hover); }
 .meo-check [hidden] { display: none; }
 .meo-check-empty {
@@ -10178,7 +10176,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 }
 .meo-check-empty button { margin-top: 5px; }
 .meo-check-batch {
-  margin: 3px 8px 3px auto; min-height: 24px; padding-inline: 7px;
+  position: relative; margin: 3px 8px 3px auto; min-height: 24px; padding-inline: 7px;
   font-size: 12px; font-weight: 500; white-space: nowrap;
 }
 @container document-check (max-height: 255px) {
@@ -10214,6 +10212,9 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   .meo-check-batch { margin-right: 5px; padding-inline: 5px; }
 }
 .meo-check-batch:disabled { color: var(--meo-ui-text-disabled); cursor: default; }
+.meo-check .meo-check-batch[aria-busy=true], .meo-check.is-repairing .meo-lint-fix[aria-busy=true] {
+  color: var(--meo-ui-text); opacity: 1; cursor: progress;
+}
 .meo-lint-review-body label {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center;
   padding: 10px 6px; cursor: pointer; border-radius: 6px;

@@ -1,3 +1,4 @@
+import type { LintTarget } from '../../../src/foundation/documentIssues';
 import { RangeSetBuilder, StateEffect, StateField, type Transaction } from '@codemirror/state';
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
 
@@ -9,6 +10,8 @@ export type EditorDiagnostic = {
   source?: string;
   code?: string;
   fixable?: boolean;
+  resultIndex?: number;
+  fixSide?: LintTarget['fixSide'];
 };
 
 export const setDiagnosticsEffect = StateEffect.define<EditorDiagnostic[]>();
