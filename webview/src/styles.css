@@ -10246,7 +10246,10 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 .meo-rule-menu button:disabled { color: var(--meo-ui-text-muted-on-raised); cursor: default; }
 .meo-rule-menu button:enabled:hover { background: var(--meo-ui-surface-hover); }
 .meo-rule-menu button:focus-visible { outline: 2px solid var(--meo-ui-focus); outline-offset: -2px; }
-.meo-rules { width: min(690px, calc(100vw - 24px)); height: min(570px, calc(100dvh - 24px)); }
+.meo-rules {
+  width: min(clamp(690px, 72vw, 800px), calc(100vw - 24px));
+  height: min(clamp(570px, 85dvh, 720px), calc(100dvh - 24px));
+}
 .meo-rules .meo-rules-body {
   display: flex; flex-direction: column; padding: 0; flex: 1; min-height: 0; overflow: hidden;
 }
@@ -10274,7 +10277,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 .meo-rules .meo-rules-nav [aria-pressed=true] { background: var(--meo-ui-surface-selected); font-weight: 600; }
 .meo-rules .meo-rules-nav [data-category=headings] { margin-top: 12px; }
 .meo-rules .meo-rules-list { padding: 3px 14px 12px; }
-.meo-rule + .meo-rule { border-top: 1px solid var(--meo-ui-separator); }
+.meo-rule:not([hidden]) ~ .meo-rule { border-top: 1px solid var(--meo-ui-separator); }
 .meo-rule-heading { min-height: 44px; padding: 0 5px 0 0; }
 .meo-rules .meo-rule-name {
   flex: 1; min-width: 0; padding: 6px 5px; border: 0; text-align: start; gap: 7px; overflow-wrap: anywhere;
