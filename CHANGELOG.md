@@ -3,6 +3,14 @@
 This changelog retains the release history of the original Markdown Editor
 Optimized project. New MEO Enhanced releases start from version 0.1.0.
 ---
+## 0.4.12
+
+- Organize local attachments from the command palette. Review the destination, copy files and update relative links in one undoable edit. Choose separate or shared attachment folders and automatic image naming.
+- Review document issues, optional writing suggestions and markdownlint findings in the right sidebar. Configure rules, fix individual issues or review bulk fixes by rule. Markdownlint and automatic fixes on save are off by default.
+- Find settings in grouped sections, switch back to the full toolbar from the compact Insert menu, and use a smaller search bar. Search markers leave the scrollbar available for dragging.
+- Open large Markdown files and complex first screens faster. Live now skips intermediate rendering during fast scrollbar drags and returns keyboard navigation to the editor after dragging.
+- Share Preview appearance across presets and keep the table of contents and back-to-top controls aligned in exported HTML.
+
 ## 0.4.11
 
 - Search commands and custom actions with **Alt+/**, choose a compact toolbar, and jump back to recent reading and editing positions.
