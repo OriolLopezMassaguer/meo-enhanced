@@ -195,6 +195,13 @@ function notifyRefresh(state: ShikiRuntimeState): void {
 }
 
 function scheduleTokenRefresh(state: ShikiRuntimeState): void {
+  // Source publishes a complete revision, never a batch of individual fences.
+  // Let a covered mode transition resume without a background timer tick.
+  if (state === runtimeStates.source) {
+    const generation = state.workGeneration;
+    queueMicrotask(() => { if (generation === state.workGeneration) notifyRefresh(state); });
+    return;
+  }
   if (state.refreshTimer !== null) return;
   // Each consumer rebuilds its decorations on refresh. Publish a completed
   // batch together instead of rebuilding the document once per code block.
@@ -525,17 +532,24 @@ async function tokenizeAndCache(
           }
         }
         const grammars: unknown[] = [];
-        for (const requiredLanguage of required) if (!loaded.has(requiredLanguage)) {
-          if (requiredLanguage === mathSyntaxGrammar.name) grammars.push(mathSyntaxGrammar);
-          else {
+        const missing = [...required].filter(name => !loaded.has(name));
+        // Start Markdown, YAML and both HTML grammars together. Bound fan-out
+        // for documents with many fenced languages and preserve registration order.
+        for (let i = 0; i < missing.length; i += 4) {
+          const batch = missing.slice(i, i + 4);
+          const modules = await Promise.all(batch.map(async requiredLanguage => {
+            if (requiredLanguage === mathSyntaxGrammar.name) return mathSyntaxGrammar;
             const loader = LANG_LOADERS[requiredLanguage];
-            if (!loader) continue;
+            if (!loader) return;
             const grammar = (await loader()).default;
-            const adapted = requiredLanguage === 'markdown' || requiredLanguage === latexMarkdownSyntaxLanguage ? withMarkdownSyntax(grammar as any, requiredLanguage === latexMarkdownSyntaxLanguage)
+            return requiredLanguage === 'markdown' || requiredLanguage === latexMarkdownSyntaxLanguage ? withMarkdownSyntax(grammar as any, requiredLanguage === latexMarkdownSyntaxLanguage)
               : requiredLanguage === 'mermaid' ? withMermaidBodySyntax(grammar as any) : grammar;
+          }));
+          for (const [index, adapted] of modules.entries()) {
+            if (!adapted) continue;
             grammars.push(...(Array.isArray(adapted) ? adapted : [adapted]));
+            loaded.add(batch[index]!);
           }
-          loaded.add(requiredLanguage);
         }
         return grammars;
       });

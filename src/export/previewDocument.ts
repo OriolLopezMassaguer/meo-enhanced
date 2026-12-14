@@ -115,9 +115,18 @@ function slicePreviewHtml(html: string, from: number, to: number): { html: strin
   return { html: DomUtils.getOuterHTML(children), text: DomUtils.textContent(children) };
 }
 
-/** A disposable parsed document, with bounded HTML/text caches and no browser DOM. */
-export function createPreviewDocument(id: string, options: PreviewDocumentOptions) {
+/** Parsing does not need the Webview request ID. Bind it only at publication. */
+export function preparePreviewWindow(options: PreviewDocumentOptions) {
   const prepared = preparePreviewDocument(options, true);
+  return (id: string) => bindPreviewWindow(id, options, prepared);
+}
+
+export function createPreviewDocument(id: string, options: PreviewDocumentOptions) {
+  return preparePreviewWindow(options)(id);
+}
+
+/** A disposable parsed document, with bounded HTML/text caches and no browser DOM. */
+function bindPreviewWindow(id: string, options: PreviewDocumentOptions, prepared: ReturnType<typeof preparePreviewDocument>) {
   const cache = new Map<number, { chunk: PreviewDocumentChunk; parts: TextPart[]; bytes: number }>();
   let cacheBytes = 0, disposed = false, searchGeneration = 0;
   let completedSearch: SearchIndex | undefined;

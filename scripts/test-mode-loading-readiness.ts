@@ -58,12 +58,17 @@ try {
     host.setAttribute('data-preview-cover', '');
     const previewCover = (window as any).__modeLoadingReadiness('source', 'Large document');
     host.removeAttribute('data-preview-cover');
-    return { blocked, sidePending, busyOnly, previewCover };
+    const button = document.querySelector('button[data-mode="source"]')!;
+    button.setAttribute('aria-busy', 'true');
+    const preparing = (window as any).__modeLoadingReadiness('source', 'Large document');
+    button.removeAttribute('aria-busy');
+    return { blocked, sidePending, busyOnly, previewCover, preparing };
   });
   assert.deepEqual(inherited.blocked, { content: true, interactive: false }, 'An inert parent still blocks the real content host');
   assert.deepEqual(inherited.sidePending, { content: true, interactive: true }, 'Pending visible side Preview must not delay Source input');
   assert.deepEqual(inherited.busyOnly, { content: true, interactive: false }, 'A busy host cannot be admitted even after its inert and loader flags clear');
   assert.deepEqual(inherited.previewCover, { content: true, interactive: false }, 'The transition cover still blocks Source pointer input after its other loading flags clear');
+  assert.deepEqual(inherited.preparing, { content: true, interactive: false }, 'A selected mode still preparing syntax cannot accept a completed switch');
 
   await page.evaluate(async () => {
     const frame = document.querySelector<HTMLIFrameElement>('.preview-frame')!;

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
 import exportRuntime from '../src/export/runtime';
+import { createPreviewDocument } from '../src/export/previewDocument';
 
 const tableStartLine = 1131;
-const largeDocument = process.argv.includes('--large');
+const windowed = process.argv.includes('--windowed');
+const largeDocument = windowed || process.argv.includes('--large');
 const lines = Array.from({ length: largeDocument ? 10_005 : 2_005 }, (_, index) => `Reading line ${index + 1}`);
 lines[1124] = '> A quote above the table';
 lines[1125] = '> **Emphasized quote** with `inline code`';
@@ -44,8 +46,23 @@ try {
   await page.setViewport({ width: 1500, height: 900 });
   await page.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}</style><div id="app"></div>');
   await page.addStyleTag({ path: 'webview/src/styles.css' });
+  const documents = new Map<string, ReturnType<typeof createPreviewDocument>>();
   await page.exposeFunction('__renderRoundtripPreview', async (message: any) => {
+    if (message.type === 'requestPreviewDocument') {
+      return { type: 'previewDocumentResult', requestId: message.requestId, documentId: message.documentId,
+        result: { ok: true, value: await documents.get(message.documentId)!.run(message.operation) } };
+    }
     if (message.type !== 'requestPreviewRender') return null;
+    if (windowed) {
+      assert.ok(message.window);
+      const parsed = createPreviewDocument(message.requestId, {
+        layout: message.layout, markdownText: message.text, sourceDocumentPath: 'C:/tmp/roundtrip.md',
+        uiLanguage: message.uiLanguage, styleEnvironment: message.environment
+      });
+      documents.set(message.requestId, parsed);
+      return { type: 'previewRenderResult', requestId: message.requestId,
+        result: { ok: true, value: parsed.open(message.window.anchorLine) } };
+    }
     return {
       type: 'previewRenderResult', requestId: message.requestId,
       result: { ok: true, value: exportRuntime.renderPreviewDocument({
@@ -172,10 +189,22 @@ try {
   const sourceButton = '.editor-host > .document-scroll-top';
   const previewButton = '.preview-host > .document-scroll-top';
   await page.waitForFunction(selector => !document.querySelector<HTMLElement>(selector)!.hidden, {}, sourceButton);
+  const rendered = documents.size;
+  if (windowed) {
+    assert.ok(rendered > 0);
+    await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')
+      ?.contentDocument?.documentElement.dataset.meoPreviewLayout === 'side');
+    await page.evaluate(() => { (window as any).__sideMain = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.querySelector('main'); });
+  }
   await page.click('button[data-mode="preview"]');
   await page.waitForFunction(() => document.querySelector<HTMLElement>('.editor-host')!.hidden
     && !document.querySelector('.editor-host')!.hasAttribute('data-preview-cover'));
   await page.waitForFunction(selector => !document.querySelector<HTMLElement>(selector)!.hidden, {}, previewButton);
+  if (windowed) {
+    await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')
+      ?.contentDocument?.documentElement.dataset.meoPreviewLayout === 'full');
+    assert.equal(documents.size, rendered, 'Full Preview should reuse the mounted document without footnotes');
+  }
 
   // Hold the real Source preparation boundary to expose any controls painted above the full Preview cover.
   await page.evaluate(() => {
@@ -196,6 +225,14 @@ try {
     && document.querySelector('.editor-surface')!.hasAttribute('data-source-preview'));
   assert.equal(await buttonVisible(sourceButton), true, 'Source back-to-top appears with the ready viewport');
   assert.equal(await buttonVisible(previewButton), true, 'both ready panes keep their own controls');
+  if (windowed) {
+    assert.equal(documents.size, rendered, 'Returning to the split must not rebuild the windowed document');
+    assert.equal(await page.evaluate(() => {
+      const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+      return doc.documentElement.dataset.meoPreviewLayout === 'side' && !!(window as any).__sideMain
+        && doc.querySelector('main') === (window as any).__sideMain;
+    }), true);
+  }
   await page.click(sourceButton);
   await page.waitForFunction(selector => document.querySelector<HTMLElement>('.cm-scroller')!.scrollTop <= 0.5
     && document.querySelector<HTMLElement>(selector)!.hidden, {}, sourceButton);

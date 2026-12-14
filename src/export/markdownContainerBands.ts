@@ -15,7 +15,7 @@ export function splitMarkdownContainerBands(nodes: readonly SyntaxNode[], blocks
     const open = nodes[block.from]!, quote = open.type === 'blockquote_open';
     if (!/^(bullet_list|ordered_list|blockquote)_open$/.test(open.type)
       || nodes[block.to - 1]?.type !== open.type.replace('_open', '_close')) {
-      result.push({ ...block, index: result.length }); continue;
+      result.push(block.index === result.length ? block : { ...block, index: result.length }); continue;
     }
     const children: { from: number; to: number }[] = [];
     let depth = 0, start = block.from + 1, safe = true;
@@ -28,7 +28,7 @@ export function splitMarkdownContainerBands(nodes: readonly SyntaxNode[], blocks
     }
     if (!safe || children.length < 256 || children.some(child => nodes[child.from]!.type !== (quote ? 'paragraph_open' : 'list_item_open'))
       || quote && /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i.test(nodes[children[0]!.from + 1]?.content ?? '')) {
-      result.push({ ...block, index: result.length }); continue;
+      result.push(block.index === result.length ? block : { ...block, index: result.length }); continue;
     }
     for (let offset = 0; offset < children.length; offset += 32) {
       const part = children.slice(offset, offset + 32), from = part[0]!.from, to = part.at(-1)!.to;

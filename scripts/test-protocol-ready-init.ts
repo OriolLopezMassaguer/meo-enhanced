@@ -1,7 +1,7 @@
 import { defaultInputAssistance } from '../src/foundation/editingPreferences';
 import { DEFAULT_EDITOR_LINE_HEIGHT } from '../src/foundation/editorLineHeight';
 import assert from 'node:assert/strict';
-import { decodeInitMessage, decodeReadyMessage } from '../src/protocol/readyInit';
+import { decodeInitMessage, decodeReadyMessage, encodeInitMessage, prepareInitText } from '../src/protocol/readyInit';
 import { decodeDocumentSyncCommand, decodeDocumentSyncMessage } from '../src/protocol/documentSync';
 import { decodeResolveImageSrcRequest, decodeResolvedImageSrcResponse } from '../src/protocol/imageResolution';
 import { createImageResolutionTransport } from '../webview/src/adapters/imageResolutionTransport';
@@ -11,7 +11,9 @@ import { decodeResolveLocalLinksRequest, decodeResolvedLocalLinksResponse } from
 import { createLocalLinkResolutionTransport } from '../webview/src/adapters/localLinkResolutionTransport';
 import { decodeSaveImageFromClipboardRequest, decodeSavedImagePathResponse } from '../src/protocol/clipboardImageSave';
 import { createClipboardImageSaveTransport } from '../webview/src/adapters/clipboardImageSaveTransport';
-import { decodePreviewRenderRequest, decodePreviewRenderResponse } from '../src/protocol/previewRender';
+import { decodePreviewRenderRequest, decodePreviewRenderResponse, openingPreviewKey } from '../src/protocol/previewRender';
+import { openingPreviewSection } from '../src/foundation/openingMarkdown';
+import { encodePreviewDocumentManifest } from '../src/protocol/previewDocument';
 import { createPreviewRenderTransport } from '../webview/src/adapters/previewRenderTransport';
 import { decodeExportSnapshotRequest, decodeExportSnapshotResponse } from '../src/protocol/exportSnapshot';
 import { createExportSnapshotTransport } from '../src/host/exportSnapshotTransport';
@@ -84,6 +86,57 @@ assert.equal(decodeReadyMessage(null), null);
 assert.deepEqual(decodeReadyMessage({ type: 'ready', pageId, version: 1 }), { type: 'ready', pageId });
 assert.equal(decodeReadyMessage({ type: 'ready' }), null);
 assert.equal(decodeInitMessage({ ...completeInit, pageId: undefined }), null);
+{
+  const text = '标题📖'.repeat(100_000);
+  const clean = decodeInitMessage({ ...completeInit, text, savedRevision: { version: completeInit.version, text } })!;
+  const wire = encodeInitMessage(clean);
+  assert.ok(!('text' in wire.savedRevision!));
+  assert.deepEqual(decodeHostToWebviewMessage(wire), clean);
+  const large = { ...clean, text: '\ufeff' + text.repeat(3), savedRevision: null };
+  const bytes = encodeInitMessage(large);
+  assert.ok('utf8' in bytes && !('text' in bytes));
+  const prepared = prepareInitText(large.text)!;
+  const reused = encodeInitMessage(large, prepared);
+  assert.ok('utf8' in reused && reused.utf8 === prepared.bytes && !('text' in reused));
+  const next = { ...large, text: 'X' + large.text.slice(1) };
+  assert.deepEqual(decodeInitMessage(encodeInitMessage(next, prepared)), next, 'equal length cannot authorize stale bytes');
+  structuredClone(reused, { transfer: [prepared.bytes] });
+  assert.deepEqual(decodeInitMessage(encodeInitMessage(large, prepared)), large, 'a detached payload cannot be reused');
+  const wide = prepareInitText(large.text, text => Buffer.from(text, 'utf16le').buffer)!;
+  const wideWire = encodeInitMessage(large, wide);
+  assert.ok('utf16le' in wideWire && !('utf8' in wideWire) && !('text' in wideWire));
+  assert.deepEqual(decodeHostToWebviewMessage(structuredClone(wideWire)), large, 'preserve BOM, CJK and surrogate pairs');
+  for (const patch of [
+    { textLength: 1 }, { text: large.text }, { utf8: wide.bytes }, { repeat: {} },
+    { utf16le: Uint8Array.of(0, 216).buffer, textLength: 1 }, { utf16le: Uint8Array.of(0).buffer, textLength: 1 }
+  ]) assert.equal(decodeInitMessage({ ...wideWire, ...patch }), null);
+  assert.deepEqual(decodeHostToWebviewMessage(structuredClone(bytes)), large);
+  assert.equal(decodeInitMessage({ ...bytes, textLength: 1 }), null);
+  assert.equal(decodeInitMessage({ ...bytes, text: 'conflicting' }), null);
+  assert.equal(decodeInitMessage({ ...bytes, utf8: Uint8Array.of(255).buffer, textLength: 1 }), null);
+    const section = '## Chapter 📚\n' + 'Repeated prose.\n'.repeat(4096);
+    const book = { ...large, text: '\ufeffintro\n' + section.repeat(80) + 'afterword' };
+    const compact = encodeInitMessage(book);
+    assert.ok('utf8' in compact && 'repeat' in compact && compact.repeat && compact.utf8.byteLength < 300_000);
+    assert.deepEqual(decodeInitMessage(structuredClone(compact)), book);
+    for (const patch of [{ start: -1 }, { count: 129 }, { count: 1.5 }, { period: 0 }, { start: book.text.length }]) {
+      assert.equal(decodeInitMessage({ ...compact, repeat: { ...compact.repeat, ...patch } }), null);
+    }
+    const middle = Math.floor(book.text.length / 2);
+    const edited = { ...book, text: book.text.slice(0, middle) + 'X' + book.text.slice(middle + 1) };
+    assert.deepEqual(decodeInitMessage(encodeInitMessage(edited)), edited);
+  for (const tail of ['\ud800', '\udc00', '📚\udc00', '\ud800📚']) {
+    const malformed = { ...large, text: large.text + tail };
+    const exact = encodeInitMessage(malformed);
+    assert.ok(!('utf8' in exact));
+    assert.deepEqual(decodeInitMessage(exact), malformed);
+  }
+  const dirty = { ...clean, text: text + 'edit', savedRevision: { version: null, text } };
+  assert.deepEqual(decodeInitMessage(encodeInitMessage(dirty)), dirty);
+  for (const patch of [{ text }, { version: null }, { version: clean.version - 1 }, { sameAsDocument: false }]) {
+    assert.equal(decodeInitMessage({ ...wire, savedRevision: { ...wire.savedRevision, ...patch } }), null);
+  }
+}
 assert.equal(decodeInitMessage({ ...completeInit, contentMaxWidth: undefined })?.contentMaxWidth, 1200);
 for (const width of [400, 850, 2400]) {
   assert.equal(decodeInitMessage({ ...completeInit, contentMaxWidth: width })?.contentMaxWidth, width);
@@ -106,6 +159,28 @@ assert.deepEqual(decodeInitMessage({ ...completeInit, customPreviewPresets: unde
 assert.equal(decodeInitMessage({ ...completeInit, editingPreferencesRevision: -1 }), null);
 assert.equal(decodeInitMessage({ ...completeInit, editingPreferences: { input: {}, shortcuts: {} } }), null);
 const init = decodeInitMessage(completeInit);
+{
+  const section = 'Paragraph\n\n'.repeat(48);
+  const body = '# Next\n' + 'tail '.repeat(200_000);
+  assert.equal(openingPreviewSection(section + body), section.slice(0, -1));
+  assert.equal(openingPreviewSection(section + body + '<style>p{color:red}</style>'), undefined);
+  assert.equal(openingPreviewSection('[use][ref]\n' + section + body), undefined);
+  const options = { uiLanguage: 'zh-CN', environment: { previewFontFamily: 'Georgia' },
+    preset: 'default', layout: 'full', contentWidth: 'responsive', latexDelimiters: false } as const;
+  const key = await openingPreviewKey(section, options);
+  assert.ok(key && /^[a-f0-9]{64}$/.test(key));
+  assert.equal(await openingPreviewKey(section, structuredClone(options)), key);
+  assert.notEqual(await openingPreviewKey(section + '!', options), key);
+  for (const other of [{ uiLanguage: 'en' }, { environment: { previewFontFamily: 'Arial' } },
+    { environment: { ...options.environment, previewShowComments: true } }, { contentWidth: 'reference' },
+    { layout: 'side' }, { latexDelimiters: true }] as const) {
+    assert.notEqual(await openingPreviewKey(section, { ...options, ...other }), key);
+  }
+  const openingPreview = { type: 'previewRenderResult', requestId: key, result: { ok: true,
+    value: { html: '<p>Paragraph</p>', hasMermaid: false, styles: { dark: 'd', light: 'l' } } } };
+  assert.deepEqual(decodeInitMessage({ ...completeInit, openingPreview })?.openingPreview, openingPreview);
+  assert.equal(decodeInitMessage({ ...completeInit, openingPreview: { ...openingPreview, result: null } })?.openingPreview, undefined);
+}
 assert.equal(decodeInitMessage({ ...completeInit, previewPreset: 'newsprint' })?.previewPreset, 'newsprint');
 assert.equal(decodeInitMessage({ ...completeInit, previewPreset: 'invalid' }), null);
 const presetPreferences = { whitey: { contentWidth: 'responsive', fontFamily: 'Arial', sourceColoring: false, showComments: true } };
@@ -584,6 +659,31 @@ assert.equal(decodePreviewRenderRequest({
   type: 'requestPreviewRender', requestId: 'preview-1', text: '# Preview', uiLanguage: 'en',
   environment: { previewFontFamily: 'MEO Synthetic Sans', previewFontFamilies: ['MEO Synthetic Sans'] }
 }), null);
+{
+  const blocks = Array.from({ length: 4096 }, (_, index) => ({
+    index, kind: index === 4095 ? 'footnotes' : index % 2 ? 'paragraph_open' : 'fence',
+    sourceLine: index + 1, sourceEndLine: index + 2, sourceCharacters: index * 13,
+    ...(index % 3 ? { mayHaveResources: index % 3 === 1 } : {}),
+    ...(index === 4095 ? { sourceRanges: [{ start: 10, end: 11 }, { start: 80, end: 81 }] } : {})
+  }));
+  const document = { blocks, id: 'doc', anchorLine: 2, chunks: [{ index: 0, html: 'start', hasMermaid: false }], headings: [] };
+  const wire = encodePreviewDocumentManifest(document);
+  const packed = wire.blocks;
+  assert.ok('rows' in packed && packed.rows instanceof ArrayBuffer);
+  const message = (value: unknown) => ({ type: 'previewRenderResult', requestId: 'packed', result: {
+    ok: true, value: { html: '', hasMermaid: false, styles: { dark: '', light: '' }, document: value }
+  } });
+  assert.deepEqual(decodePreviewRenderResponse(structuredClone(message(wire))), message(document));
+  for (const invalid of [{ rows: packed.rows.slice(0, -1) }, { kinds: [] },
+    { ranges: [[4096, []]] }, { ranges: [[1, []], [1, []]] }, { ranges: [[2, [{ start: 3, end: 2 }]]] }]) {
+    assert.equal(decodePreviewRenderResponse(message({ ...wire, blocks: { ...packed, ...invalid } })), null);
+  }
+  for (const [offset, invalid] of [[0, 0], [4, 0], [12, 3], [12, 9999]] as const) {
+    const rows: ArrayBuffer = packed.rows.slice(0);
+    new DataView(rows).setUint32(offset, invalid, true);
+    assert.equal(decodePreviewRenderResponse(message({ ...wire, blocks: { ...packed, rows } })), null);
+  }
+}
 assert.deepEqual(decodePreviewRenderResponse({
   type: 'previewRenderResult', requestId: 'preview-1', result: {
     ok: true, value: { html: '<h1>Preview</h1>', hasMermaid: false, styles: { dark: 'dark', light: 'light' } }

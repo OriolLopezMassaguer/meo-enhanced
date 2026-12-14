@@ -110,6 +110,35 @@ assert.deepEqual(transientObservations, [{ ok: true, text: 'disk' }],
   'a one-off disk read error must recover before raising a file warning');
 transient.dispose();
 
+for (const event of ['unchanged', 'edited', 'watcher', 'deleted', 'saved', 'retry', 'error'] as const) {
+  let version = 1, count = 0;
+  const startup = createSavedRevisionLifecycle({
+    file: { read: async () => {
+      count++;
+      if (event === 'error' && count <= 2) return { ok: false, reason: 'error' };
+      return count === 1 ? { ok: false, reason: 'too-large' } : { ok: true, text: 'small' };
+    } },
+    timer,
+    readDocumentRevision: () => ({ version, text: 'small' }),
+    readDocumentVersion: () => version,
+    saveDocument: async () => true,
+    onRefresh: async () => undefined
+  });
+  await startup.refreshNow();
+  if (event === 'edited') version++;
+  if (event === 'watcher') startup.scheduleRefresh();
+  if (event === 'deleted') await startup.markUnavailable('error');
+  if (event === 'saved') assert.deepEqual(await startup.saveAndReadBack({ version, text: 'small' }), { ok: true, text: 'small' });
+  if (event === 'retry') await startup.refreshNow();
+  if (event === 'unchanged') {
+    assert.equal(await startup.readInitial(), null);
+    assert.equal(count, 1, 'ready must reuse the startup size check for a known oversized file');
+    assert.equal(startup.getUnavailableReason(), 'too-large');
+  }
+  assert.deepEqual(await startup.readInitial(), { version, text: 'small' }, event);
+  startup.dispose();
+}
+
 const saveTrace: string[] = [];
 const explicitFile: SavedRevisionFileAdapter = {
   read: async () => { saveTrace.push('read'); return { ok: true, text: 'saved text' }; }

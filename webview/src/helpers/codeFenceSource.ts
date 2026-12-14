@@ -2,7 +2,7 @@ import type { EditorState, Text } from '@codemirror/state';
 import { IterMode, type Tree } from '@lezer/common';
 import type { MarkdownCodeFence } from '../../../src/foundation/markdownDocumentContext';
 import { markdownStructureIdentity } from '../editor/markdownStructure';
-import { currentSyntaxTree, getFencedCodeBodyRange, getFencedCodeInfo, withMarkdownSyntaxSnapshot } from './markdownSyntax';
+import { currentSyntaxTree, getFencedCodeLines, getFencedCodeInfo, markdownBlockLeaf, withMarkdownSyntaxSnapshot, visitMarkdownBlocks } from './markdownSyntax';
 import { getLiveBlockIndent } from './blockIndent';
 
 const cache = new WeakMap<Text, { tree: Tree; tabSize: number; fences: readonly MarkdownCodeFence[] }>();
@@ -24,21 +24,18 @@ export function readCodeFenceSource(state: EditorState, tree = currentSyntaxTree
 function discoverCodeFences(state: EditorState, tree: Tree): MarkdownCodeFence[] {
   const fences: MarkdownCodeFence[] = [];
   // Indentation and footnote readers must see this same completed structure.
-  withMarkdownSyntaxSnapshot(state, tree, () => tree.iterate({
+  withMarkdownSyntaxSnapshot(state, tree, () => visitMarkdownBlocks(state, tree, 'blocks', {
     mode: IterMode.IgnoreMounts,
     enter(node) {
-      if (node.name !== 'FencedCode') return;
-      const startLine = state.doc.lineAt(node.from);
-      const endLine = state.doc.lineAt(Math.max(node.to - 1, node.from));
-      const body = getFencedCodeBodyRange(state, node.node);
-      if (!body) return false;
-      const contentStartLine = state.doc.lineAt(body.from);
-      const contentEndLine = state.doc.lineAt(body.to);
+      if (node.name !== 'FencedCode') return markdownBlockLeaf(node.name) ? false : undefined;
+      const lines = getFencedCodeLines(state, node.node);
+      if (!lines) return false;
+      const { opening, last, first, final } = lines;
       fences.push({
-        anchor: node.from, start: startLine.from, end: endLine.to, endLineFrom: endLine.from,
-        indentColumns: getLiveBlockIndent(state, node.from, node.node), language: getFencedCodeInfo(state, node) || '',
-        contentFrom: contentStartLine.from, contentTo: contentEndLine.to, contentStartLine: contentStartLine.number,
-        lineCount: contentEndLine.number - contentStartLine.number + 1
+        anchor: node.from, start: opening.from, end: last.to, endLineFrom: last.from,
+        indentColumns: getLiveBlockIndent(state, node.from, node.node, opening), language: getFencedCodeInfo(state, node) || '',
+        contentFrom: first.from, contentTo: final.to, contentStartLine: first.number,
+        lineCount: final.number - first.number + 1
       });
       return false;
     }

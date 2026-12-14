@@ -1,9 +1,32 @@
-import { type HighlightStyle, syntaxTree } from '@codemirror/language';
+import { type HighlightStyle, language, syntaxTree } from '@codemirror/language';
 import { RangeSetBuilder, type Extension, type StateField, type Text } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { MountedTree, NodeProp, Tree } from '@lezer/common';
 import { highlightTree } from '@lezer/highlight';
 import { isLiveInputDerivedWorkPending } from './liveInputDerivedWork';
+import { usesBackgroundMarkdownStructure } from './backgroundMarkdownStructure';
+
+// Source ink and code row backgrounds can share a small mixed parse while
+// the worker owns the full document. This tree is for paint only. Never feed
+// a prefix to editing commands, the syntax scheduler or the document index.
+const openingInk = new WeakMap<Text, { parser: import('@lezer/common').Parser; tree: Tree }>();
+export function sourcePaintTree(view: EditorView, mounting = false): Tree {
+  const { state } = view;
+  const published = syntaxTree(state);
+  if (!published.type.isAnonymous || published.type.isTop) {
+    openingInk.delete(state.doc);
+    return published;
+  }
+  const parser = state.facet(language)?.parser;
+  if (!parser) return published;
+  const cached = openingInk.get(state.doc);
+  if (cached?.parser === parser) return cached.tree;
+  if (!mounting || view.viewport.from !== 0 || !usesBackgroundMarkdownStructure(state)) return published;
+  const end = Math.min(16_384, state.doc.line(Math.min(128, state.doc.lines)).to);
+  const tree = parser.parse(state.doc.sliceString(0, end));
+  openingInk.set(state.doc, { parser, tree });
+  return tree;
+}
 
 /** Keep the original root, ancestors, mounts and absolute offsets while dropping
  * siblings outside this highlight range. Anonymous balancing nodes are normally
@@ -71,7 +94,7 @@ export function viewportSyntaxHighlighting(style: HighlightStyle, unhighlighted?
       ranges: Array<{ from: number; to: number }> } | null = null;
 
     constructor(view: EditorView) {
-      this.tree = syntaxTree(view.state);
+      this.tree = unhighlighted ? syntaxTree(view.state) : sourcePaintTree(view, true);
       this.excluded = unhighlighted && view.state.field(unhighlighted.field, false);
       this.decorations = this.build(view);
       this.decoratedTo = view.viewport.to;
@@ -79,7 +102,7 @@ export function viewportSyntaxHighlighting(style: HighlightStyle, unhighlighted?
     }
 
     update(update: ViewUpdate) {
-      const tree = syntaxTree(update.state);
+      const tree = unhighlighted ? syntaxTree(update.state) : sourcePaintTree(update.view);
       const excluded = unhighlighted && update.state.field(unhighlighted.field, false);
       const exclusionsChanged = excluded !== this.excluded;
       this.excluded = excluded;
@@ -128,7 +151,7 @@ export function viewportSyntaxHighlighting(style: HighlightStyle, unhighlighted?
             this.repaintQueued = false;
             if (this.destroyed || this.band?.doc !== view.state.doc || !this.bandDirty) return;
             if (isLiveInputDerivedWorkPending(view.state) || view.composing) { this.deferred = true; return; }
-            this.tree = syntaxTree(view.state);
+            this.tree = unhighlighted ? syntaxTree(view.state) : sourcePaintTree(view);
             const decorations = this.build(view);
             this.decoratedTo = view.viewport.to;
             this.deferred = this.bandDirty = false;

@@ -60,6 +60,17 @@ export function blockReadingFocusAt(state: EditorState): BlockReadingFocus | nul
   return state.field(readingFocus, false)?.block ?? null;
 }
 
+/** Keep a diagram or formula at the beginning of a document in its
+ * reading presentation until the first explicit selection or edit. */
+export function initialBlockReading(block: BlockReadingFocus) {
+  return readingFocus.init(() => ({ block, pointerPending: false }));
+}
+
+/** Initialize reading focus without starting a user navigation. */
+export function openingBlockReadingEffect(block: BlockReadingFocus) {
+  return setReadingFocus.of(block);
+}
+
 export function clearBlockReadingFocus(view: EditorView): void {
   if (blockReadingFocusAt(view.state)) view.dispatch({ effects: setReadingFocus.of(null) });
 }

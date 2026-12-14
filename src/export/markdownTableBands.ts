@@ -84,7 +84,7 @@ export function splitMarkdownTableBands(tokens: readonly MarkdownNode[], blocks:
       }
       parser.end();
     }
-    if (!table || crossesRow || unsafeTableMarkup) { result.push({ ...block, index: result.length }); continue; }
+    if (!table || crossesRow || unsafeTableMarkup) { result.push(block.index === result.length ? block : { ...block, index: result.length }); continue; }
     const measurements = columnPreferences(tokens, block.from, block.to);
     for (let offset = 0; offset < table.rows.length; offset += ROWS_PER_BAND) {
       const rows = table.rows.slice(offset, offset + ROWS_PER_BAND);

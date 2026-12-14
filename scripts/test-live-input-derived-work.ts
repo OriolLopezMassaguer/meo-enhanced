@@ -6,10 +6,13 @@ import { mapStableLiveDecorations, prepareLiveWidgetPositions, replaceLivePresen
   hasLiveWidgetEditingPreview, refreshLiveWidgetPreviews, liveWidgetEditingPreview, mapLiveWidgetPositions } from '../webview/src/editor/liveWidgetPositions';
 import { editorSearch } from '../webview/src/editor/searchPresentation';
 import { displayMathResultField } from '../webview/src/helpers/displayMathEditing';
+import { diagnosticDataField, setDiagnosticsEffect } from '../webview/src/helpers/diagnostics';
+import { batchPositionMapper } from '../webview/src/editor/changePositions';
 import {
   createLiveInputDerivedWorkScheduler,
   isLiveInputNestedProjection,
   liveInputDerivedWorkExtensions,
+  mapLiveInputDerivedDecorations,
   refreshLiveInputEditingPreviewEffect,
   markLiveInputDerivedWorkFollowUp,
   markLiveInputNestedProjection,
@@ -63,11 +66,17 @@ for (const largeDocument of [false, true]) {
     [{ from: source.length, insert: 'z' }],
     [{ from: 0, insert: 'prefix' }],
     [{ from: 3, insert: 'end' }],
+    [{ from: 0, to: 1, insert: 'aa' }, { from: 1, to: 3, insert: 'b' }, { from: 3, insert: '!' }],
+    [{ from: 1, insert: 'xx' }, { from: 2, insert: 'yy' }, { from: 8, to: 12, insert: 'replaced' }],
     [{ from: 1, to: 5, insert: '' }, { from: 11, insert: 'xy' }],
     [{ from: 0, to: 16, insert: 'z' }, { from: 22, to: 23, insert: 'zz' }],
     [{ from: 5, to: 10, insert: 'hi' }, { from: 15, to: source.length - 1, insert: '' }]
   ]) {
     const transaction = state.update({ changes, userEvent: 'input.type' });
+    const map = batchPositionMapper(transaction.changes, hits.length);
+    for (const pos of [source.length, 0, 3, 1, 2, 5, 15, 22, 23, 16, source.length - 1]) {
+      for (const assoc of [-1, 1] as const) assert.equal(map(pos, assoc), transaction.changes.mapPos(pos, assoc));
+    }
     assert.ok(shouldDeferLiveInputDerivedWork(transaction));
     const actual = editorSearch.matches(transaction.state);
     if (changes[0]!.from === source.length) {
@@ -78,6 +87,42 @@ for (const largeDocument of [false, true]) {
       assert.deepEqual(actual, expected);
     }
   }
+
+  const changes = state.changes(hits.map(hit => ({ from: hit.start, to: hit.end, insert: 'new!' })));
+  let positionLookups = 0;
+  const mapPos = changes.mapPos.bind(changes);
+  changes.mapPos = ((...args: Parameters<typeof mapPos>) => {
+    positionLookups++;
+    return mapPos(...args);
+  }) as typeof changes.mapPos;
+  const bulk = state.update({ changes, userEvent: 'input.type' });
+  assert.ok(shouldDeferLiveInputDerivedWork(bulk));
+  assert.deepEqual(editorSearch.matches(bulk.state), hits.map((hit, index) =>
+    ({ start: hit.start + index, end: hit.end + index + 1 })));
+  assert.ok(positionLookups < 10, 'bulk search projection must not rescan changes for each match: ' + positionLookups);
+
+  const widget = Decoration.widget({ widget: new OversizedPreviewWidget(), side: 1 });
+  const widgets = prepareLiveWidgetPositions(Decoration.set([widget.range(1), widget.range(5)]));
+  let lineReads = 0;
+  const doc = bulk.newDoc, lineAt = doc.lineAt.bind(doc);
+  doc.lineAt = position => { lineReads++; return lineAt(position); };
+  const projected = mapLiveInputDerivedDecorations(widgets, bulk);
+  assert.ok(lineReads < 10, 'bulk widget filtering must not read each changed line: ' + lineReads);
+  assert.equal(projected.size, 1);
+  assert.equal(projected.iter().from, 6);
+
+  // Diagnostics can overlap and need not arrive in document order.
+  const data = hits.map((hit, index) => ({ from: hit.start, to: hit.end + 1,
+    message: String(index), severity: 1 as const })).reverse();
+  const checked = EditorState.create({ doc: source, extensions: diagnosticDataField })
+    .update({ effects: setDiagnosticsEffect.of(data) }).state;
+  positionLookups = 0;
+  const next = checked.update({ changes }).state.field(diagnosticDataField);
+  assert.ok(positionLookups < 10, 'diagnostics must not restart a change scan for each endpoint: ' + positionLookups);
+  assert.deepEqual(next, data.map((item, i) => {
+    const offset = hits.length - i - 1;
+    return { ...item, from: item.from + offset, to: item.to + offset + 1 };
+  }));
 }
 
 const productionState = EditorState.create({

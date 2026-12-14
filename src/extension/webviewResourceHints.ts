@@ -1,3 +1,15 @@
+import { selectInitialEditorMode, type InitialEditorMode } from '../application/largeDocumentPolicy';
+import { hasOpeningFlowchart } from '../foundation/mermaidFlowchart';
+
+export function openingMermaidHints(text: string, persistedMode: InitialEditorMode | null,
+  optimizationEnabled: boolean) {
+  // Only speculate near the opening. Scrolling, position restoration and
+  // mode changes still request diagrams through the normal lazy loader.
+  const preloadMermaid = persistedMode !== 'source' && shouldPreloadMermaid(text.slice(0, 128 * 1024))
+    && selectInitialEditorMode({ text, persistedMode, optimizationEnabled }) !== 'source';
+  return { preloadMermaid, prepareOpeningFlowchart: preloadMermaid && hasOpeningFlowchart(text, true) };
+}
+
 /** Fetch and compile the editor alongside the shell; construction stays lazy. */
 export function webviewPreloadModules(preloadMermaid: boolean): readonly string[] {
   return ['editor.js', ...(preloadMermaid ? ['mermaid/mermaidRuntime.js'] : [])];

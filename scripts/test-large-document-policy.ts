@@ -4,8 +4,20 @@ import {
   selectInitialEditorMode
 } from '../src/application/largeDocumentPolicy';
 import { createLargeDocumentFixtures } from './large-document-fixtures';
+import { documentWorkLimits } from '../src/foundation/largeDocument';
 
 const fixtures = new Map(createLargeDocumentFixtures().map((fixture) => [fixture.kind, fixture]));
+for (const text of [...Array.from(fixtures.values(), fixture => fixture.text),
+  '界'.repeat(100_000), 'a'.repeat(299_950), 'a'.repeat(300_000), '\n'.repeat(7999)]) {
+  const full = assessLargeDocument(text);
+  for (const limits of [documentWorkLimits(text), documentWorkLimits(text, full.dimensions.lines)]) {
+    for (const key of ['boundedEditorWork', 'preferSource', 'windowedPreview', 'lightweightSourceSyntax'] as const) {
+      assert.equal(limits[key], full[key], key);
+    }
+  }
+}
+assert.equal(documentWorkLimits('x'.repeat(300_000)).dimensions, null);
+assert.equal(documentWorkLimits('\n'.repeat(7999), 8000).dimensions, null);
 const ordinary = assessLargeDocument(fixtures.get('ordinary')!.text);
 // Exercise growth across independent optimization boundaries, not just one
 // oversized fixture. Opening mode need not change with the earlier work limit.

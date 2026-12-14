@@ -5,6 +5,7 @@ import { isolateHistory } from '@codemirror/commands';
 import { renderLatexMathToHtml } from './math';
 import { readFencedDisplayMathRanges, getDisplayMathCopySource, getDisplayMathSource, type DocumentMathRange } from './displayMathBlocks';
 import { markdownStructureAvailable } from '../editor/markdownStructure';
+import { prepareBackgroundMarkdownPresentation } from '../editor/backgroundMarkdownStructure';
 import { createCopyCodeButton, createSelectAllCodeButton } from './codeBlockControls';
 import { createRenderedBlockImageButton } from './renderedBlockImage';
 import { uiLanguageFacet } from '../editor/uiLanguage';
@@ -75,15 +76,18 @@ export async function formatActiveDisplayMathSource(view: EditorView, isCurrent:
 
 /** Formula editing belongs to the document selection, including both delimiters. */
 export function isDisplayMathEditing(state: EditorState, startLine: number, endLine: number): boolean {
-  if (isBlockReading(state, state.doc.line(startLine).from, state.doc.line(endLine).to)) return false;
-  return sourcePresentationSelection(state).ranges.some(range => {
-    const first = state.doc.lineAt(range.from).number;
-    const last = state.doc.lineAt(range.empty ? range.to : range.to - 1).number;
-    return first <= endLine && last >= startLine;
-  });
+  return isDisplayMathEditingAt(state, state.doc.line(startLine).from, state.doc.line(endLine).to);
+}
+
+/** Bounds span complete source lines, including both fence lines. A nonempty
+ * selection ending exactly at the opening line belongs to the preceding line. */
+export function isDisplayMathEditingAt(state: EditorState, from: number, to: number): boolean {
+  return sourcePresentationSelection(state).ranges.some(range =>
+    range.from <= to && (range.empty ? range.to >= from : range.to > from)) && !isBlockReading(state, from, to);
 }
 
 type ValidResult = { from: number; to: number; html: string };
+const awaitingInitialMath: readonly ValidResult[] = [];
 
 function mapValidResults(previous: readonly ValidResult[], transaction: Transaction): ValidResult[] {
   return previous.filter(result => {
@@ -95,7 +99,11 @@ function mapValidResults(previous: readonly ValidResult[], transaction: Transact
   }).map(result => ({ ...result, from: transaction.changes.mapPos(result.from, 1), to: transaction.changes.mapPos(result.to, -1) }));
 }
 
-function collectValidResults(state: EditorState, previous: readonly ValidResult[], transaction?: Transaction): ValidResult[] {
+function collectValidResults(state: EditorState, previous: readonly ValidResult[], transaction?: Transaction): readonly ValidResult[] {
+  // A placeholder tree cannot distinguish formulas from literal code. The
+  // opening section owns its local math until the worker supplies this revision.
+  // Keep capturing valid intermediate edits to already-known formulas.
+  if (!previous.length && !prepareBackgroundMarkdownPresentation(state)) return awaitingInitialMath;
   const ranges = readFencedDisplayMathRanges(state);
   if (!ranges.length) return [];
   const mapped = transaction ? mapValidResults(previous, transaction) : previous;
@@ -127,6 +135,7 @@ function collectValidResults(state: EditorState, previous: readonly ValidResult[
 export const displayMathResultField = StateField.define<readonly ValidResult[]>({
   create: state => collectValidResults(state, []),
   update(value, transaction) {
+    if (value === awaitingInitialMath) return collectValidResults(transaction.state, value);
     // Reconfiguration creates the field before updating it. With unchanged
     // text and selection, the new result already covers this presentation.
     if (transaction.reconfigured && !transaction.docChanged && !transaction.selection

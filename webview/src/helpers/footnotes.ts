@@ -2,11 +2,11 @@ import { documentLines } from './documentLines';
 import { EditorState, type ChangeDesc } from '@codemirror/state';
 import type { MarkdownConfig } from '@lezer/markdown';
 import { parseFrontmatter, isInsideFrontmatter } from './frontmatter';
-import { currentSyntaxTree, resolvedSyntaxTree } from './markdownSyntax';
+import { currentSyntaxTree, markdownBlockLeaf, resolvedSyntaxTree, visitMarkdownBlocks } from './markdownSyntax';
 import { hasSameLiveMarkdownSyntax } from './livePresentationSyntax';
 import { collectInlineFootnoteMarkerRanges } from './inlineFootnotes';
 import { language } from '@codemirror/language';
-import type { Parser, Tree } from '@lezer/common';
+import type { Parser, SyntaxNode, SyntaxNodeRef, Tree } from '@lezer/common';
 import type { FootnoteReference, FootnoteDefinition, FootnoteContinuationLine, ParsedFootnotes } from '../../../src/foundation/markdownDocumentContext';
 import { readDocumentTextProjection } from '../application/documentTextProjection';
 import { footnoteReferenceKey, mapFootnoteSourcePositions, type FootnoteContainerProjection } from '../../../src/foundation/markdownContextCoordinates';
@@ -188,16 +188,32 @@ export function projectUnchangedFootnotes(before: EditorState, state: EditorStat
 function collectProtectedRanges(state: EditorState, tree: any): ProtectedRange[] {
   const ranges: ProtectedRange[] = [];
 
-  tree.iterate({
+  visitMarkdownBlocks(state, tree, 'blocks', {
     enter(node: any) {
       if (node.name === 'FencedCode' || node.name === 'CodeBlock') {
         ranges.push({ from: node.from, to: node.to });
       }
+      if (markdownBlockLeaf(node.name)) return false;
     }
   });
 
   ranges.sort((a, b) => a.from - b.from);
   return ranges;
+}
+
+/** Full worker scans already own the immutable source string. Seek only
+ * candidate lines on sparse documents, skipping all other paragraphs. */
+function* definitionLines(state: EditorState, scope?: { fromLine: number; toLine: number }) {
+  if (scope || state.facet(language) || state.doc.lines < 8000) {
+    yield* documentLines(state.doc, scope?.fromLine, scope?.toLine);
+    return;
+  }
+  const source = readDocumentTextProjection(state.doc);
+  for (let at = source.indexOf('[^'); at >= 0;) {
+    const line = state.doc.lineAt(at);
+    yield line;
+    at = source.indexOf('[^', line.to + 1);
+  }
 }
 
 function collectDefinitions(
@@ -210,7 +226,7 @@ function collectDefinitions(
   const seenLabels = new Set<string>();
 
   let scannedThrough = 0;
-  for (const line of documentLines(state.doc, scope?.fromLine, scope?.toLine)) {
+  for (const line of definitionLines(state, scope)) {
     const lineNo = line.number;
     if (lineNo <= scannedThrough) continue;
     const markerMatch = definitionMarkerPattern.exec(line.text);
@@ -292,9 +308,30 @@ function collectDefinitions(
   return definitions;
 }
 
+// An accepted reference is a Link whose entire source is a sequence of
+// [^label] markers. For sparse worker documents, seek those exact starts
+// in the completed grammar instead of visiting every unrelated inline token.
+function visitFootnoteLinks(state: EditorState, tree: Tree, visitor: { enter(node: SyntaxNodeRef): void }): void {
+  if (!state.facet(language) && state.doc.lines >= 8000) {
+    const source = readDocumentTextProjection(state.doc);
+    const starts: number[] = [];
+    const limit = Math.floor(source.length / 512);
+    for (let at = source.indexOf('[^'); at >= 0 && starts.length <= limit; at = source.indexOf('[^', at + 2)) starts.push(at);
+    if (starts.length <= limit) {
+      for (const at of starts) {
+        for (let node: SyntaxNode | null = tree.resolve(at, 1); node && node.from === at; node = node.parent) {
+          if (node.name === 'Link') visitor.enter(node);
+        }
+      }
+      return;
+    }
+  }
+  tree.iterate(visitor);
+}
+
 function collectReferences(
   state: EditorState,
-  tree: any,
+  tree: Tree,
   frontmatter: ReturnType<typeof parseFrontmatter>,
   protectedRanges: ProtectedRange[],
   definitions: Map<string, FootnoteDefinition>,
@@ -302,8 +339,8 @@ function collectReferences(
 ): FootnoteReference[] {
   const references: FootnoteReference[] = [];
 
-  tree.iterate({
-    enter(node: any) {
+  visitFootnoteLinks(state, tree, {
+    enter(node) {
       if (node.name !== 'Link') {
         return;
       }
@@ -387,15 +424,15 @@ function measureContinuationIndent(lineText: string): { chars: number; extraInde
 }
 
 function isInsideProtectedRange(pos: number, ranges: ProtectedRange[]): boolean {
-  for (const range of ranges) {
-    if (pos < range.from) {
-      return false;
-    }
-    if (pos >= range.from && pos < range.to) {
-      return true;
-    }
+  // Only the outermost, disjoint code ranges are collected. Avoid revisiting
+  // every preceding fence for every link in the document.
+  let low = 0, high = ranges.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (ranges[mid]!.to <= pos) low = mid + 1;
+    else high = mid;
   }
-  return false;
+  return low < ranges.length && ranges[low]!.from <= pos;
 }
 
 function findChildNode(node: any, name: string): any {

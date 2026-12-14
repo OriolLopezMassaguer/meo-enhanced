@@ -72,7 +72,7 @@ export function collectLatexMathRanges(
   text: string,
   options: {
     baseOffset?: number;
-    excludedRanges?: SimpleRange[];
+    excludedRanges?: readonly SimpleRange[];
     includeEmptyDisplay?: boolean;
     latexDelimiters?: boolean;
   } = {}

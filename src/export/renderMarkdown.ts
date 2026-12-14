@@ -10,7 +10,7 @@ import type { ChildNode } from 'domhandler';
 import { isLocalImageSrc, rewriteExportImageSrc, rewriteExportLinkHref } from './assetPaths';
 import { extractExportFrontmatter } from './frontmatter';
 import { prepareMarkdownWithFootnotes, sourceFootnoteMarker } from './footnotes';
-import type { SourceMappedMarkdown } from './sourceMappedMarkdown';
+import { normalizeMarkdownInput, type SourceMappedMarkdown } from './sourceMappedMarkdown';
 import { installMathTransform } from './mathTransform';
 import { collectMarkdownCodeLines } from './markdownCodeLines';
 import { renderLatexMathPresentation } from './math';
@@ -170,13 +170,15 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
       ? { src: DEFERRED_IMAGE_PLACEHOLDER, deferredSrc: rawSrc }
       : { src: rewriteImageSrc(rawSrc) }
   );
-  const originalSourceLines = String(options.markdownText ?? '').split(/\r?\n/);
-  const normalized = { markdown: String(options.markdownText ?? ''), sourceLines: originalSourceLines.map((_, index) => index + 1) };
+  const originalText = String(options.markdownText ?? '');
+  const originalSourceLines = originalText.split(originalText.includes('\r') ? /\r?\n/ : '\n');
+  const normalized = { markdown: originalText, lines: originalSourceLines, sourceLines: originalSourceLines.map((_, index) => index + 1) };
   const extractedFrontmatter = extractExportFrontmatter(normalized, uiStrings.properties);
   const shouldEnableMathTransform = extractedFrontmatter.body.markdown.includes('$')
     || latexDelimiters && /\\[([]/.test(extractedFrontmatter.body.markdown);
 
   const md = createMarkdownContentParser(github);
+  md.core.ruler.at('normalize', normalizeMarkdownInput);
   if (github) installGithubInlineRules(md);
   const allowLocalLinks = !github || options.allowLocalLinks === true;
   const normalizeHref = (href: string) => options.deferLocalLinks || !allowLocalLinks
@@ -324,10 +326,11 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
   });
   // Extract definitions before table normalization can change their four-space
   // continuation indent and accidentally detach subsequent blocks.
-  const normalizedBody = github
-    ? { markdown: preparedMarkdown.body.markdown, sourceLines: preparedMarkdown.body.markdown.split(/\r?\n/).map((_, index) => index + 1) }
-    : normalizeMarkdownForExportWithSourceMap(preparedMarkdown.body.markdown, preparedMarkdown.bodyCodeLines);
-  bodySourceLines = normalizedBody.sourceLines.map(line => preparedMarkdown.body.sourceLines[line - 1] ?? line);
+  const body = preparedMarkdown.body;
+  const normalizedBody = github ? body : normalizeMarkdownForExportWithSourceMap(body.markdown,
+    preparedMarkdown.bodyCodeLines, body.lines, body.sourceLines);
+  bodySourceLines = normalizedBody.sourceLines === body.sourceLines ? body.sourceLines
+    : normalizedBody.sourceLines.map(line => body.sourceLines[line - 1] ?? line);
   headings.length = 0;
   const environment = {};
   const deferredInline = options.windowedPresentation
@@ -343,9 +346,14 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
     md.renderer.rules.html_block = (nodes, index, ...args) => nodes[index]!.meta?.meoSourceFootnote?.render()
       ?? renderHtml(nodes, index, ...args);
   }
-  const authorStyles = github ? '' : bodyTokens.flatMap(node => node.type === 'html_block' ? [node]
-    : node.children?.filter(child => child.type === 'html_inline') ?? [])
-    .map(node => inspectHtmlStylesheets(node.content).css).filter(Boolean).join('\n');
+  const styles: string[] = [];
+  if (!github) for (const node of bodyTokens) {
+    if (node.type === 'html_block') styles.push(inspectHtmlStylesheets(node.content).css);
+    else if (node.children) for (const child of node.children) {
+      if (child.type === 'html_inline') styles.push(inspectHtmlStylesheets(child.content).css);
+    }
+  }
+  const authorStyles = styles.filter(Boolean).join('\n');
   hasMermaid ||= bodyTokens.some(node => node.type === 'fence'
     && (github ? node.info.trim().split(/\s+/)[0] : normalizeFenceLanguage(node.info)) === 'mermaid');
   const roots = markdownPresentationBlocks(bodyTokens, bodySourceLines,
@@ -555,11 +563,14 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
   const prefixBlocks: MarkdownPresentationBlock[] = prefix ? [{ index: 0, sourceLine: 1,
     sourceEndLine: Math.max(1, (extractedFrontmatter.body.sourceLines[0] ?? 1) - 1),
     kind: 'frontmatter', sourceCharacters: prefix.length }] : [];
-  const blocks: MarkdownPresentationBlock[] = [...prefixBlocks, ...tokenBlocks.map(block => ({
-    index: block.index + prefixBlocks.length, sourceLine: block.sourceLine, sourceEndLine: block.sourceEndLine,
-    kind: block.kind, sourceCharacters: block.sourceCharacters,
-    ...(block.mayHaveResources ? { mayHaveResources: true } : {})
-  }))];
+  const blocks: MarkdownPresentationBlock[] = prefixBlocks.slice();
+  for (const block of tokenBlocks) {
+    blocks.push({
+      index: block.index + prefixBlocks.length, sourceLine: block.sourceLine, sourceEndLine: block.sourceEndLine,
+      kind: block.kind, sourceCharacters: block.sourceCharacters,
+      ...(block.mayHaveResources ? { mayHaveResources: true } : {})
+    });
+  }
   const footnotes = options.sourceFootnotes ? [] : preparedMarkdown.footnotes;
   const splitFootnotes = options.windowedPresentation === true && footnotes.length > 1;
   if (splitFootnotes) for (const footnote of footnotes) {
@@ -584,7 +595,7 @@ export function prepareMarkdownPresentation(options: RenderMarkdownOptions): Mar
       if (prefixBlocks.length && index === 0) return sanitize(prefix);
       const block = tokenBlocks[index - prefixBlocks.length];
       if (block) deferredInline?.prepareRange(block.from, block.to);
-      if (block && isMarkdownTableBand(block) && block.table.first) deferredInline?.prepareRange(block.table.open, block.table.headEnd);
+      if (block && isMarkdownTableBand(block)) deferredInline?.prepareRange(block.table.open, block.table.headEnd);
       const footerIndex = index - prefixBlocks.length - tokenBlocks.length;
       if (!block && splitFootnotes) {
         const note = footnotes[footerIndex]!;
@@ -860,8 +871,32 @@ function installSourcePositionAndHeadingAnchorTransform(
   onHeading?: (heading: ExportHeading) => void,
   github = false,
   preciseSourcePositions = false
-): (state: Parameters<MarkdownIt['core']['process']>[0]) => void {
-  const assignAnchors = (state: any) => {
+) {
+  const positions = (state: any) => {
+    if (state.env?.meoTableCell) return;
+    const tokens = state.tokens as any[];
+    for (let index = 0; index < tokens.length; index += 1) {
+      const node = tokens[index];
+      const sourceRange = (!state.env?.meoFootnote || preciseSourcePositions) && Array.isArray(node.map)
+        ? resolveSourceRange(Number(node.map[0]), Number(node.map[1]), state.env)
+        : null;
+      const sourceLine = sourceRange?.start ?? 0;
+      const sourceEndLine = sourceRange?.end ?? 0;
+      if ((node.nesting === 1 || ['fence', 'code_block', 'meo_math_block', 'hr'].includes(node.type)) && sourceLine > 0) {
+        node.attrSet('data-source-line', String(sourceLine));
+        node.attrSet('data-source-end-line', String(Math.max(sourceLine, sourceEndLine)));
+      }
+      if (preciseSourcePositions && sourceLine > 0 && ['inline', 'fence', 'code_block'].includes(node.type)) {
+        const first = Number(node.map[0]) + (node.type === 'fence' ? 1 : 0);
+        const length = node.type === 'inline' ? Number(node.map[1]) - first
+          : String(node.content).replace(/\n$/, '').split('\n').length;
+        if (node.type !== 'inline' || length > 1 || tokens[index - 1]?.hidden) {
+          node.meta = { ...node.meta, meoSourceLines: Array.from({ length }, (_, offset) => resolveSourceRange(first + offset, first + offset + 1, state.env).start) };
+        }
+      }
+    }
+  };
+  const headings = (state: any) => {
     if (state.env?.meoTableCell) return;
     const slugCounts = new Map<string, number>();
     const headingAnchor = createMarkdownHeadingAnchors();
@@ -879,11 +914,11 @@ function installSourcePositionAndHeadingAnchorTransform(
 
     for (let index = 0; index < tokens.length; index += 1) {
       const headingOpen = tokens[index];
+      if (headingOpen.type !== 'heading_open' && !(github && headingOpen.type === 'html_block')) continue;
       const sourceRange = (!state.env?.meoFootnote || preciseSourcePositions) && Array.isArray(headingOpen.map)
         ? resolveSourceRange(Number(headingOpen.map[0]), Number(headingOpen.map[1]), state.env)
         : null;
       const sourceLine = sourceRange?.start ?? 0;
-      const sourceEndLine = sourceRange?.end ?? 0;
       if (github && headingOpen.type === 'html_block') {
         const ids: string[] = [];
         for (const match of String(headingOpen.content).matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi)) {
@@ -894,18 +929,6 @@ function installSourcePositionAndHeadingAnchorTransform(
           if (!state.env?.meoFootnote) onHeading?.({ level: Number(match[1]), id, text, line: sourceLine });
         }
         if (ids.length) headingOpen.meta = { ...headingOpen.meta, meoGithubHeadingIds: ids };
-      }
-      if ((headingOpen.nesting === 1 || ['fence', 'code_block', 'meo_math_block', 'hr'].includes(headingOpen.type)) && sourceLine > 0) {
-        headingOpen.attrSet('data-source-line', String(sourceLine));
-        headingOpen.attrSet('data-source-end-line', String(Math.max(sourceLine, sourceEndLine)));
-      }
-      if (preciseSourcePositions && sourceLine > 0 && ['inline', 'fence', 'code_block'].includes(headingOpen.type)) {
-        const first = Number(headingOpen.map[0]) + (headingOpen.type === 'fence' ? 1 : 0);
-        const length = headingOpen.type === 'inline' ? Number(headingOpen.map[1]) - first
-          : String(headingOpen.content).replace(/\n$/, '').split('\n').length;
-        if (headingOpen.type !== 'inline' || length > 1 || tokens[index - 1]?.hidden) {
-          headingOpen.meta = { ...headingOpen.meta, meoSourceLines: Array.from({ length }, (_, offset) => resolveSourceRange(first + offset, first + offset + 1, state.env).start) };
-        }
       }
       if (headingOpen.type !== 'heading_open') {
         continue;
@@ -924,8 +947,13 @@ function installSourcePositionAndHeadingAnchorTransform(
 
     }
   };
+  const assignAnchors = (state: Parameters<MarkdownIt['core']['process']>[0]) => {
+    positions(state);
+    headings(state);
+  };
+  const transforms = { all: assignAnchors, positions, headings };
   md.core.ruler.after('inline', 'meo-heading-anchors', assignAnchors);
-  if (!preciseSourcePositions) return assignAnchors;
+  if (!preciseSourcePositions) return transforms;
   // Empty inline boundaries preserve the original formatting tree and native
   // selection, including emphasis crossing a source newline and tight lists
   // whose paragraph tags are intentionally omitted. Geometry uses DOM Ranges.
@@ -963,7 +991,7 @@ function installSourcePositionAndHeadingAnchorTransform(
     }
     return renderInline.call(this, children, options, environment);
   };
-  return assignAnchors;
+  return transforms;
 }
 
 function installTableContainerTransform(md: MarkdownIt, resolveIndent: (sourceLine: number) => number): void {
@@ -989,12 +1017,13 @@ function installTableCellSourceTransform(md: MarkdownIt): void {
   // The bundled table rule removes an escape after any slash run; cells must
   // instead share Live's GFM boundaries before their inline contents are parsed.
   md.core.ruler.after('block', 'meo_table_cell_source', (state) => {
-    const lines = state.src.split('\n');
+    let lines: string[] | undefined;
     let cells: string[] = [];
     let column = 0;
     for (let index = 0; index < state.tokens.length; index += 1) {
       const node = state.tokens[index];
       if (node.type === 'tr_open' && node.map) {
+        lines ??= state.src.split('\n');
         cells = splitMarkdownTableRow(lines[node.map[0]] ?? '');
         column = 0;
       } else if (node.type === 'inline' && state.tokens[index - 1]?.type === 'td_open') {
@@ -1126,15 +1155,51 @@ function normalizeMarkdownForExport(markdownText: string): string {
   return normalizeMarkdownForExportWithSourceMap(markdownText).markdown;
 }
 
-function normalizeMarkdownForExportWithSourceMap(markdownText: string, knownCodeLines?: ReadonlySet<number>): SourceMappedMarkdown {
-  const codeLines = knownCodeLines ?? collectMarkdownCodeLines(markdownText);
-  const normalized = normalizeLooseTableDelimiters(markdownText, codeLines);
-  const expandedLists = expandBreakSeparatedBodyLists(normalized, codeLines);
-  return ensureBlankLinesAroundTableBlocks(expandedLists.markdown, expandedLists.sourceLines, codeLines);
+// Code regions can suppress a repair, never cause one. If every possible
+// delimiter already has a plain, unindented header, enough cells and blank
+// boundaries, both repair passes are identities even inside fenced code.
+function tablesNeedNoRepair(lines: readonly string[]): boolean {
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!line.includes('|')) continue;
+    if (/^[ \t]*>/.test(line)) return false;
+    if (!isTableDelimiterLine(line)) continue;
+    const header = lines[i - 1]!;
+    if (!isTableHeaderLine(header)) continue;
+    if (/^[ \t>]/.test(header) || header.includes('\\') || lines[i - 2]?.trim()
+      || countTableCells(header) > countTableCells(line)) return false;
+    let end = i + 1;
+    while (end < lines.length && isTableRowLine(lines[end]!)) end++;
+    if (lines[end]?.trim()) return false;
+  }
+  return true;
 }
 
-function expandBreakSeparatedBodyLists(markdownText: string, codeLines: ReadonlySet<number>): { markdown: string; sourceLines: number[] } {
-  const lines = String(markdownText ?? '').split(/\r?\n/);
+function normalizeMarkdownForExportWithSourceMap(markdownText: string, knownCodeLines?: ReadonlySet<number>,
+  originalLines?: readonly string[], originalMap?: number[]
+): SourceMappedMarkdown {
+  // Only table repair and the <br> list extension can change these lines.
+  // In particular, prose and ordinary fenced code need no structure pass.
+  const crlf = markdownText.includes('\r\n');
+  const input = originalLines ?? markdownText.split(crlf ? /\r?\n/ : '\n');
+  const tables = markdownText.includes('|');
+  const breaks = /<br\s*(?:\/\s*)?>\s*(?:[-+*]|\d+[.)])\s/i.test(markdownText);
+  if (!breaks && (!tables || tablesNeedNoRepair(input))) {
+    return { markdown: crlf ? input.join('\n') : markdownText,
+      sourceLines: originalMap?.length === input.length ? originalMap : input.map((_, index) => index + 1) };
+  }
+  const lines = input.slice();
+  const codeLines = knownCodeLines ?? collectMarkdownCodeLines(markdownText);
+  // Keep one line representation through all three passes. Rejoining and
+  // resplitting the entire book between passes duplicates large strings.
+  if (tables) normalizeLooseTableDelimiters(lines, codeLines);
+  const expanded = breaks ? expandBreakSeparatedBodyLists(lines, codeLines)
+    : { lines, sourceLines: lines.map((_, index) => index + 1) };
+  return tables ? ensureBlankLinesAroundTableBlocks(expanded.lines, expanded.sourceLines, codeLines)
+    : { markdown: expanded.lines.join('\n'), sourceLines: expanded.sourceLines };
+}
+
+function expandBreakSeparatedBodyLists(lines: string[], codeLines: ReadonlySet<number>) {
   const out: string[] = [];
   const sourceLines: number[] = [];
   for (let index = 0; index < lines.length; index += 1) {
@@ -1147,14 +1212,13 @@ function expandBreakSeparatedBodyLists(markdownText: string, codeLines: Readonly
       sourceLines.push(index + 1);
     }
   }
-  return { markdown: out.join('\n'), sourceLines };
+  return { lines: out, sourceLines };
 }
 
-function normalizeLooseTableDelimiters(markdownText: string, codeLines: ReadonlySet<number>): string {
-  const lines = String(markdownText ?? '').split(/\r?\n/);
+function normalizeLooseTableDelimiters(lines: string[], codeLines: ReadonlySet<number>): void {
   for (let index = 0; index < lines.length; index += 1) {
-    if (codeLines.has(index) || index === 0) continue;
     const originalDelimiter = lines[index] ?? '';
+    if (!originalDelimiter.includes('|') || index === 0 || codeLines.has(index)) continue;
     const containerPrefix = /^[ \t]*(?:>[ \t]*)*/.exec(originalDelimiter)?.[0] ?? '';
     const delimiter = originalDelimiter.slice(containerPrefix.length);
     if (!canRepairMarkdownTableDelimiter(delimiter) || !isTableHeaderLine(lines[index - 1] ?? '')) {
@@ -1177,7 +1241,6 @@ function normalizeLooseTableDelimiters(markdownText: string, codeLines: Readonly
     }
     lines[index] = `${containerPrefix}${leadingPipe ? '| ' : ''}${delimiterCells.join(' | ')}${trailingPipe ? ' |' : ''}`;
   }
-  return lines.join('\n');
 }
 
 function countTableCells(line: string): number {
@@ -1196,11 +1259,10 @@ function countLeadingIndentColumns(line: string): number {
 }
 
 function ensureBlankLinesAroundTableBlocks(
-  markdownText: string,
+  lines: string[],
   inputSourceLines: number[],
   codeLines: ReadonlySet<number>
 ): { markdown: string; sourceLines: number[] } {
-  const lines = String(markdownText ?? '').split(/\r?\n/);
   const out: string[] = [];
   const sourceLines: number[] = [];
   for (let i = 0; i < lines.length; i += 1) {

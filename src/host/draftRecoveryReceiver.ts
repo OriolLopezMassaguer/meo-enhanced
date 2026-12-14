@@ -5,11 +5,18 @@ import type { DraftRecoveryMessage } from '../protocol/documentSync';
 export function createDraftRecoveryReceiver(
   recovery: Pick<PendingDraftRecovery, 'remember'>,
   requestSnapshot: () => void | boolean | PromiseLike<void | boolean>
-): { accept(message: DraftRecoveryMessage): number } {
-  let checkpoint: { text: string; receiptVersion: number } | null = null;
+): { seed(version: number, text: string): boolean; accept(message: DraftRecoveryMessage): number } {
+  let checkpoint: { text: string; receiptVersion: number; initialVersion?: number } | null = null;
   let receiptVersion = 0;
   let snapshotRequested = false;
   return {
+    // Page-scoped receipt zero is the exact LF text sent in Init. A retry
+    // must never replace the base of a page that may already be editing.
+    seed(version, text) {
+      if (receiptVersion !== 0 || checkpoint) return false;
+      checkpoint = { text, receiptVersion: 0, initialVersion: version };
+      return true;
+    },
     accept(message) {
       if (message.receiptVersion <= receiptVersion) return receiptVersion;
       let text: string | null;
@@ -24,6 +31,7 @@ export function createDraftRecoveryReceiver(
       } else {
         const changes = message.changes ?? [message.change];
         if (!checkpoint || message.baseReceiptVersion !== checkpoint.receiptVersion
+          || checkpoint.initialVersion !== undefined && checkpoint.initialVersion !== message.baseVersion
           || changes.some((change, index) => change.to > checkpoint!.text.length
             || (index > 0 && change.from < changes[index - 1]!.to))) {
           // Never guess at a missing base, advance the receipt, or discard the

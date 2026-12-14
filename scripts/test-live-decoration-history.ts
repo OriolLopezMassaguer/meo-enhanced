@@ -656,11 +656,19 @@ try {
     await page.waitForFunction(() => !(window as any).__liveHistory.pending((window as any).__plainNewlineEditor));
     assert.equal(await page.evaluate(() => ((window as any).__fullLiveBuilds ?? 0) - (window as any).__plainNewlineBuilds), 0,
       `${target}: plain Enter must not schedule a delayed full-document build`);
-    const projected = await page.evaluate(() => (window as any).__liveHistory.positionSnapshot((window as any).__plainNewlineEditor));
-    assert.deepEqual(await page.evaluate(() => {
-      const scope = window as any; scope.__plainNewlineEditor.refreshDecorations();
-      return scope.__liveHistory.positionSnapshot(scope.__plainNewlineEditor);
-    }), projected, `${target}: split and trailing blank lines must match complete presentation`);
+    // Like the reference case above, compare the exact same reading window.
+    // A frame between snapshots can add the next buffer of distant styles.
+    for (const phase of ['initial', 'buffered']) {
+      const positions = await page.evaluate(async phase => {
+        const scope = window as any, editor = scope.__plainNewlineEditor;
+        if (phase === 'buffered') for (let n = 0; n < 3; n++) await new Promise(requestAnimationFrame);
+        const before = scope.__liveHistory.positionSnapshot(editor);
+        editor.refreshDecorations();
+        return { before, after: scope.__liveHistory.positionSnapshot(editor) };
+      }, phase);
+      assert.deepEqual(positions.after, positions.before,
+        `${target} (${phase}): split and trailing blank lines must match complete presentation`);
+    }
     await page.evaluate(async () => {
       const scope = window as any;
       if (!await scope.__plainNewlineEditor.undo() || scope.__plainNewlineEditor.getText() !== scope.__plainNewlineOriginal) throw Error('Plain Enter undo must restore exact source');

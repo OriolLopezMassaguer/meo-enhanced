@@ -221,6 +221,14 @@ assert.equal(viewportRequests, 0, 'large Preview must not acquire the renderer f
 diagramTop = 100;
 await viewportRenderer.render(largeFrame, 'dark');
 assert.equal(viewportRequests, 1, 'a diagram entering the viewport must become eligible');
+const pendingCover = viewportRenderer.render(largeFrame, 'dark');
+viewportRenderer.setYieldingToLive(true);
+await pendingCover;
+await viewportRenderer.render(largeFrame, 'dark');
+assert.equal(viewportRequests, 1, 'a Preview cover releases pending demand and stops admitting batches while Live prepares');
+viewportRenderer.setYieldingToLive(false);
+await viewportRenderer.render(largeFrame, 'dark');
+assert.equal(viewportRequests, 2, 'a cancelled Live switch must allow the visible Preview to resume');
 viewportRenderer.dispose();
 
 let interacting = true, interactionRequests = 0;

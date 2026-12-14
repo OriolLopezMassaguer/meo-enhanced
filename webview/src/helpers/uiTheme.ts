@@ -103,6 +103,20 @@ const shiftOklch = (value: Rgb, lightness: number, chroma: number): Rgb | null =
 };
 const opaqueRgbPattern = /^rgb\((\d+), (\d+), (\d+)\)$/;
 
+const footnoteTintPercent = 12;
+/** The link color is already opaque sRGB. Match the premultiplied 8-bit
+ * canvas round trip for its translucent tint without starting a canvas on
+ * every cold open. Native CSS colors still use the browser probe below. */
+export function footnoteLinkSurface(link: Rgb, background: Rgb): Rgb {
+  const alphaByte = Math.round(255 * footnoteTintPercent / 100);
+  const alpha = alphaByte / 255;
+  const channel = (index: 0 | 1 | 2) => {
+    const value = Math.round(Math.round(link[index] * alpha) / alpha);
+    return Math.round(value * alpha + background[index] * (1 - alpha));
+  };
+  return [channel(0), channel(1), channel(2)];
+}
+
 // The cache is only a projection of resolved inputs, never theme state. Theme
 // events invalidate it by changing the key; mode switches reuse the same roles.
 let paletteCache: { key: string; roles: Record<string, string>; documentRoles: Record<string, string> } | undefined;
@@ -245,9 +259,9 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       : sample(`var(--meo-content-${kind}-input, ${color('textLink.foreground', fallbackColor)})`, contentSurface);
     const textEmphasis = custom.textEmphasis ? sample(custom.textEmphasis) : contentInput('heading', defaults.textEmphasis);
     const link = custom.link ? sample(custom.link) : contentInput('link', defaults.link);
-    const footnoteBackground = `color-mix(in srgb, ${rgb(link)} 12%, transparent)`;
+    const footnoteBackground = `color-mix(in srgb, ${rgb(link)} ${footnoteTintPercent}%, transparent)`;
     const contentSurfaces = [contentSurface, inlineSurface, tableSurface];
-    const linkSurfaces = [...contentSurfaces, sample(footnoteBackground, contentSurface)];
+    const linkSurfaces = [...contentSurfaces, footnoteLinkSurface(link, contentSurface)];
     const tint = endpoint([surface]);
     // All ordinary surfaces must admit one shared neutral foreground. Near
     // middle luminance, a fixed hover mix can otherwise cross that boundary.

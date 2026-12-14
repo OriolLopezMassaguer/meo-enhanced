@@ -1,10 +1,13 @@
 import { createPreviewController } from '../webview/src/helpers/preview';
+import { prepareOpeningFlowchart } from '../webview/src/adapters/mermaidOpening';
 import { createCodePaletteWebviewAdapter } from '../webview/src/adapters/codePaletteWebviewAdapter';
 import { setShikiTheme } from '../webview/src/helpers/shikiHighlighter';
 import { createEditor } from '../webview/src/editor';
 import {
   initializeMermaidEditorRuntime,
+  getMermaidEditorPresentationIdentity,
   loadMermaidRuntime,
+  preloadOpeningFlowchart,
   normalizeMermaidDiagramText,
   renderMermaidRuntime
 } from '../webview/src/helpers/mermaidDiagram';
@@ -19,6 +22,9 @@ import { createPreviewViewport } from '../webview/src/helpers/previewViewport';
 import { getViewportController } from '../webview/src/helpers/viewportController';
 
 (window as typeof window & { __loadMermaidRuntime: typeof loadMermaidRuntime }).__loadMermaidRuntime = loadMermaidRuntime;
+(window as any).__preloadOpeningFlowchart = preloadOpeningFlowchart;
+(window as any).__prepareOpeningFlowchart = prepareOpeningFlowchart;
+(window as any).__mermaidIdentity = getMermaidEditorPresentationIdentity;
 (window as any).__isMermaidEditorScrolling = (editor: ReturnType<typeof createEditor>) =>
   getViewportController(editor.view)?.isUserScrolling() ?? false;
 

@@ -3,7 +3,7 @@ import { decodeEditorStyleEnvironment, type EditorStyleEnvironment } from './edi
 import { isUiLanguage, type UiLanguage } from '../foundation/uiLanguage';
 import { isPreviewPresetId, type PreviewPresetId, type PreviewContentWidth } from '../foundation/previewPresets';
 import type { PreviewDocumentManifest } from '../foundation/previewDocument';
-import { decodePreviewDocumentManifest } from './previewDocument';
+import { decodePreviewDocumentManifest, type PreviewManifestPayload } from './previewDocument';
 
 export const PREVIEW_RENDER_TIMEOUT_MS = 15_000;
 
@@ -30,6 +30,20 @@ export type PreviewRenderOptions = {
   readonly window?: { readonly anchorLine: number };
 };
 
+// The default, full-width opening section has no window or preset revision.
+// Hash the complete render inputs so a speculative result cannot override
+// the new Webview's actual theme, font settings or document text.
+export async function openingPreviewKey(text: string, options: PreviewRenderOptions): Promise<string | undefined> {
+  try {
+    const bytes = new TextEncoder().encode(JSON.stringify([text, options.uiLanguage, options.latexDelimiters === true,
+      options.preset, options.contentWidth, options.layout, options.environment]));
+    const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return undefined;
+  }
+}
+
 export type PreviewRenderRequest = PreviewRenderOptions & PreviewRenderSource & {
   readonly type: 'requestPreviewRender';
   readonly requestId: string;
@@ -46,10 +60,12 @@ export type PreviewRenderValue = {
 
 export type PreviewRenderResolution = RequestResult<PreviewRenderValue>;
 
-export type PreviewRenderResponse = {
+export type PreviewRenderPayload = Omit<PreviewRenderValue, 'document'> & { readonly document?: PreviewManifestPayload };
+
+export type PreviewRenderResponse<T = PreviewRenderValue> = {
   readonly type: 'previewRenderResult';
   readonly requestId: string;
-  readonly result: PreviewRenderResolution;
+  readonly result: RequestResult<T>;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -106,13 +122,14 @@ export function decodePreviewRenderResponse(value: unknown): PreviewRenderRespon
           || typeof candidate.styles.dark !== 'string'
           || typeof candidate.styles.light !== 'string'
           || (candidate.preset !== undefined && !isPreviewPresetId(candidate.preset))
-          || (candidate.presetRevision !== undefined && (typeof candidate.presetRevision !== 'string' || !/^[a-f0-9]{64}$/.test(candidate.presetRevision)))
-          || (candidate.document !== undefined && decodePreviewDocumentManifest(candidate.document) === null)) return null;
+          || (candidate.presetRevision !== undefined && (typeof candidate.presetRevision !== 'string' || !/^[a-f0-9]{64}$/.test(candidate.presetRevision)))) return null;
+        const document = candidate.document === undefined ? undefined : decodePreviewDocumentManifest(candidate.document);
+        if (document === null) return null;
         return {
           html: candidate.html,
           hasMermaid: candidate.hasMermaid,
           styles: { dark: candidate.styles.dark, light: candidate.styles.light },
-          ...(candidate.document === undefined ? {} : { document: candidate.document as PreviewDocumentManifest }),
+          ...(document === undefined ? {} : { document }),
           ...(candidate.presetRevision === undefined ? {} : { presetRevision: candidate.presetRevision as string }),
           ...(candidate.preset === undefined ? {} : { preset: candidate.preset as PreviewPresetId })
         };

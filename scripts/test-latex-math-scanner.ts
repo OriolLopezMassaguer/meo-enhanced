@@ -2,6 +2,18 @@ import assert from 'node:assert/strict';
 import { scanLatexMath, scanLatexMathAt, scanMathInInlineContext } from '../src/shared/latexMathScanner';
 
 {
+  const text = '$a$ $b$ $c$ $d$';
+  const ordered = [{ from: 0, to: 3 }, { from: 8, to: 11 }];
+  const unordered = [{ from: 9, to: 11 }, { from: 0, to: 2 }, { from: 8, to: 10 },
+    { from: 2, to: 3 }, { from: NaN, to: 20 }, { from: 12, to: 12 }, { from: 1, to: 2 }];
+  for (const input of [ordered, unordered]) {
+    const excludedRanges = Object.freeze(input.map(range => Object.freeze(range)));
+    assert.deepEqual(scanLatexMath(text, { excludedRanges }).map(range => range.content), ['b', 'd']);
+    assert.equal(scanLatexMathAt(text, 8, { excludedRanges }), null);
+  }
+}
+
+{
   const input = '$x$ [link](ref) `code` '.repeat(1_024);
   const step = input.length / 1_024;
   let reads = 0;

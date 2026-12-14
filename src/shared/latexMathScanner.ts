@@ -82,10 +82,22 @@ type SourceRange = { from: number; to: number };
 
 function normalizeExcludedRanges(
   ranges: ReadonlyArray<Readonly<SourceRange>>
-): SourceRange[] {
+): readonly SourceRange[] {
+  // The document parser already emits ordered literal spans. Reuse them
+  // when disjoint, without copying hundreds of thousands of URLs and code
+  // spans. Only the fallback may sort, and it never mutates caller objects.
+  let end = -Infinity;
+  let ordered = true;
+  for (const range of ranges) {
+    if (!Number.isFinite(range.from) || !Number.isFinite(range.to) || range.to <= range.from || range.from <= end) {
+      ordered = false;
+      break;
+    }
+    end = range.to;
+  }
+  if (ordered) return ranges;
   const sorted = ranges
     .filter((range) => Number.isFinite(range.from) && Number.isFinite(range.to) && range.to > range.from)
-    .map((range) => ({ from: range.from, to: range.to }))
     .sort((left, right) => left.from - right.from || left.to - right.to);
   const normalized: SourceRange[] = [];
   for (const range of sorted) {
@@ -93,7 +105,7 @@ function normalizeExcludedRanges(
     if (!previous || range.from > previous.to) {
       normalized.push(range);
     } else if (range.to > previous.to) {
-      previous.to = range.to;
+      normalized[normalized.length - 1] = { from: previous.from, to: range.to };
     }
   }
   return normalized;

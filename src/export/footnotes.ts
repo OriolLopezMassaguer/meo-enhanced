@@ -83,21 +83,29 @@ export function prepareMarkdownWithFootnotes(
       '</sup>'
     ].join('');
   };
-  const rewriteReferences = (markdown: string, definition?: ExportFootnoteDefinition) => {
-    const inspection = definition ? null : extracted.bodyInspection ?? inspectMarkdownCodeLines(markdown);
-    const codeLines = inspection?.codeLines ?? collectMarkdownCodeLines(markdown,
-      definition && !markdown.includes('<') ? options.onFenceInfo : undefined);
-    let preservesCodeLines = inspection !== null;
-    const rewritten = markdown.split('\n').map((line, index) => {
-      if (codeLines.has(index)) return line;
+  const rewriteReferences = (definition?: ExportFootnoteDefinition) => {
+    const lines = definition ? definition.contentMarkdown.split('\n') : extracted.bodyLines;
+    // The extracted body belongs to this pass. Rewrite only candidate lines,
+    // leaving the inspection's original line coordinates intact.
+    const inspection = definition
+      ? { codeLines: collectMarkdownCodeLines(definition.contentMarkdown,
+          !definition.contentMarkdown.includes('<') ? options.onFenceInfo : undefined) }
+      : extracted.bodyInspection ?? inspectMarkdownCodeLines(lines.join('\n'));
+    const { codeLines } = inspection;
+    let preservesCodeLines = !definition;
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index]!;
+      if (!line.includes('[^') || codeLines.has(index)) continue;
       const sourceLine = definition ? definition.contentSourceLines[index] ?? definition.sourceLine : extracted.bodySourceLines[index] ?? index + 1;
-      return replaceFootnoteReferencesInLine(line, label => renderReference(label, sourceLine), (from, to, html) => {
-        if (preservesCodeLines) preservesCodeLines = inspection!.canInsertInlineHtmlAt(index, from, to, html);
+      lines[index] = replaceFootnoteReferencesInLine(line, label => renderReference(label, sourceLine), (from, to, html) => {
+        if (preservesCodeLines && 'canInsertInlineHtmlAt' in inspection) {
+          preservesCodeLines = inspection.canInsertInlineHtmlAt(index, from, to, html);
+        }
       });
-    }).join('\n');
-    return { markdown: rewritten, codeLines: preservesCodeLines ? codeLines : undefined };
+    }
+    return { markdown: lines.join('\n'), codeLines: preservesCodeLines ? codeLines : undefined };
   };
-  const body = rewriteReferences(extracted.bodyLines.join('\n'));
+  const body = rewriteReferences();
   // Only the proven code-line set survives. Lazy definition renderers must not
   // retain the temporary line/inline projection through the extraction context.
   extracted.bodyInspection = null;
@@ -105,7 +113,7 @@ export function prepareMarkdownWithFootnotes(
   // reachable definition is visited once, including cycles and newly cited notes.
   for (let index = 0; index < pendingDefinitions.length; index += 1) {
     const definition = pendingDefinitions[index];
-    definition.contentMarkdown = rewriteReferences(definition.contentMarkdown, definition).markdown;
+    definition.contentMarkdown = rewriteReferences(definition).markdown;
   }
 
   const footnotes = extracted.definitions
@@ -143,6 +151,8 @@ export function prepareMarkdownWithFootnotes(
   return {
     body: {
       markdown: body.markdown,
+      // A retained CR immediately before a join can create a new CRLF.
+      lines: !extracted.bodyLines.length || body.markdown.includes('\r') ? undefined : extracted.bodyLines,
       sourceLines: extracted.bodySourceLines
     },
     bodyCodeLines: body.codeLines,
@@ -159,33 +169,38 @@ function extractExportFootnotes(source: SourceMappedMarkdown, sourcePositions: b
   definitionByLabel: Map<string, ExportFootnoteDefinition>;
   bodyInspection: MarkdownCodeLineInspection | null;
 } {
-  const lines = String(source.markdown ?? '').split(/\r?\n/);
+  const lines = source.lines ?? String(source.markdown ?? '').split(/\r?\n/);
   const consumedLineNumbers = new Set<number>();
+  const bodyLines: string[] = [], bodySourceLines: number[] = [];
+  let removedBlankIndex = -1;
   const definitions: ExportFootnoteDefinition[] = [];
   const definitionByLabel = new Map<string, ExportFootnoteDefinition>();
   const definitionStarts = new Map<number, string>();
-  const inspection = inspectMarkdownCodeLines(source.markdown);
+  const inspection = inspectMarkdownCodeLines(source.markdown, lines);
   const codeLines = inspection.codeLines;
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? '';
-    if (codeLines.has(index)) {
-      continue;
-    }
-
     const markerMatch = definitionMarkerPattern.exec(line);
-    if (!markerMatch) {
-      continue;
-    }
-
-    const normalizedLabel = normalizeFootnoteLabel(markerMatch[1]);
-    if (!normalizedLabel || definitionByLabel.has(normalizedLabel)) {
+    const normalizedLabel = markerMatch && !codeLines.has(index) && normalizeFootnoteLabel(markerMatch[1]);
+    if (!markerMatch || !normalizedLabel || definitionByLabel.has(normalizedLabel)) {
+      // A blank consumed by a definition still separates its neighbors.
+      if (removedBlankIndex >= 0 && bodyLines.at(-1)?.trim()) {
+        bodyLines.push(''); bodySourceLines.push(source.sourceLines[removedBlankIndex] ?? removedBlankIndex + 1);
+      }
+      removedBlankIndex = -1;
+      bodyLines.push(line); bodySourceLines.push(source.sourceLines[index] ?? index + 1);
       continue;
     }
 
     consumedLineNumbers.add(index);
     const definitionStartIndex = index;
-    definitionStarts.set(index, sourceFootnoteMarker);
+    if (sourcePositions) {
+      definitionStarts.set(index, sourceFootnoteMarker);
+      bodyLines.push('', sourceFootnoteMarker, '');
+      const sourceLine = source.sourceLines[index] ?? index + 1;
+      bodySourceLines.push(sourceLine, sourceLine, sourceLine);
+    }
     const contentLines = [line.slice(markerMatch[0].length)];
     const contentSourceLines = [source.sourceLines[index] ?? index + 1];
     let continuationBaseline: 2 | 4 | null = null;
@@ -197,6 +212,7 @@ function extractExportFootnotes(source: SourceMappedMarkdown, sourcePositions: b
       }
       if (!nextLine.trim()) {
         consumedLineNumbers.add(index + 1);
+        removedBlankIndex = index + 1;
         contentLines.push('');
         contentSourceLines.push(source.sourceLines[index + 1] ?? index + 2);
         index += 1;
@@ -229,27 +245,6 @@ function extractExportFootnotes(source: SourceMappedMarkdown, sourcePositions: b
     definitionByLabel.set(normalizedLabel, definition);
   }
 
-  const bodyLines: string[] = [], bodySourceLines: number[] = [];
-  let removedBlankIndex = -1;
-  for (let index = 0; index < lines.length; index++) {
-    if (sourcePositions && definitionStarts.has(index)) {
-      // A block boundary keeps neighboring prose separate after extracting a
-      // definition. Only slots at real definition source lines may render notes.
-      bodyLines.push('', sourceFootnoteMarker, '');
-      bodySourceLines.push(...Array<number>(3).fill(source.sourceLines[index] ?? index + 1));
-    }
-    if (consumedLineNumbers.has(index)) {
-      if (!lines[index]!.trim()) removedBlankIndex = index;
-      continue;
-    }
-    // A blank line extracted with a definition still separates the kept lines
-    // around it. withoutLines never reuses code lines across such a cut.
-    if (removedBlankIndex >= 0 && bodyLines.at(-1)?.trim()) {
-      bodyLines.push(''); bodySourceLines.push(source.sourceLines[removedBlankIndex] ?? removedBlankIndex + 1);
-    }
-    removedBlankIndex = -1;
-    bodyLines.push(lines[index]!); bodySourceLines.push(source.sourceLines[index] ?? index + 1);
-  }
   return {
     bodyLines,
     bodySourceLines,

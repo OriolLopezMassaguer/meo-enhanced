@@ -4,7 +4,7 @@ import type { DocumentReference } from '../application/documentReferences';
 import { Worker } from 'node:worker_threads';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { PreviewRenderValue } from '../protocol/previewRender';
+import type { PreviewRenderValue, PreviewRenderPayload } from '../protocol/previewRender';
 import type { DocumentContentValue } from '../protocol/documentContent';
 import type { PreviewPresetDefinition, PreviewContentWidth, PreviewPresetId } from '../foundation/previewPresets';
 import type { ResolvedWikiResources } from '../foundation/wikiReference';
@@ -31,12 +31,13 @@ type PreviewWorkerOperation =
   | { readonly kind: 'lists'; readonly text: string }
   | { readonly kind: 'content'; readonly text: string }
   | { readonly kind: 'render'; readonly options: BackgroundPreviewOptions }
+  | { readonly kind: 'prepare'; readonly owner: string; readonly options: BackgroundPreviewOptions }
   | { readonly kind: 'open'; readonly owner: string; readonly documentId: string;
       readonly options: BackgroundPreviewOptions; readonly anchorLine: number }
   | { readonly kind: 'document'; readonly owner: string; readonly documentId: string; readonly operation: PreviewDocumentOperation }
   | { readonly kind: 'release'; readonly owner: string };
 export type PreviewWorkerRequest = Readonly<{ id: number }> & PreviewWorkerOperation;
-type PreviewWorkerValue = PreviewRenderValue | PreviewDocumentResult | DocumentContentValue | DocumentScan | readonly DocumentReference[] | readonly MarkdownListItem[] | null;
+type PreviewWorkerValue = PreviewRenderPayload | PreviewDocumentResult | DocumentContentValue | DocumentScan | readonly DocumentReference[] | readonly MarkdownListItem[] | null;
 export type PreviewWorkerResponse = Readonly<{ id: number }> & (
   | { value: PreviewWorkerValue; error?: never }
   | { error: string; value?: never }
@@ -128,8 +129,14 @@ export function createBackgroundPreviewRenderer(workerPath: string) {
       retainOwner(owner);
       return value;
     },
+    prepare: async (owner: string, options: BackgroundPreviewOptions) => {
+      // Never launch a worker, queue behind a foreground request or compete
+      // with a different open reader solely for speculative work.
+      if (!worker || pending.size || owners.size !== 1 || !owners.has(owner) || releasingOwners.size) return;
+      await request<null>({ kind: 'prepare', owner, options });
+    },
     open: async (owner: string, documentId: string, options: BackgroundPreviewOptions, anchorLine: number) => {
-      const value = await request<PreviewRenderValue>({ kind: 'open', owner, documentId, options, anchorLine });
+      const value = await request<PreviewRenderPayload>({ kind: 'open', owner, documentId, options, anchorLine });
       retainOwner(owner);
       return value;
     },

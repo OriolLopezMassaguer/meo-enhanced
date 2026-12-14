@@ -6,7 +6,7 @@ import { getLiveRenderedBlocks, type LiveRenderedBlock } from './liveRenderedBlo
 import { isLineLocalPresentation } from './livePresentationSyntax';
 import { getDetailsBlocks } from './detailsBlocks';
 import { getMermaidBlockMode } from './mermaidEditing';
-import { isDisplayMathEditing } from './displayMathEditing';
+import { isDisplayMathEditingAt } from './displayMathEditing';
 import { hasRenderedBlockPreview } from './renderedBlockPreview';
 import { markdownStructureIdentity } from '../editor/markdownStructure';
 import { replaceLivePresentationRanges, updateLivePresentationRanges } from '../editor/liveWidgetPositions';
@@ -14,13 +14,16 @@ import { replaceLivePresentationRanges, updateLivePresentationRanges } from '../
 type Bounds = { from: number; to: number };
 type Scope = Bounds & { fromLine: number; toLine: number };
 type Block = Bounds & { block: LiveRenderedBlock };
-const sourceBounds = new WeakMap<Text, Map<string, Bounds>>();
+const estimatedWidgets = new WeakSet<WidgetType>();
 const widgetSources = new WeakMap<WidgetType, Bounds & { doc: Text; preview: boolean }>();
 const blockIndexes = new WeakMap<readonly LiveRenderedBlock[], { doc: Text; roots: Block[]; index: RangeIndex<Block> }>();
 const detailsIndexes = new WeakMap<readonly object[], RangeIndex<Bounds>>();
+const noDetails: readonly never[] = [];
 type PresentationWindow = {
   scope: Scope;
   project(ranges: readonly Range<Decoration>[], previous?: DecorationSet): Range<Decoration>[];
+  projectSelection(decorations: DecorationSet, previous: PresentationWindow, previousDecorations: DecorationSet,
+    changed: readonly Bounds[]): DecorationSet | undefined;
   refreshWidgets(decorations: DecorationSet, previous: EditorState,
     build: (scope: Scope) => Range<Decoration>[]): DecorationSet | undefined;
   advance(decorations: DecorationSet, previous: PresentationWindow, previousDecorations: DecorationSet): DecorationSet | undefined;
@@ -67,15 +70,8 @@ class RangeIndex<T extends Bounds> {
 }
 
 function blockBounds(state: EditorState, block: LiveRenderedBlock): Bounds {
-  let cache = sourceBounds.get(state.doc);
-  if (!cache) { cache = new Map(); sourceBounds.set(state.doc, cache); }
-  const key = `${block.startLine}:${block.endLine}`;
-  let bounds = cache.get(key);
-  if (!bounds) {
-    bounds = { from: state.doc.line(block.startLine).from, to: state.doc.line(block.endLine).to };
-    cache.set(key, bounds);
-  }
-  return bounds;
+  // blockIndexes already retains these bounds for the accepted projection.
+  return { from: state.doc.line(block.startLine).from, to: state.doc.line(block.endLine).to };
 }
 
 /** Complete source context owns semantic blocks; the current window owns marks
@@ -107,7 +103,8 @@ export function livePresentationWindow(state: EditorState, tree: Tree): Presenta
       from = Math.min(from, node.from); to = Math.max(to, node.to);
     }
   };
-  const details = getDetailsBlocks(state, tree);
+  const availableDetails = getDetailsBlocks(state, tree);
+  const details = availableDetails.length ? availableDetails : noDetails;
   let detailsIndex = detailsIndexes.get(details);
   if (!detailsIndex) {
     detailsIndex = new RangeIndex(details.map(block => ({ from: block.sectionFrom, to: block.sectionTo }))
@@ -127,14 +124,17 @@ export function livePresentationWindow(state: EditorState, tree: Tree): Presenta
   const intersects = (start: number, end: number) => start <= scope.to && end >= scope.from;
   const remember = (range: Range<Decoration>) => {
     const widget = range.value.spec.widget as WidgetType | undefined;
-    if (widget) widgetSources.set(widget, { from: range.from, to: range.to, doc: state.doc,
+    if (widget && !estimatedWidgets.has(widget)) widgetSources.set(widget, { from: range.from, to: range.to, doc: state.doc,
       preview: hasRenderedBlockPreview(widget) });
   };
+  // Only unmeasured placeholders are interchangeable. Mounted widgets can
+  // carry a measured height which must stay attached to its own source.
+  const estimates = new Map<number, Decoration>();
   const placeholder = ({ block, from, to }: Block, previousWidget?: WidgetType) => {
     let preview = block.kind === 'math' || block.kind === 'mermaid';
     let height = block.kind === 'table' ? Math.max(1, block.endLine - block.startLine) * 34 + 12
       : block.kind === 'html' ? 100 : block.kind === 'mermaid' ? 180 : 64;
-    if (block.kind === 'math' && isDisplayMathEditing(state, block.startLine, block.endLine)) {
+    if (block.kind === 'math' && isDisplayMathEditingAt(state, from, to)) {
       preview = false; height += (block.endLine - block.startLine + 1) * 24 + 49;
     }
     if (block.kind === 'mermaid' && block.endLine > block.startLine + 1) {
@@ -144,10 +144,33 @@ export function livePresentationWindow(state: EditorState, tree: Tree): Presenta
     const source = previousWidget && widgetSources.get(previousWidget);
     const unchanged = source && source.preview === preview && (source.doc === state.doc && source.from === from && source.to === to
       || source.doc.slice(source.from, source.to).eq(state.doc.slice(from, to)));
+    if (!unchanged) {
+      const key = preview ? -height : height;
+      let estimate = estimates.get(key);
+      if (!estimate) {
+        const widget = createLiveViewportPlaceholder(height, undefined, preview);
+        estimatedWidgets.add(widget);
+        estimate = Decoration.replace({ block: true, widget });
+        estimates.set(key, estimate);
+      }
+      return estimate.range(from, to);
+    }
     const range = Decoration.replace({ block: true,
-      widget: createLiveViewportPlaceholder(height, unchanged ? previousWidget : undefined, preview) }).range(from, to);
+      widget: createLiveViewportPlaceholder(height, previousWidget, preview) }).range(from, to);
     remember(range);
     return range;
+  };
+  const sameSource = (previous: PresentationWindow) => {
+    const input = windowInputs.get(previous);
+    return input && input.doc === state.doc && input.tree === markdownStructureIdentity(tree)
+      && input.blocks === blocks && input.details === details;
+  };
+  const retire = (root: Block, previous: DecorationSet) => {
+    let widget: WidgetType | undefined;
+    previous.between(root.from, root.to, (from, to, value) => {
+      if (from === root.from && to === root.to && value.spec.widget) widget = value.spec.widget;
+    });
+    return placeholder(root, widget);
   };
   const result: PresentationWindow = {
     scope,
@@ -232,29 +255,50 @@ export function livePresentationWindow(state: EditorState, tree: Tree): Presenta
       const projected = ranges.filter(range => intersects(range.from, range.to));
       for (const range of projected) remember(range);
       const previousWidgets = new Map<string, WidgetType>();
+      let lastWidget = -1;
       if (previous) for (const cursor = previous.iter(); cursor.value; cursor.next()) {
-        if (cursor.value.spec.widget) previousWidgets.set(`${cursor.from}:${cursor.to}`, cursor.value.spec.widget);
+        const widget = cursor.value.spec.widget;
+        if (widget && !estimatedWidgets.has(widget)) {
+          previousWidgets.set(`${cursor.from}:${cursor.to}`, widget);
+          lastWidget = cursor.from;
+        }
       }
-      for (const { block, from, to } of roots) {
-        if (intersects(from, to)) continue;
-        const previousWidget = previousWidgets.get(`${from}:${to}`);
-        projected.push(placeholder({ block, from, to }, previousWidget));
+      for (const root of roots) {
+        if (intersects(root.from, root.to)) continue;
+        const prior = root.from <= lastWidget ? previousWidgets.get(`${root.from}:${root.to}`) : undefined;
+        projected.push(placeholder(root, prior));
       }
       return projected;
     },
+    // The caret can jump before the viewport follows it. Keep every unrelated
+    // height point, projecting just the closed blocks rebuilt by that selection.
+    projectSelection(decorations, previous, previousDecorations, changed) {
+      if (!sameSource(previous) || previous.scope.from !== scope.from || previous.scope.to !== scope.to) return;
+      let next = decorations;
+      for (const part of changed) {
+        if (intersects(part.from, part.to)) {
+          if (part.from < scope.from || part.to > scope.to) return;
+          next.between(part.from, part.to, (from, to, value) => remember(value.range(from, to)));
+          continue;
+        }
+        const retired: Range<Decoration>[] = [];
+        let closed = true;
+        index.between(part.from, part.to, root => {
+          if (root.from < part.from || root.to > part.to) closed = false;
+          else retired.push(retire(root, previousDecorations));
+        }, true);
+        if (!closed) return;
+        next = replaceLivePresentationRanges(next, part.from, part.to, retired);
+      }
+      return next;
+    },
     advance(decorations, previous, previousDecorations) {
-      const input = windowInputs.get(previous);
-      if (!input || input.doc !== state.doc || input.tree !== markdownStructureIdentity(tree)
-        || input.blocks !== blocks || input.details !== details) return;
+      if (!sameSource(previous)) return;
       if (scope.from === previous.scope.from && scope.to === previous.scope.to) return decorations;
       const retired: Range<Decoration>[] = [];
       index.between(previous.scope.from, previous.scope.to, root => {
         if (intersects(root.from, root.to)) return;
-        let widget: WidgetType | undefined;
-        previousDecorations.between(root.from, root.to, (from, to, value) => {
-          if (from === root.from && to === root.to && value.spec.widget) widget = value.spec.widget;
-        });
-        retired.push(placeholder(root, widget));
+        retired.push(retire(root, previousDecorations));
       }, true);
       // Only the old reading band can contain live presentation to retire.
       // Layered updates retain all distant height points and RangeSet chunks.

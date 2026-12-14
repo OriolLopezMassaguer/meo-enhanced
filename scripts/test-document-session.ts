@@ -1,11 +1,26 @@
 import assert from 'node:assert/strict';
 import { ChangeSet, Text } from '@codemirror/state';
 import { documentEdit, documentSnapshotFromString } from '../webview/src/adapters/documentSnapshot';
+import { markdownText } from '../webview/src/adapters/markdownText';
+import { repeatedTextRun } from '../src/foundation/repeatedText';
 import {
   createDocumentSession,
   transitionDocumentSession
 } from '../src/domain/documentSession';
 import { readDocumentText, type DocumentTextChange } from '../src/foundation/documentSnapshot';
+
+{
+  const section = '## Section\n' + 'abc 📚\n'.repeat(8192);
+  const source = 'intro\n' + section.repeat(80) + 'end';
+  const run = repeatedTextRun(source)!;
+  assert.ok(run.count > 2);
+  const doc = markdownText(source);
+  assert.ok(doc.eq(Text.of(source.split('\n'))));
+  const at = run.start + run.period * 2;
+  const changed = doc.replace(at - 1, at + 1, Text.of(['new', 'line']));
+  assert.equal(changed.toString(), source.slice(0, at - 1) + 'new\nline' + source.slice(at + 1));
+  assert.equal(doc.toString(), source);
+}
 
 function createTransactionEdit(base: string, changes: readonly DocumentTextChange[]) {
   const before = Text.of([base]);

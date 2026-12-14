@@ -8,7 +8,7 @@ import { isMathFenceLanguage, mathFenceBodyRange, mathFenceContent } from '../..
 import { getCodeBlockSourceLines, parseBlockLinePrefix } from './blockIndent';
 import { collectLatexMathRanges, findFencedDisplayMathEnd } from './math';
 import { collectMarkdownLiteralRanges } from './markdownLiteralRanges';
-import { getFencedCodeInfo, resolvedSyntaxTree, resolvedSyntaxTreeAt, parseOwnedMarkdownSpan } from './markdownSyntax';
+import { getFencedCodeInfo, resolvedSyntaxTree, resolvedSyntaxTreeAt, parseOwnedMarkdownSpan, visitMarkdownBlocks } from './markdownSyntax';
 import { markdownStructureIdentity } from '../editor/markdownStructure';
 import type { MarkdownLiteralRange, MarkdownMathRange } from '../../../src/foundation/markdownDocumentContext';
 import { indexOrderedSourceRanges, indexSourceRanges } from './sourceRangeIndex';
@@ -128,21 +128,23 @@ export function collectDocumentMathRanges(
   }
   const literalRanges = collectMarkdownLiteralRanges(state, tree, scope);
   const baseOffset = scope?.from ?? 0;
-  const exclusions = [...literalRanges.filter(range => !range.script), ...excludedRanges];
+  const scriptRanges = literalRanges.filter(range => range.script);
+  const ordinary = scriptRanges.length ? literalRanges.filter(range => !range.script) : literalRanges;
+  const exclusions = excludedRanges.length ? [...ordinary, ...excludedRanges] : ordinary;
   const candidates: DocumentMathRange[] = collectLatexMathRanges(source, {
     baseOffset,
-    excludedRanges: exclusions.filter(range => !scope || range.to > scope.from && range.from < scope.to)
-      .map(range => ({ from: Math.max(0, range.from - baseOffset), to: range.to - baseOffset })),
+    excludedRanges: scope ? exclusions.filter(range => range.to > scope.from && range.from < scope.to)
+      .map(range => ({ from: Math.max(0, range.from - baseOffset), to: range.to - baseOffset })) : exclusions,
     includeEmptyDisplay: true,
     latexDelimiters
   });
-  const scripts = filterStartsOutside(literalRanges.filter(range => range.script), candidates);
+  const scripts = filterStartsOutside(scriptRanges, candidates);
   const ranges = scripts.length ? filterStartsOutside(candidates, scripts) : candidates;
   // A partial span can start inside a fence whose opener is outside the slice.
   const partial = scope && (scope.from !== 0 || scope.to < state.doc.length);
   const delimiterCount = ranges.length;
   let overlapsExcluded: ReturnType<typeof indexSourceRanges> | undefined;
-  if (partial || source.includes('```') || source.includes('~~~')) tree.iterate({ ...scope, enter(node) {
+  if (partial || source.includes('```') || source.includes('~~~')) visitMarkdownBlocks(state, tree, 'blocks', { ...scope, enter(node) {
     if (node.name === 'Paragraph' || node.name === 'Table' || node.name === 'CodeBlock'
       || node.name.startsWith('ATXHeading') || node.name.startsWith('SetextHeading')) return false;
     if (node.name !== 'FencedCode') return;
@@ -239,6 +241,19 @@ function possibleUnclosedDisplay(doc: Text, snapshot: MathSnapshot): boolean {
   return remaining !== 0;
 }
 
+function displayMayPrecedeCaret(doc: Text, snapshot: MathSnapshot, position: number): boolean {
+  if (snapshot.possibleUnclosedDisplay !== undefined) return snapshot.possibleUnclosedDisplay;
+  // A virtual closer only examines text before the caret. On first paint
+  // that prefix is usually tiny. A negative answer here is position-local
+  // and must not suppress completion later in the document.
+  if (position <= 4096 && doc.length > 8192) {
+    const prefix = doc.sliceString(0, position);
+    if (!prefix.includes('$$') && !(snapshot.latexDelimiters && prefix.includes('\\['))) return false;
+  }
+  snapshot.possibleUnclosedDisplay = possibleUnclosedDisplay(doc, snapshot);
+  return snapshot.possibleUnclosedDisplay;
+}
+
 /** Editable source bounds may include unfinished math. They are input context,
  * never a replacement for complete ranges used by rendering or export. */
 export function getMathCompletionBody(state: EditorState, position: number,
@@ -275,7 +290,7 @@ export function getMathCompletionBody(state: EditorState, position: number,
   const snapshot = mathSnapshot(state, tree);
   const latexDelimiters = snapshot.latexDelimiters;
   const checkInline = before.includes('$') || latexDelimiters && before.includes('\\(');
-  const checkDisplay = snapshot.possibleUnclosedDisplay ??= possibleUnclosedDisplay(state.doc, snapshot);
+  const checkDisplay = displayMayPrecedeCaret(state.doc, snapshot, position);
   if (!checkInline && !checkDisplay) return null;
   const literals = collectMarkdownLiteralRanges(state, tree);
   // A virtual closing delimiter recognizes editing context only. It is never

@@ -1,5 +1,6 @@
 import { addBlockMenu, copyMarkdown } from './blockActions';
 import { documentBlocksFacet } from '../editor/documentBlocks';
+import { sourcePaintTree } from '../editor/viewportSyntaxHighlighting';
 import { createGraphDiagramWidget, type GraphDiagramWidget, type GraphRenderer } from './graphDiagramWidget';
 import { StateField, EditorState, type ChangeDesc } from '@codemirror/state';
 import { mapLiveWidgetPositions } from '../editor/liveWidgetPositions';
@@ -564,7 +565,8 @@ export function codeBlockLineNumberDecoration(codeLineNumber: number, numberWidt
 function computeSourceCodeBlockLines(view: EditorView): DecorationSet {
   const { state } = view;
   const positions = new Set<number>();
-  for (const visible of view.visibleRanges) currentSyntaxTree(state).iterate({
+  const tree = sourcePaintTree(view);
+  for (const visible of view.visibleRanges) tree.iterate({
     from: visible.from, to: visible.to, mode: IterMode.IgnoreMounts,
     enter(node) {
       if (node.name !== 'FencedCode' && node.name !== 'CodeBlock') return;

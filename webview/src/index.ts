@@ -1,3 +1,5 @@
+import { connectHostMessages, vscode, webviewPageId } from './adapters/webviewBootstrap';
+import { cancelOpeningMarkdown, prepareOpeningMarkdown } from './editor/openingMarkdownWorker';
 import { createRuleSettings } from './adapters/markdownlintSettings';
 import { checkSettings } from './adapters/documentCheckSettings';
 import { createMarkdownlint } from './adapters/markdownlint';
@@ -52,9 +54,11 @@ import { createOutlineController } from './helpers/outline';
 import { normalizeWikiTarget, replaceWikiLinkStatuses, initializeWikiLinkHandling, collectWikiLinkTargets, requestWikiLinkStatuses, scheduleWikiLinkStatusRefresh, setWikiLinkRefreshContext, cancelPendingWikiStatusRefresh, handleResolvedWikiLinks } from './helpers/wikiLinks';
 import { initializeLocalLinkHandling, requestLocalLinkStatuses, invalidateLocalLinkStatuses, scheduleLocalLinkStatusRefresh, setLocalLinkRefreshContext, cancelPendingLocalLinkStatusRefresh, handleResolvedLocalLinks } from './helpers/localLinks';
 import { setGitDiffLineHighlightsEnabled } from './helpers/gitDiffLineHighlights';
-import { applyBuiltInVisualBaseline, applyUiVisualBaseline } from './helpers/theme';
 import { applyToastPalette } from './helpers/uiTheme';
-import { setShikiTheme } from './helpers/shikiHighlighter';
+import { applyBuiltInContentBaseline, applyUiVisualBaseline } from './helpers/theme';
+import { activateShikiCodeHighlighting, prepareShikiCodeHighlighting, requestShikiTokens, setShikiTheme } from './helpers/shikiHighlighter';
+import { latexMarkdownSyntaxLanguage } from './adapters/markdownSyntaxGrammar';
+import { documentWorkLimits } from '../../src/foundation/largeDocument';
 import { createFailureNoticeManager, getErrorMessage, isTransientMermaidRuntimeError, shouldAutoFallbackToSourceForLiveError, logWebviewRenderError, type EditorNoticeAction, type FailureNoticeManager } from './helpers/errors';
 import { canRunAction, runCustomShortcut, runShortcutCommand, createCustomShortcutMatcher, isPrimaryModifier, isShortcutKey, handleEditorShortcut, webviewShortcutPlatform, type ShortcutHandlerContext } from './helpers/shortcuts';
 import { normalizeDocumentText } from '../../src/foundation/documentText';
@@ -62,6 +66,7 @@ import { createFindPanel, createFindPanelController, type FindPanelController } 
 import { createSelectionMenu, createSelectionMenuController, type SelectionMenuController } from './helpers/selectionMenu';
 import {
   initializeMermaidEditorRuntime,
+  preloadOpeningFlowchart,
   normalizeMermaidDiagramText,
   renderMermaidRuntime
 } from './helpers/mermaidDiagram';
@@ -138,53 +143,6 @@ class TransientEditorLoadError extends Error {
   }
 }
 
-type CompatibleVsCodeWebviewApi = {
-  postMessage: (message: WebviewMessage) => void;
-  getState: () => unknown;
-  setState: (state: unknown) => void;
-};
-
-function createCompatibleVsCodeApi(): CompatibleVsCodeWebviewApi {
-  const hostApi = acquireVsCodeApi();
-  let fallbackState: unknown;
-
-  const getState = (): unknown => {
-    if (typeof hostApi.getState !== 'function') {
-      return fallbackState;
-    }
-
-    try {
-      const hostState = hostApi.getState();
-      if (hostState !== undefined) {
-        fallbackState = hostState;
-      }
-      return hostState;
-    } catch {
-      return fallbackState;
-    }
-  };
-
-  const setState = (state: unknown): void => {
-    fallbackState = state;
-    if (typeof hostApi.setState !== 'function') {
-      return;
-    }
-
-    try {
-      hostApi.setState(state);
-    } catch {
-      // Keep session-local fallback state when host persistence is unavailable.
-    }
-  };
-
-  return {
-    postMessage: (message: WebviewMessage) => hostApi.postMessage(message),
-    getState,
-    setState
-  };
-}
-
-const vscode = createCompatibleVsCodeApi();
 initializeImageHandling(vscode);
 initializeDiagramExport(artifact => vscode.postMessage({ type: 'saveDiagramSvg', artifact }));
 initializeHtmlStyles(message => vscode.postMessage(message));
@@ -200,6 +158,9 @@ if (!editorRoot) {
 
 const root = editorRoot;
 root.classList.add('editor-root');
+// Capture the fixed viewport on the small preload shell before building the
+// toolbar and panels. VS Code can park the frame even before the first blur.
+const readingLayout = createReadingLayoutController(root, message => vscode.postMessage(message));
 const tooltipBinding = bindTooltips(document.body, {
   shortcutForCommand: command => isEditorCommandId(command) ? shortcutHints[command][0] : undefined,
   editableLinkHrefAtPoint: point => editor?.getLinkHrefAtPoint(point) ?? ''
@@ -1593,6 +1554,7 @@ const previewButton = modeControl.getButton('preview');
 
 // This is presentation of the existing mode intent, not another mode owner.
 const presentModePreparation = (mode: 'live' | 'source' | null): void => {
+  previewController.setLivePreparation(mode === 'live' && !previewController.host.hidden);
   for (const name of ['live', 'source'] as const) {
     const button = modeControl.getButton(name);
     if (name === mode) button.setAttribute('aria-busy', 'true');
@@ -1904,6 +1866,7 @@ const prepareInitialShell = (): void => {
 const revealInitialShell = (): void => {
   if (!startupLoadingPresentation.pending) return;
   prepareInitialShell();
+  openingPreview = undefined;
   startupLoadingPresentation.finish();
   startupLoadingPresentation.element.remove();
   editorWrapper.removeAttribute('aria-hidden');
@@ -1959,6 +1922,7 @@ let applyCodeThemeForPreview = (appearance: 'light' | 'dark') => {
   setShikiTheme(codePaletteAdapter.resolve(undefined, appearance).sourceTheme, 'preview');
 };
 let previewPaintReady = false;
+let openingPreviewAtTop = false;
 let previewViewportInteractionGeneration = 0;
 const previewFontsTransport = createPreviewFontsTransport(request => vscode.postMessage(request));
 const documentContentTransport = createDocumentContentTransport(request => vscode.postMessage(request));
@@ -1980,7 +1944,9 @@ const acceptImageIntrinsicSizes = (entries: readonly ImageIntrinsicSize[]) => {
   editor?.setImageIntrinsicSizes(entries);
 };
 let documentViews: ReturnType<typeof mountDocumentViews> | null = null;
+let openingPreview: InitMessage['openingPreview'];
 const previewController = createPreviewController({
+  takeOpeningPreview: () => { const prepared = openingPreview; openingPreview = undefined; return prepared; },
   refreshDocumentBlocks: documentBlocks.refreshPreview,
   getImageIntrinsicSize: src => imageIntrinsicSizes.get(imageDimensionSourceKey(src)) ?? null,
   bindFontSizeWheel: (document, signal) => editorFontWheel.bind(document, { signal, capture: false }),
@@ -1991,6 +1957,8 @@ const previewController = createPreviewController({
   getLatexDelimiters: () => latexDelimiters,
   getEditorAppearance: () => resolveEditorAppearanceForPreview(),
   isCurrentText: (text) => normalizeDocumentText(getCurrentEditorText()) === text,
+  isOpening: () => startupLoadingPresentation.pending && getActiveEditorMode() === 'preview',
+  isSourceMode: () => getActiveEditorMode() === 'source',
   confirmedRevisionFor: text => documentSessionAdapter.confirmedRevisionFor(text),
   getCodePalette: (appearance) => resolveCodePaletteForPreview(appearance),
   applyCodeTheme: (appearance) => applyCodeThemeForPreview(appearance),
@@ -2416,12 +2384,14 @@ const presentPreviewSurface = (
     previewFormatGroup.insertBefore(previewController.presetControl, previewOptionsControl);
     previewFormatGroup.insertBefore(previewController.appearanceControl, previewOptionsControl);
   }
+  const text = getCurrentEditorText();
+  if (visible && previewController.host.hidden) preloadOpeningFlowchart(text);
   if (atomicSplit && split) {
     const generation = ++sourcePreviewRevealGeneration;
     pendingSourcePreviewReveal = { generation, editorReady: false, previewReady: false };
     previewController.host.style.visibility = 'hidden';
     editor?.setLinkedPreviewEnabled?.(false);
-    previewAdapter.setActive({ active: true, text: getCurrentEditorText() });
+    previewAdapter.setActive({ active: true, text });
     presentSourcePreviewPosition(false, true);
     previewController.host.inert = true;
     beginPreviewLoading();
@@ -2429,7 +2399,7 @@ const presentPreviewSurface = (
     return { split, visible };
   }
   cancelSourcePreviewReveal();
-  previewAdapter.setActive({ active: visible, text: getCurrentEditorText() });
+  previewAdapter.setActive({ active: visible, text });
   beginPreviewLoading();
   if (split && !deferSplitLinkage) {
     activateSourcePreviewLinkage(
@@ -2659,11 +2629,6 @@ const scheduleEditorBundleWarmupAfterReady = () => {
 };
 
 const READY_RETRY_DELAYS_MS = [120, 300, 700, 1300] as const;
-// This value is created once per iframe evaluation. It distinguishes a ready
-// retransmission from Developer: Reload Webviews, whose Host panel survives.
-const webviewPageId = `page_${typeof globalThis.crypto?.randomUUID === 'function'
-  ? globalThis.crypto.randomUUID()
-  : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`}`;
 let sourceSelectionMenuSequence = 0;
 let sourceSelectionMenuSelection: { requestId: string; selection: SourceSelection } | undefined;
 editorHost.addEventListener('contextmenu', event => {
@@ -2698,8 +2663,8 @@ const postReadyMessage = () => {
   vscode.postMessage({ type: 'ready', pageId: webviewPageId });
 };
 
-const scheduleReadyHandshake = () => {
-  postReadyMessage();
+const scheduleReadyRetries = () => {
+  if (readyHandshakeAcknowledged) return;
   for (const delayMs of READY_RETRY_DELAYS_MS) {
     const timer = window.setTimeout(() => {
       readyRetryTimers.delete(timer);
@@ -3184,7 +3149,7 @@ const documentOperationResponder = createDocumentOperationResponder({
   read: () => editor?.getText() ?? pendingInitialText,
   edit: operation => { if (!editor) throw new Error('Editor is not ready'); editor.applyContributedEdit(operation); },
   reveal: async line => {
-    if (getActiveEditorMode() === 'preview') await previewController.revealSourcePosition(line, () => true, 'upper');
+    if (getActiveEditorMode() === 'preview') await previewController.revealSourcePosition(line, () => getActiveEditorMode() === 'preview', 'navigation');
     else editor?.scrollToLine(line, 'upper');
   }
 });
@@ -3401,7 +3366,7 @@ function requestViewCommand(id: ViewCommandId): boolean {
   if (id === 'navigateBack' || id === 'navigateForward' || id === 'lastEdit') {
     readingPositionLifecycle?.explicitNavigation();
     const line = editor.navigate(id, previewNavigationLine());
-    if (line && getActiveEditorMode() === 'preview') void previewController.revealSourcePosition(line, () => getActiveEditorMode() === 'preview', 'upper');
+    if (line && getActiveEditorMode() === 'preview') void previewController.revealSourcePosition(line, () => getActiveEditorMode() === 'preview', 'navigation');
     return line !== null;
   }
   if (!moreToolsPanel.hidden) setMoreToolsVisible(false);
@@ -3479,6 +3444,7 @@ const handleRecoveryOnlyEditorChange = (source: DocumentText, edit: DocumentText
 const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal): Promise<void> => {
   if (editor) return;
   const mountingIntent = editorModeApplication.getState().intentId;
+  if (mode === 'live' && pendingInitialText && !signal.aborted) preloadOpeningFlowchart(pendingInitialText);
   const createEditor = await loadCreateEditorFactory();
   if (signal.aborted) return;
   await documentSessionAdapter.whenIdle();
@@ -3605,8 +3571,15 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
   pendingInitialText = null;
   failureNotice.clearFailureNotice(editorNoticeIssue.editorMount);
   if (mode === 'live') failureNotice.clearFailureNotice(editorNoticeIssue.liveModeUnavailable);
-  requestWikiLinkStatuses(initialText);
-  requestLocalLinkStatuses(initialText);
+  // Mount owns the latest accepted text. Keep whole-document link discovery
+  // out of a large document's first frame and coalesce it with early edits.
+  if (editor.boundedEditorWork) {
+    scheduleWikiLinkStatusRefresh(initialText);
+    scheduleLocalLinkStatusRefresh(initialText);
+  } else {
+    requestWikiLinkStatuses(initialText);
+    requestLocalLinkStatuses(initialText);
+  }
   if (pendingRevealSelection) applyRevealSelectionFromHost(pendingRevealSelection);
   if (pendingRevealDocumentFragment) applyRevealDocumentFragmentFromHost(pendingRevealDocumentFragment);
   if (pendingEditorFocus) focusEditorFromHost();
@@ -3661,16 +3634,32 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
         await previewController.prepareLayout(getCurrentEditorText(), 'side');
         if (!isCurrent()) return;
       }
-      const prepared = mode === 'source'
-        ? await preparingEditor.prepareSourceSyntax(isCurrent)
-        : await preparingEditor.prepareLiveSyntax(isCurrent);
-      if (!prepared || !isCurrent()) return;
       // Preview exits keep the old Preview as a cover while the editor changes
       // mode. A Source split defers restoration until the covered editor already
       // occupies its final grid column.
       const deferViewportRestore = deferEditorViewportUntilPreviewExit
         && pendingEditorViewportAfterPreviewExit === viewport;
-      editor.setMode(mode, viewport, { deferViewportRestore });
+      // While the initial parse is still running, a Preview reader at the
+      // beginning can use the same self-contained section as a direct Live
+      // opening. Keep Preview covering the editor until coverage is proven.
+      const openingLive = openingPreviewAtTop && mode === 'live';
+      const openingAtTop = openingLive && !previewController.host.hidden && previewPaintReady
+        && previewController.readScrollTop() <= 1;
+      openingPreviewAtTop = false;
+      const earlyLive = openingAtTop && preparingEditor.canStartOpeningLiveSection();
+      if (earlyLive) preparingEditor.setMode(mode, viewport, { deferViewportRestore, openingAtTop });
+      const section = earlyLive && preparingEditor.presentOpeningLiveSection();
+      const preparation = mode === 'source'
+        ? preparingEditor.prepareSourceSyntax(isCurrent) : preparingEditor.prepareLiveSyntax(isCurrent);
+      if (section) {
+        performance.mark('meo.open.liveTransitionSection');
+        void preparation.then((ready: boolean) => {
+          if (ready) performance.mark('meo.open.liveTransitionComplete');
+        }).catch((error: unknown) => logWebviewRenderError('editorMode.livePreparation', error));
+      } else if (!await preparation) return;
+      if (!isCurrent()) return;
+      if (!earlyLive) editor.setMode(mode, viewport, { deferViewportRestore, openingAtTop });
+      if (openingLive && !section) performance.mark('meo.open.liveTransitionComplete');
       const preparingSourceSplit = mode === 'source'
         && editorSurface.hasAttribute('data-source-preview-preparing');
       if (preparingSourceSplit && pendingEditorViewportAfterPreviewExit) {
@@ -3690,7 +3679,7 @@ const editorModeEffectAdapter = createEditorModeEffectAdapter({
         !preparingAtomicSourcePreview && (startupLoadingPresentation.pending || (!previewController.host.hidden &&
         (mode === 'live' || (mode === 'source' && editorHost.inert))))
       ) {
-        await editor.whenVisiblePresentationReady(LIVE_PRESENTATION_REVEAL_WAIT_MS);
+        await editor.whenVisiblePresentationReady(LIVE_PRESENTATION_REVEAL_WAIT_MS, openingAtTop ? { atTop: true } : undefined);
       }
       if (!isCurrent()) return;
       if (preparingAtomicSourcePreview) markSourcePreviewEditorReady();
@@ -3988,8 +3977,6 @@ const handleInit = (message: InitMessage) => {
   }
   sidebarOutline?.schedule();
   scheduleEditorSurfaceRecovery();
-  scheduleWikiLinkStatusRefresh(message.text);
-  scheduleLocalLinkStatusRefresh(message.text);
   findPanelController.updateFindStatusSummary();
 };
 
@@ -4017,9 +4004,7 @@ const exportAdapter = createExportWebviewAdapter({
 
 const themeAdapter = createAppearanceWebviewAdapter({
   setAppearanceControl: (appearance) => editorAppearanceControl.setActive(appearance),
-  applyAppearance: (appearance) => {
-    applyBuiltInVisualBaseline(appearance, uiColorsPreview ?? uiColors);
-  },
+  applyAppearance: applyBuiltInContentBaseline,
   resolveCodePalette: codePaletteAdapter.resolve,
   applyCodePalette: palette => {
     codePaletteAdapter.apply(palette);
@@ -4293,9 +4278,7 @@ const withMessageErrorBoundary = (context: string, action: () => void): void => 
   }
 };
 
-window.addEventListener('message', (event) => {
-  const rawMessage: unknown = event.data;
-
+function receiveHostMessage(rawMessage: unknown): void {
   if (!rawMessage || typeof rawMessage !== 'object') {
     return;
   }
@@ -4374,10 +4357,25 @@ window.addEventListener('message', (event) => {
     // Host retries must not reset a mode change or an in-flight Preview render.
     if (initReceived) return;
     initReceived = true;
+    performance.mark('meo.open.init');
     acknowledgeReadyHandshake();
     const restoredPresetState = (vscode.getState() as WebviewUiState | undefined)?.previewPresetState;
     const restoredPreferences = decodeStoredPreviewPresetPreferences(restoredPresetState?.preferences)?.preferences ?? {};
     withMessageErrorBoundary('init handler', () => {
+      const preference = editorModeApplication.getState();
+      const openingMode = preference.hasLocalPreference ? preference.mode : message.mode;
+      openingPreviewAtTop = openingMode === 'preview' && !message.saveAsViewState && !message.readingPositionRestore;
+      if (openingMode !== 'source') preloadOpeningFlowchart(message.text);
+      // Overlap cold grammar resources with editor construction. A positive
+      // fence hint starts only the worker, not a parse or a palette change.
+      if ((openingMode === 'preview' && message.previewSourceColoring || openingMode === 'live')
+        && /(?:`{3}|~{3})[ \t]*[\w+-]+/.test(message.text.slice(0, 32_768))) prepareShikiCodeHighlighting();
+      prepareOpeningMarkdown(document.body.dataset.meoMarkdownWorkerSrc, message.text, message.latexDelimiters === true,
+        'utf16le' in rawMessage && rawMessage.utf16le instanceof ArrayBuffer
+          ? { bytes: rawMessage.utf16le, encoding: 'utf-16le' }
+          : 'utf8' in rawMessage && rawMessage.utf8 instanceof ArrayBuffer
+            ? { bytes: rawMessage.utf8, encoding: 'utf-8', repeat: 'repeat' in rawMessage ? rawMessage.repeat : undefined }
+            : undefined, openingMode);
       uiColors = message.uiColors;
       themeAdapter.start({
         vscodeTheme: message.vscodeTheme,
@@ -4388,6 +4386,7 @@ window.addEventListener('message', (event) => {
       // Preview preload captures language and font settings synchronously.
       // Initialize them before its single accepted presentation is reusable.
       handleInit(message);
+      openingPreview = message.openingPreview;
       previewAdapter.start({
         text: message.text,
         customPreviewPresets: message.customPreviewPresets,
@@ -4416,6 +4415,14 @@ window.addEventListener('message', (event) => {
         }
       }
 
+      // Start cold Source work while the editor module is loading. The mounted
+      // view joins only an identical language, palette and normalized revision.
+      let releaseOpeningSource: (() => void) | undefined;
+      if (openingMode === 'source' && !documentWorkLimits(message.text).lightweightSourceSyntax) {
+        releaseOpeningSource = activateShikiCodeHighlighting('source');
+        requestShikiTokens(latexDelimiters ? latexMarkdownSyntaxLanguage : 'markdown',
+          normalizeDocumentText(message.text), 'source', () => initialEditorPresentationPending && !editor);
+      }
       void editorModeRuntime.dispatch({
         type: 'initialize', hostMode: message.mode,
         // Preview needs text/history ownership, not an invisible rich surface.
@@ -4426,12 +4433,18 @@ window.addEventListener('message', (event) => {
           const initialState = editorModeApplication.getState();
           if (initialState.mode === 'live' && editor) {
             const preparingEditor = editor;
-            // The first visible Live surface needs the same structural
-            // preparation as a later Source-to-Live transition. Otherwise a
-            // late parser publication moves text between hit testing and input.
-            await preparingEditor.prepareLiveSyntax(() => editor === preparingEditor
+            // A restored location needs the full layout. At the top, an
+            // independent opening section may already cover the visible text.
+            const visible = !message.saveAsViewState && !message.readingPositionRestore
+              && preparingEditor.presentOpeningLiveSection();
+            const preparation = preparingEditor.prepareLiveSyntax(() => editor === preparingEditor
               && editorModeApplication.getState().lifecycle === 'ready'
-              && editorModeApplication.getState().intentId === initialState.intentId);
+              && editorModeApplication.getState().intentId === initialState.intentId)
+              .then((ready: boolean) => { if (ready) performance.mark('meo.open.complete'); });
+            if (visible) {
+              performance.mark('meo.open.visible');
+              void preparation.catch((error: unknown) => logWebviewRenderError('editorMode.livePreparation', error));
+            } else await preparation;
             // A Host command can supersede initialization while the toolbar is
             // still covered. Reveal its actual surface after its mode effects.
             if (editorModeApplication.getState().intentId !== initialState.intentId) {
@@ -4448,7 +4461,9 @@ window.addEventListener('message', (event) => {
           }
           readingPositionLifecycle?.surfaceReady();
           if (initializedMode !== 'preview') {
-            await editor?.whenVisiblePresentationReady(LIVE_PRESENTATION_REVEAL_WAIT_MS);
+            await editor?.whenVisiblePresentationReady(LIVE_PRESENTATION_REVEAL_WAIT_MS, {
+              atTop: !message.saveAsViewState && !message.readingPositionRestore
+            });
           }
           initialEditorPresentationPending = false;
           const initialPresentationCurrent = editorModeApplication.getState().intentId === initialPresentationIntent;
@@ -4461,6 +4476,9 @@ window.addEventListener('message', (event) => {
           initialEditorPresentationPending = false;
           finishEditorLoading();
           revealInitialShell();
+        }).finally(() => {
+          releaseOpeningSource?.();
+          cancelOpeningMarkdown();
         });
     });
     return;
@@ -4707,7 +4725,7 @@ window.addEventListener('message', (event) => {
   if (exportAdapter.accept(message)) {
     return;
   }
-});
+}
 
 window.addEventListener('keydown', (event) => {
   // Preview has already offered these forwarded keys to global MEO commands.
@@ -4776,8 +4794,6 @@ window.addEventListener('dragover', event => {
 }, true);
 window.addEventListener('drop', insertTransferredImage, true);
 
-// Protection precedes blur because VS Code can park the frame before that event.
-const readingLayout = createReadingLayoutController(root, message => vscode.postMessage(message));
 window.addEventListener('blur', () => {
   commitEditorTransientEdits();
 });
@@ -4803,6 +4819,7 @@ let webviewSessionTerminationHandled = false;
 const terminateWebviewSession = () => {
   if (webviewSessionTerminationHandled) return;
   webviewSessionTerminationHandled = true;
+  cancelOpeningMarkdown();
   // Accept confirmed native input while the document/recovery owners are
   // still alive. Session disposal performs its final synchronous handoff.
   commitEditorTransientEdits();
@@ -5130,8 +5147,6 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') readingPositionLifecycle?.flush();
 });
 window.addEventListener('pagehide', () => readingPositionLifecycle?.flush());
-scheduleReadyHandshake();
-scheduleEditorBundleWarmupAfterReady();
 
 function getDocumentSurfacePalette(usePreview: boolean) {
   const editorStyles = getComputedStyle(editorHost);
@@ -5191,6 +5206,12 @@ documentViews = mountDocumentViews({
         };
       }
 });
+
+// All consumers, including document views, must exist before draining early
+// Host updates. Start retries only if the buffered init was missing or invalid.
+connectHostMessages(receiveHostMessage);
+scheduleReadyRetries();
+scheduleEditorBundleWarmupAfterReady();
 
 function refreshShortcutHints(): void {
   shortcutHints = effectiveShortcuts(editingPreferences.shortcuts, webviewShortcutPlatform, editingPreferences.customShortcuts);

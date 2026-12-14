@@ -404,6 +404,14 @@ try {
   const drag = await page.evaluate(async () => {
     const swatch = document.querySelector<HTMLInputElement>('[data-setting="surface"] .appearance-color-swatch')!;
     const readback = CanvasRenderingContext2D.prototype.getImageData;
+    const setProperty = CSSStyleDeclaration.prototype.setProperty;
+    // The sRGB path can derive a palette without touching the canvas. Observe
+    // one representative output per application, independently of readbacks.
+    const appliedSurfaces: string[] = [];
+    CSSStyleDeclaration.prototype.setProperty = function(property, color, priority) {
+      if (this === document.documentElement.style && property === '--meo-ui-surface') appliedSurfaces.push(String(color));
+      return setProperty.call(this, property, color, priority);
+    };
     const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!;
     let samples = 0, feedbackWrites = 0, userWriting = false;
     CanvasRenderingContext2D.prototype.getImageData = function(...args: Parameters<typeof readback>) { samples++; return readback.apply(this, args); };
@@ -417,19 +425,26 @@ try {
         swatch.dispatchEvent(new Event('input', {bubbles: true}));
       }
       const synchronousSamples = samples;
+      const synchronousApplications = appliedSurfaces.length;
       const latestHex = document.querySelector<HTMLInputElement>('[data-setting="surface"] .appearance-color-hex')!.value;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const appliedSamples = samples;
+      const firstFrame = appliedSurfaces.slice();
       swatch.dispatchEvent(new Event('input', {bubbles: true}));
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      return {synchronousSamples, appliedSamples, duplicateSamples: samples - appliedSamples, feedbackWrites, latestHex};
+      return {synchronousSamples, appliedSamples, duplicateSamples: samples - appliedSamples, feedbackWrites, latestHex,
+        synchronousApplications, firstFrame, duplicateApplications: appliedSurfaces.length - firstFrame.length};
     } finally {
+      CSSStyleDeclaration.prototype.setProperty = setProperty;
       CanvasRenderingContext2D.prototype.getImageData = readback;
       Object.defineProperty(HTMLInputElement.prototype, 'value', value);
     }
   });
   assert.equal(drag.synchronousSamples, 0, 'drag callbacks defer expensive color sampling to the next frame');
-  assert.ok(drag.appliedSamples > 0 && drag.appliedSamples < 400, 'one frame derives only the latest selection, rather than every intermediate color');
+  assert.equal(drag.synchronousApplications, 0, 'drag callbacks defer palette application');
+  assert.deepEqual(drag.firstFrame, ['rgb(40 72 54)'], 'one frame applies only the latest selection');
+  assert.equal(drag.duplicateApplications, 0, 'an unchanged selection does not reapply the palette');
+  assert.equal(drag.appliedSamples, 0, 'the sRGB drag path does not read back canvas pixels');
   assert.equal(drag.duplicateSamples, 0, 'an unchanged selection does not refresh the palette');
   assert.equal(drag.feedbackWrites, 0, 'presenting a draft does not write back into an active color input');
   assert.equal(drag.latestHex, '#284836', 'HEX feedback follows the latest drag event immediately');

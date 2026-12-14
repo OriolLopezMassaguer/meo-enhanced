@@ -117,29 +117,34 @@ const searchQueryField = StateField.define({
   }
 });
 
-/** Unchanged spans share one offset. Only hits crossing an edit need the
- * boundary bias and deletion rules of CodeMirror's individual position map. */
+/** Literal hits are nonempty and disjoint. Walk their endpoints and the
+ * individual changes together: mapPos restarts at the first change per call. */
 function mapPendingMatches(matches: SearchMatchRange[], changes: ChangeDesc): SearchMatchRange[] {
   const last = matches.at(-1);
   if (!last || !changes.touchesRange(0, last.end - 1)) return matches;
   const mapped: SearchMatchRange[] = [];
-  let index = 0;
-  const mapEditedUntil = (limit: number) => {
-    while (index < matches.length && matches[index]!.start < limit) {
-      const hit = matches[index++]!;
-      const start = changes.mapPos(hit.start, 1), end = changes.mapPos(hit.end, -1);
-      if (end > start) mapped.push({ start, end });
+  let index = 0, shift = 0, start: number | undefined;
+  const advance = (from: number, to: number, nextFrom: number, nextTo: number) => {
+    while (index < matches.length) {
+      const hit = matches[index]!;
+      // A start at an insertion moves past it (+1). At the left edge of a
+      // replacement it stays there. Interior starts move to the right edge.
+      if (start === undefined) {
+        if (hit.start >= to) break;
+        start = hit.start <= from ? hit.start + shift : nextTo;
+      }
+      // Ends associate left (-1), including at a pure insertion. An end
+      // exactly at a replacement's right edge belongs to the following gap.
+      if (hit.end >= to && hit.end > from) break;
+      const end = hit.end <= from ? hit.end + shift : nextFrom;
+      if (end > start) mapped.push(start === hit.start && end === hit.end ? hit : { start, end });
+      start = undefined;
+      index++;
     }
+    shift = nextTo - to;
   };
-  changes.iterGaps((from, nextFrom, length) => {
-    mapEditedUntil(from);
-    const shift = nextFrom - from;
-    while (index < matches.length && matches[index]!.end <= from + length) {
-      const hit = matches[index++]!;
-      mapped.push(shift ? { start: hit.start + shift, end: hit.end + shift } : hit);
-    }
-  });
-  mapEditedUntil(changes.length);
+  changes.iterChangedRanges(advance, true);
+  advance(changes.length, changes.length, changes.newLength, changes.newLength);
   return mapped;
 }
 

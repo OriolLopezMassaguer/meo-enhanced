@@ -15,7 +15,7 @@ rmSync(dist, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 mkdirSync(katexDist, { recursive: true });
 
 const build = await Bun.build({
-  entrypoints: [path.join(root, 'webview/src/index.ts'), path.join(root, 'webview/src/editor.ts')],
+  entrypoints: ['index', 'editor', 'bootstrap'].map(name => path.join(root, `webview/src/${name}.ts`)),
   target: 'browser', format: 'esm', splitting: true, minify: true,
   outdir: dist, write: true, metafile: true,
   plugins: [sharedShikiWasmPlugin('browser')]
@@ -48,6 +48,15 @@ if (markdownWorkerBuild.status !== 0) process.exit(markdownWorkerBuild.status ??
 await buildMermaidRuntime(root, dist);
 
 const buildMetadata = build.metafile;
+// Start fetching the dependencies shared with the shell before parsing the
+// entry points, including the small, single-instance Host connection.
+// Never include dynamic imports (languages, optional panels, diagram engines).
+const staticImports = entry => buildMetadata.outputs[`./${entry}`].imports
+  .filter(item => item.kind === 'import-statement' && !item.external)
+  .map(item => path.posix.basename(item.path.replaceAll('\\', '/')));
+const editorImports = new Set(staticImports('editor.js'));
+const sharedModules = [...new Set([...staticImports('bootstrap.js'), ...staticImports('index.js').filter(name => editorImports.has(name))])];
+writeFileSync(path.join(dist, 'preload.json'), JSON.stringify(sharedModules));
 const languageModules = new Map();
 for (const [outputPath, output] of Object.entries(buildMetadata.outputs ?? {})) {
   const entryPoint = String(output?.entryPoint ?? '').replaceAll('\\', '/');

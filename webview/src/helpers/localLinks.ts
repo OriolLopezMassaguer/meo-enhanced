@@ -128,8 +128,8 @@ export function normalizeLocalLinkTarget(rawTarget: string): string {
 export const collectLocalLinkTargets = (text: string): string[] => {
   const targets = new Set<string>();
 
-  for (let i = 0; i < text.length; i += 1) {
-    if (text[i] !== '[' || isEscapedAt(text, i)) {
+  for (let i = text.indexOf('['); i >= 0; i = text.indexOf('[', i + 1)) {
+    if (isEscapedAt(text, i)) {
       continue;
     }
     if (i > 0 && text[i - 1] === '!') {
@@ -137,9 +137,10 @@ export const collectLocalLinkTargets = (text: string): string[] => {
     }
 
     const closeBracket = findClosingBracket(text, i + 1);
-    if (closeBracket < 0) {
-      continue;
-    }
+    if (closeBracket < 0) break;
+    // Nested openers before this unescaped closing bracket have exactly
+    // the same destination. Do not rescan them on a malformed link.
+    i = closeBracket;
 
     let cursor = closeBracket + 1;
     while (cursor < text.length && (text[cursor] === ' ' || text[cursor] === '\t')) {
@@ -153,11 +154,14 @@ export const collectLocalLinkTargets = (text: string): string[] => {
     if (destination.nextIndex < 0) {
       continue;
     }
+    i = destination.nextIndex;
+    // In-document anchors never need filesystem resolution. Consume the
+    // complete link first so nested brackets in a title stay inside it.
+    if (!destination.target || destination.target.startsWith('#')) continue;
     const normalized = normalizeLocalLinkTarget(destination.target);
     if (normalized && isLikelyLocalLinkTarget(normalized)) {
       targets.add(normalized);
     }
-    i = destination.nextIndex;
   }
 
   return Array.from(targets);
@@ -172,10 +176,8 @@ function isEscapedAt(text: string, index: number): boolean {
 }
 
 function findClosingBracket(text: string, from: number): number {
-  for (let i = from; i < text.length; i += 1) {
-    if (text[i] === ']' && !isEscapedAt(text, i)) {
-      return i;
-    }
+  for (let i = text.indexOf(']', from); i >= 0; i = text.indexOf(']', i + 1)) {
+    if (!isEscapedAt(text, i)) return i;
   }
   return -1;
 }
@@ -194,8 +196,7 @@ function consumeLinkDestination(text: string, from: number): { target: string; n
     if (char === ')' && !isEscapedAt(text, i)) {
       depth -= 1;
       if (depth === 0) {
-        const inside = text.slice(from, i);
-        return { target: parseDestinationToken(inside), nextIndex: i };
+        return { target: text[from] === '#' ? '' : parseDestinationToken(text.slice(from, i)), nextIndex: i };
       }
     }
   }
@@ -216,12 +217,6 @@ function parseDestinationToken(raw: string): string {
     return '';
   }
 
-  let end = trimmed.length;
-  for (let i = 0; i < trimmed.length; i += 1) {
-    if (/\s/.test(trimmed[i])) {
-      end = i;
-      break;
-    }
-  }
-  return trimmed.slice(0, end);
+  const end = trimmed.search(/\s/);
+  return end < 0 ? trimmed : trimmed.slice(0, end);
 }

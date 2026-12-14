@@ -2,29 +2,39 @@ import { TreeBuffer, type Tree } from '@lezer/common';
 import type { MarkdownLanguageViewport } from './markdownStructure';
 
 const hostNames = new Set(['FencedCode', 'CodeBlock', 'HTMLBlock', 'HTMLTag', 'CommentBlock']);
-const hostRanges = new WeakMap<Tree | TreeBuffer, readonly { from: number; to: number }[]>();
+const hostRanges = new WeakMap<Tree, readonly MarkdownLanguageViewport[]>();
 
 /** Relative ranges belong to immutable branches and survive incremental reuse. */
 export function markdownLanguageHostRanges(tree: Tree | TreeBuffer): readonly { from: number; to: number }[] {
-  const cached = hostRanges.get(tree);
+  const cached = !(tree instanceof TreeBuffer) && hostRanges.get(tree);
   if (cached) return cached;
   const ranges: { from: number; to: number }[] = [];
+  appendHosts(tree, 0, ranges);
+  if (!(tree instanceof TreeBuffer)) hostRanges.set(tree, ranges);
+  return ranges;
+}
+
+// Accumulate directly into the enclosing group. Only substantial branches
+// need their own relative array for reuse across subsequent edits.
+function appendHosts(tree: Tree | TreeBuffer, base: number, ranges: MarkdownLanguageViewport[]): void {
   if (tree instanceof TreeBuffer) {
     for (let index = 0; index < tree.buffer.length;) {
       if (hostNames.has(tree.set.types[tree.buffer[index]!]!.name)) {
-        ranges.push({ from: tree.buffer[index + 1]!, to: tree.buffer[index + 2]! });
+        ranges.push({ from: base + tree.buffer[index + 1]!, to: base + tree.buffer[index + 2]! });
         index = tree.buffer[index + 3]!;
       } else index += 4;
     }
-  } else if (hostNames.has(tree.type.name)) ranges.push({ from: 0, to: tree.length });
+  } else if (hostNames.has(tree.type.name)) ranges.push({ from: base, to: base + tree.length });
   else for (let index = 0; index < tree.children.length; index++) {
-    const offset = tree.positions[index]!;
-    for (const range of markdownLanguageHostRanges(tree.children[index]!)) {
+    const child = tree.children[index]!, offset = base + tree.positions[index]!;
+    if (child instanceof TreeBuffer || child.length < 8192) {
+      appendHosts(child, offset, ranges);
+      continue;
+    }
+    for (const range of markdownLanguageHostRanges(child)) {
       ranges.push({ from: range.from + offset, to: range.to + offset });
     }
   }
-  hostRanges.set(tree, ranges);
-  return ranges;
 }
 
 type LanguageHosts = Readonly<Float64Array> | readonly MarkdownLanguageViewport[];

@@ -20,7 +20,8 @@ export function installModeLoadingReadiness(): void {
   scope.__modeLoadingReadiness = (mode, marker) => {
     const root = document.getElementById('app');
     const host = document.querySelector<HTMLElement>('.editor-host');
-    if (root?.dataset.mode !== mode || document.querySelector(`button[data-mode="${mode}"]`)?.getAttribute('aria-selected') !== 'true') {
+    const button = document.querySelector(`button[data-mode="${mode}"]`);
+    if (root?.dataset.mode !== mode || button?.getAttribute('aria-selected') !== 'true') {
       return { content: false, interactive: false };
     }
     const content = mode === 'preview'
@@ -30,6 +31,9 @@ export function installModeLoadingReadiness(): void {
         && !!document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('main.meo-export-doc')?.textContent?.includes(marker)
       : host?.hidden === false && !!host.querySelector('.cm-content')?.textContent?.includes(marker);
     if (!content) return { content: false, interactive: false };
+    // The old surface can already contain the marker while the requested
+    // syntax is preparing, before the delayed loading cover appears.
+    if (button.getAttribute('aria-busy') === 'true') return { content: true, interactive: false };
 
     // These are the same bootstrap covers that native admission treats as a
     // blocked Webview. They are document-wide, unlike a pending side Preview.

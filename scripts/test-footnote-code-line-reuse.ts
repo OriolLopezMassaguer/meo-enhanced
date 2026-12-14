@@ -3,6 +3,38 @@ import MarkdownIt from 'markdown-it';
 import { prepareMarkdownWithFootnotes } from '../src/export/footnotes';
 import { collectMarkdownCodeLines, inspectMarkdownCodeLines } from '../src/export/markdownCodeLines';
 import { preparePreviewDocument } from '../src/export/runtime';
+import { repeatedTextRun } from '../src/foundation/repeatedText';
+import { normalizeMarkdownInput } from '../src/export/sourceMappedMarkdown';
+
+const stockParser = new MarkdownIt();
+const fastParser = new MarkdownIt();
+fastParser.core.ruler.at('normalize', normalizeMarkdownInput);
+for (const ending of ['\n', '\r', '\r\n', '\r\r\n', '\n\r']) {
+  const text = ['# A\0B', '', 'alpha\0', 'beta', '', '~~~js', '1\0', '2', '~~~', ''].join(ending);
+  assert.deepEqual(fastParser.parse(text, {}), stockParser.parse(text, {}));
+}
+
+// Compare with an independent, complete block parse. A heading-like line
+// inside a fence must never authorize structural reuse.
+const prose = Array.from({ length: 96 }, (_, i) => 'Paragraph ' + i + ' ' + 'a'.repeat(700)).join('\n');
+const chapter = '## Chapter\n\n' + prose + '\n\n~~~js\nconst x = "[^n]";\n~~~\n\n>     literal\n\n';
+const book = 'Preface\n\n' + chapter.repeat(64) + '~~~ts\nlast\n~~~';
+const quoted = '~~~~text\n\n' + chapter.repeat(64) + '~~~~\n\n    after';
+const unique = Array.from({ length: 1500 }, (_, i) =>
+  `## Section ${i}\n\n- outer\n  - inner\n\n    ~~~${i}\n    example\n    ~~~\n\n>     literal\n\n`).join('');
+for (const text of [book, quoted, book.slice(0, -100_000) + 'different' + book.slice(-100_000), unique]) {
+  assert.equal(!!repeatedTextRun(text), text !== unique);
+  const expected = new Set<number>(), info: string[] = [];
+  for (const node of new MarkdownIt().disable('inline').parse(text, {})) {
+    if (node.type === 'fence') info.push(node.info);
+    if (node.map && (node.type === 'fence' || node.type === 'code_block')) {
+      for (let i = node.map[0]; i < node.map[1]; i++) expected.add(i);
+    }
+  }
+  const actual: string[] = [];
+  assert.deepEqual(collectMarkdownCodeLines(text, value => actual.push(value)), expected);
+  assert.deepEqual(actual, info);
+}
 
 const large = Array.from({ length: 120 }, (_, index) => `Paragraph ${index} before reference[^n].\n\n| Header | Value |\n| --- | --- |\n| Cell[^n] | two |\n\n`).join('')
   + '```js\nconst literal = "[^n]";\n```\n\n[^n]: Note.';
@@ -13,6 +45,35 @@ MarkdownIt.prototype.parse = function(source, environment) {
   return parse.call(this, source, environment);
 };
 try {
+  const plainTable = '| Heading | Amount |\n| --- | ---: |\n| Plain | 42 |';
+  const source = (table: string, gap = '\n') => '# Document\n\n' + table + '\n\n~~~md\n' + gap + plainTable
+    + gap + '\n~~~\n\n' + 'Ordinary paragraph.\n\n'.repeat(220);
+  const open = (markdownText: string) => preparePreviewDocument({
+    markdownText, sourceDocumentPath: '/fixture/preprocessing.md', uiLanguage: 'en', layout: 'full'
+  }, true);
+  for (const newline of ['\n', '\r\n']) {
+    wholeScans = 0;
+    const document = open(source(plainTable).replaceAll('\n', newline));
+    assert.equal(wholeScans, 0, 'standard tables need no separate code-line scan');
+    const table = document.blocks.find(block => block.kind === 'table_open');
+    assert.equal(table?.sourceLine, 3);
+    assert.equal(table?.sourceEndLine, 5);
+    assert.match(document.renderBlock(table!.index).html, /Plain/);
+    assert.equal(document.blocks.filter(block => block.kind === 'table_open').length, 1, 'code stays literal');
+    wholeScans = 0;
+    const adjacent = open(source(plainTable, '').replaceAll('\n', newline));
+    assert.equal(wholeScans, 1, 'a delimiter next to a fence needs a code-line check before adding blank lines');
+    assert.equal(adjacent.blocks.filter(block => block.kind === 'table_open').length, 1);
+    assert.equal(adjacent.blocks.find(block => block.kind === 'fence')?.sourceEndLine, 11);
+  }
+  for (const changed of [plainTable.replace('| --- | ---: |', '| --- |'), 'Before\n' + plainTable,
+    plainTable + '\nAfter', '    ' + plainTable.replaceAll('\n', '\n    '),
+    plainTable.replace('Heading', 'Heading\\\\'), '> ' + plainTable.replaceAll('\n', '\n> ')]) {
+    wholeScans = 0;
+    const document = open(source(changed));
+    assert.equal(wholeScans, 1, 'ambiguous repairs retain the original code-line guard: ' + changed);
+    assert.ok(document.blocks.some(block => block.kind === 'table_open' || block.kind === 'blockquote_open'));
+  }
   for (const layout of ['full', 'side'] as const) {
     wholeScans = 0;
     preparePreviewDocument({ markdownText: large, sourceDocumentPath: '/fixture/notes.md', uiLanguage: 'en', layout }, true);
@@ -31,6 +92,15 @@ const safe = prepare('Text before note[^n].\n\n```js\nconst literal = "[^n]";\n`
 const hint = (safe as typeof safe & { bodyCodeLines?: ReadonlySet<number> }).bodyCodeLines;
 assert.ok(hint, 'inline-only reference substitution must carry its proven code-line index');
 assert.deepEqual([...hint], [...collectMarkdownCodeLines(safe.body.markdown)]);
+
+for (const sourcePositions of [false, true]) {
+  const repeated = prepare('Text[^n].\n\n[^n]: First note.\n\nNext\n\n[^n]: Duplicate note.\n\n    console.log(1)\n', sourcePositions);
+  assert.ok(repeated.body.markdown.includes('</sup>: Duplicate note.'));
+  assert.ok(repeated.bodyCodeLines, 'a duplicate label inside an isolated paragraph can reuse the code index');
+  assert.deepEqual([...repeated.bodyCodeLines], [...collectMarkdownCodeLines(repeated.body.markdown)]);
+  const linked = prepare('Text[^n].\n\n[^n]: First note.\n\nNext\n\n[^n]: destination\n\n    literal', sourcePositions);
+  assert.equal(linked.bodyCodeLines, undefined, 'a parsed link definition must still reparse');
+}
 
 // Keep fresh parsing when the insertion has no proven inline-content prefix,
 // including references at block starts and inside link definitions.
@@ -84,6 +154,24 @@ for (const sourcePositions of [false, true]) {
 const joiningCode = '    first\n\nParagraph.\n\n    second';
 assert.equal(inspectMarkdownCodeLines(joiningCode).withoutLines(new Set([2])), null);
 assert.equal(inspectMarkdownCodeLines('Paragraph before.\nNot independent.').withoutLines(new Set([1])), null);
+
+// Sparse, out-of-order removals shift all three kinds of source coordinates.
+// The index should only look up removed lines and their immediate neighbors.
+const sparseLines = ['Discard.', '', 'Keep[^n].', '', 'Delete.', '', '| A | B |', '|---|---|', '|[^n]|b|', '',
+  '~~~js', 'const literal = "[^n]";', '~~~', '', ...Array<string>(12_000).fill('')];
+const sparseInspection = inspectMarkdownCodeLines(sparseLines.join('\n'));
+let membershipReads = 0;
+class TrackedRemoval extends Set<number> {
+  override has(line: number) { membershipReads++; return super.has(line); }
+}
+const discarded = new TrackedRemoval([5, 1, 4, 0]);
+const sparse = sparseInspection.withoutLines(discarded, new Map([[4, '<!--note-->']]));
+assert.ok(sparse);
+assert.deepEqual([...sparse.codeLines], [9, 10, 11]);
+assert.equal(sparse.canInsertInlineHtmlAt(0, 4, 8, '<sup>1</sup>'), true);
+assert.equal(sparse.canInsertInlineHtmlAt(7, 1, 5, '<sup>1</sup>'), true);
+assert.equal(sparse.canInsertInlineHtmlAt(10, 17, 21, '<sup>1</sup>'), false);
+assert.ok(membershipReads < 20, 'a sparse cut must not query the removal set for every retained row');
 
 const blocks = ['Paragraph\ncontinued.', '```js\ncode\n```', '    indented\n    code', '> quote\n> next',
   '- one\n  two\n\n- three', '| A | B |\n| - | - |\n| x | y |', '<div>\nhtml\n</div>', '[ref]: /somewhere',

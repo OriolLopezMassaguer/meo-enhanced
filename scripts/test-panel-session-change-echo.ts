@@ -84,6 +84,12 @@ for (const eol of ['\n', '\r\n']) {
   const pageId = `change-echo-page-${eol === '\n' ? 'lf' : 'crlf'}`;
   try {
     await controller.handleMessage({ type: 'ready', pageId });
+    assert.equal(posted.find(message => message.type === 'init')?.initialDraftCheckpoint, true);
+    await controller.handleMessage({ type: 'draftPatched', pageId, baseVersion: document.version, baseReceiptVersion: 0,
+      receiptVersion: 1, change: { from: 25, to: 25, insert: 'first' } });
+    assert.equal(await recovery.recover(), true);
+    const initial = normalizeDocumentText(document.text);
+    assert.equal(recovered, initial.slice(0, 25) + 'first' + initial.slice(25), 'Init patches use LF offsets for either disk EOL');
     for (let index = 0; index < 12; index += 1) {
       await controller.handleMessage({ type: 'applyChanges', requestId: `${pageId}:${document.version}`, baseVersion: document.version,
         changes: [{ from: 25, to: 25, insert: index % 2 ? '😁\n' : 'x' }] });
@@ -148,8 +154,8 @@ for (const eol of ['\n', '\r\n']) {
         'a refusal without a version increment returns a correlated authoritative revision');
       failApply = null;
     }
-    await controller.handleMessage({ type: 'draftChanged', pageId, receiptVersion: 1, baseVersion: document.version, text: 'full checkpoint 😀' });
-    await controller.handleMessage({ type: 'draftPatched', pageId, baseVersion: document.version, baseReceiptVersion: 1, receiptVersion: 2,
+    await controller.handleMessage({ type: 'draftChanged', pageId, receiptVersion: 2, baseVersion: document.version, text: 'full checkpoint 😀' });
+    await controller.handleMessage({ type: 'draftPatched', pageId, baseVersion: document.version, baseReceiptVersion: 2, receiptVersion: 3,
       change: { from: 0, to: 4, insert: 'latest' } });
     assert.equal(await recovery.recover(), true);
     assert.equal(recovered, 'latest checkpoint 😀', 'the production Host route must recover the reconstructed draft');

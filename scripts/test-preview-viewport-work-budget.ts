@@ -345,6 +345,29 @@ try {
   });
   assert.ok(supersededNavigation, 'a late Ctrl+End result must not override a newer Ctrl+Home intent');
   assert.deepEqual(await page.evaluate(() => (window as any).__windowErrors), [], 'superseded block failures must not fail the current reading window');
+  stage = 'plain document boundary keys';
+  const nativeKeys = await page.evaluate(() => {
+    const doc = (window as any).__windowFrame.contentDocument as Document;
+    const input = doc.body.appendChild(doc.createElement('input'));
+    const press = (target: Element, shiftKey = false) =>
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', shiftKey, bubbles: true, cancelable: true }));
+    const result = [press(input), press(doc.body, true)];
+    input.remove();
+    return result;
+  });
+  assert.deepEqual(nativeKeys, [true, true], 'text controls and Shift+End must retain native selection behavior');
+  for (const key of ['End', 'Home']) {
+    await page.evaluate(key => {
+      const doc = (window as any).__windowFrame.contentDocument;
+      doc.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    }, key);
+    await page.waitForFunction(key => {
+      const doc = (window as any).__windowFrame.contentDocument;
+      const scroll = doc.scrollingElement;
+      const distance = key === 'Home' ? scroll.scrollTop : scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+      return distance < 2 && doc.querySelector(key === 'Home' ? 'h1' : '#complete-tail');
+    }, {}, key);
+  }
   for (const block of [750, 2500, 4999, 2]) {
     const result = await page.evaluate(async block => {
       const scope = window as any;

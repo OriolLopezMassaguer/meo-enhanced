@@ -29,7 +29,7 @@ export function markdownPresentationBlocks(tokens: readonly MarkdownNode[], sour
         sourceLine = Math.min(sourceLine, sourceLines[node.map[0]] ?? node.map[0] + 1);
         sourceEndLine = Math.max(sourceEndLine, sourceLines[Math.max(node.map[0], node.map[1] - 1)] ?? node.map[1]);
       }
-      sourceCharacters += node.content.length;
+      sourceCharacters += node.type === 'meo_deferred_table' ? node.meta.characters : node.content.length;
       // Inline children remain lazy. This hint may overselect literal markers;
       // only the bounded rendered chunk discovers actual resource requests.
       mayHaveResources ||= /fence|code_block|html/.test(node.type)
@@ -39,7 +39,9 @@ export function markdownPresentationBlocks(tokens: readonly MarkdownNode[], sour
         sourceCharacters += node.meta.meoSourceFootnote.sourceCharacters;
       }
     }
-    blocks.push({ index: blocks.length, from, to, kind: tokens[from]?.meta?.meoSourceFootnote ? 'source-footnote' : tokens[from]?.type ?? 'empty',
+    const kind = tokens[from]?.type;
+    blocks.push({ index: blocks.length, from, to, kind: tokens[from]?.meta?.meoSourceFootnote ? 'source-footnote'
+      : kind === 'meo_deferred_table' ? 'table_open' : kind ?? 'empty',
       sourceLine: Number.isFinite(sourceLine) ? sourceLine : 1,
       sourceEndLine: Math.max(Number.isFinite(sourceLine) ? sourceLine : 1, sourceEndLine), sourceCharacters,
       ...(mayHaveResources ? { mayHaveResources: true } : {}) });

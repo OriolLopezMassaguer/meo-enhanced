@@ -1,4 +1,5 @@
 import { editorSearch, type SearchOptions, type SearchMatchRange } from './editor/searchPresentation';
+import { batchPositionMapper } from './editor/changePositions';
 import { readDocumentTextProjection } from './application/documentTextProjection';
 import type { SourceSelection } from '../../src/protocol/sourceSelection';
 import { createEditorScrollOwnership, editorManagedScroll, editorScrollIntoView, editorScrollSnapshot } from './editor/scrollEffects';
@@ -34,31 +35,31 @@ import { documentEdit, documentSnapshot } from './adapters/documentSnapshot';
 import type { DocumentText, DocumentTextEdit } from '../../src/foundation/documentSnapshot';
 import { EditorView, keymap, highlightActiveLine, lineNumbers, highlightActiveLineGutter, scrollPastEnd, type Command, type ViewUpdate } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
-import { cursorPageDown, cursorPageUp, defaultKeymap, deleteLine, history, historyKeymap, indentMore, indentLess, isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
+import { cursorDocStart, cursorPageDown, cursorPageUp, defaultKeymap, deleteLine, history, historyKeymap, indentMore, indentLess, isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { markdownKeymap } from '@codemirror/lang-markdown';
 import { boundedMarkdownInputPrefix, editorMarkdownLanguage, getEditorMarkdownLanguage } from './liveMode';
 import { indentUnit, syntaxTree, forceParsing, type Language } from '@codemirror/language';
 import { sourceHighlightStyle } from './theme';
 import { viewportSyntaxHighlighting } from './editor/viewportSyntaxHighlighting';
 import { listHistoryFocus, readListHistoryFocus } from './adapters/codeMirrorListHistoryFocus';
-import { backgroundMarkdownStructureExtensions } from './editor/backgroundMarkdownStructure';
+import { backgroundMarkdownStructureExtensions, isBackgroundMarkdownPreparationPending } from './editor/backgroundMarkdownStructure';
 import { isCompleteMarkdownStructure, markdownStructureAvailable, markdownStructureIdentity } from './editor/markdownStructure';
 import { adoptMarkdownDocumentContext } from './markdownDocumentContext';
 import type { MarkdownParser } from '@lezer/markdown';
 import { prepareSourceSyntax, sourceSyntax, sourceSyntaxPreparation } from './helpers/sourceSyntax';
 import { prepareLiveSyntax, refreshLiveSyntax } from './editor/liveSyntaxPreparation';
-import { liveShikiSession, shikiCodeHighlight } from './helpers/shikiDecorations';
+import { liveShikiSession, shikiCodeHighlight, visibleCodeHighlightPending } from './helpers/shikiDecorations';
 import type { UiLanguage } from '../../src/foundation/uiLanguage';
 import { codeEditingBlockAt, longCodeBlockEnabledFacet, revealFoldedCodeLine } from './helpers/longCodeBlocks';
 import { paragraphBoundaryInput } from './editor/paragraphBoundaryInput';
 import type { ReplaceReview } from './application/replaceReview';
-import { blockInteractionExtensions, blockReadingFocusAt, clearBlockReadingFocus, focusBlockReading, moveAcrossBlockBoundary, retainBlockCaret } from './editor/blockInteraction';
+import { blockInteractionExtensions, blockReadingFocusAt, clearBlockReadingFocus, focusBlockReading, initialBlockReading, moveAcrossBlockBoundary, openingBlockReadingEffect, retainBlockCaret, type BlockReadingFocus } from './editor/blockInteraction';
 import type { SourceLineNumberMode } from '../../src/protocol/readyInit';
 import { formatSourceLineNumber, sourceLineNumberModeFacet } from './editor/sourceLineNumbers';
 import { flushEditorLayout } from './editor/layoutMeasurement';
-import { assessLargeDocument } from '../../src/foundation/largeDocument';
+import { documentWorkLimits } from '../../src/foundation/largeDocument';
 import { uiLanguageFacet } from './editor/uiLanguage';
-import { isLiveListItemAt, liveModeExtensions, moveLiveHtmlBreakLineEnd, preserveLiveDecorationsForSearchEffect, publishPreparedLivePresentation, refreshLiveDecorationsAfterSearchEffect, setLiveDocumentIdleEffect } from './liveMode';
+import { isLiveListItemAt, liveModeExtensions, moveLiveHtmlBreakLineEnd, preserveLiveDecorationsForSearchEffect, presentOpeningLiveSection, publishPreparedLivePresentation, refreshLiveDecorationsAfterSearchEffect, setLiveDocumentIdleEffect } from './liveMode';
 import { setLivePointerSelectionActiveEffect } from './editor/livePointerSelection';
 import { detailsBlockStateExtensions } from './helpers/detailsBlocks';
 import { insertMountedTableCellBreak } from './helpers/tables';
@@ -370,11 +371,11 @@ export function createEditor({
   const documentBlocksCompartment = new Compartment();
   let currentSourceLineNumbers = sourceLineNumbers;
   const startMode = initialMode === 'live' ? 'live' : 'source';
-  let documentAssessment = assessLargeDocument(text);
+  let documentAssessment = documentWorkLimits(text, typeof initialDocument === 'string' ? 1 : initialDocument.lines);
   let boundedEditorWork = documentAssessment.boundedEditorWork;
   let lightweightSourceSyntax = documentAssessment.lightweightSourceSyntax;
   let unassessedCharacters = 0;
-  let assessedLines = documentAssessment.dimensions.lines;
+  let assessedLines = documentAssessment.dimensions?.lines ?? 0;
   let assessmentTimer: ReturnType<typeof setTimeout> | null = null;
   let assessmentIdle: number | null = null;
   let gitGutterVisible = initialGitGutter !== false;
@@ -478,7 +479,7 @@ export function createEditor({
     // Ordinary keystrokes do not scan the whole document. Reassess material
     // edits, or a document already close to the shared startup threshold.
     if (unassessedCharacters < 512 && Math.abs(doc.lines - assessedLines) < 16
-      && documentAssessment.pressure < 0.8) return;
+      && (documentAssessment.pressure ?? 1) < 0.8) return;
     if (assessmentTimer !== null) clearTimeout(assessmentTimer);
     if (assessmentIdle !== null) cancelIdleCallback(assessmentIdle);
     assessmentIdle = null;
@@ -498,7 +499,7 @@ export function createEditor({
           || (focused instanceof HTMLElement && view.contentDOM.contains(focused)
             && focused.matches('textarea,input'))) return;
         const current = view.state.doc;
-        documentAssessment = assessLargeDocument(readDocumentTextProjection(current));
+        documentAssessment = documentWorkLimits(readDocumentTextProjection(current), current.lines);
         unassessedCharacters = 0;
         assessedLines = current.lines;
         const nextBoundedEditorWork = boundedEditorWork || documentAssessment.boundedEditorWork;
@@ -624,13 +625,31 @@ export function createEditor({
       completeLiveInputComposition(view);
     }, 20);
   };
-  const initialCursorPos = (() => {
-    if (!text) {
-      return 0;
+  const readOpeningBlock = (prefix: string, length: number): BlockReadingFocus | undefined => {
+    const firstLineEnd = prefix.indexOf('\n');
+    // Start at the top in reading mode. A caret after the closing delimiter
+    // can scroll the first diagram off screen while its height settles.
+    if (firstLineEnd > 0 && firstLineEnd < 256) {
+      const first = prefix.slice(0, firstLineEnd).replace(/^ {0,3}/, '').trimEnd();
+      const fence = /^(`{3,}|~{3,})\s*(mermaid|math|katex|latex|tex)(?:\s|$)/i.exec(first);
+      const closing = fence ? new RegExp('^ {0,3}' + fence[1]![0] + '{' + fence[1]!.length + ',}[ \\t]*$')
+        : first === '$$' ? /^\s*\$\$\s*$/ : latexDelimiters && first === '\\[' ? /^\s*\\\]\s*$/ : null;
+      if (closing) {
+        for (let from = firstLineEnd + 1; from < prefix.length;) {
+          const newline = prefix.indexOf('\n', from);
+          if (newline < 0 && prefix.length !== length) break;
+          const end = newline < 0 ? prefix.length : newline;
+          if (closing.test(prefix.slice(from, end))) {
+            return { kind: fence?.[2]?.toLowerCase() === 'mermaid' ? 'mermaid' : 'math', from: 0, to: end };
+          }
+          from = end + 1;
+        }
+      }
     }
-    const firstLineEnd = text.indexOf('\n');
-    return firstLineEnd === -1 ? text.length : firstLineEnd;
-  })();
+  };
+  const openingBlock = startMode === 'live' ? readOpeningBlock(text.slice(0, 32_768), text.length) : undefined;
+  const firstLineEnd = text.indexOf('\n');
+  const initialCursorPos = openingBlock ? 0 : firstLineEnd === -1 ? text.length : firstLineEnd;
   const targetElementFrom = (target: EventTarget | null) => (
     target instanceof Element ? target : target instanceof Node ? target.parentElement : null
   );
@@ -2259,9 +2278,13 @@ export function createEditor({
     // Distant Live widgets may change height. Bulk edits use the normal
     // document-change viewport owner and form one independent undo step.
     viewportController.runDocumentChange(() => {
+      // Text is immutable. Split a common replacement into lines just once,
+      // retaining each individual change for selection mapping and undo.
+      const insert = view.state.toText(replacement);
       view.dispatch({
         selection,
-        changes: matches.map(match => ({ from: match.start, to: match.end, insert: match.insert ?? replacement })),
+        changes: matches.map(match => ({ from: match.start, to: match.end,
+          insert: match.insert === undefined || match.insert === replacement ? insert : match.insert })),
         annotations: isolateHistory.of('full')
       });
     });
@@ -2489,6 +2512,7 @@ export function createEditor({
     selection: { anchor: initialCursorPos },
     extensions: [
       Prec.highest(paragraphBoundaryInput),
+      openingBlock ? initialBlockReading(openingBlock) : [],
       mathBackgroundCompartment.of(backgroundSyntax()),
       mathPreferenceCompartment.of(latexDelimitersFacet.of(latexDelimiters)),
       markdownSyntaxPublication,
@@ -2574,6 +2598,17 @@ export function createEditor({
             ? false : binding.run?.(view) ?? false })),
         ...defaultKeymap.filter(binding => webviewShortcutPlatform !== 'windows' || binding.run !== deleteLine).map(binding => {
           if (binding.key === 'Enter') return { ...binding, run: insertLiteralSourceNewline, shift: insertLiteralSourceNewline };
+          if (binding.run === cursorDocStart) return { ...binding, run: (target: EditorView) => {
+            if (currentMode !== 'live') return cursorDocStart(target);
+            // Nearest-caret scrolling can clip the first diagram after a
+            // distant jump. Document start owns the top of the whole block.
+            const current = viewportController.beginNavigationReveal();
+            const handled = cursorDocStart(target);
+            requestAnimationFrame(() => {
+              if (current() && target.state.selection.main.head === 0) target.scrollDOM.scrollTop = 0;
+            });
+            return handled;
+          } };
           if (binding.run === cursorPageUp || binding.run === cursorPageDown) {
             return { ...binding, run: withPageNavigation(binding.run), shift: binding.shift && withPageNavigation(binding.shift) };
           }
@@ -3820,6 +3855,13 @@ export function createEditor({
       if (lightweightSourceSyntax) return Promise.resolve(!editorDestroyed && isCurrent());
       return prepareSourceSyntax(view, isCurrent);
     },
+    presentOpeningLiveSection() {
+      return !editorDestroyed && boundedEditorWork && currentMode === 'live' && presentOpeningLiveSection(view);
+    },
+    canStartOpeningLiveSection() {
+      return !editorDestroyed && currentMode === 'source' && boundedEditorWork && view.state.doc.length >= 1_000_000
+        && view.viewport.from === 0 && view.scrollDOM.scrollTop <= 1 && isBackgroundMarkdownPreparationPending(view.state);
+    },
     async prepareLiveSyntax(isCurrent: () => boolean) {
       const current = () => !editorDestroyed && isCurrent();
       if (!boundedEditorWork) return current();
@@ -3828,10 +3870,15 @@ export function createEditor({
       if (currentMode === 'live') publishPreparedLivePresentation(view);
       return true;
     },
-    async whenVisiblePresentationReady(timeoutMs: number) {
+    async whenVisiblePresentationReady(timeoutMs: number, opening?: { atTop: boolean }) {
       if (editorDestroyed) return;
       const presentationMode = currentMode;
       const deadline = performance.now() + Math.max(0, timeoutMs);
+      // Join the opening request alongside viewport measurement. A failed
+      // grammar must never extend the normal opening budget or block input.
+      const sourceReady = opening && presentationMode === 'source' && !lightweightSourceSyntax
+        ? prepareSourceSyntax(view, () => !editorDestroyed && currentMode === presentationMode && performance.now() < deadline)
+        : undefined;
       await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
       // Stable geometry can precede the input generation's idle refresh.
       // Observe its owner without registering new desired work or forcing IME.
@@ -3874,6 +3921,33 @@ export function createEditor({
         flushEditorLayout(view);
       }
       await viewportReady;
+      if (sourceReady) await sourceReady;
+      if (opening && presentationMode === 'live') {
+        // Geometry may settle while diagram modules and the first grammar
+        // are still loading. Keep the opening cover until visible blocks
+        // have their actual content. Bound failures of external renderers.
+        const renderDeadline = performance.now() + 8_000;
+        let settling = false;
+        while (!editorDestroyed && currentMode === presentationMode && performance.now() < renderDeadline) {
+          // CodeMirror can anchor the first ordinary line during replacement
+          // of the leading fence. Measure visible work at the requested start,
+          // before uncovering the editor, never during later reading or restore.
+          if (opening.atTop && blockReadingFocusAt(view.state)?.from === 0
+            && view.state.selection.main.head === 0 && view.scrollDOM.scrollTop > 0) {
+            view.scrollDOM.scrollTop = 0;
+            settling = true;
+          }
+          const bounds = view.scrollDOM.getBoundingClientRect();
+          const pending = Array.from(view.contentDOM.querySelectorAll('.meo-mermaid-block[aria-busy="true"]'))
+            .some(element => {
+              const rect = element.getBoundingClientRect();
+              return rect.height > 0 && rect.top < bounds.bottom && rect.bottom > bounds.top;
+            }) || visibleCodeHighlightPending(view);
+          if (!pending && !settling) break;
+          settling = pending;
+          await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+        }
+      }
       if (imageSettledAfterViewport) {
         await viewportController.whenPresentationSettled(
           Math.max(0, deadline - performance.now()),
@@ -4414,7 +4488,7 @@ export function createEditor({
     setMode(
       mode: EditableEditorMode,
       viewport: ViewportAnchorToken | null = null,
-      { deferViewportRestore = false }: { deferViewportRestore?: boolean } = {}
+      { deferViewportRestore = false, openingAtTop = false }: { deferViewportRestore?: boolean; openingAtTop?: boolean } = {}
     ) {
       const applyMode = (isTransactionCurrent: () => boolean): void => {
         clearBlockReadingFocus(view);
@@ -4476,6 +4550,16 @@ export function createEditor({
         else viewportController.markInteraction();
 
         const previousMode = currentMode;
+        // The hidden Source editor's default caret is inside the first fence.
+        // Preserve a real selection, but give an untouched Preview the same
+        // reading state as opening Live directly.
+        const { doc, selection } = view.state;
+        const reading = openingAtTop && nextMode === 'live' && selection.ranges.length === 1
+          && selection.main.empty && selection.main.head === doc.line(1).to && !nestedSelection
+          ? readOpeningBlock(doc.sliceString(0, Math.min(doc.length, 32_768)), doc.length) : undefined;
+        // CodeMirror creates newly installed fields from the pre-transaction
+        // state. Live must see reading focus during its first decoration build.
+        if (reading) view.dispatch({ selection: { anchor: 0 }, effects: openingBlockReadingEffect(reading) });
         currentMode = nextMode;
         let acquiredImagePresentationResources: (() => void) | null = null;
         let acquiredMermaidPresentationResources: (() => void) | null = null;
@@ -4813,8 +4897,9 @@ export function createEditor({
       // Accumulate edits on input; map heading offsets only when the UI reads.
       if (outlinePending) {
         if (outlineCache && outlineChanges) {
+          const map = batchPositionMapper(outlineChanges, outlineCache.headings.length);
           outlineCache = { doc: state.doc, tree: null, headings: outlineCache.headings.map(heading => {
-            const from = outlineChanges!.mapPos(heading.from, 1);
+            const from = map(heading.from, 1);
             return { ...heading, from, line: state.doc.lineAt(from).number };
           }) };
           outlineChanges = null;

@@ -26,6 +26,9 @@ export const htmlCodeLiteralSyntaxExtension: MarkdownConfig = {
 
 /** A harmless prose prefix keeps standalone cell/tag text in an inline scope. */
 export function collectInlineMathExcludedRanges(parser: MarkdownParser, text: string): { from: number; to: number }[] {
+  // Inline code, HTML, links and GFM autolinks all require at least one
+  // of these markers. Plain TeX need not run a second Markdown parser.
+  if (!/[`<\[\]@:]|www\./i.test(text)) return [];
   const ranges: { from: number; to: number }[] = [];
   parser.parse(`x ${text}`).iterate({ enter(node) {
     if (/^(?:InlineCode|InlineHTMLCode|HTMLTag|Comment|CommentBlock|Autolink|Link|URL|LinkTitle|LinkLabel)$/.test(node.name)) {
