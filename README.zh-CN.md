@@ -31,6 +31,8 @@ Write, preview, and review complex Markdown in VS Code. Move freely between Live
 
 按 **Alt+/** 搜索操作和自定义动作。在常规设置中可选完整或精简工具栏，精简布局把格式命令收进单列的**插入**菜单。点击 **# 行号**，输入行号后按回车跳转。要定位断链、缺图或缺少定义的脚注，在快捷操作中选择**检查文档**。点击检查栏中的结果即可选中原文并直接修改。详见[写作、导航和正则替换](docs/editing-preferences.md#工具栏与快捷操作)。
 
+需要检查 Markdown 规范时，在**检查文档 → markdownlint** 里选择**自动**。MEO 使用官方引擎检查当前草稿，无需安装其他扩展。结果旁的扳手修复单项，模式旁的扳手批量修复。保存时修复默认关闭，可在**更多设置**中开启。[查看规则和大文档限制](docs/editing-preferences.md#文档检查和正则替换)。
+
 要把散落在各处的图片、音视频和 PDF 等文件归到文档旁边，按 **Alt+/** 选择[整理文档附件](docs/image-storage.md#整理文档附件)。确认后，MEO 会复制附件并把引用改为相对路径，保留原件。
 
 ## 导出 HTML、PDF、Word 和 ZIP

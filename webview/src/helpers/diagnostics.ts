@@ -8,6 +8,7 @@ export type EditorDiagnostic = {
   message: string;
   source?: string;
   code?: string;
+  fixable?: boolean;
 };
 
 export const setDiagnosticsEffect = StateEffect.define<EditorDiagnostic[]>();
@@ -19,12 +20,13 @@ const severityClasses = [
   'meo-diagnostic-hint'
 ];
 
-function diagnosticTitle(diagnostic: EditorDiagnostic): string {
+export function diagnosticTitle(diagnostic: EditorDiagnostic): string {
   const parts: string[] = [];
   if (diagnostic.source) {
     parts.push(diagnostic.source);
   }
-  if (diagnostic.code) {
+  if (diagnostic.code && !diagnostic.message.startsWith(diagnostic.code + '/') &&
+      !diagnostic.message.startsWith(diagnostic.code + ':')) {
     parts.push(diagnostic.code);
   }
   const prefix = parts.length ? `${parts.join(' ')}: ` : '';

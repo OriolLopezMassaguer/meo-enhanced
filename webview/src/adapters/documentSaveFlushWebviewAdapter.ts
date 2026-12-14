@@ -13,6 +13,7 @@ export type DocumentSaveFlushWebviewAdapter = {
 export type DocumentSaveFlushWebviewAdapterDependencies = {
   readonly postMessage: (message: WebviewToHostMessage) => void;
   readonly commitTransientEdits: () => void;
+  readonly beforeSave?: () => Promise<void> | undefined;
   readonly getCurrentText: () => string;
   readonly whenDocumentIdle: () => Promise<void>;
 };
@@ -68,7 +69,8 @@ export function createDocumentSaveFlushWebviewAdapter(
     let idle: Promise<void>;
     try {
       dependencies.commitTransientEdits();
-      idle = dependencies.whenDocumentIdle();
+      const prepare = dependencies.beforeSave?.();
+      idle = prepare ? prepare.then(() => dependencies.whenDocumentIdle()) : dependencies.whenDocumentIdle();
     } catch (error) {
       respond(request.requestId, failedResult(error));
       return;

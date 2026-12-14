@@ -100,6 +100,7 @@ export const createPanelSessionVscodeMock = (
       update: async () => undefined
     }),
     onWillSaveTextDocument: overrides.onWillSaveTextDocument ?? (() => panelSessionDisposable()),
+    onDidChangeConfiguration: () => panelSessionDisposable(),
     onDidChangeTextDocument: overrides.onDidChangeTextDocument ?? (() => panelSessionDisposable()),
     onDidSaveTextDocument: overrides.onDidSaveTextDocument ?? (() => panelSessionDisposable()),
     createFileSystemWatcher: overrides.createFileSystemWatcher ?? (() => ({

@@ -1,0 +1,145 @@
+import { readDocumentTextProjection } from '../application/documentTextProjection';
+import type { Text } from '@codemirror/state';
+import { lintMaxCharacters, lintMaxLines, type LintFix, type LintMode, type LintPreferences,
+  type LintReport, type MarkdownlintEvent } from '../../../src/protocol/markdownlint';
+import type { SerializedDiagnostic } from '../../../src/protocol/diagnostics';
+
+type State = 'idle' | 'checking' | 'failed' | 'limited' | 'partial' | 'changed' | 'skipped';
+type Job = { doc: Text; controller: AbortController; promise: Promise<void> };
+
+export function createMarkdownlint(options: {
+  document(): Text | undefined;
+  bounded(): boolean;
+  prepare(): { text: string; applyText(next: string): boolean } | null;
+  request(text: string, signal: AbortSignal, fix?: LintFix): Promise<LintReport | null>;
+  configure(run: LintMode | 'settings'): Promise<boolean>;
+  changed(refresh: boolean): void;
+}) {
+  let prefs: LintPreferences = { run: 'off', fixOnSave: false };
+  let state: State = 'idle';
+  let cached: { doc: Text; report: LintReport } | undefined;
+  let pending: Job | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  const enabled = () => prefs.run !== 'off';
+  const current = () => cached?.doc === options.document() ? cached?.report : undefined;
+  const tooLarge = (doc: Text) => doc.length > lintMaxCharacters || doc.lines > lintMaxLines;
+  const bounded = (doc: Text) => options.bounded() || doc.length > 75_000 || doc.lines > 2000;
+  function stop() {
+    clearTimeout(timer);
+    pending?.controller.abort();
+    pending = undefined;
+  }
+  function schedule(initial: boolean) {
+    if (!enabled() || disposed) return;
+    stop();
+    cached = undefined;
+    const doc = options.document();
+    if (!doc) return;
+    state = tooLarge(doc) ? 'limited' : 'changed';
+    if (tooLarge(doc) || prefs.run === 'manual' || prefs.run === 'onSave' && !initial) return;
+    if (bounded(doc) && prefs.run !== 'onType') return;
+    // Automatic work never materializes a draft until typing has stopped.
+    timer = setTimeout(() => { void check(false); }, bounded(doc) ? 1800 : initial ? 250 : 900);
+  }
+  function check(manual: boolean, force = false): Promise<void> {
+    const doc = options.document();
+    if (!enabled() || !doc || disposed) return Promise.resolve();
+    if (pending?.doc === doc) return pending.promise;
+    if (!force && current()) return Promise.resolve();
+    stop();
+    if (tooLarge(doc)) {
+      state = 'limited';
+      options.changed(false);
+      return Promise.resolve();
+    }
+    state = 'checking';
+    options.changed(false);
+    const controller = new AbortController();
+    const promise = options.request(readDocumentTextProjection(doc), controller.signal).then(report => {
+      if (controller.signal.aborted || doc !== options.document()) return;
+      cached = report ? { doc, report } : undefined;
+      state = !report ? 'failed' : report.partial ? 'partial' : 'idle';
+      options.changed(!manual);
+    }).finally(() => { if (pending?.controller === controller) pending = undefined; });
+    pending = { doc, controller, promise };
+    return promise;
+  }
+
+  let fixing: Promise<void> | undefined;
+  async function apply(fix: LintFix, saving: boolean) {
+    const doc = options.document();
+    if (!enabled() || !doc || tooLarge(doc) || disposed || (saving && bounded(doc))) return;
+    if (!saving && !current()) return;
+    const draft = options.prepare();
+    if (!draft || options.document() !== doc) return;
+    stop();
+    const controller = new AbortController();
+    const timeout = saving ? setTimeout(() => controller.abort(), 400) : undefined;
+    state = 'checking';
+    options.changed(false);
+    const promise = options.request(draft.text, controller.signal, fix).then(report => {
+      if (disposed || doc !== options.document() || controller !== pending?.controller) return;
+      pending = undefined;
+      if (!report || controller.signal.aborted) state = saving ? 'skipped' : 'failed';
+      else if (report.fixed !== undefined && report.fixed !== draft.text) {
+        if (!draft.applyText(report.fixed)) state = 'changed';
+        else {
+          cached = undefined;
+          if (!saving) void check(false, true);
+          return;
+        }
+      } else {
+        cached = { doc, report };
+        state = report.partial ? 'partial' : 'idle';
+      }
+      options.changed(true);
+    }).finally(() => clearTimeout(timeout));
+    pending = { doc, controller, promise };
+    await promise;
+  }
+  function fix(target: LintFix, saving = false) {
+    return fixing ??= apply(target, saving).finally(() => { fixing = undefined; });
+  }
+  return {
+    get mode() { return prefs.run; },
+    get state() { return state; },
+    get findings() { return current()?.lint ?? []; },
+    merge(diagnostics: SerializedDiagnostic[]): SerializedDiagnostic[] {
+      if (!enabled()) return diagnostics;
+      return [...diagnostics.filter(item => item.source !== 'markdownlint'), ...this.findings];
+    },
+    async configure(run: LintMode | 'settings') {
+      if (!await options.configure(run)) { state = 'failed'; options.changed(false); }
+    },
+    accept(event: MarkdownlintEvent) {
+      prefs = event;
+      if (event.reason === 'save') {
+        if (enabled() && prefs.run !== 'manual') void check(false);
+        return;
+      }
+      stop();
+      cached = undefined;
+      state = 'idle';
+      schedule(true);
+      options.changed(true);
+    },
+    edited() {
+      if (!enabled()) return;
+      const clear = !!cached || !!pending;
+      schedule(false);
+      // A CodeMirror update listener cannot dispatch another transaction synchronously.
+      if (clear) queueMicrotask(() => { if (!disposed) options.changed(false); });
+    },
+    mounted() {
+      const clear = !!cached || !!pending;
+      schedule(true);
+      if (clear) options.changed(false);
+    },
+    check, fix,
+    beforeSave() {
+      if (enabled() && prefs.fixOnSave) return fix('all', true);
+    },
+    dispose() { disposed = true; stop(); cached = undefined; }
+  };
+}

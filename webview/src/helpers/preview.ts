@@ -57,7 +57,7 @@ import {
   previewCodeReadingBand
 } from './previewCodeHighlight';
 import { activateShikiCodeHighlighting, prepareShikiCodeHighlighting, subscribeShikiRefresh, setShikiTheme, getShikiThemeVersion, type RawVscodeTheme } from './shikiHighlighter';
-import { createToolbarDropdown } from './toolbarDropdown';
+import { createToolbarDropdown } from '../adapters/toolbarDropdown';
 import { createPreviewFontPicker } from '../adapters/previewFontPicker';
 import { fallbackPreviewFonts, type PreviewFont } from '../../../src/foundation/previewFonts';
 import { createSegmentedControl } from '../adapters/segmentedControl';

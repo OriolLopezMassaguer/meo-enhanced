@@ -7,7 +7,7 @@ import { documentContentStyles } from './documentContentStyles';
 import { createLoadingPresentation } from './adapters/loadingPresentation';
 import { applyDocumentViewPalette, type DocumentSurfacePaletteInput } from './helpers/uiTheme';
 import { FitCanvas, graphCameraIcon } from './helpers/graphBlockControls';
-import { createToolbarDropdown, type ToolbarDropdown } from './helpers/toolbarDropdown';
+import { createToolbarDropdown, type ToolbarDropdown } from './adapters/toolbarDropdown';
 
 type Host = {
   openWorkspace?(viewId: string): import('../../src/documentViews').DocumentViewWorkspace & { dispose(): void };

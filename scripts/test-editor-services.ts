@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict';
+import { Worker } from 'node:worker_threads';
+import { once } from 'node:events';
+import { Text } from '@codemirror/state';
+import { createMarkdownlint } from '../webview/src/adapters/markdownlint';
+import { decodeLintReport, decodeMarkdownlintEvent, lintMaxCharacters, lintMaxLines, type LintReport } from '../src/protocol/markdownlint';
 import { MarkdownParser } from '@lezer/markdown';
 import MarkdownIt from 'markdown-it';
 import { checkDocument, scanDocument } from '../src/application/documentCheck';
@@ -396,4 +401,79 @@ try {
 } finally {
   workspace = root;
   await fs.rm(directory, { recursive: true, force: true });
+}
+
+{
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'meo-lint-'));
+  const worker = new Worker(path.resolve('src/host/markdownlintWorker.mjs'));
+  const filename = path.join(folder, 'draft [1].md');
+  const original = '#  Title\n\n### Jump\n\nBody   \n';
+  async function lint(text: string, fix?: unknown) {
+    const result = once(worker, 'message', { signal: AbortSignal.timeout(8000) });
+    worker.postMessage({ text, fix, directory: folder, file: filename });
+    return decodeLintReport((await result)[0]);
+  }
+  try {
+    await fs.writeFile(filename, 'Unrelated disk version');
+    await fs.writeFile(path.join(folder, '.markdownlint-cli2.jsonc'), '{"fix":true,"globs":["**/*.md"]}');
+    const report = await lint(original);
+    assert.deepEqual(report?.lint.map(item => item.code), ['MD019', 'MD001', 'MD009']);
+    assert.equal((await lint(original, report!.lint[0]))?.fixed, '# Title\n\n### Jump\n\nBody   \n');
+    assert.equal((await lint(original, 'all'))?.fixed, '# Title\n\n### Jump\n\nBody\n');
+    assert.equal(await fs.readFile(filename, 'utf8'), 'Unrelated disk version');
+    await fs.writeFile(path.join(folder, '.markdownlint.cjs'), 'throw Error("never execute this")');
+    assert.equal((await lint(original))?.lint.length, 3);
+    await fs.writeFile(path.join(folder, 'base.json'), '{"MD019":false}');
+    await fs.writeFile(path.join(folder, '.markdownlint.yaml'), 'extends: ./base.json\nMD009: false\n');
+    assert.deepEqual((await lint(original))?.lint.map(item => item.code), ['MD001']);
+    assert.equal((await lint('# Top\n\n' + '### Title\n\n'.repeat(210)))?.partial, true);
+    assert.equal(await lint('\n'.repeat(lintMaxLines)), null);
+    assert.equal(decodeEditorServiceRequest(request({ action: 'markdownlint', text: 'x'.repeat(lintMaxCharacters + 1) })), null);
+    assert.equal(decodeEditorServiceRequest(request({ action: 'markdownlint', text: '', fix: { code: 'MD009', from: 3, to: 2 } })), null);
+    assert.equal(decodeMarkdownlintEvent({ type: 'markdownlintChanged', reason: 'save', run: 'auto', fixOnSave: 1 }), null);
+    assert.equal(decodeLintReport({ ...report, fixed: 1 }), null);
+    assert.equal(decodeLintReport({ ...report, lint: [{ ...report!.lint[0], code: '../unsafe' }] }), null);
+  } finally {
+    await worker.terminate();
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+
+  let doc = Text.of(original.split('\n')), writes = 0, requests = 0;
+  let reply!: (report: LintReport) => void;
+  const controller = createMarkdownlint({
+    document: () => doc, bounded: () => false, changed() {}, configure: async () => true,
+    prepare: () => ({ text: doc.toString(), applyText: () => { writes++; return true; } }),
+    request: async () => { requests++; return new Promise(resolve => { reply = resolve; }); }
+  });
+  await controller.check(true);
+  assert.equal(requests, 0);
+  controller.accept({ type: 'markdownlintChanged', reason: 'settings', run: 'manual', fixOnSave: false });
+  const other = { source: 'other', from: 0, to: 1, severity: 1 as const, message: 'keep' };
+  assert.deepEqual(controller.merge([other, { ...other, source: 'markdownlint' }]), [other]);
+  const first = controller.check(true);
+  assert.equal(first, controller.check(true));
+  reply({ lint: [], partial: false });
+  await first;
+  await controller.check(true);
+  assert.equal(requests, 1);
+  assert.equal(controller.beforeSave(), undefined);
+  controller.accept({ type: 'markdownlintChanged', reason: 'settings', run: 'manual', fixOnSave: true });
+  const pendingFix = controller.beforeSave();
+  doc = Text.of(['Newer draft']);
+  controller.edited();
+  reply({ lint: [], partial: false, fixed: 'stale' });
+  await pendingFix;
+  assert.equal(writes, 0);
+  const clean = controller.beforeSave();
+  reply({ lint: [], partial: false, fixed: 'updated' });
+  await clean;
+  assert.equal(writes, 1);
+  doc = Text.of(Array(lintMaxLines + 1).fill('dense'));
+  controller.edited();
+  await controller.check(true);
+  await controller.beforeSave();
+  assert.equal(requests, 3);
+  assert.equal(controller.state, 'limited');
+  controller.dispose();
+  console.log('markdownlint: draft-only worker, project rules, fixes, stale replies, disabled and large-document budgets passed');
 }

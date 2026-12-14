@@ -10141,6 +10141,23 @@ body.check-height-resizing .meo-check-height::before { background: #316dca; }
   border: 0; border-top: 1px solid var(--meo-ui-separator); padding-right: 14px;
   color: var(--meo-ui-text); background: transparent; font: inherit; font-size: 12px; cursor: pointer;
 }
+.meo-check .meo-lint-control {
+  flex: none; height: 36px; gap: 6px; padding: 0 12px 0 14px;
+  border-top: 1px solid var(--meo-ui-separator);
+}
+.meo-lint-control .preview-select-label { margin-right: auto; font: inherit; font-size: 12px; color: inherit; }
+.meo-lint-dropdown { min-width: 0; }
+.meo-lint-row { position: relative; }
+.meo-lint-row .meo-check-issue { grid-template-columns: 16px minmax(0, 1fr) auto; }
+.meo-lint-row .meo-check-label { grid-area: 1 / 2; font-weight: 600; }
+.meo-lint-row .meo-check-line { grid-area: 1 / 3; margin-right: 50px; }
+.meo-lint-row .meo-check-detail {
+  grid-area: 2 / 2 / 3 / -1; white-space: normal; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.meo-lint-row .format-button { position: absolute; top: 4px; right: 3px; }
+.meo-lint-row .meo-lint-fix { right: 28px; }
+.meo-lint-fix-all[hidden] { display: none; }
 .meo-check-suggestions > svg { color: var(--meo-ui-text-muted); }
 .meo-check-suggestions .menu-switch { margin-left: auto; }
 @container document-check (max-height: 240px) or style(--check-width: 0px) {

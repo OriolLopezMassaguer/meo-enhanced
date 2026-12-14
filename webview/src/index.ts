@@ -1,3 +1,4 @@
+import { createMarkdownlint } from './adapters/markdownlint';
 import { createDocumentCheck } from './adapters/documentCheck';
 import { bindInsertMenu } from './adapters/insertMenu';
 import { createQuickActions } from './adapters/quickActions';
@@ -2888,7 +2889,7 @@ const focusEditorFromHost = () => {
 const applyDiagnosticsFromHost = (diagnostics: unknown): void => {
   const nextDiagnostics = Array.isArray(diagnostics) ? diagnostics : [];
   pendingDiagnostics = nextDiagnostics;
-  if (editor?.setDiagnostics?.(nextDiagnostics)) documentCheck.invalidate();
+  if (editor?.setDiagnostics?.(markdownlint.merge(nextDiagnostics))) documentCheck.invalidate();
 };
 
 gitClient = createGitClient();
@@ -2982,6 +2983,7 @@ const setEditorTextSafely = async (
 
   try {
     documentCheck.reset();
+    queueMicrotask(() => markdownlint.mounted());
     editor.setText(text, resetHistory, presentation);
     failureNotice.clearFailureNotice(editorNoticeIssue.documentPresentation);
     if (getActiveEditorMode() === 'live') {
@@ -3257,14 +3259,17 @@ const documentSessionAdapter = createDocumentSessionWebviewAdapter({
 });
 
 const documentSaveFlushAdapter = createDocumentSaveFlushWebviewAdapter({
+  beforeSave: () => markdownlint.beforeSave(),
   postMessage: (message) => vscode.postMessage(message),
   commitTransientEdits: commitEditorTransientEdits,
   getCurrentText: () => editor?.getTextForSave() ?? getCurrentEditorText(),
   whenDocumentIdle: () => documentSessionAdapter.whenIdle()
 });
 
-const requestSave = () => {
+const requestSave = async () => {
   commitEditorTransientEdits();
+  const prepare = markdownlint.beforeSave();
+  if (prepare) await prepare;
   documentSessionAdapter.requestSave();
 };
 
@@ -3405,6 +3410,7 @@ quickActionsButton.addEventListener('click', () => requestViewCommand('quickActi
 
 const handleLocalEditorChange = (edit: DocumentTextEdit, transaction: Parameters<typeof documentCheck.edited>[0]) => {
   attachmentOrganizer.cancel();
+  markdownlint.edited();
   documentCheck.edited(transaction);
   documentSessionAdapter.localDraftChanged(edit);
   documentStatistics.recordEdit(edit);
@@ -3448,7 +3454,7 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
     initialLongCodeBlockFolding: longCodeBlockFoldingEnabled,
     initialTableStickyHeaderEnabled: tableStickyHeaderEnabled,
     initialLatexDelimiters: latexDelimiters,
-    initialDiagnostics: pendingDiagnostics,
+    initialDiagnostics: markdownlint.merge(pendingDiagnostics),
     initialImageIntrinsicSizes: [...imageIntrinsicSizes.values()],
     onApplyTransaction: handleLocalEditorChange,
     onRecoveryDraftChanged: handleRecoveryOnlyEditorChange,
@@ -3534,6 +3540,7 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
       }
     }
   });
+  markdownlint.mounted();
   editorScrollToTopController.setScrollElement(editor.view.scrollDOM);
   documentStatistics.schedule();
   if (gitChangesGutterVisible) gitClient?.applyBaselineToEditor(editor);
@@ -4018,13 +4025,31 @@ function canOrganizeAttachments() {
 const attachmentOrganizer = createAttachmentOrganizer({
   toast: editorToast.show,
   language: () => activeUiLanguage,
-  prepare: () => editor?.prepareAttachmentEdit() ?? null,
+  prepare: () => editor?.prepareTextEdit() ?? null,
   focusEditor: () => editor?.focus(),
   editing: canOrganizeAttachments,
   request: (text, signal, review) => editorServicesTransport.request({ action: 'organizeAttachments', text }, signal, review),
   registerInput: input => editorFocusController.registerInput(input)
 });
+const markdownlint = createMarkdownlint({
+  document: () => editor?.view.state.doc,
+  bounded: () => editor?.boundedEditorWork,
+  prepare: () => editor?.prepareTextEdit() ?? null,
+  request: async (text, signal, fix) => {
+    const result = await editorServicesTransport.request({ action: 'markdownlint', text, fix }, signal);
+    return result && 'lint' in result ? result : null;
+  },
+  configure: async run => !!await editorServicesTransport.request({ action: 'configureMarkdownlint', run }),
+  changed(refresh) {
+    const mapped = editor?.diagnostics() ?? pendingDiagnostics;
+    editor?.setDiagnostics(markdownlint.merge(markdownlint.mode === 'off' ? pendingDiagnostics : mapped));
+    documentCheck.lintChanged(refresh);
+  }
+});
 const documentCheck = createDocumentCheck({
+  markdownlint,
+  appearance: () => themeAdapter.getAppearance(),
+  ruleHelp: code => vscode.postMessage({ type: 'openLink', href: 'https://github.com/DavidAnson/markdownlint/blob/v0.42.2/doc/' + code.toLowerCase() + '.md' }),
   root,
   bindWidthResizer: outlineController.bindCheckResizer,
   bounded: () => editor.boundedEditorWork,
@@ -4526,6 +4551,7 @@ window.addEventListener('message', (event) => {
     return;
   }
 
+  if (message.type === 'markdownlintChanged') { markdownlint.accept(message); return; }
   if (message.type === 'diagnosticsChanged') {
     applyDiagnosticsFromHost(message.diagnostics);
     return;
@@ -4593,6 +4619,11 @@ window.addEventListener('keydown', (event) => {
   // Preview has already offered these forwarded keys to global MEO commands.
   // Replaying them here could reach the Source editor behind a side Preview.
   if (event.target instanceof HTMLIFrameElement && event.target.classList.contains('preview-frame')) return;
+  if (!event.altKey && !event.isComposing && editor && event.target instanceof Node && editor.view.contentDOM.contains(event.target) &&
+      ((event.key === 'F8' && !event.ctrlKey && !event.metaKey && documentCheck.navigate(editor.view.state.selection.main.from, event.shiftKey)) ||
+       (event.key === '.' && (event.ctrlKey || event.metaKey) && !event.shiftKey && documentCheck.showRuleActions(editor.view.state.selection.main.from)))) {
+    event.preventDefault(); event.stopPropagation(); return;
+  }
   handleEditorShortcut(event, shortcutHandlerContext);
 }, { capture: true });
 
@@ -4706,6 +4737,7 @@ const terminateWebviewSession = () => {
   attachmentOrganizer.cancel();
   document.removeEventListener(CODE_COPY_FAILED_EVENT, reportCopyFailure);
   editorToast.dispose();
+  markdownlint.dispose();
   editorServicesTransport.dispose();
   documentStatistics.dispose();
   sidebarOutline?.dispose();

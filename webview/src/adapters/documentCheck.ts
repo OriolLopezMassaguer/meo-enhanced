@@ -1,7 +1,7 @@
 import type { ChangeDesc, Text } from '@codemirror/state';
 import {
   createElement, CircleAlert, FileCheck2, Heading, ImageOff, Lightbulb, Link2Off, MessageSquareText,
-  RotateCw, TriangleAlert, X
+  RotateCw, TriangleAlert, X, Wrench, BookOpen
 } from 'lucide';
 import { maxCheckCharacters, maxDocumentIssues, type DocumentIssue } from '../../../src/foundation/documentIssues';
 import type { ExportFileFormat } from '../../../src/protocol/exportSnapshot';
@@ -9,6 +9,9 @@ import { askBeforeExport } from './exportReview';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import { checkCountLabel, settingsText } from '../application/settingsCatalog';
 import { createMenuSwitch } from './menuSwitch';
+import { lintModes, isLintMode } from '../../../src/protocol/markdownlint';
+import type { createMarkdownlint } from './markdownlint';
+import { createToolbarDropdown } from './toolbarDropdown';
 import { bindPanelResize } from './panelResize';
 
 const labels: Record<DocumentIssue['kind'], [string, string]> = {
@@ -23,13 +26,18 @@ const icons: Partial<Record<DocumentIssue['kind'], typeof CircleAlert>> = {
   todo: Lightbulb, spacing: Lightbulb, punctuation: Lightbulb
 };
 
-type Finding = { from: number; to: number; message: string; severity: number; kind?: DocumentIssue['kind'] };
-type Row = Finding & { button: HTMLButtonElement; line: HTMLElement };
+type Finding = { from: number; to: number; message: string; severity: number; kind?: DocumentIssue['kind']; source?: string; code?: string; fixable?: boolean };
+const isMarkdownlint = (item: Finding) => item.source === 'markdownlint';
+const diagnosticLabel = (item: Finding) => isMarkdownlint(item) ? 'markdownlint · ' + item.message : item.message;
+type Row = Finding & { button: HTMLButtonElement; line: HTMLElement; element: HTMLElement };
 type Report = { findings: Finding[]; state: 'ready' | 'failed' | 'partial' };
 type CheckState = 'ready' | 'checking' | 'changed' | 'failed' | 'partial';
 
 export function createDocumentCheck(options: {
   root: HTMLElement;
+  markdownlint: ReturnType<typeof createMarkdownlint>;
+  appearance(): 'light' | 'dark';
+  ruleHelp(code: string): void;
   language(): UiLanguage;
   document(): Text;
   known(): Finding[];
@@ -61,10 +69,21 @@ export function createDocumentCheck(options: {
   suggestions.setAttribute('aria-checked', 'false');
   const label = document.createElement('span');
   suggestions.append(createElement(Lightbulb, { width: 15, height: 15 }), label, createMenuSwitch());
+  const lint = options.markdownlint;
+  const mode = createToolbarDropdown('meo-lint-control', 'markdownlint');
+  const fixAll = document.createElement('button');
+  fixAll.type = 'button';
+  fixAll.className = 'format-button meo-lint-fix-all';
+  fixAll.append(createElement(Wrench, { width: 15, height: 15 }));
+  fixAll.addEventListener('click', () => { void lint.fix('all'); });
+  mode.element.append(fixAll);
+  mode.select.addEventListener('change', () => {
+    if (isLintMode(mode.select.value)) void lint.configure(mode.select.value);
+  });
   const sideHandle = document.createElement('div'), bottomHandle = document.createElement('div');
   sideHandle.className = 'meo-check-resizer meo-check-width';
   bottomHandle.className = 'meo-check-resizer meo-check-height';
-  panel.append(header, status, list, suggestions, sideHandle, bottomHandle);
+  panel.append(header, status, list, mode.element, suggestions, sideHandle, bottomHandle);
   options.root.append(panel);
   const finishWidth = options.bindWidthResizer(sideHandle);
   const finishHeight = bindPanelResize(bottomHandle, 'y', 'check-height-resizing', () => {
@@ -87,6 +106,7 @@ export function createDocumentCheck(options: {
   let frame: number | undefined;
   let running = false;
   let queued = false;
+  let completedScan: { doc: Text; writing: boolean; issues: readonly DocumentIssue[] } | undefined;
   let panelScan: { text: string; writing: boolean; controller: AbortController;
     promise: Promise<readonly DocumentIssue[] | null> } | undefined;
 
@@ -98,15 +118,31 @@ export function createDocumentCheck(options: {
     return status === 'failed' ? t('检查未完成，请重试。', 'Check incomplete. Try again.')
       : status === 'partial' ? t(...labels.partial) : '';
   }
+  function lintStatus() {
+    switch (lint.state) {
+      case 'failed': return t('markdownlint 未完成，请检查规则配置后重试。', 'markdownlint failed. Check the configuration and retry.');
+      case 'skipped': return t('已跳过保存时修复，请手动重试。', 'Fix on save skipped. Retry manually.');
+      case 'limited': return t('文档过大，已跳过 markdownlint。', 'Document too large for markdownlint.');
+      case 'changed': return t('markdownlint 待检查，请刷新。', 'Refresh to run markdownlint.');
+      case 'checking': return t('正在运行 markdownlint…', 'Running markdownlint…');
+      case 'partial': return t('仅显示前 200 条 markdownlint 结果。', 'Showing the first 200 markdownlint results.');
+      default: return '';
+    }
+  }
   function summary() {
+    mode.select.value = lint.mode;
+    mode.syncFromSelect();
+    fixAll.hidden = !lint.findings.some(item => item.fixable);
+    fixAll.disabled = lint.state === 'checking';
     const size = rows.length;
     count.textContent = size ? checkCountLabel(size, options.language()) : '';
     retry.disabled = state === 'checking';
     panel.setAttribute('aria-busy', String(retry.disabled));
-    status.textContent = state === 'failed' || state === 'partial' ? warning(state)
+    status.textContent = state === 'failed' ? warning(state)
+      : state === 'partial' ? lintStatus() || warning(state)
       : state === 'checking' ? t('正在检查…', 'Checking…')
       : state === 'changed' ? t('内容已更改，请重新检查。', 'Document changed. Check again.')
-      : !size ? t('未发现问题', 'No issues found') : '';
+      : lintStatus() || (!size ? t('未发现问题', 'No issues found') : '');
     status.hidden = !status.textContent;
     status.classList.toggle('is-empty', !size);
   }
@@ -116,6 +152,12 @@ export function createDocumentCheck(options: {
     bottomHandle.setAttribute('aria-label', t('拖动调整检查栏高度', 'Drag to resize document check height'));
     setLabel(retry, t('重新检查', 'Check again'));
     setLabel(dismiss, t('关闭文档检查', 'Close document check'));
+    setLabel(fixAll, t('修复所有可自动修复的 markdownlint 问题', 'Fix all auto-fixable markdownlint issues'));
+    mode.setAppearance(options.appearance());
+    const names = [t('关闭', 'Off'), t('自动', 'Auto'), t('输入后', 'After typing'), t('保存后', 'On save'), t('手动', 'Manual')];
+    mode.select.replaceChildren(...lintModes.map((key, index) => new Option(names[index], key, false, key === lint.mode)));
+    mode.setFooterAction(t('更多设置…', 'More settings…'), () => { void lint.configure('settings'); });
+    mode.syncFromSelect();
     label.textContent = t('写作建议', 'Writing suggestions');
     suggestions.dataset.tooltip = t('检查中英文间距、标点和待办内容', 'Check spacing, punctuation and unfinished text');
     if (snapshot) {
@@ -130,7 +172,12 @@ export function createDocumentCheck(options: {
   }
   function updateRowText(row: Row, doc: Text) {
     const name = row.button.querySelector<HTMLElement>('.meo-check-label')!;
-    name.textContent = row.kind ? t(...labels[row.kind]) : row.message;
+    name.textContent = row.kind ? t(...labels[row.kind]) : isMarkdownlint(row) && row.code
+      ? row.code : diagnosticLabel(row);
+    const fix = row.element.querySelector<HTMLButtonElement>('.meo-lint-fix');
+    const help = row.element.querySelector<HTMLButtonElement>('.meo-lint-help');
+    if (fix) setLabel(fix, t('修复此问题', 'Fix this issue'));
+    if (help) setLabel(help, t('查看规则说明', 'View rule documentation'));
     updatePosition(row, doc);
   }
   function updateDetail(row: Row, doc: Text) {
@@ -148,7 +195,8 @@ export function createDocumentCheck(options: {
     } else if (row.kind === 'headingLevel') {
       const heading = doc.sliceString(row.to, Math.min(doc.lineAt(row.from).to, row.to + 60)).trim();
       detail.textContent = heading ? row.message + ' · ' + heading : row.message;
-    } else detail.textContent = row.message;
+    } else if (isMarkdownlint(row)) detail.textContent = row.message.replace(/^MD\d{3}(?:\/[^:]+)?:\s*/, '');
+    else detail.textContent = row.message;
     detail.dataset.tooltip = detail.textContent ?? '';
     detail.dataset.tooltipKind = 'fulltext';
   }
@@ -157,15 +205,33 @@ export function createDocumentCheck(options: {
     const name = document.createElement('span'); name.className = 'meo-check-label';
     const line = document.createElement('small'); line.className = 'meo-check-line';
     const from = Math.max(0, Math.min(doc.length, issue.from));
-    const row: Row = { ...issue, from, to: Math.max(from, Math.min(doc.length, issue.to)), button, line };
+    const row: Row = { ...issue, from, to: Math.max(from, Math.min(doc.length, issue.to)), button, line, element: button };
     const icon = issue.kind && icons[issue.kind] || (issue.severity === 0 ? CircleAlert : issue.severity === 1 ? TriangleAlert : Lightbulb);
     button.dataset.severity = String(issue.severity);
     if (issue.kind) button.dataset.kind = issue.kind;
+    if (isMarkdownlint(issue)) button.dataset.source = 'markdownlint';
     button.append(createElement(icon, { width: 15, height: 15, 'aria-hidden': 'true' }), name, line);
-    if (issue.kind && issue.message) {
+    if ((issue.kind || isMarkdownlint(issue) && issue.code) && issue.message) {
       const detail = document.createElement('span'); detail.className = 'meo-check-detail';
       button.append(detail);
       updateDetail(row, doc);
+    }
+    if (isMarkdownlint(issue) && issue.code && /^MD\d{3}$/.test(issue.code)) {
+      const code = issue.code;
+      const group = row.element = document.createElement('div');
+      group.className = 'meo-lint-row';
+      group.append(button);
+      const action = (name: string, icon: typeof Wrench, run: () => void) => {
+        const control = document.createElement('button');
+        control.type = 'button'; control.className = 'format-button ' + name;
+        control.append(createElement(icon, { width: 14, height: 14 }));
+        control.addEventListener('click', run);
+        group.append(control);
+      };
+      if (issue.fixable) action('meo-lint-fix', Wrench, () => {
+        if (snapshot === options.document() && list.contains(group)) void lint.fix({ code, from: row.from, to: row.to });
+      });
+      action('meo-lint-help', BookOpen, () => options.ruleHelp(code));
     }
     updateRowText(row, doc);
     button.addEventListener('click', () => {
@@ -184,7 +250,8 @@ export function createDocumentCheck(options: {
     const next = findings.map((finding, index) => {
       const old = rows[index];
       if (old && old.from === finding.from && old.to === finding.to && old.kind === finding.kind &&
-          old.message === finding.message && old.severity === finding.severity) {
+          old.message === finding.message && old.severity === finding.severity &&
+          old.source === finding.source && old.code === finding.code && old.fixable === finding.fixable) {
         if (old.kind === 'headingLevel' || old.severity === 2) updateDetail(old, doc);
         return old;
       }
@@ -194,7 +261,7 @@ export function createDocumentCheck(options: {
       rows = next;
       selected = previous && rows.find(row => row.from === previous.from && row.kind === previous.kind && row.message === previous.message);
       selected?.button.setAttribute('aria-current', 'true');
-      list.replaceChildren(...rows.map(row => row.button));
+      list.replaceChildren(...rows.map(row => row.element));
       list.scrollTop = oldScroll;
       if (focused) (selected?.button ?? rows[0]?.button ?? dismiss).focus({ preventScroll: true });
     }
@@ -212,11 +279,14 @@ export function createDocumentCheck(options: {
   function clear() {
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined;
+    completedScan = undefined;
     snapshot = null; rows = []; selected = undefined;
     list.replaceChildren();
   }
-  async function inspect(text: string | null, exporting = false): Promise<Report> {
-    const findings = options.known();
+  async function inspect(text: string | null, exporting = false, checkRules?: Promise<void>): Promise<Report> {
+    const before = exporting ? options.known() : undefined;
+    const doc = exporting ? undefined : options.document();
+    const enabledWriting = writing;
     let issues: readonly DocumentIssue[] | null = null;
     const tooLarge = text === null || text.length > maxCheckCharacters;
     if (!tooLarge) {
@@ -235,9 +305,19 @@ export function createDocumentCheck(options: {
       catch { /* An unavailable check must not be reported as a clean document. */ }
       finally { if (panelScan === scan) panelScan = undefined; }
     }
-    let limited = tooLarge;
+    if (checkRules) await checkRules;
+    if (doc && issues && doc === options.document() && !panel.hidden && enabledWriting === writing) {
+      completedScan = { doc, writing, issues };
+    }
+    return combine(before ?? options.known(), issues, tooLarge, exporting);
+  }
+  function combine(findings: Finding[], issues: readonly DocumentIssue[] | null, tooLarge: boolean, exporting = false): Report {
+    let limited = tooLarge || lint.state === 'partial' || lint.state === 'limited' ||
+      exporting && (lint.state === 'failed' || lint.state === 'checking' || lint.state === 'skipped');
+    const skippedHeadings = findings.filter(item => isMarkdownlint(item) && item.code === 'MD001');
     for (const item of issues ?? []) {
       if (item.kind === 'partial') { limited = true; continue; }
+      if (item.kind === 'headingLevel' && skippedHeadings.some(d => d.from < item.to && d.to > item.from)) continue;
       const severity = item.kind === 'missingImage' ? 0 : ['todo', 'spacing', 'punctuation'].includes(item.kind) ? 2 : 1;
       findings.push({ from: item.from, to: item.to, severity, kind: item.kind, message: item.detail });
     }
@@ -287,7 +367,7 @@ export function createDocumentCheck(options: {
     const choice = askBeforeExport({
       language: options.language(), format, count: report.findings.length,
       items: sample.map(item => ({
-        title: item.kind ? t(...labels[item.kind]) : item.message,
+        title: item.kind ? t(...labels[item.kind]) : diagnosticLabel(item),
         detail: item.kind ? item.message : '', line: lines.get(item.from)!, icon: item.kind ? icons[item.kind] : undefined
       })),
       warning: warning(report.state), signal: lifecycle.signal
@@ -313,7 +393,7 @@ export function createDocumentCheck(options: {
     }
     return false;
   }
-  async function refresh() {
+  async function refresh(manual = false, force = false) {
     if (panel.hidden) return;
     cancelPending();
     if (running) { queued = true; return; }
@@ -322,7 +402,8 @@ export function createDocumentCheck(options: {
     state = 'checking'; summary();
     running = true;
     try {
-      const report = await inspect(doc.length > maxCheckCharacters ? null : options.text());
+      const rules = manual && lint.mode !== 'off' ? lint.check(true, force) : undefined;
+      const report = await inspect(doc.length > maxCheckCharacters ? null : options.text(), false, rules);
       if (panel.hidden || job !== generation || doc !== options.document()) return;
       state = report.state;
       showResults(report.findings, doc);
@@ -341,7 +422,7 @@ export function createDocumentCheck(options: {
       // Typing only maps existing ranges. Disk checks run once after the pause,
       // and at most one request may be in flight for this panel.
       state = 'checking';
-      timer = window.setTimeout(refresh, 900);
+      timer = window.setTimeout(() => { timer = undefined; void refresh(); }, 900);
     }
     if (frame === undefined) frame = requestAnimationFrame(() => {
       frame = undefined;
@@ -354,18 +435,19 @@ export function createDocumentCheck(options: {
   function edited({ before, changes }: { before: Text; changes: ChangeDesc }) {
     if (panel.hidden) return;
     const doc = options.document();
+    completedScan = undefined;
     if (before !== snapshot) clear();
     // Keep untouched targets usable before rechecking, even for multi-cursor edits.
     // Drop edited ranges immediately so a stale row can never select unrelated text.
     rows = rows.filter(row => {
       const from = changes.mapPos(row.from, 1);
       const to = row.to === row.from ? from : changes.mapPos(row.to, -1);
-      const changed = to - from !== row.to - row.from ||
+      const changed = row.fixable !== undefined || to - from !== row.to - row.from ||
         (changes.touchesRange(row.from, row.to) && (row.from === row.to || to - from > 256 ||
           doc.sliceString(from, to) !== before.sliceString(row.from, row.to)));
       if (changed) {
         if (row === selected) selected = undefined;
-        row.button.remove();
+        row.element.remove();
         return false;
       }
       row.from = from; row.to = to;
@@ -377,6 +459,7 @@ export function createDocumentCheck(options: {
   function close() {
     cancelPending();
     if (panel.hidden) return;
+    mode.close();
     finishWidth();
     finishHeight();
     clear();
@@ -388,7 +471,7 @@ export function createDocumentCheck(options: {
   function invalidate() {
     if (!panel.hidden) scheduleCheck();
   }
-  retry.addEventListener('click', refresh);
+  retry.addEventListener('click', () => { void refresh(true, true); });
   suggestions.addEventListener('click', () => {
     writing = !writing;
     suggestions.setAttribute('aria-checked', String(writing));
@@ -406,8 +489,39 @@ export function createDocumentCheck(options: {
     }
   });
   return {
-    open() { showPanel(); void refresh(); },
+    open() { showPanel(); void refresh(true); },
+    lintChanged(refreshResults: boolean) {
+      if (panel.hidden) return;
+      summary();
+      if (!refreshResults || running || timer !== undefined) return;
+      // Rule results never invalidate the local file/anchor scan of the same immutable draft.
+      if (completedScan?.doc === options.document() && completedScan.writing === writing) {
+        const report = combine(options.known(), completedScan.issues, false);
+        state = report.state;
+        showResults(report.findings, completedScan.doc);
+      } else void refresh();
+    },
+    showRuleActions(position: number) {
+      const finding = lint.findings.find(item => item.from <= position && item.to >= position);
+      if (!finding) return false;
+      showPanel();
+      const focus = () => {
+        const row = rows.find(item => item.from === finding.from && item.code === finding.code);
+        if (!panel.hidden && row && snapshot === options.document()) row.element.querySelector<HTMLButtonElement>('.format-button')?.focus();
+      };
+      if (snapshot && rows.length) focus();
+      else void refresh().then(focus);
+      return true;
+    },
+    navigate(position: number, previous: boolean) {
+      const findings = lint.findings;
+      if (!findings.length) return false;
+      const target = previous ? [...findings].reverse().find(item => item.from < position) ?? findings[findings.length - 1]
+        : findings.find(item => item.from > position) ?? findings[0];
+      options.reveal(target.from, target.to);
+      return true;
+    },
     reviewExport, edited, localize, reset: close, invalidate,
-    dispose() { lifecycle.abort(); finishWidth(); finishHeight(); cancelPending(); clear(); panel.hidden = true; panel.remove(); }
+    dispose() { mode.dispose(); lifecycle.abort(); finishWidth(); finishHeight(); cancelPending(); clear(); panel.hidden = true; panel.remove(); }
   };
 }

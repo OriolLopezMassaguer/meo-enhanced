@@ -36,6 +36,15 @@ assert.deepEqual(createVscodeDiagnosticsAdapter(document as never).read(), [{
   code: '2322'
 }], 'VS Code/compiler diagnostics must remain serialized without creating MEO diagnostics');
 
+diagnostics.push({ ...diagnostics[0], source: 'markdownlint' });
+const adapter = createVscodeDiagnosticsAdapter(document as never);
+assert.deepEqual(adapter.read(true).map(item => item.source), ['TypeScript']);
+assert.deepEqual(adapter.read(false).map(item => item.source), ['TypeScript', 'markdownlint']);
+diagnostics.shift();
+assert.deepEqual(createVscodeDiagnosticsAdapter({ ...document,
+  getText() { throw Error('Suppressed findings must not materialize the full document'); }
+} as never).read(true), []);
+
 for (const raw of ['', 'a\r\nb\rc\n', '\r\n\r\n', '😀\r\n文\r\n']) {
   const toLogical = createNormalizedOffsetMapper(raw);
   const toPhysical = createDocumentOffsetMapper(raw);

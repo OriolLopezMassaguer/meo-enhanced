@@ -1,11 +1,12 @@
 import { createRequestPrefix } from './requestIdentity';
 import { documentCheckTimeoutMs } from '../../../src/foundation/documentIssues';
-import { organizeAttachmentsTimeoutMs, type AttachmentDecision, type AttachmentReview, type EditorServiceMessage, type EditorServiceRequest, type EditorServiceResponse, type EditorServiceValue } from '../../../src/protocol/editorServices';
+import { organizeAttachmentsTimeoutMs, type AttachmentDecision, type AttachmentReview, type EditorServiceMessage, type MarkdownlintRequest, type EditorServiceRequest, type EditorServiceResponse, type EditorServiceValue } from '../../../src/protocol/editorServices';
 
 export type ShowAttachmentReview = (review: AttachmentReview, reply: (decision: AttachmentDecision) => void) => void;
 
-type Operation = { [Action in EditorServiceRequest['action']]:
-  Omit<Extract<EditorServiceRequest, { action: Action }>, 'type' | 'requestId'> }[EditorServiceRequest['action']];
+type Request = EditorServiceRequest | Exclude<MarkdownlintRequest, { action: 'cancelMarkdownlint' }>;
+type Operation = { [Action in Request['action']]:
+  Omit<Extract<Request, { action: Action }>, 'type' | 'requestId'> }[Request['action']];
 
 export function createEditorServicesTransport(post: (request: EditorServiceMessage) => void) {
   const pending = new Map<string, { finish(value: EditorServiceValue | null, error?: string): void; cancel(): void; review?(preview: AttachmentReview): void }>();
@@ -25,8 +26,8 @@ export function createEditorServicesTransport(post: (request: EditorServiceMessa
         };
         const cancel = () => {
           finish(null);
-          if (checking || organizing) {
-            try { post({ type: 'editorService', requestId, action: checking ? 'cancelDocumentCheck' : 'cancelOrganizeAttachments' }); }
+          if (operation.action === 'markdownlint' || checking || organizing) {
+            try { post({ type: 'editorService', requestId, action: operation.action === 'markdownlint' ? 'cancelMarkdownlint' : checking ? 'cancelDocumentCheck' : 'cancelOrganizeAttachments' }); }
             catch { /* The Webview may already have been retired. */ }
           }
         };

@@ -201,6 +201,19 @@ try {
             window.__failNextEnvironment=window.__failNextClipboardWrite=window.__failNextClipboardRead=false;
             queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:false,error:{code:'operation-failed',message:'fixture failure'}}}}))); return;
           }
+          if (message.action==='configureMarkdownlint') {
+            queueMicrotask(()=>{
+              window.dispatchEvent(new MessageEvent('message',{data:{type:'markdownlintChanged',reason:'settings',run:message.run,fixOnSave:false}}));
+              window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value:{text:''}}}}));
+            });
+            return;
+          }
+          if (message.action==='markdownlint') {
+            const from = message.text.indexOf('#### 待确认');
+            const lint = from < 0 ? [] : [{from,to:from+4,code:'MD001',message:'MD001: Heading level',source:'markdownlint',severity:1,fixable:false}];
+            queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value:{lint,partial:false}}}})));
+            return;
+          }
           if (message.action==='checkDocument') {
             const reply=()=>window.__checkDocumentHost(message.text,message.writing).then(issues=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value:{issues}}}})));
             if (window.__holdCheck) { window.__holdCheck=false; window.__finishCheck=reply; }
@@ -664,6 +677,20 @@ try {
     await action('检查文档');
     await page.waitForSelector('.meo-check-issue', { timeout: 3000 });
     assert.equal(await page.$$eval('.meo-check-issue', rows => rows.length), 3);
+    const scansBeforeRules = await checkRequests();
+    await page.click('.meo-lint-dropdown');
+    await page.click('.meo-lint-dropdown-panel [data-value="auto"]');
+    await page.waitForSelector('.meo-check-issue[data-source="markdownlint"]');
+    assert.equal(await page.$('.meo-check-issue[data-kind=headingLevel]'), null, 'same heading reported once');
+    assert.equal(await checkRequests(), scansBeforeRules, 'changing rule settings reuses the current local reference scan');
+    await page.click('.meo-check-issue[data-source="markdownlint"]');
+    await page.keyboard.press('F8');
+    await page.keyboard.down('Control'); await page.keyboard.press('.'); await page.keyboard.up('Control');
+    assert.ok(await page.$('.meo-lint-help:focus'), 'rule keyboard actions stay in MEO');
+    await page.click('.meo-lint-dropdown');
+    await page.click('.meo-lint-dropdown-panel [data-value="off"]');
+    await page.waitForSelector('.meo-check-issue[data-kind=headingLevel]');
+    assert.equal(await page.$('.meo-lint-row'), null);
     const dockPosition = () => page.evaluate(() => {
       const panel = document.querySelector('aside.meo-check')!.getBoundingClientRect();
       const body = document.querySelector('.editor-wrapper')!.getBoundingClientRect();

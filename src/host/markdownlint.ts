@@ -1,0 +1,125 @@
+import * as path from 'node:path';
+import { Worker } from 'node:worker_threads';
+import * as vscode from 'vscode';
+import type { EditorServiceResponse, MarkdownlintRequest } from '../protocol/editorServices';
+import { decodeLintReport, isLintMode, type LintPreferences, type LintReport, type MarkdownlintEvent } from '../protocol/markdownlint';
+
+// One engine across all panels. Serializing also bounds peak memory when VS Code restores many tabs.
+let worker: Worker | undefined;
+let idle: NodeJS.Timeout | undefined;
+let queue = Promise.resolve();
+function retire() {
+  clearTimeout(idle);
+  const previous = worker;
+  worker = undefined;
+  if (previous) void previous.terminate();
+}
+function dispatch(script: string, job: object, signal: AbortSignal): Promise<LintReport | null> {
+  const work = queue.then(() => new Promise<LintReport | null>(resolve => {
+    if (signal.aborted) return resolve(null);
+    clearTimeout(idle);
+    const engine = worker ??= new Worker(script, { resourceLimits: { maxOldGenerationSizeMb: 192 } });
+    const finish = (value: unknown) => {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', cancel);
+      engine.off('message', finish).off('error', cancel).off('exit', cancel);
+      if (value === null) retire();
+      else idle = setTimeout(retire, 30_000);
+      resolve(decodeLintReport(value));
+    };
+    const cancel = () => finish(null);
+    const timeout = setTimeout(cancel, 3500);
+    signal.addEventListener('abort', cancel, { once: true });
+    engine.once('error', cancel).once('exit', cancel).once('message', finish);
+    engine.postMessage(job);
+  })).catch(() => null);
+  queue = work.then(() => {});
+  return work;
+}
+
+const section = 'meoEnhanced.markdownlint';
+export function createMarkdownlintSession(uri: vscode.Uri, root: string | undefined, context: vscode.ExtensionContext,
+  send: (event: MarkdownlintEvent | EditorServiceResponse) => Promise<boolean>, refreshDiagnostics: () => void) {
+  let active: { requestId: string; controller: AbortController } | undefined;
+  let watcher: vscode.FileSystemWatcher | undefined;
+  let debounce: NodeJS.Timeout | undefined;
+  const settings = (): LintPreferences => {
+    const config = vscode.workspace.getConfiguration(section, uri);
+    const run = config.get('run');
+    return { run: isLintMode(run) ? run : 'off', fixOnSave: config.get('fixOnSave') === true };
+  };
+  let prefs = settings();
+  function cancel() {
+    active?.controller.abort();
+    active = undefined;
+  }
+  function publish(reason: MarkdownlintEvent['reason'], initial = false) {
+    if (reason === 'settings') {
+      const wasEnabled = prefs.run !== 'off';
+      prefs = settings();
+      if (!initial && wasEnabled !== (prefs.run !== 'off')) refreshDiagnostics();
+    }
+    if (prefs.run === 'off') {
+      watcher?.dispose();
+      watcher = undefined;
+      cancel();
+      if (initial || reason === 'save') return;
+    } else if (!watcher && uri.scheme === 'file') {
+      const base = root ?? path.dirname(uri.fsPath);
+      watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, '**/.markdownlint{,-cli2}.{json,jsonc,yml,yaml}'));
+      const refresh = () => {
+        clearTimeout(debounce);
+        debounce = setTimeout(() => publish('rules'), 200);
+      };
+      watcher.onDidCreate(refresh);
+      watcher.onDidChange(refresh);
+      watcher.onDidDelete(refresh);
+    }
+    void send({ type: 'markdownlintChanged', reason, ...prefs });
+  }
+  const subscription = vscode.workspace.onDidChangeConfiguration(event => {
+    if (event.affectsConfiguration(section, uri)) publish('settings');
+  });
+  return {
+    cancel,
+    enabled: () => prefs.run !== 'off',
+    ready: () => publish('settings', true),
+    saved: () => publish('save'),
+    async handle(request: MarkdownlintRequest) {
+      const { requestId } = request;
+      if (request.action === 'cancelMarkdownlint') {
+        if (requestId === active?.requestId) cancel();
+        return;
+      }
+      try {
+        if (request.action === 'configureMarkdownlint') {
+          const config = vscode.workspace.getConfiguration(section, uri);
+          const scope = config.inspect('run');
+          const target = scope?.workspaceFolderValue !== undefined ? vscode.ConfigurationTarget.WorkspaceFolder
+            : scope?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+          if (request.run === 'settings') await vscode.commands.executeCommand('workbench.action.openSettings', section);
+          else await config.update('run', request.run, target);
+          await send({ type: 'editorServiceResult', requestId, result: { ok: true, value: { text: '' } } });
+          return;
+        }
+        cancel();
+        if (prefs.run !== 'off' && uri.scheme === 'file') {
+          const controller = new AbortController();
+          active = { requestId, controller };
+          const value = await dispatch(context.asAbsolutePath('dist/markdownlintWorker.js'), {
+            directory: root ?? path.dirname(uri.fsPath), file: uri.fsPath, text: request.text, fix: request.fix
+          }, controller.signal);
+          if (controller.signal.aborted) return;
+          active = undefined;
+          if (value) {
+            await send({ type: 'editorServiceResult', requestId, result: { ok: true, value } });
+            return;
+          }
+        }
+      } catch { /* Do not send machine paths or rule file contents to the Webview. */ }
+      await send({ type: 'editorServiceResult', requestId, result: { ok: false,
+        error: { code: 'operation-failed', message: 'markdownlint unavailable' } } });
+    },
+    dispose() { cancel(); clearTimeout(debounce); subscription.dispose(); watcher?.dispose(); }
+  };
+}

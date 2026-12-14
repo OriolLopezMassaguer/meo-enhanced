@@ -830,6 +830,19 @@
           "scope": "application",
           "description": "%config.disabledExtraFeatures%"
         },
+        "meoEnhanced.markdownlint.run": {
+          "type": "string",
+          "enum": ["off", "auto", "onType", "onSave", "manual"],
+          "default": "off",
+          "scope": "resource",
+          "description": "%config.markdownlint.run%"
+        },
+        "meoEnhanced.markdownlint.fixOnSave": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "%config.markdownlint.fixOnSave%"
+        },
         "meoEnhanced.math.latexDelimiters": {
           "type": "boolean",
           "default": false,
@@ -912,9 +925,10 @@
     "build": "bun run build:webview && bun run build:extension",
     "build:webview": "bun scripts/build-webview.mjs",
     "build:webview:clean": "bun scripts/build-webview.mjs --clean",
-    "build:extension": "bun run build:extension:main && bun run build:extension:export-runtime && bun run build:extension:docx-runtime && bun run build:extension:puppeteer-runtime",
+    "build:extension": "bun run build:extension:main && bun run build:extension:markdownlint && bun run build:extension:export-runtime && bun run build:extension:docx-runtime && bun run build:extension:puppeteer-runtime",
     "build:extension:main": "bun build src/extension.ts --target=node --format=cjs --minify --outfile=dist/extension.js -e vscode",
     "build:extension:main:debug": "bun build src/extension.ts --target=node --format=cjs --minify --outfile=dist/extension.js -e vscode --sourcemap=inline",
+    "build:extension:markdownlint": "bun scripts/build-markdownlint.mjs",
     "build:extension:export-runtime": "bun scripts/build-export-runtime.mjs",
     "build:extension:docx-runtime": "bun build src/export/docxRuntime.mts --target=node --format=cjs --minify --outfile=dist/docx-runtime.js -e playwright -e sharp",
     "build:extension:puppeteer-runtime": "bun scripts/build-puppeteer-runtime.mjs",
@@ -970,6 +984,7 @@
     "katex": "^0.16.28",
     "lucide": "^1.25.0",
     "markdown-it": "^14.1.0",
+    "markdownlint-cli2": "0.24.2",
     "mermaid": "12.0.0",
     "morphdom": "2.7.8",
     "open": "10.2.0",

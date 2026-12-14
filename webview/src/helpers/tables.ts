@@ -43,7 +43,7 @@ import { isPrimaryModifierPointerClick } from '../editor/linkGesture';
 import { wikiLinkScheme } from './wikiLinks';
 import { isWikiImageTarget, parseWikiReference, wikiImageSrc } from '../../../src/foundation/wikiReference';
 import { normalizeExplicitSourceHref, normalizeSourceHref } from './rawUrls';
-import type { EditorDiagnostic } from './diagnostics';
+import { diagnosticTitle, type EditorDiagnostic } from './diagnostics';
 import {
   handleBackspaceAtListContentStart,
   handleEnterInList,
@@ -915,14 +915,6 @@ function tableInlineHrefFromWikiTarget(target: string | null | undefined): strin
   return `${wikiLinkScheme}${encodeURIComponent(trimmed)}`;
 }
 
-function tableDiagnosticTitle(diagnostic: TableCellDiagnostics): string {
-  const parts = [];
-  if (diagnostic.source) parts.push(diagnostic.source);
-  if (diagnostic.code) parts.push(diagnostic.code);
-  const prefix = parts.length ? `${parts.join(' ')}: ` : '';
-  return `${prefix}${diagnostic.message}`;
-}
-
 function isTableSearchWordCharacter(value: string): boolean {
   return /[0-9A-Za-z_]/.test(value);
 }
@@ -1607,7 +1599,7 @@ function appendDiagnosticText(
     const span = document.createElement('span');
     const severityClass = tableDiagnosticSeverityClasses[diagnostic.severity] ?? tableDiagnosticSeverityClasses[0];
     span.className = `meo-diagnostic ${severityClass}`;
-    span.dataset.tooltip = tableDiagnosticTitle(diagnostic);
+    span.dataset.tooltip = diagnosticTitle(diagnostic);
     appendSearchHighlightedText(
       span,
       text.slice(diagnosticFrom - from, diagnosticTo - from),
@@ -1954,7 +1946,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
         if (diagnostic) {
           const severityClass = tableDiagnosticSeverityClasses[diagnostic.severity] ?? tableDiagnosticSeverityClasses[0];
           mapped.classList.add('meo-diagnostic', severityClass);
-          mapped.dataset.tooltip = tableDiagnosticTitle(diagnostic);
+          mapped.dataset.tooltip = diagnosticTitle(diagnostic);
         }
       }
       i += 2;

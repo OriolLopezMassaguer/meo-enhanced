@@ -3,13 +3,13 @@ import { createNormalizedOffsetMapper } from '../foundation/documentText';
 import type { SerializedDiagnostic } from '../protocol/diagnostics';
 
 export type VscodeDiagnosticsAdapter = {
-  read(): SerializedDiagnostic[];
+  read(skipMarkdownlint?: boolean): SerializedDiagnostic[];
 };
 
 /** Serializes diagnostics already owned by VS Code without creating MEO diagnostics. */
 export function createVscodeDiagnosticsAdapter(document: vscode.TextDocument): VscodeDiagnosticsAdapter {
   return {
-    read: () => serializeDiagnostics(document)
+    read: skipMarkdownlint => serializeDiagnostics(document, skipMarkdownlint)
   };
 }
 
@@ -29,8 +29,10 @@ function clampDiagnosticRange(from: number, to: number, textLength: number): { f
   return { from: clampedFrom, to: clampedTo };
 }
 
-function serializeDiagnostics(document: vscode.TextDocument): SerializedDiagnostic[] {
-  const diagnostics = vscode.languages.getDiagnostics(document.uri);
+function serializeDiagnostics(document: vscode.TextDocument, skipMarkdownlint = false): SerializedDiagnostic[] {
+  const all = vscode.languages.getDiagnostics(document.uri);
+  // Filter before offset mapping. A dense file can have thousands of external findings.
+  const diagnostics = skipMarkdownlint ? all.filter(item => item.source !== 'markdownlint') : all;
   if (!diagnostics.length) return [];
 
   const documentText = document.getText();

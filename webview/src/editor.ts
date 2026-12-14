@@ -2255,11 +2255,12 @@ export function createEditor({
     return matches;
   };
 
-  const applyReplacements = (matches: readonly SearchMatchRange[], replacement: string): void => {
+  const applyReplacements = (matches: readonly SearchMatchRange[], replacement: string, selection?: EditorSelection): void => {
     // Distant Live widgets may change height. Bulk edits use the normal
     // document-change viewport owner and form one independent undo step.
     viewportController.runDocumentChange(() => {
       view.dispatch({
+        selection,
         changes: matches.map(match => ({ from: match.start, to: match.end, insert: match.insert ?? replacement })),
         annotations: isolateHistory.of('full')
       });
@@ -3890,15 +3891,28 @@ export function createEditor({
     refreshDocumentBlocks() {
       if (!editorDestroyed) view.dispatch({ effects: documentBlocksCompartment.reconfigure(documentBlocks ? documentBlocksFacet.of(documentBlocks) : []) });
     },
-    prepareAttachmentEdit() {
+    prepareTextEdit() {
       commitActiveTableInput();
       const doc = view.state.doc;
       const writable = () => !editorDestroyed && !view.state.readOnly && !view.composing && !imeCompositionActive && !historyCompositionActive;
       if (!writable()) return null;
+      const current = () => writable() && view.state.doc === doc && !getActiveTableInput();
+      const text = readDocumentTextProjection(doc);
       return {
-        text: readDocumentTextProjection(doc),
+        text,
+        applyText(next: string) {
+          if (!current()) return false;
+          const change = findSyncChange(text, next);
+          if (!change) return true;
+          const selection = view.state.selection;
+          const map = (position: number) => mapPositionThroughTextChange(position, text, next, change);
+          const mapped = EditorSelection.create(selection.ranges.map(range =>
+            EditorSelection.range(map(range.anchor), map(range.head))), selection.mainIndex);
+          applyReplacements([{ start: change.from, end: change.to, insert: change.insert }], '', mapped);
+          return true;
+        },
         apply(edits: readonly { from: number; to: number; insert: string }[]) {
-          if (!writable() || view.state.doc !== doc || getActiveTableInput() || edits.some(edit => edit.to > doc.length)) return false;
+          if (!current() || edits.some(edit => edit.to > doc.length)) return false;
           applyReplacements(edits.map(({ from, to, insert }) => ({ start: from, end: to, insert })), '');
           return true;
         }
@@ -5022,10 +5036,9 @@ export function createEditor({
       viewportController.preservePositionWhileMutation(anchor.position, mutate, 'immediate');
     },
     get boundedEditorWork() { return boundedEditorWork; },
+    diagnostics() { return view.state.field(diagnosticDataField); },
     knownIssues() {
-      const findings = (view.state.field(diagnosticDataField, false) ?? []).slice(0, 201).map(item => ({
-        from: item.from, to: item.to, severity: item.severity, message: item.message
-      }));
+      const findings = (view.state.field(diagnosticDataField, false) ?? []).slice(0, 201);
       for (const marker of view.dom.querySelectorAll<HTMLElement>('.meo-mermaid-error-badge, .meo-latex-math-preview-error, .katex-error')) {
         const block = marker.closest<HTMLElement>('[data-meo-rendered-block-start-line], [data-meo-latex-math-anchor]');
         if (!block) continue;
@@ -5053,7 +5066,7 @@ export function createEditor({
         const next = currentDiagnostics[index];
         return diagnostic.from === next.from && diagnostic.to === next.to
           && diagnostic.severity === next.severity && diagnostic.message === next.message
-          && diagnostic.source === next.source && diagnostic.code === next.code;
+          && diagnostic.source === next.source && diagnostic.code === next.code && diagnostic.fixable === next.fixable;
       })) return false;
       view.dispatch({ effects: setDiagnosticsEffect.of(currentDiagnostics) });
       return true;

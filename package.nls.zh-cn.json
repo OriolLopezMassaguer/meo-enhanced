@@ -56,5 +56,7 @@
   "config.imageFolderDeprecated": "旧目录配置会保留原有位置；请在编辑器设置中选择新的图片保存方式。",
   "config.preview.codeFontFamily": "Preview 与 HTML/PDF 导出的默认代码字体系列，同时用于行内代码与代码块；留空时使用默认字体。",
   "config.disabledExtraFeatures": "已关闭的 MEO Extras 可选功能，可在编辑器的“设置 > 扩展功能”中管理。",
+  "config.markdownlint.run": "在 MEO 文档检查中使用内置 markdownlint。自动模式在停止输入后检查，大文档改为保存后检查。手动模式只在打开或刷新文档检查时运行。",
+  "config.markdownlint.fixOnSave": "在 MEO 保存前应用 markdownlint 可自动修复的问题。需要启用 markdownlint。大文档请手动修复。",
   "config.math.latexDelimiters": "开启后，将 \\(...\\) 识别为行内公式，将 \\[...\\] 识别为块级公式。"
 }

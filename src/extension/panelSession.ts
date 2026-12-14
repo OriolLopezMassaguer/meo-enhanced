@@ -1,6 +1,7 @@
 import type { createVscodeDocumentStatistics } from '../host/vscodeDocumentStatistics';
 import type { createVscodeSidebarOutline } from '../host/vscodeSidebarOutline';
 import { DEFAULT_EDITOR_LINE_HEIGHT } from '../foundation/editorLineHeight';
+import { createMarkdownlintSession } from '../host/markdownlint';
 import { createEditorServiceSession } from '../host/editorServices';
 import { organizeDocumentAttachments } from '../host/organizeAttachments';
 import type { DocumentReference } from '../application/documentReferences';
@@ -145,7 +146,7 @@ type FindOptions = {
 const GIT_BASELINE_STARTUP_DELAY_MS = 350;
 const GIT_BASELINE_REFRESH_DELAY_MS = 150;
 type PanelDiagnostics = {
-  read(): SerializedDiagnostic[];
+  read(skipMarkdownlint?: boolean): SerializedDiagnostic[];
 };
 
 type PanelSessionControllerParams = {
@@ -606,7 +607,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       text: initialText,
       version: document.version,
       savedRevision,
-      diagnostics: diagnostics.read(),
+      diagnostics: diagnostics.read(markdownlint.enabled()),
       mode: initialMode,
       uiLanguage: getUiLanguage(),
       uiLanguagePreference: normalizeUiLanguagePreference(
@@ -654,6 +655,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     if (disposed || activePageId !== pageId) return false;
     const posted = await postToWebview(message);
     if (posted && activePageId === pageId) {
+      markdownlint.ready();
       await postToWebview({ type: 'hostWindowFocusChanged', focused: vscode.window.state.focused } satisfies HostEditorEvent);
     }
     if (posted && activePageId === pageId && params.imageDimensions) {
@@ -669,7 +671,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   const sendDiagnosticsChanged = async (): Promise<boolean> => {
     const message: DiagnosticsChangedEvent = {
       type: 'diagnosticsChanged',
-      diagnostics: diagnostics.read()
+      diagnostics: diagnostics.read(markdownlint.enabled())
     };
     return postToWebview(message);
   };
@@ -848,13 +850,15 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   const exportSnapshotTransport = createExportSnapshotTransport(postToWebview);
   const readImageStorage = () => params.imageStorage
     ? params.imageStorage.read(params.documentUri.toString()) : readVscodeImageStorage(params.documentUri);
+  const markdownlint = createMarkdownlintSession(documentUri, workspaceRoot, context, postToWebview,
+    () => runBackground(sendDiagnosticsChanged(), 'markdownlint.diagnostics'));
   const editorServices = createEditorServiceSession(params.documentUri, params.scanDocument, async (text, signal, review) => {
     if (!params.readAttachments) throw new Error('Document scanner unavailable');
     return organizeDocumentAttachments({
       document: params.documentUri, language: getUiLanguage(), text, signal, review, readImageStorage,
       readReferences: params.readAttachments, imageRoots: () => resolveImageSearchRoots(params.documentUri)
     });
-  }, postToWebview);
+  }, postToWebview, markdownlint);
   const blockExportTransport = createBlockExportTransport(postToWebview);
 
   const postFocusEditor = async (): Promise<void> => {
@@ -1493,6 +1497,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     if (savedDocument.uri.toString() !== documentKey) {
       return;
     }
+    markdownlint.saved();
     publishSaveState();
     publishExternalFileStatus('current');
     runBackground(enqueue(async () => {
@@ -1598,6 +1603,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       return;
     }
     disposed = true;
+    markdownlint.dispose();
     editorServices.close();
     if (pendingSourceSelection) settleSourceSelection(pendingSourceSelection.requestId, null);
     documentStatistics?.dispose();

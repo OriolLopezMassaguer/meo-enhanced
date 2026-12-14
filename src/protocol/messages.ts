@@ -11,6 +11,7 @@ import { decodeEditorServiceRequest, decodeEditorServiceResponse, type EditorSer
 import { decodeSaveDocumentCopyRequest, decodeDocumentCopyResponse, type SaveDocumentCopyRequest, type DocumentCopyResponse } from './documentCopy';
 import { decodeSaveDocumentAsRequest, decodeDocumentSaveAsResponse, type SaveDocumentAsRequest, type DocumentSaveAsResponse } from './documentSaveAs';
 import { decodeSaveImageFromClipboardRequest, decodeSavedImagePathResponse, type SaveImageFromClipboardRequest, type SavedImagePathResponse } from './clipboardImageSave';
+import { decodeMarkdownlintEvent, type MarkdownlintEvent } from './markdownlint';
 import { decodeDiagnosticsChangedEvent, type DiagnosticsChangedEvent } from './diagnostics';
 import { decodeDocumentSyncCommand, decodeDocumentSyncMessage, type DocumentSyncCommand, type DocumentSyncMessage } from './documentSync';
 import { decodeDocumentRevisionRequest, decodeDocumentRevisionResponse, decodeSaveDocumentRevisionRequest, decodeSaveDocumentRevisionResponse, type DocumentRevisionRequest, type DocumentRevisionResponse, type SaveDocumentRevisionRequest, type SaveDocumentRevisionResponse } from './documentSession';
@@ -97,6 +98,7 @@ export type HostToWebviewMessage =
   | HostConfigurationEvent
   | UpdatedEditingPreferencesResponse
   | EditingPreferencesChangedEvent
+  | MarkdownlintEvent
   | DiagnosticsChangedEvent
   | ResolvedImageSrcResponse
   | ResolvedWikiLinksResponse
@@ -177,6 +179,7 @@ export function decodeHostToWebviewMessage(value: unknown): HostToWebviewMessage
     ?? decodeHostConfigurationEvent(value)
     ?? decodeUpdatedEditingPreferencesResponse(value)
     ?? decodeEditingPreferencesChangedEvent(value)
+    ?? decodeMarkdownlintEvent(value)
     ?? decodeDiagnosticsChangedEvent(value)
     ?? decodeResolvedImageSrcResponse(value)
     ?? decodeResolvedWikiLinksResponse(value)
