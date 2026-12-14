@@ -198,24 +198,39 @@ try {
   assert.equal(await page.$eval(dock, controls => Number(getComputedStyle(controls).opacity)), 1, 'Keyboard focus reveals the controls without pointer hover');
   await page.$eval(dock + ' button', button => (button as HTMLElement).blur()); await settle();
   let fixedWidth: number | undefined;
+  const checkToolbar = async (selector: string, editing: boolean) => {
+    const actions = await page.$eval(selector, node => {
+      const more = node.querySelector<HTMLButtonElement>(':scope > .meo-block-more[aria-haspopup="menu"]');
+      const menu = node.querySelector(':scope > .meo-block-menu[role="menu"]');
+      return {
+        buttons: Array.from(node.querySelectorAll(':scope > button, :scope > [role="button"]'), button =>
+          button.matches('.meo-mermaid-mode-btn') ? 'mode' : button === more ? 'more' : 'unknown'),
+        linked: !!menu && more?.popoverTargetElement === menu,
+        items: Array.from(menu?.querySelectorAll<HTMLElement>(':scope > [role="menuitem"]') ?? [], item =>
+          Array.from(item.classList).find(name => name.endsWith('-btn'))),
+        selectHidden: menu?.querySelector<HTMLElement>('.meo-select-all-code-btn')?.hidden
+      };
+    });
+    assert.deepEqual(actions, { buttons: ['mode', 'more'], linked: true, selectHidden: !editing,
+      items: ['meo-copy-image-btn', 'meo-copy-code-btn', 'meo-copy-markdown-btn', 'meo-select-all-code-btn', 'meo-export-svg-btn'] });
+  };
   for (const [mode, label] of [['preview', '编辑'], ['edit', '完成编辑'], ['preview', '编辑']]) {
     const state = await page.$eval('.meo-mermaid-toolbar', node => {
       const button = node.querySelector('.meo-mermaid-mode-btn')!;
       return { mode: (node as HTMLElement).dataset.meoMermaidMode, text: button.textContent, label: button.getAttribute('aria-label'),
         tooltip: (button as HTMLElement).dataset.tooltip, width: button.getBoundingClientRect().width,
-        icon: button.querySelector('svg')!.innerHTML, count: node.querySelectorAll(':scope > button, :scope > [role="button"]').length,
-        menu: node.querySelector('summary, [aria-haspopup]') !== null };
+        icon: button.querySelector('svg')!.innerHTML };
     });
     assert.equal(state.mode, mode); assert.equal(state.text, '');
     assert.equal(state.label, label); assert.equal(state.tooltip, label);
     fixedWidth ??= state.width;
     assert.equal(state.width, 22); assert.equal(state.width, fixedWidth);
-    assert.equal(state.count, 4); assert.equal(state.menu, false);
+    await checkToolbar('.meo-mermaid-toolbar', mode === 'edit');
     assert.equal(await page.$('.meo-mermaid-toolbar .meo-mermaid-layout-btn'), null,
       'Layout belongs to the preview instead of the source toolbar');
     assert.equal(await page.$$eval('.meo-native-source-preview-label .meo-mermaid-layout-btn', nodes => nodes.length), mode === 'edit' ? 1 : 0);
     assert.equal(await page.$eval('.meo-mermaid-toolbar', node => node.firstElementChild?.classList.contains('meo-mermaid-mode-btn')), true,
-      'Finish editing precedes select all');
+      'The mode action precedes the block menu');
     if (mode === 'edit') {
       const before = await page.evaluate(() => { const editor = (window as any).controlsEditor; return {
         text: editor.getText(), selection: editor.view.state.selection.toJSON(), history: editor.getHistoryDepth()
@@ -247,7 +262,7 @@ try {
     await settle(); await assertPosition(`tall/${scrollTop}`);
     await assertZoomAnchor(`ordinary tall/${scrollTop}`);
   }
-  assert.equal(await page.$$eval('.meo-block-sticky-header:not([hidden]) .meo-mermaid-toolbar > button, .meo-block-sticky-header:not([hidden]) .meo-mermaid-toolbar > [role="button"]', nodes => nodes.length), 4);
+  await checkToolbar('.meo-block-sticky-header:not([hidden]) .meo-mermaid-toolbar', false);
   const before = await page.evaluate(() => { const editor = (window as any).controlsEditor; return {
     text: editor.getText(), selection: editor.view.state.selection.toJSON(), height: editor.view.contentHeight, history: editor.getHistoryDepth()
   }; });
@@ -343,9 +358,10 @@ try {
       `${context}: the whole sticky row masks the diagram with an opaque block surface`);
     assert.notEqual(layout.background, 'rgba(0, 0, 0, 0)');
     assert.equal(layout.label, 'mermaid');
-    assert.equal(layout.controls, 4);
+    assert.equal(layout.controls, 2);
+    await checkToolbar('.meo-block-sticky-header:not([hidden]) .meo-mermaid-toolbar', true);
     assert.equal(layout.visibleLayoutActions, 1, `${context}: only the floating layout action is exposed`);
-    assert.ok(layout.hittable, `${context}: all five actions remain visible and clickable`);
+    assert.ok(layout.hittable, `${context}: mode, menu and layout actions remain visible and clickable`);
   };
   await assertSplitHeader('scrolled split');
   await page.setViewport({ width: 1580, height: 800, deviceScaleFactor: 1 });
@@ -484,6 +500,7 @@ try {
         const toolbar = document.querySelector('.meo-mermaid-toolbar')!;
         const ticks = Array.from(svg.querySelectorAll('.tick text'), node => node.getBoundingClientRect()).filter(r => r.width > 0).sort((a, b) => a.left - b.left);
         return { chartWidth: chart.clientWidth - 24, svgWidth: svg.getBoundingClientRect().width,
+          controlsTheme: chart.querySelector('.meo-mermaid-zoom-controls')?.className,
           intrinsicWidth: svg.viewBox.baseVal.width, background: getComputedStyle(toolbar).backgroundColor,
           surface: getComputedStyle(chart).backgroundColor,
           tasks: Array.from(svg.querySelectorAll<SVGElement>('rect.task')).map(bar => {
@@ -493,6 +510,8 @@ try {
           }),
           overlappingTicks: ticks.filter((r, i) => i > 0 && r.left < ticks[i - 1]!.right - 1).length };
       });
+      assert.ok(reading.controlsTheme?.split(' ').includes(`meo-mermaid-${light ? 'light' : 'dark'}-theme`),
+        'Diagram controls must inherit the mounted chart appearance');
       assert.equal(reading.background, reading.surface, `${name}/${width}/${light}: reading actions mask panned diagram content`);
       assert.notEqual(reading.background, 'rgba(0, 0, 0, 0)');
       if (name === 'gantt') {

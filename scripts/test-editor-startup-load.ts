@@ -4,12 +4,20 @@ import exportRuntime from '../src/export/runtime';
 import type { Page } from 'puppeteer-core';
 import fs from 'node:fs';
 import path from 'node:path';
-import { webviewPreloadModules } from '../src/extension/webviewResourceHints';
+import { shouldPrepareOpeningMath, webviewPreloadModules } from '../src/extension/webviewResourceHints';
 import { getWebviewPreloadShellCss, getWebviewPreloadShellMarkup } from '../src/shared/webviewPreloadShell';
 import { checkStartupPresentation } from './startup-presentation-checks';
 import { checkStartupFailureRecovery } from './startup-failure-checks';
 
 async function checkEditorModulePreload(browser: Awaited<ReturnType<typeof launchTestBrowser>>, init: Record<string, unknown>) {
+  const math = '# Heading\r\n\r\n$$\r\n\\sum_{i=0}^n i\r\n$$\r\n';
+  assert.ok(shouldPrepareOpeningMath(math, null, true));
+  assert.ok(shouldPrepareOpeningMath(math + 'x'.repeat(500_000), 'live', false));
+  assert.ok(!shouldPrepareOpeningMath(math + 'x'.repeat(500_000), 'live', true));
+  assert.ok(!shouldPrepareOpeningMath(math, 'source', false));
+  assert.ok(!shouldPrepareOpeningMath(math, 'preview', false));
+  assert.ok(!shouldPrepareOpeningMath('x'.repeat(4096) + '\n' + math, 'live', false));
+  assert.ok(!shouldPrepareOpeningMath('$$\nunclosed', 'live', false));
   const dist = path.resolve('webview/dist');
   assert.ok(fs.existsSync(path.join(dist, 'editor.js')), 'Build the production Webview before the startup contract');
   let releaseShell!: () => void;
@@ -22,6 +30,10 @@ async function checkEditorModulePreload(browser: Awaited<ReturnType<typeof launc
   const requests = new Map<string, number>();
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     const relative = decodeURIComponent(new URL(request.url).pathname).slice(1);
+    if (relative === 'math.html') return new Response(`<!doctype html><html data-meo-prepare-math>
+      <link rel="stylesheet" href="/katex/katex-embedded.css">
+      <script>window.acquireVsCodeApi = () => ({ postMessage() {} })</script>
+      <script type="module" src="/bootstrap.js"></script><body></body></html>`, { headers: { 'Content-Type': 'text/html' } });
     if (!relative) return new Response(`<!doctype html><script type="module" src="/bootstrap.js"></script><style>${getWebviewPreloadShellCss()}</style><link rel="stylesheet" href="/index.css">`
       + modules.map(module => `<link rel="modulepreload" href="/${module}">`).join('')
       + `<body class="vscode-dark"><div id="app">${getWebviewPreloadShellMarkup()}</div><script type="module" src="/index.js"></script>`, { headers: { 'Content-Type': 'text/html' } });
@@ -106,6 +118,11 @@ async function checkEditorModulePreload(browser: Awaited<ReturnType<typeof launc
     await page.keyboard.press('Escape');
     assert.equal(await page.evaluate(() => (window as any).__readyCount), 1, 'Accepted early init must suppress retries');
     assert.deepEqual(errors, [], 'The separately emitted editor must retain the shell\'s shared runtime');
+    const mathPage = await context.newPage();
+    await mathPage.goto(new URL('math.html', server.url).href);
+    await mathPage.waitForFunction(() => ['KaTeX_Main', 'KaTeX_Math', 'KaTeX_Size2'].every(name =>
+      Array.from(document.fonts).some(face => face.family === name && face.status === 'loaded')), { timeout: 5000 });
+    await mathPage.close();
     console.log('Editor module prepared before shell execution and reused by Source mount');
   } finally { releaseShell(); await context.close(); server.stop(true); }
 }

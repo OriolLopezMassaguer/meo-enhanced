@@ -340,10 +340,13 @@ function getMermaidThemeConfig(): MermaidRuntimeConfig {
   };
 }
 
-function applyMermaidThemeClass(element: HTMLElement): void {
-  const lightTheme = !readMermaidTheme().darkMode;
+function setMermaidThemeClass(element: HTMLElement, lightTheme: boolean): void {
   element.classList.toggle('meo-mermaid-light-theme', lightTheme);
   element.classList.toggle('meo-mermaid-dark-theme', !lightTheme);
+}
+
+function applyMermaidThemeClass(element: HTMLElement): void {
+  setMermaidThemeClass(element, !readMermaidTheme().darkMode);
 }
 
 function getMermaidRuntime() {
@@ -1129,7 +1132,9 @@ export class MermaidDiagramWidget extends WidgetType {
     this.unsubscribeThemeRefresh = this.presentationFactory.subscribeThemeRefresh(() => {
       if (!container.isConnected || !this.presentationHandle) return;
       applyMermaidThemeClass(container);
-      for (const controls of container.querySelectorAll<HTMLElement>('.meo-mermaid-zoom-controls')) applyMermaidThemeClass(controls);
+      for (const controls of container.querySelectorAll<HTMLElement>('.meo-mermaid-zoom-controls')) {
+        setMermaidThemeClass(controls, container.classList.contains('meo-mermaid-light-theme'));
+      }
       if (this.fullscreenSession) {
         this.fullscreenSession.viewer.refreshTheme();
       }
@@ -1173,7 +1178,7 @@ export class MermaidDiagramWidget extends WidgetType {
     }
     this.applyTransform(svgWrapper);
 
-    const controls = this.createZoomControls(svgWrapper);
+    const controls = this.createZoomControls(svgWrapper, container);
     container.appendChild(controls);
     this.embeddedControlsCleanup = mountMermaidPreviewControls(container, controls, view);
     this.attachEmbeddedInteractions(container, svgWrapper);
@@ -1377,14 +1382,16 @@ export class MermaidDiagramWidget extends WidgetType {
     return Number.isFinite(parsed) ? parsed : null;
   }
 
-  createZoomControls(svgContainer: HTMLElement): HTMLElement {
+  createZoomControls(svgContainer: HTMLElement, container: HTMLElement): HTMLElement {
     const controls = createGraphBlockControls(document, this.uiLanguage, {
       zoomIn: () => this.setZoom(svgContainer, stepVisualZoom(this.zoom, 1)),
       zoomOut: () => this.setZoom(svgContainer, stepVisualZoom(this.zoom, -1)),
       fit: () => { this.zoom = 1; this.panX = 0; this.panY = 0; this.applyTransform(svgContainer); },
       fullscreen: pointer => this.toggleFullscreen(svgContainer, pointer)
     }).element;
-    applyMermaidThemeClass(controls);
+    // The host already owns the current appearance. Reading computed colors
+    // after inserting an SVG forces a style flush for each diagram in turn.
+    setMermaidThemeClass(controls, container.classList.contains('meo-mermaid-light-theme'));
     return controls;
   }
 

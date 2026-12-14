@@ -1,6 +1,14 @@
 import { selectInitialEditorMode, type InitialEditorMode } from '../application/largeDocumentPolicy';
 import { hasOpeningFlowchart } from '../foundation/mermaidFlowchart';
 
+/** Only speculate for a closed display near the initial Live viewport. */
+export function shouldPrepareOpeningMath(text: string, persistedMode: InitialEditorMode | null,
+  optimizationEnabled: boolean): boolean {
+  return (persistedMode === null || persistedMode === 'live')
+    && /(?:^|\n) {0,3}\$\$[^$]+\$\$/.test(text.slice(0, 4096))
+    && selectInitialEditorMode({ text, persistedMode, optimizationEnabled }) === 'live';
+}
+
 export function openingMermaidHints(text: string, persistedMode: InitialEditorMode | null,
   optimizationEnabled: boolean) {
   // Only speculate near the opening. Scrolling, position restoration and

@@ -66,7 +66,7 @@ import {
   getCurrentVscodeCodeTheme
 } from '../shared/extensionConfig';
 import { selectInitialEditorMode } from '../application/largeDocumentPolicy';
-import { openingMermaidHints } from './webviewResourceHints';
+import { openingMermaidHints, shouldPrepareOpeningMath } from './webviewResourceHints';
 import {
   openImageExternally,
   openLink,
@@ -251,6 +251,7 @@ export type PanelSessionController = {
   session: PanelSession;
   readonly preloadMermaid: boolean;
   readonly prepareOpeningFlowchart: boolean;
+  readonly prepareOpeningMath: boolean;
   handleMessage: (raw: WebviewToHostMessage) => Promise<void>;
   dispose: () => void;
 };
@@ -1726,12 +1727,14 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     onPanelDisposed(panel);
   };
 
-  const hints = openingMermaidHints(openingRevision?.text ?? '', saveAsViewState?.mode ?? persistedEditorMode,
-    !saveAsViewState && getLargeDocumentOptimizationEnabled());
+  const openingText = openingRevision?.text ?? '';
+  const optimization = !saveAsViewState && getLargeDocumentOptimizationEnabled();
+  const hints = openingMermaidHints(openingText, saveAsViewState?.mode ?? persistedEditorMode, optimization);
   return {
     session,
     preloadMermaid: hints.preloadMermaid,
     prepareOpeningFlowchart: !saveAsViewState && hints.prepareOpeningFlowchart,
+    prepareOpeningMath: !saveAsViewState && shouldPrepareOpeningMath(openingText, persistedEditorMode, optimization),
     handleMessage,
     dispose
   };

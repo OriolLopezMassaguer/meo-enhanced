@@ -889,7 +889,8 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     // A conservative hint preserves immediate diagram transitions without a
     // second Markdown parser. New diagrams can still load the runtime later.
     panel.webview.html = this.getWebviewHtml(panel.webview, controller.preloadMermaid,
-      exceedsLargeDocumentTextBudget(openingText.length, document.lineCount), controller.prepareOpeningFlowchart);
+      exceedsLargeDocumentTextBudget(openingText.length, document.lineCount), controller.prepareOpeningFlowchart,
+      controller.prepareOpeningMath);
     this.panelSessions.set(panel, controller.session);
     if (panel.active) {
       this.lastActivePanel = panel;
@@ -1205,7 +1206,8 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     panel.dispose();
   }
 
-  private getWebviewHtml(webview: vscode.Webview, preloadMermaid: boolean, preloadMarkdown: boolean, prepareFlowchart: boolean): string {
+  private getWebviewHtml(webview: vscode.Webview, preloadMermaid: boolean, preloadMarkdown: boolean,
+    prepareFlowchart: boolean, prepareMath: boolean): string {
     // Development rebuilds change chunk hashes while the Host stays alive.
     if (!this.sharedWebviewModules || this.context.extensionMode === vscode.ExtensionMode.Development) {
       try {
@@ -1273,7 +1275,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     ].join('; ');
 
     return `<!DOCTYPE html>
-    <html lang="${this.getUiLanguage()}"${initialHtmlClass}${preloadMarkdown ? ' data-meo-preload-markdown' : ''}${prepareFlowchart ? ' data-meo-prepare-flowchart' : ''}>
+    <html lang="${this.getUiLanguage()}"${initialHtmlClass}${preloadMarkdown ? ' data-meo-preload-markdown' : ''}${prepareFlowchart ? ' data-meo-prepare-flowchart' : ''}${prepareMath ? ' data-meo-prepare-math' : ''}>
       <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
