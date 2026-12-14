@@ -185,12 +185,7 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
 
   try {
     const documentSurface = custom.documentBackground ? sample(custom.documentBackground) : read('editor.background', defaults.documentBackground);
-    // Document and UI carriers are independent. Color previews update CSS only,
-    // leaving native Source tokens and document parsing untouched.
-    style.setProperty('--meo-background', rgb(documentSurface));
-    style.setProperty('--meo-caret-color', caret);
-    // Keep the theme's alpha in the editor and give the HEX picker an opaque swatch.
-    style.setProperty('--meo-ui-caret', rgb(sample(caret, documentSurface)));
+    const caretSwatch = sample(caret, documentSurface);
     const nativeSurface = custom.surface ? sample(custom.surface) : read('editorWidget.background', defaults.surface, documentSurface);
     // Large UI areas share the toolbar's low-chroma family. Native menu fills
     // can have an unrelated, strong tint and are not another default input.
@@ -200,7 +195,7 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
     const success = custom.success ? sample(custom.success) : read('testing.iconPassed', defaults.success, surface);
     const warning = custom.warning ? sample(custom.warning) : read('editorWarning.foreground', defaults.warning, surface);
     const danger = custom.danger ? sample(custom.danger) : read('errorForeground', defaults.danger, surface);
-    const contentSurface = sample(`var(--meo-background, ${rgb(documentSurface)})`, documentSurface);
+    const contentSurface = documentSurface;
     const documentInk = sample('var(--meo-token-foreground-color, var(--meo-content-editor-foreground))', contentSurface);
     const documentDark = luminance(contentSurface) < 0.18;
     const documentTint = documentDark ? white : black;
@@ -246,12 +241,9 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
         blockSurface = pairedCodeSurface ? codeCarrier : contentSurface;
       }
     }
-    document.documentElement.dataset.meoDocumentCodeSurface = pairedCodeSurface ? 'paired' : 'derived';
     // Legacy header/stripe fills were ~1.09/1.05 against the document. Derive
     // this separately so a code-token readability fallback cannot erase them.
     const tableSurface = documentLayer(0, documentDark ? 1.09 : 1.05);
-    document.documentElement.dataset.meoDocumentContrast = contrast(documentInk, contentSurface) < 4.5
-      || documentDark !== (appearance === 'dark') ? 'low' : 'normal';
     // Matches start from the final heading ink. Keep it unchanged when readable,
     // otherwise apply only the existing contrast correction for the menu carrier.
     const contentInput = (kind: 'heading' | 'link', fallbackColor: string): Rgb => highContrast
@@ -382,6 +374,14 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       documentRoles['scrollbar-thumb-active'] = bar.active;
       paletteCache = { key, roles, documentRoles };
     }
+    // Publish inherited colors together after the last computed-style probe.
+    // The editor preserves the theme's alpha, the HEX picker needs an opaque swatch.
+    style.setProperty('--meo-background', rgb(documentSurface));
+    style.setProperty('--meo-caret-color', caret);
+    style.setProperty('--meo-ui-caret', rgb(caretSwatch));
+    document.documentElement.dataset.meoDocumentCodeSurface = pairedCodeSurface ? 'paired' : 'derived';
+    document.documentElement.dataset.meoDocumentContrast = contrast(documentInk, contentSurface) < 4.5
+      || documentDark !== (appearance === 'dark') ? 'low' : 'normal';
     for (const [role, value] of Object.entries(paletteCache.roles)) style.setProperty('--meo-ui-' + role, value);
     for (const [role, value] of Object.entries(paletteCache.documentRoles)) style.setProperty('--meo-document-' + role, value);
     // Existing Live consumers share the resolved roles. Store final values so

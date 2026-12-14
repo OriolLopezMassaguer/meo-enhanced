@@ -2519,7 +2519,9 @@ html[data-meo-ui-contrast='high'] :is(.format-button, .preview-toolbar-action, .
   box-shadow: inset 0 0 0 1px var(--meo-document-focus);
 }
 .cm-editor.meo-block-reading .cm-cursorLayer { visibility: hidden; }
-.cm-editor.meo-block-reading {
+/* Only active rows consume these overrides. Changing them on the editor
+   invalidates every rendered block when reading focus returns to text. */
+.cm-editor.meo-block-reading .cm-activeLine {
   --meo-active-line-bg: transparent;
   --meo-code-block-active-line-bg: var(--meo-code-background);
 }
@@ -8102,6 +8104,12 @@ html[data-meo-ui-contrast='high'] .cm-editor :is(.meo-md-html-table-context-trig
 /* #region Caret and table header markers */
 .cm-editor > .cm-scroller > .cm-cursorLayer {
   z-index: 4 !important;
+}
+
+/* Non-editable blocks do not share the body caret. Keep their descendants
+   out of the inherited color change when the body gains or loses focus. */
+.cm-editor > .cm-scroller > .cm-content > [contenteditable="false"] {
+  caret-color: var(--meo-caret-color);
 }
 
 /* Keep Chromium's caret for IME and until a measured insertion point exists. */
