@@ -10231,22 +10231,28 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   color: var(--meo-ui-text); opacity: 1; cursor: progress;
 }
 .meo-rule-menu {
-  position: fixed; z-index: var(--meo-layer-document-status); padding: 4px; width: max-content; min-width: 150px; max-width: calc(100vw - 12px);
+  position: fixed; z-index: var(--meo-layer-document-status); display: flex; flex-direction: column;
+  padding: 4px; width: max-content; max-width: calc(100vw - 12px);
   max-height: calc(100dvh - 12px); overflow: auto; box-sizing: border-box;
   border: 1px solid var(--meo-ui-border-float); background: var(--meo-ui-surface-raised);
-  color: var(--meo-ui-text); border-radius: 8px; box-shadow: var(--meo-ui-shadow); font: 12px/16px var(--vscode-font-family, system-ui);
+  color: var(--meo-ui-text); border-radius: 8px; box-shadow: var(--meo-ui-shadow);
+  font: 12px/16px var(--vscode-font-family, system-ui);
 }
 .meo-rule-menu button {
-  width: 100%; text-align: left; border: 0; padding: 6px 10px; border-radius: 5px;
+  flex: none; text-align: start;
+  border: 0; padding: 6px 9px; border-radius: 5px; overflow-wrap: anywhere;
   color: inherit; font: inherit; background: transparent; cursor: pointer;
 }
 .meo-rule-menu button:disabled { color: var(--meo-ui-text-muted-on-raised); cursor: default; }
 .meo-rule-menu button:enabled:hover { background: var(--meo-ui-surface-hover); }
+.meo-rule-menu button:focus-visible { outline: 2px solid var(--meo-ui-focus); outline-offset: -2px; }
 .meo-rules { width: min(690px, calc(100vw - 24px)); height: min(570px, calc(100dvh - 24px)); }
 .meo-rules .meo-rules-body {
   display: flex; flex-direction: column; padding: 0; flex: 1; min-height: 0; overflow: hidden;
 }
 .meo-rules .settings-searchbox { margin: 0 18px 14px; width: auto; }
+.meo-rules .settings-search:focus-visible { outline: none; }
+.meo-rules .settings-search-clear { min-height: 24px; padding: 0; border: 0; color: var(--meo-ui-text-muted); }
 .meo-rules :is(.meo-rule-heading, .meo-rule-name, .meo-rule-field, .meo-rule-help, .meo-rule-source, .meo-rules-nav button) {
   display: flex; align-items: center; gap: 8px;
 }
@@ -10271,11 +10277,12 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 .meo-rule + .meo-rule { border-top: 1px solid var(--meo-ui-separator); }
 .meo-rule-heading { min-height: 44px; padding: 0 5px 0 0; }
 .meo-rules .meo-rule-name {
-  flex: 1; min-width: 0; padding: 6px 5px; border: 0; text-align: left; flex-wrap: wrap; gap: 3px 7px;
+  flex: 1; min-width: 0; padding: 6px 5px; border: 0; text-align: start; gap: 7px; overflow-wrap: anywhere;
 }
+.meo-rule-name svg { color: var(--meo-ui-text-muted); }
 .meo-rule-name[aria-expanded=true] svg { transform: rotate(90deg); }
 .meo-rule-name[aria-expanded=true] span { font-weight: 600; }
-.meo-rule-name small { font-size: 11px; }
+.meo-rule-name small { display: inline-block; margin-left: 3px; font-size: 11px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .meo-rules .meo-rule-reset, .meo-rules .settings-switch, .meo-rules .meo-rule-help, .meo-rules .meo-rule-source button {
   padding: 3px 5px; min-height: 24px; border: 0; font-size: 12px;
 }

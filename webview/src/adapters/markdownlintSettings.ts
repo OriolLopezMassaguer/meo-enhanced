@@ -1,4 +1,4 @@
-import { BookOpen, ChevronRight, createElement, RotateCcw, Search, SlidersHorizontal } from 'lucide';
+import { BookOpen, ChevronRight, createElement, RotateCcw, Search, SlidersHorizontal, X } from 'lucide';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import { ruleCodes, ruleFields, type GlobalRules, type RuleParameters } from '../../../src/protocol/markdownlintRules';
 import { categories, parameterLabels, ruleNames, type Category } from '../application/markdownlintCatalog';
@@ -85,11 +85,18 @@ export function createRuleSettings(options: {
       disable.disabled = file !== '' || rules()[code] === false;
       if (file === null) disable.textContent = unavailable();
       else if (rules()[code] === false) disable.textContent = t('已全局关闭', 'Already disabled globally');
+      position();
     });
+    function position() {
+      const bounds = trigger.getBoundingClientRect();
+      const { offsetWidth: width, offsetHeight: height } = box;
+      box.style.left = Math.max(6, Math.min(innerWidth - width - 6, bounds.right - width)) + 'px';
+      const below = bounds.bottom + 4;
+      const top = below + height <= innerHeight - 6 ? below : bounds.top - height - 4;
+      box.style.top = Math.max(6, top) + 'px';
+    }
     document.body.append(box);
-    const bounds = trigger.getBoundingClientRect();
-    box.style.right = Math.max(6, innerWidth - bounds.right) + 'px';
-    box.style.top = Math.max(6, Math.min(innerHeight - box.offsetHeight - 6, bounds.bottom + 3)) + 'px';
+    position();
     trigger.setAttribute('aria-expanded', 'true');
     configure.focus({ preventScroll: true });
     const outside = (event: Event) => {
@@ -127,7 +134,11 @@ export function createRuleSettings(options: {
     search.type = 'search'; search.autocomplete = 'off';
     search.placeholder = t('搜索规则名称、编号或关键词', 'Search by name, code or keyword');
     search.setAttribute('aria-label', search.placeholder);
-    searchBox.append(icon(Search), search);
+    const clear = reviewButton('', 'settings-search-clear');
+    clear.setAttribute('aria-label', t('清空搜索', 'Clear search'));
+    clear.append(icon(X));
+    clear.onclick = () => { search.value = ''; filter(true); search.focus(); };
+    searchBox.append(icon(Search), search, clear);
     cleanups.push(options.registerInput(search));
     const notice = node('div', 'meo-rule-source');
     notice.hidden = true;
@@ -191,6 +202,7 @@ export function createRuleSettings(options: {
         item.row.hidden = !visible;
         if (visible) count++;
       }
+      clear.hidden = !search.value;
       empty.hidden = count > 0;
       for (const [category, tab] of tabs) {
         tab.setAttribute('aria-pressed', String(active === category));
@@ -221,7 +233,9 @@ export function createRuleSettings(options: {
       row.dataset.rule = code;
       const head = node('div', 'meo-rule-heading');
       const label = reviewButton('', 'meo-rule-name');
-      label.append(icon(ChevronRight), node('span', '', title), node('small', '', code));
+      const name = node('span', '', title);
+      name.append(' ', node('small', '', code));
+      label.append(icon(ChevronRight), name);
       const reset = reviewButton('', 'meo-rule-reset');
       reset.setAttribute('aria-label', t('恢复默认 ', 'Reset ') + code);
       reset.append(icon(RotateCcw));

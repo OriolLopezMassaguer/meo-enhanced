@@ -184,7 +184,7 @@ export function createDocumentCheck(options: {
   function presentFix(button: HTMLButtonElement, busy: boolean) {
     button.disabled = busy || !lint.findings.length;
     button.setAttribute('aria-busy', String(busy));
-    setLabel(button, busy ? t('正在修复…', 'Applying fix…') : t('修复此问题', 'Fix this issue'));
+    button.setAttribute('aria-label', busy ? t('正在修复…', 'Applying fix…') : t('修复此问题', 'Fix this issue'));
     button.textContent = busy ? t('修复中', 'Fixing') : t('修复', 'Fix');
   }
   function summary() {
@@ -267,7 +267,7 @@ export function createDocumentCheck(options: {
     const fix = row.fixButton;
     const help = row.element.querySelector<HTMLButtonElement>('.meo-lint-help');
     if (fix) presentFix(fix, repair?.trigger === fix);
-    if (help) setLabel(help, t('规则操作', 'Rule actions'));
+    if (help) setLabel(help, t('更多操作', 'More actions'));
     updatePosition(row, doc);
   }
   function updateDetail(row: Row, doc: Text) {

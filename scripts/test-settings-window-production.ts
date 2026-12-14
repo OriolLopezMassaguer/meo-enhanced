@@ -834,6 +834,10 @@ try {
           await page.click('.meo-check-settings');
           await page.click('.meo-check-rule-link');
           await page.waitForSelector('.meo-rules[open] .settings-search:focus');
+          await page.keyboard.type('MD033');
+          await page.click('.meo-rules .settings-search-clear');
+          assert.equal(await page.$$eval('.meo-rule:not([hidden])', rows => rows.length), 53);
+          assert.ok(await page.$('.meo-rules .settings-search:focus'));
           await page.keyboard.type('heading-style');
           assert.equal(await page.$$eval('.meo-rule:not([hidden])', rows => rows.length), 1);
           await page.click('[data-rule=MD003] .meo-rule-name');
@@ -1529,6 +1533,33 @@ try {
       await page.hover('.meo-lint-row .meo-check-label');
       await expectHint(hint);
       await page.mouse.move(1, 1);
+      assert.ok(await page.$eval('.meo-lint-fix', button => !button.hasAttribute('data-tooltip') &&
+        !button.hasAttribute('title') && button.getAttribute('aria-label') === '修复此问题'));
+      for (const language of ['en', 'zh-CN']) {
+        await changeCheckLanguage(language);
+        const more = '.meo-lint-row .meo-lint-help';
+        await page.hover(more);
+        await expectHint(language === 'en' ? 'More actions' : '更多操作');
+        await page.hover('.meo-lint-fix');
+        await page.waitForSelector('.meo-tooltip.is-visible', { hidden: true });
+        await page.click(more);
+        await page.waitForSelector('.meo-rule-menu button:nth-child(2):enabled');
+        assert.ok(await page.$eval('.meo-rule-menu', box => {
+          const actions = Array.from(box.querySelectorAll('button:not([hidden])'));
+          const rect = box.getBoundingClientRect();
+          const content = Math.max(...actions.map(button => {
+            const range = document.createRange();
+            range.selectNodeContents(button);
+            return range.getBoundingClientRect().width;
+          }));
+          return actions.length === 3 && actions.every(button => !button.querySelector('svg')) &&
+            rect.width - content <= 32 && rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight;
+        }), 'menu fits the longest text label plus padding');
+        await capture('rule-menu-' + language + (large ? '-dark' : '-light'));
+        await page.keyboard.press('Escape');
+        await page.mouse.move(1, 1);
+        await page.waitForSelector('.meo-tooltip.is-visible', { hidden: true });
+      }
       const headings = () => page.$$eval('.meo-check-heading', nodes => nodes.map(n => n.getBoundingClientRect().top));
       const y = await headings();
       const bounds = await page.$eval('.meo-check-list', el => [el.getBoundingClientRect().top, el.getBoundingClientRect().bottom]);
