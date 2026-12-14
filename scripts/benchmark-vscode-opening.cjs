@@ -714,7 +714,7 @@ async function measure() {
             }
             return key === 'End' ? scroller.scrollTop > scroller.scrollHeight * 0.95
               : scroller.scrollTop < 100 && scroller.querySelector('.cm-content').textContent.includes(probe + 'x');
-          }, { timeout: 15000 }, key, probe, process.env.MEO_OPENING_SHORT === '1'
+          }, { timeout: 15000 }, key, probe, process.env.MEO_OPENING_SHORT === '1' || (kind === 'original' && result.lines <= 150)
             ? text.slice(text.lastIndexOf('\n') + 1) : null).catch(async error => {
             run.jumpFailure = await frame.evaluate((key, probe) => {
               const scroller = document.querySelector('.editor-host .cm-scroller');
