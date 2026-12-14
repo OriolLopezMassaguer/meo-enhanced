@@ -110,7 +110,7 @@ export function createMarkdownlintSession(uri: vscode.Uri, root: string | undefi
           const controller = new AbortController();
           active = { requestId, controller };
           const value = await dispatch(context.asAbsolutePath('dist/markdownlintWorker.js'), {
-            directory: root ?? path.dirname(uri.fsPath), file: uri.fsPath, text: request.text, fix: request.fix
+            directory: root ?? path.dirname(uri.fsPath), file: uri.fsPath, text: request.text, page: request.page, fix: request.fix
           }, controller.signal);
           if (controller.signal.aborted) return;
           active = undefined;

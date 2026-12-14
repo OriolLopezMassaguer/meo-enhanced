@@ -10107,6 +10107,11 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 }
 .meo-check-status.is-empty { padding-top: 24px; text-align: center; }
 
+.meo-check-pages {
+  display: flex; align-items: center; justify-content: center; gap: 10px; flex: none;
+  padding: 4px 8px;
+  color: var(--meo-ui-text-muted); font-size: 12px; font-variant-numeric: tabular-nums;
+}
 .meo-check-list {
   min-height: 0; flex: 1; overflow: auto; padding: 6px 8px; overscroll-behavior: contain;
   scroll-padding-block: 5px;

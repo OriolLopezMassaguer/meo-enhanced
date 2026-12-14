@@ -146,6 +146,37 @@ async function main(): Promise<void> {
       await page.evaluate(() => (window as any).__nativeSaveTableFlush.destroy());
       console.log('Table save, undo, redo and IME ownership passed', large ? 'large' : 'ordinary');
     }
+    for (const large of [false, true]) {
+      const text = '#  Demo\n\nFirst   \nSecond\n' + (large ? 'Paragraph.\n'.repeat(3200) : '');
+      const expected = large ? text : text.replace('#  Demo', '# Demo');
+      await page.goto('about:blank');
+      await page.setContent('<!doctype html><body><div id="editor"></div></body>');
+      await page.addStyleTag({ path: path.join(repoRoot, 'webview', 'src', 'styles.css') });
+      await page.addScriptTag({ path: path.join(tempDir, 'trace.js') });
+      const result = await page.evaluate(async text => {
+        const harness = (window as any).__nativeSaveTableFlush;
+        harness.initialize(text, 'source');
+        harness.enableFixOnSave();
+        const response = await harness.nativeSave();
+        const saved = harness.snapshot();
+        const undo = await harness.replayHistory('undo');
+        const undone = harness.snapshot();
+        const redo = await harness.replayHistory('redo');
+        const redone = harness.snapshot();
+        harness.destroy();
+        return { response, saved, undo, undone, redo, redone };
+      }, text);
+      assert.equal(result.saved.large, large);
+      assert.equal(result.saved.lintRequests, large ? 0 : 1);
+      assert.equal(result.response.result.value.text, expected);
+      assert.equal(result.saved.hostRevision.text, expected);
+      assert.equal(result.saved.diskText, expected);
+      assert.equal(result.undo, !large);
+      assert.equal(result.undone.hostRevision.text, text);
+      assert.equal(result.undone.diskText, expected);
+      assert.equal(result.redo, !large);
+      assert.equal(result.redone.hostRevision.text, expected);
+    }
     for (const mode of ['live', 'source']) {
       await page.goto('about:blank');
       await page.setContent('<!doctype html><body><div id="editor"></div></body>');

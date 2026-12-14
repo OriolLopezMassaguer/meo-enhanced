@@ -58,6 +58,6 @@
   "config.disabledExtraFeatures": "Disabled optional features provided by MEO Extras. Manage these in the editor Settings > Extensions.",
   "config.documentCheck.writingSuggestions": "Check spacing, punctuation and unfinished text in Document check.",
   "config.markdownlint.run": "Run built-in markdownlint in MEO Document check. Auto checks after typing pauses and on save for large documents. Manual checks only when opening or refreshing the panel.",
-  "config.markdownlint.fixOnSave": "Apply automatic fixes before saving in MEO when markdownlint is enabled. Fix large documents manually.",
+  "config.markdownlint.fixOnSave": "With markdownlint enabled, only fix repeated blank lines, extra spaces after heading markers and the final newline on save. Fix large documents manually.",
   "config.math.latexDelimiters": "When enabled, recognize \\(...\\) as inline math and \\[...\\] as display math."
 }

@@ -16,8 +16,8 @@ export function chooseFixes(items: readonly (LintTarget & { message: string })[]
   total.setAttribute('role', 'status');
   const confirm = reviewButton(t('修复选中项', 'Fix selected'), 'meo-review-primary');
   const note = document.createElement('p');
-  note.textContent = t('按规则选择要修复的问题，仅处理检查栏中列出的结果。',
-    'Select rules to fix only the listed findings.');
+  note.textContent = t('按规则选择要修复的问题，仅处理当前页列出的结果。',
+    'Select rules to fix only the findings on this page.');
   modal.body.append(note);
   const allLabel = document.createElement('label');
   allLabel.className = 'meo-lint-review-all';

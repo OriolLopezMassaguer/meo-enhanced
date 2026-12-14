@@ -67,9 +67,9 @@ export function createCheckGroups(language: () => UiLanguage, changed: () => voi
     container, content, list, groups, select,
     get expanded() { return expanded; },
     get active() { return active; },
-    present(disabled: boolean[], pending: boolean) {
+    present(disabled: boolean[], pending: boolean, lintTotal?: number) {
       for (const [i, group] of groups.entries()) {
-        const size = group.body.childElementCount;
+        const size = i === 1 && lintTotal !== undefined ? lintTotal : group.body.childElementCount;
         group.tab.classList.toggle('is-off', disabled[i] && !size);
         const value = disabled[i] && !size ? t('未开启', 'Off') : pending && !size ? '…' : String(size);
         if (group.count.textContent !== value) group.count.textContent = value;

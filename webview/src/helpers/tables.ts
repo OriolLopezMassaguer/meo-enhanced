@@ -43,7 +43,7 @@ import { isPrimaryModifierPointerClick } from '../editor/linkGesture';
 import { wikiLinkScheme } from './wikiLinks';
 import { isWikiImageTarget, parseWikiReference, wikiImageSrc } from '../../../src/foundation/wikiReference';
 import { normalizeExplicitSourceHref, normalizeSourceHref } from './rawUrls';
-import { diagnosticTooltipAttributes, type EditorDiagnostic } from './diagnostics';
+import { diagnosticMarks, diagnosticTooltipAttributes, type DiagnosticMark, type EditorDiagnostic } from './diagnostics';
 import {
   handleBackspaceAtListContentStart,
   handleEnterInList,
@@ -309,7 +309,7 @@ function isPendingTableCommitDetail(value: unknown): value is PendingTableCommit
   );
 }
 
-type TableCellDiagnostics = Pick<EditorDiagnostic, 'from' | 'to' | 'severity' | 'message' | 'source' | 'code' | 'fixSide'>;
+type TableCellDiagnostics = DiagnosticMark;
 
 function setCellDiagnosticTooltip(element: HTMLElement, diagnostic: TableCellDiagnostics) {
   const attributes = diagnosticTooltipAttributes(diagnostic);
@@ -8433,7 +8433,7 @@ function collectCellDiagnostics(
   if (!segment || !Array.isArray(diagnostics) || diagnostics.length === 0) {
     return [];
   }
-  return diagnostics
+  return diagnosticMarks(diagnostics
     .filter((diagnostic) => diagnostic.from < segment.to && diagnostic.to > segment.from)
     .map((diagnostic) => ({
       from: Math.max(0, diagnostic.from - segment.from),
@@ -8444,7 +8444,7 @@ function collectCellDiagnostics(
       code: diagnostic.code,
       fixSide: diagnostic.fixSide
     }))
-    .filter((diagnostic) => diagnostic.to > diagnostic.from);
+    .filter((diagnostic) => diagnostic.to > diagnostic.from));
 }
 
 function collectTableDiagnostics(data: BuiltTableData, diagnostics: EditorDiagnostic[]): TableCellDiagnostics[][][] {

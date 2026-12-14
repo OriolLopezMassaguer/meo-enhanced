@@ -27,7 +27,7 @@ export function checkSettings(language: UiLanguage, markdownlint: ReturnType<typ
         options: [{ value: 'auto', label: t('自动', 'Auto') }, { value: 'onType', label: t('输入后', 'After typing') },
           { value: 'onSave', label: t('保存后', 'On save') }, { value: 'manual', label: t('手动', 'Manual') }] } },
     { id: 'lintOnSave', parent: 'markdownlint', section: 'checks', title: t('保存时自动修复', 'Fix on save'), enabled: lintEnabled,
-      description: t('保存时自动应用所有可用的规范修复，可能改变列表等排版。', 'Apply all automatic fixes on save. This can change list formatting.'),
+      description: t('只整理连续空行、标题井号后的多余空格和文末换行。保留行尾空格和制表符。', 'Only fix repeated blank lines, extra spaces after heading markers and the final newline. Preserve trailing spaces and tabs.'),
       control: { kind: 'switch', get: () => markdownlint.preferences.fixOnSave, set: value => void save({ key: 'fixOnSave', value }) } },
     { id: 'writingSuggestions', section: 'checks', title: t('写作建议', 'Writing suggestions'),
       description: t('提示中英文间距、标点和待办内容。', 'Check spacing, punctuation and unfinished text.'),

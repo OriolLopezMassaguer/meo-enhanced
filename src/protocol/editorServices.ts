@@ -1,5 +1,5 @@
 import { isDocumentIssue, maxCheckCharacters, maxDocumentIssues, type DocumentIssue } from '../foundation/documentIssues';
-import { decodeLintReport, isLintMode, lintMaxCharacters, validFix, type LintFix, type CheckPreference, type LintReport } from './markdownlint';
+import { decodeLintReport, isLintMode, lintMaxCharacters, validFix, validLintPage, type LintFix, type CheckPreference, type LintReport } from './markdownlint';
 import { decodeRequestResult, type RequestResult } from './requestResult';
 import { maxAttachmentEdits, maxAttachmentEditCharacters, maxAttachmentFiles, type AttachmentItem } from '../foundation/attachmentSelection';
 
@@ -24,7 +24,7 @@ export type AttachmentOrganization = { readonly attachmentEdits: readonly Attach
 export type LinkCandidate = { readonly label: string; readonly insert: string; readonly detail: string; readonly anchor?: string; readonly kind?: 'file' | 'directory' };
 export type EditorEnvironment = { readonly appName: string; readonly appVersion: string; readonly system: string; readonly architecture: string; readonly remoteName: string };
 export type MarkdownlintRequest = { readonly type: 'editorService'; readonly requestId: string } & (
-  | { readonly action: 'markdownlint'; readonly text: string; readonly fix?: LintFix }
+  | { readonly action: 'markdownlint'; readonly text: string; readonly page?: number; readonly fix?: LintFix }
   | { readonly action: 'configureDocumentCheck'; readonly change: CheckPreference }
   | { readonly action: 'cancelMarkdownlint' }
 );
@@ -69,8 +69,9 @@ export function decodeEditorServiceRequest(value: unknown): EditorServiceMessage
     return null;
   }
   if (value.action === 'markdownlint' && typeof value.text === 'string' && value.text.length <= lintMaxCharacters
+    && (value.page === undefined || validLintPage(value.page) && (!value.page || value.fix !== 'onSave'))
     && (value.fix === undefined || validFix(value.fix)))
-    return { type: value.type, requestId: value.requestId, action: value.action, text: value.text, fix: value.fix };
+    return { type: value.type, requestId: value.requestId, action: value.action, text: value.text, page: value.page, fix: value.fix };
   if (value.action === 'reviewAttachments') {
     const d = value.decision;
     if (!record(d) || !natural(d.revision)) return null;

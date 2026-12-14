@@ -58,6 +58,6 @@
   "config.disabledExtraFeatures": "已关闭的 MEO Extras 可选功能，可在编辑器的“设置 > 扩展功能”中管理。",
   "config.documentCheck.writingSuggestions": "在文档检查中提示中英文间距、标点和待办内容。",
   "config.markdownlint.run": "在 MEO 文档检查中使用内置 markdownlint。自动模式在停止输入后检查，大文档改为保存后检查。手动模式只在打开或刷新文档检查时运行。",
-  "config.markdownlint.fixOnSave": "在 MEO 保存前应用 markdownlint 可自动修复的问题。需要启用 markdownlint。大文档请手动修复。",
+  "config.markdownlint.fixOnSave": "启用 markdownlint 后，保存时只整理连续空行、标题井号后的多余空格和文末换行。大文档请手动修复。",
   "config.math.latexDelimiters": "开启后，将 \\(...\\) 识别为行内公式，将 \\[...\\] 识别为块级公式。"
 }

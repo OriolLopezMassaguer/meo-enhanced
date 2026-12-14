@@ -37,8 +37,30 @@ function diagnosticTitle(diagnostic: EditorDiagnostic): string {
   return `${prefix}${diagnostic.message}`;
 }
 
+// One hover target per range, while the data field keeps each action separate.
+export type DiagnosticMark = EditorDiagnostic & { related?: EditorDiagnostic[] };
+export function diagnosticMarks(items: EditorDiagnostic[]): DiagnosticMark[] {
+  if (items.length < 2) return items;
+  const sorted = [...items].sort((a, b) => a.from - b.from || a.to - b.to || a.severity - b.severity);
+  const marks: DiagnosticMark[] = [];
+  for (const item of sorted) {
+    const last = marks[marks.length - 1];
+    if (last && last.from === item.from && last.to === item.to) {
+      if (last.related) last.related.push(item);
+      else marks[marks.length - 1] = { ...last, related: [item] };
+    } else marks.push(item);
+  }
+  return marks;
+}
+
 // Keep both labels on the mark so language changes need no editor transaction or widget redraw.
-export function diagnosticTooltipAttributes(diagnostic: EditorDiagnostic): Record<string, string> {
+export function diagnosticTooltipAttributes(diagnostic: DiagnosticMark): Record<string, string> {
+  if (diagnostic.related) {
+    const group = [diagnostic, ...diagnostic.related];
+    const title = group.map(diagnosticTitle);
+    const chinese = group.map((item, i) => chineseLintTooltip(item) ?? title[i]);
+    return { 'data-tooltip': [...new Set(title)].join('\n'), 'data-tooltip-zh': [...new Set(chinese)].join('\n\n') };
+  }
   const attributes: Record<string, string> = { 'data-tooltip': diagnosticTitle(diagnostic) };
   const chinese = chineseLintTooltip(diagnostic);
   if (chinese) attributes['data-tooltip-zh'] = chinese;
@@ -51,10 +73,7 @@ function buildDiagnosticDecorations(docLength: number, diagnostics: EditorDiagno
   }
 
   const builder = new RangeSetBuilder<Decoration>();
-  const sortedDiagnostics = [...diagnostics].sort((left, right) => (
-    left.from === right.from ? left.to - right.to : left.from - right.from
-  ));
-  for (const diagnostic of sortedDiagnostics) {
+  for (const diagnostic of diagnosticMarks(diagnostics)) {
     const from = Math.max(0, Math.min(Math.floor(diagnostic.from), docLength));
     const to = Math.max(from, Math.min(Math.floor(diagnostic.to), docLength));
     if (to <= from) {

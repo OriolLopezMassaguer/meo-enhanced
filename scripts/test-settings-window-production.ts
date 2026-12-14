@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { once } from 'node:events';
+import { Worker as LintWorker } from 'node:worker_threads';
 import path from 'node:path';
 import { launchTestBrowser, closeTestBrowser } from './browser-test-helpers';
 import { saveClipboardImageFile } from '../src/host/clipboardImageSave';
@@ -211,6 +213,11 @@ try {
             return;
           }
           if (message.action==='markdownlint') {
+            if (window.__lintDraft) {
+              window.__lintDraft(message).then(value => window.dispatchEvent(new MessageEvent('message',
+                {data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value}}})));
+              return;
+            }
             const from = message.text.indexOf('#### 待确认');
             const lint = from < 0 ? [] : [{from,to:from+4,code:'MD001',message:'MD001: Heading level',source:'markdownlint',severity:1,fixable:false}];
             const lf=String.fromCharCode(10);
@@ -772,7 +779,7 @@ try {
           const info = quick + ' .more-tools-option-info';
           await page.hover(info);
           await page.waitForFunction(() => Array.from(document.querySelectorAll('.meo-tooltip')).some(el =>
-            el.getClientRects().length && el.textContent?.includes('可能改变列表等排版')));
+            el.getClientRects().length && el.textContent?.includes('保留行尾空格和制表符')));
           await page.click(info);
           assert.ok(await page.$(quick + ' [data-check-setting=lintOnSave] [aria-checked=false]'));
           await page.click(timingButton);
@@ -929,7 +936,7 @@ try {
     await page.evaluate(() => (window as any).__finishFix());
     await page.waitForSelector(batch + '[aria-busy=false]');
     assert.equal((await editor()).text, beforeBatch.replace(/\n{3}/g, '\n\n'), 'only selected visible findings are applied');
-    await checkToast('success', '已应用批量修复');
+    await checkToast('success', '已修复 2 个问题');
     await page.waitForFunction(() => document.querySelectorAll('.meo-lint-row').length === 2);
     assert.equal(await page.$eval(groupTab(1) + ' small', node => node.textContent), '2');
     await capture('checks-applied');
@@ -1524,7 +1531,7 @@ try {
       assert.equal((await editor()).text, text);
       const beforeRepair = await headings();
       await page.click('.meo-lint-fix');
-      await checkToast('success', '已应用修复');
+      await checkToast('success', '已修复 1 个问题');
       await page.waitForFunction(() => document.querySelectorAll('.meo-lint-row').length === 54);
       assert.equal((await editor()).text, text.replace('   ', '  '));
       assert.deepEqual(await headings(), beforeRepair, 'repair feedback does not move group headings');
@@ -1557,6 +1564,8 @@ try {
     await page.waitForSelector('.meo-lint-fix', { visible: true });
     assert.deepEqual(await page.$$eval('.meo-lint-row .meo-check-label', labels => labels.map(el => el.textContent)),
       ['标题上方缺少空行', '标题下方缺少空行']);
+    await page.hover('.cm-content .meo-diagnostic');
+    await expectHint('标题上方缺少空行（MD022）\n用空行隔开标题和相邻内容。\n\n标题下方缺少空行（MD022）\n用空行隔开标题和相邻内容。');
     await page.click('.meo-lint-row .meo-check-issue');
     await page.keyboard.press('F8');
     assert.ok(await page.$('.meo-lint-row:nth-child(2) [aria-current=true]'));
@@ -1577,6 +1586,72 @@ try {
     await page.hover(cellMark);
     await expectHint('专有名词拼写不符（MD044）\n应为“JavaScript”，当前是“javascript”。');
     await capture('lint-hover-table');
+
+    // Real engine, including the second page, full local-issue budget and a
+    // heading also reported by the local checker. Nothing touches the draft on disk.
+    const worker = new LintWorker(path.resolve('src/host/markdownlintWorker.mjs'));
+    const lintRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'meo-check-pages-'));
+    try {
+      await page.close(); page = await browser.newPage(); page.on('pageerror', error => errors.push(String(error)));
+      await page.exposeFunction('__lintDraft', async (request: object) => {
+        const result = once(worker, 'message', { signal: AbortSignal.timeout(6000) });
+        worker.postMessage({ ...request, directory: lintRoot, file: path.join(lintRoot, 'draft.md') });
+        return (await result)[0];
+      });
+      const prefix = '# Title\n\n### Jump\n\n';
+      const tail = '\n' + '[Resource](./not-here.md)\n'.repeat(200);
+      const draft = prefix + 'A line   \n'.repeat(205) + tail;
+      await openFixture(draft, 'source');
+      await page.waitForSelector('.cm-editor.meo-mode-source .cm-line');
+      await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: {
+        type: 'markdownlintChanged', reason: 'settings', run: 'auto', writing: false, fixOnSave: false
+      } })));
+      await page.click(checkButton);
+      const pageRange = (value: string) => page.waitForFunction(value =>
+        document.querySelector('.meo-check-pages:not([hidden]) span')?.textContent === value &&
+        !document.querySelector('.meo-check-retry:disabled'), { timeout: 6000 }, value);
+      await pageRange('1–200 / 206');
+      assert.equal(await page.$$eval('.meo-lint-row', nodes => nodes.length), 200);
+      const localCount = await page.$eval(groupTab(0) + ' small', node => node.textContent);
+      assert.ok(Number(localCount) >= 198);
+      const row = '.meo-lint-row:nth-child(45)';
+      await page.click(row + ' .meo-check-issue');
+      const listTop = () => page.$eval('.meo-check-list', list => list.scrollTop);
+      const top = await listTop();
+      assert.ok(top > 0);
+      await appendText('end\n');
+      assert.ok(await page.$(checkButton + '.has-findings'));
+      assert.ok(await page.$(row + ' .meo-lint-fix:disabled'));
+      await page.waitForSelector(row + ' .meo-lint-fix:enabled');
+      assert.ok(await page.$(row + ' [aria-current=true]'));
+      assert.equal(await listTop(), top);
+      await page.click(row + ' .meo-lint-fix');
+      await pageRange('1–200 / 205');
+      await checkToast('success', '已修复 1 个问题');
+      assert.ok(await page.$(row + ' [aria-current=true]'));
+      assert.equal(await listTop(), top);
+      await page.click('.meo-check-pages button:last-child');
+      await pageRange('201–205 / 205');
+      assert.equal(await page.$eval(groupTab(0) + ' small', node => node.textContent), localCount);
+      assert.equal(await page.$$eval('.meo-lint-row', nodes => nodes.length), 5);
+      await capture('checks-pages');
+      const before = (await editor()).text;
+      await page.click(batch);
+      await page.click(all);
+      await page.click(modal + ' .meo-review-primary');
+      await checkToast('success', '已修复 5 个问题');
+      await page.waitForSelector('.meo-check-pages[hidden]');
+      assert.equal((await editor()).text, before.replace('A line   \n'.repeat(5) + tail, 'A line\n'.repeat(5) + tail));
+      await page.focus('.cm-content');
+      await chord('z');
+      assert.equal((await editor()).text, before);
+      await page.click(checkButton);
+      await appendText('more\n');
+      assert.ok(await page.$(checkButton + '.has-findings'), 'unrelated edits keep the toolbar warning while awaiting recheck');
+    } finally {
+      await worker.terminate();
+      await fs.rm(lintRoot, { recursive: true, force: true });
+    }
     assert.deepEqual(errors, []);
     console.log('Writing tools passed: toolbar, inserts, actions, navigation, regex and undo, checks, export review, custom slash, image drop, attachments');
     if (process.argv.includes('--writing-tools-only')) { await closeTestBrowser(browser); process.exit(0); }

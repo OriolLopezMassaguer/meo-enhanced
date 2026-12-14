@@ -1,7 +1,7 @@
 import type { ChangeDesc, Text } from '@codemirror/state';
 import {
   createElement, CircleAlert, Heading, ImageOff, Lightbulb, Link2Off, MessageSquareText,
-  RotateCw, TriangleAlert, X, BookOpen, Settings
+  RotateCw, TriangleAlert, X, BookOpen, Settings, ChevronLeft, ChevronRight
 } from 'lucide';
 import { maxCheckCharacters, maxDocumentIssues, type DocumentIssue, type LintTarget } from '../../../src/foundation/documentIssues';
 import type { ExportFileFormat } from '../../../src/protocol/exportSnapshot';
@@ -29,7 +29,7 @@ const icons: Partial<Record<DocumentIssue['kind'], typeof CircleAlert>> = {
 type Finding = { from: number; to: number; message: string; severity: number; kind?: DocumentIssue['kind']; source?: string; code?: string; fixable?: boolean; resultIndex?: number; fixSide?: LintTarget['fixSide'] };
 const isMarkdownlint = (item: Finding) => item.source === 'markdownlint';
 const diagnosticLabel = (item: Finding) => isMarkdownlint(item) ? 'markdownlint · ' + item.message : item.message;
-type Row = Finding & { button: HTMLButtonElement; line: HTMLElement; element: HTMLElement };
+type Row = Finding & { fixButton?: HTMLButtonElement; button: HTMLButtonElement; line: HTMLElement; element: HTMLElement };
 type Report = { findings: Finding[]; state: 'ready' | 'failed' | 'partial'; panelReport?: Report };
 type CheckState = 'ready' | 'checking' | 'changed' | 'failed' | 'partial';
 
@@ -98,7 +98,24 @@ export function createDocumentCheck(options: {
   });
   const sideHandle = document.createElement('div');
   sideHandle.className = 'meo-check-resizer meo-check-width';
-  body.append(status, empty, list);
+  const pager = document.createElement('div');
+  pager.className = 'meo-check-pages';
+  const range = document.createElement('span');
+  const pageButton = (step: -1 | 1) => {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'format-button';
+    button.append(createElement(step < 0 ? ChevronLeft : ChevronRight, { width: 16, height: 16, 'aria-hidden': 'true' }));
+    button.addEventListener('click', async () => {
+      if (!lint.page || button.disabled) return;
+      const next = lint.page.index + step;
+      await lint.selectPage(next);
+      if (lint.page?.index === next && navigation.active === 1) list.scrollTop = 0;
+    });
+    return button;
+  };
+  const previousPage = pageButton(-1), nextPage = pageButton(1);
+  pager.append(previousPage, range, nextPage);
+  body.append(status, empty, list, pager);
   panel.append(header, navigation.container, sideHandle);
   options.root.append(panel);
   const finishWidth = options.bindWidthResizer(sideHandle);
@@ -109,6 +126,7 @@ export function createDocumentCheck(options: {
   let snapshot: Text | null = null;
   let rows: Row[] = [];
   let selected: Row | undefined;
+  let reviewPosition: { index: number; scroll: number } | undefined;
   let currentFinding: typeof lint.findings[number] | undefined;
   let state: CheckState = 'ready';
   let writing = false;
@@ -138,18 +156,22 @@ export function createDocumentCheck(options: {
       case 'limited': return t('文档过大，已跳过 markdownlint。', 'Document too large for markdownlint.');
       case 'changed': return t('markdownlint 待检查，请刷新。', 'Refresh to run markdownlint.');
       case 'checking': return t('正在运行 markdownlint…', 'Running markdownlint…');
-      case 'partial': return t('仅显示前 200 条 markdownlint 结果。', 'Showing the first 200 markdownlint results.');
       default: return '';
     }
   }
   function runRepair(targets: LintTarget[], trigger = batch) {
     if (repair?.state === 'working' || !targets.length || lint.state === 'checking' || !lint.findings.length) return;
+    const issue = trigger === batch ? selected : rows.find(row => row.resultIndex === targets[0].resultIndex);
+    if (issue && isMarkdownlint(issue) && navigation.active === 1) {
+      reviewPosition = { index: rows.filter(isMarkdownlint).indexOf(issue), scroll: list.scrollTop };
+    }
     const current = repair = { state: 'working' as const, doc: options.document(), trigger };
     if (trigger !== batch) presentFix(trigger, true);
     summary();
     void lint.fix(targets).then(result => {
       if (trigger !== batch) presentFix(trigger, false);
       if (repair !== current || options.document() !== current.doc) return;
+      reviewPosition = undefined;
       repair = result === 'failed' ? { state: 'failed', doc: current.doc } : undefined;
       if (result === 'unchanged') options.toast(t('本次修复未产生改动', 'No changes applied'), 'info');
       else if (result === 'blocked') options.toast(t('请在正文可编辑且输入完成后重试', 'Finish typing in an editable document and retry.'), 'warning');
@@ -159,7 +181,7 @@ export function createDocumentCheck(options: {
     });
   }
   function presentFix(button: HTMLButtonElement, busy: boolean) {
-    button.disabled = busy;
+    button.disabled = busy || !lint.findings.length;
     button.setAttribute('aria-busy', String(busy));
     setLabel(button, busy ? t('正在修复…', 'Applying fix…') : t('修复此问题', 'Fix this issue'));
     button.textContent = busy ? t('修复中', 'Fixing') : t('修复', 'Fix');
@@ -178,17 +200,26 @@ export function createDocumentCheck(options: {
     batch.textContent = batchBusy ? t('正在修复…', 'Fixing…') : t('批量修复…', 'Bulk fix…');
     batch.dataset.tooltip = batchBusy ? batch.textContent : t('可修复 ' + fixes + ' 处，选择后确认修改', fixes + ' fixable. Choose fixes before applying.');
     batch.setAttribute('aria-description', batch.dataset.tooltip);
-    const size = rows.length;
+    const page = lint.page;
+    pager.hidden = !rules || !page;
+    if (page && rules) {
+      const start = page.index * maxDocumentIssues;
+      range.textContent = (start + 1) + '–' + (start + lint.findings.length) + ' / ' + page.total;
+      const waiting = busy || state === 'checking' || lint.state === 'checking';
+      previousPage.disabled = waiting || !start;
+      nextPage.disabled = waiting || start + lint.findings.length >= page.total;
+    }
+    const size = page ? rows.filter(row => !isMarkdownlint(row)).length + page.total : rows.length;
     count.textContent = size ? t('共 ' + size + ' 项', size + ' total') : '';
     count.setAttribute('aria-label', checkCountLabel(size, options.language()));
     retry.disabled = state === 'checking' || busy;
     panel.setAttribute('aria-busy', String(retry.disabled));
-    navigation.present([false, lint.mode === 'off', !writing], state === 'checking');
+    navigation.present([false, lint.mode === 'off', !writing], state === 'checking', page?.total);
     const hasRows = !!navigation.groups[active].body.childElementCount;
     const off = !hasRows && (rules && lint.mode === 'off' || active === 2 && !writing);
     const repairStatus = busy || (repair?.state === 'failed' && lint.state === 'failed');
     const ruleStatus = rules && !off && !repairStatus ? lintStatus() : '';
-    const issueStatus = warning(state);
+    const issueStatus = rules && lint.mode !== 'off' ? '' : warning(state);
     const checking = state === 'checking' && !hasRows;
     status.textContent = ruleStatus || (off ? '' :
       checking ? t('正在检查…', 'Checking…') : state === 'changed' ? t('内容已更改，请重新检查。', 'Document changed. Check again.') : issueStatus);
@@ -208,6 +239,8 @@ export function createDocumentCheck(options: {
   function localize() {
     title.textContent = t('文档检查', 'Document check');
     sideHandle.setAttribute('aria-label', t('拖动调整检查栏宽度', 'Drag to resize document check width'));
+    setLabel(previousPage, t('上一页', 'Previous page'));
+    setLabel(nextPage, t('下一页', 'Next page'));
     setLabel(dismiss, t('关闭文档检查', 'Close document check'));
     setLabel(settings, t('快捷设置', 'Quick settings'));
     quick.close();
@@ -230,7 +263,7 @@ export function createDocumentCheck(options: {
       name.dataset.tooltip = options.language() === 'zh-CN' ? chineseLintTooltip(row) ?? row.message : row.message;
       name.dataset.tooltipKind = 'description';
     }
-    const fix = row.element.querySelector<HTMLButtonElement>('.meo-lint-fix');
+    const fix = row.fixButton;
     const help = row.element.querySelector<HTMLButtonElement>('.meo-lint-help');
     if (fix) presentFix(fix, repair?.trigger === fix);
     if (help) setLabel(help, t('查看规则说明', 'View rule documentation'));
@@ -283,9 +316,10 @@ export function createDocumentCheck(options: {
         if (icon) control.append(createElement(icon, { width: 15, height: 15 }));
         control.addEventListener('click', () => run(control));
         group.append(control);
+        return control;
       };
       const { resultIndex, fixSide } = issue;
-      if (issue.fixable && resultIndex !== undefined) action('meo-lint-fix', undefined, control => {
+      if (issue.fixable && resultIndex !== undefined) row.fixButton = action('meo-lint-fix', undefined, control => {
         if (snapshot === options.document() && list.contains(group)) runRepair([{ code, from: row.from, to: row.to, resultIndex, fixSide }], control);
       });
       action('meo-lint-help', BookOpen, () => options.ruleHelp(code));
@@ -305,21 +339,31 @@ export function createDocumentCheck(options: {
   function showResults(findings: Finding[], doc: Text) {
     const previous = selected;
     const focused = list.contains(document.activeElement);
-    const oldScroll = list.scrollTop;
+    const restored = repair?.state === 'applied' ? reviewPosition : undefined;
+    if (restored) reviewPosition = undefined;
+    const oldScroll = restored && navigation.active === 1 ? restored.scroll : list.scrollTop;
     const next = findings.map((finding, index) => {
       const old = rows[index];
       if (old && old.from === finding.from && old.to === finding.to && old.kind === finding.kind &&
           old.message === finding.message && old.severity === finding.severity &&
           old.source === finding.source && old.code === finding.code && old.fixable === finding.fixable &&
           old.resultIndex === finding.resultIndex && old.fixSide === finding.fixSide) {
+        if (old.fixButton && repair?.trigger !== old.fixButton) old.fixButton.disabled = !lint.findings.length;
         if (old.kind === 'headingLevel' || old.severity === 2) updateDetail(old, doc);
         return old;
       }
       return createRow(finding, doc);
     });
-    if (next.length !== rows.length || next.some((row, index) => row !== rows[index])) {
+    if (restored || next.length !== rows.length || next.some((row, index) => row !== rows[index])) {
       rows = next;
-      selected = previous && rows.find(row => row.from === previous.from && row.kind === previous.kind && row.message === previous.message && row.resultIndex === previous.resultIndex);
+      previous?.button.removeAttribute('aria-current');
+      selected = previous && rows.find(row => row.from === previous.from && row.kind === previous.kind &&
+        row.code === previous.code && row.message === previous.message && row.fixSide === previous.fixSide);
+      if (restored && !selected) {
+        const visible = rows.filter(isMarkdownlint);
+        selected = visible[Math.min(restored.index, visible.length - 1)];
+      }
+      currentFinding = selected?.resultIndex === undefined ? undefined : lint.findings[selected.resultIndex];
       selected?.button.setAttribute('aria-current', 'true');
       cancelReview?.();
       navigation.groups.forEach(({ body }, index) => {
@@ -352,7 +396,7 @@ export function createDocumentCheck(options: {
     completedScan = undefined;
     snapshot = null; rows = []; selected = undefined;
     navigation.clear();
-    initialGroup = true; repair = undefined;
+    initialGroup = true; repair = undefined; reviewPosition = undefined;
   }
   async function inspect(text: string | null, exporting = false, checkRules?: Promise<void>): Promise<Report> {
     // Style-only rules should never interrupt an export.
@@ -387,11 +431,20 @@ export function createDocumentCheck(options: {
     return report;
   }
   function combine(findings: Finding[], issues: readonly DocumentIssue[] | null, tooLarge: boolean, exporting = false): Report {
-    let limited = tooLarge || !exporting && (lint.state === 'partial' || lint.state === 'limited');
-    const skippedHeadings = findings.filter(item => isMarkdownlint(item) && item.code === 'MD001');
+    let limited = tooLarge;
+    // The engine already limits a page. Other diagnostics must not crowd out
+    // its last rows or remove actions for findings still marked in the editor.
+    const builtin = !exporting && lint.mode !== 'off';
+    const visible: readonly Finding[] = !builtin ? [] : lint.findings.length ? lint.findings
+      : (lint.state === 'checking' || lint.state === 'changed') && snapshot === options.document()
+        ? rows.filter(row => row.resultIndex !== undefined) : [];
+    if (builtin) findings = findings.filter(item => !isMarkdownlint(item));
+    const headingLines = builtin && lint.page ? new Set(lint.page.headingLines) : undefined;
+    const skippedHeadings = (builtin ? visible : findings).filter(item => isMarkdownlint(item) && item.code === 'MD001');
     for (const item of issues ?? []) {
       if (item.kind === 'partial') { limited = true; continue; }
-      if (item.kind === 'headingLevel' && skippedHeadings.some(d => d.from < item.to && d.to > item.from)) continue;
+      if (item.kind === 'headingLevel' && (skippedHeadings.some(d => d.from < item.to && d.to > item.from) ||
+        (headingLines && snapshot && item.from <= snapshot.length && headingLines.has(snapshot.lineAt(item.from).number)))) continue;
       const severity = item.kind === 'missingImage' ? 0 : ['todo', 'spacing', 'punctuation'].includes(item.kind) ? 2 : 1;
       findings.push({ from: item.from, to: item.to, severity, kind: item.kind, message: item.detail });
     }
@@ -399,6 +452,10 @@ export function createDocumentCheck(options: {
     if (findings.length > maxDocumentIssues) {
       findings.length = maxDocumentIssues;
       limited = true;
+    }
+    if (visible.length) {
+      const pageRows = [...visible].sort((a, b) => a.severity - b.severity || a.from - b.from);
+      findings.push(...pageRows);
     }
     return { findings, state: !tooLarge && !issues ? 'failed' : limited ? 'partial' : 'ready' };
   }
@@ -526,7 +583,7 @@ export function createDocumentCheck(options: {
     rows = rows.filter(row => {
       const from = changes.mapPos(row.from, 1);
       const to = row.to === row.from ? from : changes.mapPos(row.to, -1);
-      const changed = row.fixable !== undefined || to - from !== row.to - row.from ||
+      const changed = to - from !== row.to - row.from ||
         (changes.touchesRange(row.from, row.to) && (row.from === row.to || to - from > 256 ||
           doc.sliceString(from, to) !== before.sliceString(row.from, row.to)));
       if (changed) {
@@ -534,6 +591,7 @@ export function createDocumentCheck(options: {
         row.element.remove();
         return false;
       }
+      if (row.fixButton && !row.fixButton.disabled) row.fixButton.disabled = true;
       row.from = from; row.to = to;
       return true;
     });
@@ -579,10 +637,11 @@ export function createDocumentCheck(options: {
       completedScan = undefined;
       void refresh();
     },
-    repaired(size: number) {
+    repaired(count: number | undefined) {
       if (panel.hidden) return;
       repair = { state: 'applied', doc: options.document() };
-      options.toast(size > 1 ? t('已应用批量修复', 'Batch fixes applied') : t('已应用修复', 'Fix applied'), 'success');
+      if (count) options.toast(t('已修复 ' + count + ' 个问题', 'Fixed ' + count + (count === 1 ? ' issue' : ' issues')), 'success');
+      else options.toast(t('已应用修改', 'Changes applied'), 'info');
       summary();
     },
     lintChanged(refreshResults: boolean) {

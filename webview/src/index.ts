@@ -4088,16 +4088,16 @@ const markdownlint = createMarkdownlint({
   document: () => editor?.view.state.doc,
   bounded: () => editor?.boundedEditorWork,
   prepare: () => editor?.prepareTextEdit() ?? null,
-  request: async (text, signal, fix) => {
-    const result = await editorServicesTransport.request({ action: 'markdownlint', text, fix }, signal);
+  request: async (text, signal, fix, page) => {
+    const result = await editorServicesTransport.request({ action: 'markdownlint', text, fix, page }, signal);
     return result && 'lint' in result ? result : null;
   },
   configure: async change => !!await editorServicesTransport.request({ action: 'configureDocumentCheck', change }),
-  applied: size => documentCheck.repaired(size),
+  applied: count => documentCheck.repaired(count),
   changed(refresh) {
     const mapped = editor?.diagnostics() ?? pendingDiagnostics;
     editor?.setDiagnostics(markdownlint.merge(markdownlint.mode === 'off' ? pendingDiagnostics : mapped));
-    const hasFindings = markdownlint.findings.length > 0;
+    const hasFindings = markdownlint.hasFindings;
     if (checkButton.classList.contains('has-findings') !== hasFindings) {
       checkButton.classList.toggle('has-findings', hasFindings);
       checkButton.firstElementChild?.replaceWith(hasFindings ? warningIcon : checkIcon);

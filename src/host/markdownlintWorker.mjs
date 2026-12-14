@@ -5,7 +5,7 @@ import path from 'node:path';
 import { main } from 'markdownlint-cli2';
 import { applyFixes } from 'markdownlint-cli2/markdownlint';
 import { maxDocumentIssues } from '../foundation/documentIssues';
-import { lintMaxLines, lintMaxCharacters, validFix } from '../protocol/markdownlint';
+import { lintMaxLines, lintMaxCharacters, validFix, validLintPage } from '../protocol/markdownlint';
 
 // Declarative project files only. Both CLI2 and markdownlint's "extends"
 // resolution must use the same read-only boundary, including symlinks.
@@ -32,7 +32,10 @@ async function configReader(directory) {
   return { promises: { access, readFile }, readFile: callbackify(readFile), access: callbackify(access) };
 }
 
-async function run({ directory, file, text, fix }) {
+// Tabs and trailing spaces may encode code blocks and hard breaks.
+const saveRules = new Set(['MD012', 'MD019', 'MD047']);
+async function run({ directory, file, text, fix, page = 0 }) {
+  if (!validLintPage(page) || (fix === 'onSave' && page !== 0)) return null;
   if (fix !== undefined && !validFix(fix)) return null;
   const starts = [0];
   if (text.length > lintMaxCharacters) throw Error('Too large');
@@ -44,7 +47,10 @@ async function run({ directory, file, text, fix }) {
     noImport: true, noGlobs: true, fs: await configReader(directory),
     optionsOverride: { fix: false, outputFormatters: [[result => { hits = result.results; }]] }
   });
-  const lint = hits.slice(0, maxDocumentIssues).map((hit, resultIndex) => {
+  const index = Math.min(page, Math.max(0, Math.ceil(hits.length / maxDocumentIssues) - 1));
+  if (fix && page !== index) return null;
+  const startIndex = index * maxDocumentIssues;
+  const lint = hits.slice(startIndex, startIndex + maxDocumentIssues).map((hit, resultIndex) => {
     const { lineNumber, errorRange, ruleNames, ruleDescription, errorDetail } = hit;
     const start = starts[lineNumber - 1] ?? text.length;
     const end = (starts[lineNumber] ?? text.length + 1) - 1;
@@ -59,20 +65,31 @@ async function run({ directory, file, text, fix }) {
       severity: hit.severity === 'warning' ? 1 : 0, fixable: !!hit.fixInfo
     };
   });
-  const report = { lint, partial: hits.length > lint.length };
+  const partial = hits.length > lint.length;
+  // The local check can report the same heading jumps even on another page.
+  const headingLines = [];
+  const counts = {};
+  if (partial) for (const hit of hits) {
+    const code = hit.ruleNames[0];
+    counts[code] = (counts[code] ?? 0) + 1;
+    if (code === 'MD001' && headingLines.length < maxDocumentIssues) headingLines.push(hit.lineNumber);
+  }
+  const report = { lint, partial, page: partial ? { index, total: hits.length, headingLines, counts } : undefined };
   if (fix) {
     // Recompute on the supplied draft. Never accept an edit or path from a rule configuration.
     let selected;
     if (fix === 'onSave') {
       if (report.partial) return null;
-      selected = hits;
+      selected = hits.filter(hit => saveRules.has(hit.ruleNames[0]) &&
+        // A project may set MD012.maximum to zero. Never join paragraphs on save.
+        (hit.ruleNames[0] !== 'MD012' || hit.lineNumber > 1 && !text.slice(starts[hit.lineNumber - 2], starts[hit.lineNumber - 1]).trim()));
     } else {
       // Reconcile exact visible targets, never expand a rule to hidden matches.
       // MD022 and MD032 may report edits above and below the very same range.
       selected = fix.map(({ resultIndex, code, from, to, fixSide }) => {
         const current = lint[resultIndex];
         return current?.fixable && current.code === code && current.fixSide === fixSide && current.from === from && current.to === to
-          ? hits[resultIndex] : undefined;
+          ? hits[startIndex + resultIndex] : undefined;
       });
       if (selected.some(hit => !hit)) return null;
     }

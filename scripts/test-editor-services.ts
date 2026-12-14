@@ -409,9 +409,9 @@ try {
   const worker = new Worker(path.resolve('src/host/markdownlintWorker.mjs'));
   const filename = path.join(folder, 'draft [1].md');
   const original = '#  Title\n\n### Jump\n\nBody   \n';
-  async function lint(text: string, fix?: unknown) {
+  async function lint(text: string, fix?: unknown, page = 0) {
     const result = once(worker, 'message', { signal: AbortSignal.timeout(8000) });
-    worker.postMessage({ text, fix, directory: folder, file: filename });
+    worker.postMessage({ text, fix, page, directory: folder, file: filename });
     return decodeLintReport((await result)[0]);
   }
   try {
@@ -435,7 +435,12 @@ try {
     assert.match(ruleHint('MD060', 'Table pipe is missing space to the left for style "compact"'), /竖线左侧应留一个空格/);
     assert.match(ruleHint('MD053', 'Unused link or image reference definition: "Actual: dash"'), /没有引用“Actual: dash”/);
     assert.equal((await lint(original, [report!.lint[0]]))?.fixed, '# Title\n\n### Jump\n\nBody   \n');
-    assert.equal((await lint(original, 'onSave'))?.fixed, '# Title\n\n### Jump\n\nBody\n');
+    assert.equal((await lint(original, 'onSave'))?.fixed, '# Title\n\n### Jump\n\nBody   \n');
+    const sensitive = '#  Demo\n\n\tconst answer = 42;\n\nFirst   \nSecond\n\n\nLast';
+    assert.equal((await lint(sensitive, 'onSave'))?.fixed, '# Demo\n\n\tconst answer = 42;\n\nFirst   \nSecond\n\nLast\n');
+    const manualOnly = (await lint(sensitive))!.lint.filter(hit => hit.code === 'MD009' || hit.code === 'MD010');
+    assert.equal(manualOnly.length, 2);
+    assert.equal((await lint(sensitive, manualOnly))?.fixed, sensitive.replace('\t', ' ').replace('First   ', 'First'));
     // A single heading can require two separate fixes at the same diagnostic range.
     const heading = '# Doc\n\nbefore\n## Heading\nafter\n';
     const pair = (await lint(heading))!.lint;
@@ -449,7 +454,7 @@ try {
     assert.equal((await lint(heading, [both[0]]))?.fixed, '# Doc\n\nbefore\n\n## Heading\nafter\n');
     assert.equal((await lint(heading, [both[1]]))?.fixed, '# Doc\n\nbefore\n## Heading\n\nafter\n');
     assert.equal((await lint(heading, both))?.fixed, '# Doc\n\nbefore\n\n## Heading\n\nafter\n');
-    assert.equal((await lint(heading, 'onSave'))?.fixed, '# Doc\n\nbefore\n\n## Heading\n\nafter\n');
+    assert.equal((await lint(heading, 'onSave'))?.fixed, undefined, 'structural blank line insertions require manual confirmation');
     assert.equal(await lint(heading, [both[0], both[0]]), null, 'reject duplicate edits in the worker too');
     assert.equal(await lint(heading, [{ ...both[0], resultIndex: 2 }]), null);
     assert.equal(await lint(heading, [{ ...both[0], code: 'MD032' }]), null);
@@ -465,6 +470,19 @@ try {
     const dense = '#  Title\n\n' + 'item   \n'.repeat(205) + 'end\n';
     const limited = await lint(dense);
     assert.equal(limited?.partial, true);
+    assert.deepEqual(limited?.page, { index: 0, total: 206, headingLines: [], counts: { MD009: 205, MD019: 1 } });
+    const last = (await lint(dense, undefined, 1))!;
+    assert.deepEqual(last.page, { ...limited!.page, index: 1 });
+    assert.equal(last.lint.length, 6);
+    assert.equal((await lint(dense, last.lint, 1))?.fixed, '#  Title\n\n' + 'item   \n'.repeat(199) + 'item\n'.repeat(6) + 'end\n');
+    assert.equal(await lint(dense, last.lint, 0), null, 'page changes cannot retarget a fix');
+    assert.equal((await lint(original, undefined, 1))?.page, undefined, 'a shrinking report returns the last valid page');
+    assert.equal(decodeLintReport({ ...last, page: { ...last.page, total: 207, counts: { MD009: 207 } } }), null);
+    assert.equal(decodeLintReport({ ...last, page: { ...last.page, headingLines: [-1] } }), null);
+    for (const page of [-1, 0.5, '1', Number.MAX_SAFE_INTEGER]) {
+      assert.equal(decodeEditorServiceRequest(request({ action: 'markdownlint', text: dense, page })), null);
+    }
+    assert.equal(decodeEditorServiceRequest(request({ action: 'markdownlint', text: dense, page: 1, fix: 'onSave' })), null);
     const targets = limited!.lint.filter(item => item.code === 'MD009');
     assert.equal(targets.length, 199);
     assert.equal((await lint(dense, targets))?.fixed, '#  Title\n\n' + 'item\n'.repeat(199) + 'item   \n'.repeat(6) + 'end\n');
@@ -521,6 +539,7 @@ try {
     assert.equal(calls, 0);
     const failed = controller.fix([finding]);
     assert.equal(controller.fix([finding]), failed);
+    assert.equal(controller.beforeSave(), undefined, 'a pending interactive repair must not block a native save');
     assert.equal(calls, 1);
     finish(null);
     assert.equal(await failed, 'failed');
@@ -531,6 +550,12 @@ try {
     controller.accept({ ...preferences, reason: 'rules' });
     assert.equal(await rules, 'stale');
     await controller.check(true);
+    const saving = controller.beforeSave();
+    controller.accept({ ...preferences, reason: 'settings', fixOnSave: false });
+    finish({ ...report, fixed: 'late save fix' });
+    await saving;
+    assert.equal(writes, 0, 'disabling fix on save cancels its in-flight write');
+    controller.accept({ ...preferences, reason: 'settings' });
     const editing = controller.fix([finding]);
     doc = Text.of(['new draft']);
     controller.edited();
@@ -540,6 +565,28 @@ try {
     assert.equal(controller.state, 'skipped');
     assert.equal(writes, 0);
     controller.dispose();
+  }
+
+  for (const bounded of [false, true]) {
+    const draft = Text.of(['#  Title']);
+    const event = { type: 'markdownlintChanged' as const, run: 'onSave' as const, fixOnSave: true, writing: false };
+    const calls: string[] = [];
+    const checks = createMarkdownlint({
+      document: () => draft, bounded: () => bounded, changed() {}, configure: async () => true,
+      prepare: () => ({ text: draft.toString(), applyText: () => true }),
+      request: async (_, __, fix) => { calls.push(fix ? 'fix' : 'check'); return { lint: [], partial: false }; }
+    });
+    checks.accept({ ...event, reason: 'settings' });
+    checks.mounted();
+    checks.accept({ ...event, reason: 'rules' });
+    await Bun.sleep(350);
+    assert.deepEqual(calls, [], 'on save waits for a save, including after rule changes');
+    checks.accept({ ...event, reason: 'save' });
+    await checks.check(true);
+    assert.deepEqual(calls, ['check']);
+    await checks.beforeSave();
+    assert.deepEqual(calls, bounded ? ['check'] : ['check', 'fix']);
+    checks.dispose();
   }
 
   let doc = Text.of(original.split('\n')), writes = 0, requests = 0;
