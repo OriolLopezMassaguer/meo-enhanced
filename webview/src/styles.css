@@ -1073,6 +1073,7 @@ html[data-editor-appearance='light'] .segmented-control-button:not(.is-active):i
   background: transparent;
   font: inherit;
   font-size: 12px;
+  line-height: 1.5;
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
