@@ -2700,7 +2700,7 @@ export function createPreviewController({
 
   const performRequestRender = (
     text: string,
-    { force = false, preserveViewport = false, preserveFrame = false, layout = previewLayout, prepareOnly = false, recoveryAttempt }: {
+    { background = false, force = false, preserveViewport = false, preserveFrame = false, layout = previewLayout, prepareOnly = false, recoveryAttempt }: {
       background?: boolean;
       force?: boolean;
       preserveViewport?: boolean;
@@ -2757,6 +2757,12 @@ export function createPreviewController({
       return Promise.resolve();
     }
     if (canReuseAcceptedPayload && text === loadingFrameText) return Promise.resolve();
+    // The initial hidden preload may have prepared only the Host payload.
+    // Reuse it only after the same text, layout and settings checks above.
+    if (canReuseAcceptedPayload && !activeFrameDocument && loadingFrameText === null) {
+      renderFrame(text);
+      return Promise.resolve();
+    }
     if (canReuseAcceptedPayload
       && text === frameRenderedText
       && frame.contentDocument?.querySelector('.meo-export-doc')) {
@@ -2833,6 +2839,7 @@ export function createPreviewController({
       }
       return requestFull();
     };
+    const openingPreload = background && isOpening?.();
     const request = section ? openSection(section) : requestFull();
     return request.then(async (result) => {
       if (!result) return;
@@ -2884,7 +2891,9 @@ export function createPreviewController({
       latestAcceptedLayout = layout;
       latestAcceptedText = requestText;
       setStatus(null);
-      if (prepareOnly) return;
+      // Keep layout and the exclusive diagram renderer available to the
+      // opening editor. A switch during the Host request still needs its frame now.
+      if (prepareOnly || openingPreload && host.hidden && !activeFrameDocument) return;
       // An appearance-only refresh must not strand source still waiting on tokens.
       if (
         preserveFrame && activeFrameDocument && frameRenderedText === requestText

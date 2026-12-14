@@ -1281,6 +1281,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
         <meta http-equiv="Content-Security-Policy" content="${csp};" />
         <title>MEO Enhanced</title>
         <script type="module" nonce="${nonce}" src="${bootstrapUri}"></script>
+        ${prepareFlowchart ? `<link rel="preload" as="script" crossorigin="anonymous" data-meo-elk-preload href="${webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'mermaid', 'elk-worker-source.js'))}" />` : ''}
         <style>${getWebviewPreloadShellCss()}</style>
         <link href="${katexStyleUri}" rel="stylesheet" />
         <link href="${styleUri}" rel="stylesheet" />

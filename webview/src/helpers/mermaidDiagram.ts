@@ -1,6 +1,6 @@
 import { mountGraphCanvasPointer } from './graphCanvasPointer';
 import { hasOpeningFlowchart, isDefaultFlowchart as canPrepareMermaidWhileScrolling } from '../../../src/foundation/mermaidFlowchart';
-import { abandonMermaidRuntimeLoadAttempt, nextMermaidRuntimeLoadUrl, preloadElkSource } from '../adapters/mermaidOpening';
+import { abandonMermaidRuntimeLoadAttempt, importMermaidRuntime, nextMermaidRuntimeLoadUrl, preloadElkSource } from '../adapters/mermaidOpening';
 import { createGraphBlockControls } from './graphBlockControls';
 import { WidgetType, type EditorView } from '@codemirror/view';
 import { EditorState } from '@codemirror/state';
@@ -427,7 +427,7 @@ export function prepareLeadingLiveDiagram(text: string, pool: MermaidDiagramRend
   if (!canPrepareMermaidWhileScrolling(source)) return;
   const request = mermaidRenderRequest(source, getMermaidThemeSignature());
   const group = pool.acquireGroup();
-  void group.createLeaf().render(request).finally(() => group.end());
+  void group.createLeaf().render({ ...request, interactive: true }).finally(() => group.end());
 }
 
 export function loadMermaidRuntime(signal?: AbortSignal): Promise<MermaidRuntime> {
@@ -454,10 +454,10 @@ export function loadMermaidRuntime(signal?: AbortSignal): Promise<MermaidRuntime
       rejectAbandoned(new Error('Mermaid runtime load was abandoned'));
     };
     const promise: Promise<MermaidRuntime> = Promise.race([
-      import(nextMermaidRuntimeLoadUrl(moduleSrc)),
+      importMermaidRuntime(nextMermaidRuntimeLoadUrl(moduleSrc)),
       abandoned
     ]).then(module => {
-      const runtime: MermaidRuntime | undefined = module.default;
+      const runtime = module.default as MermaidRuntime | undefined;
       if (!runtime || typeof runtime.render !== 'function' || typeof runtime.initialize !== 'function') {
         throw new Error('Loaded Mermaid runtime unavailable');
       }
@@ -543,9 +543,8 @@ export async function renderMermaidRuntime(renderId: string, source: string, sig
   await document.fonts?.ready;
   signal?.throwIfAborted();
   const runtime = await loadMermaidRuntime();
-  // Opening/background work yields before layout. A visible graph update has
-  // already accepted input; another turn lets heavy document refreshes jump
-  // ahead of it and can turn a small text edit into a second-long wait.
+  // Give background work a task boundary. The confirmed leading graph and
+  // visible edits already block presentation and keep the engine's own yields.
   if (!interactive) await new Promise<void>(resolve => setTimeout(resolve, 0));
   // A superseded warm-up may have been waiting for fonts or the input turn.
   // Drop it before Mermaid's synchronous layout can delay the current edit.

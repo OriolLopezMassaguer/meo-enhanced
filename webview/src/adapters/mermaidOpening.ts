@@ -1,4 +1,12 @@
 const attemptKey = 'meoMermaidRuntimeLoadAttempt';
+type OpeningModule = { default?: unknown; prepareOpeningFlowchart?: () => void };
+let opening: { url: string; promise: Promise<OpeningModule> } | undefined;
+
+// Reuse the actual bootstrap promise. Re-importing even an evaluated URL
+// can queue its resolution behind the editor's first layout and font loads.
+export function importMermaidRuntime(url: string): Promise<OpeningModule> {
+  return opening?.url === url ? opening.promise : import(url);
+}
 
 function loadAttempt(): number {
   const attempt = Number(document.documentElement.dataset[attemptKey] ?? '0');
@@ -35,7 +43,9 @@ export function prepareOpeningFlowchart(): void {
   if (!moduleSrc || !document.documentElement.hasAttribute('data-meo-prepare-flowchart')) return;
   preloadElkSource(moduleSrc);
   const url = nextMermaidRuntimeLoadUrl(moduleSrc);
-  void import(url).then(module => {
+  const promise = importMermaidRuntime(url);
+  opening = { url, promise };
+  void promise.then(module => {
     if (nextMermaidRuntimeLoadUrl(moduleSrc) === url) module.prepareOpeningFlowchart?.();
   }).catch(() => {
     // Rejected module imports are cached by URL. Leave the renderer a fresh

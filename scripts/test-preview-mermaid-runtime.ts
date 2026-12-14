@@ -44,10 +44,27 @@ async function assertReadingMermaidLabels(browser: Awaited<ReturnType<typeof lau
     for (const layout of ['full', 'side'] as const) {
       const rendered = exportRuntime.renderPreviewDocument({ markdownText: text, layout,
         sourceDocumentPath: 'C:/tmp/mermaid-labels.md', styleEnvironment: { previewFontFamily: '' } });
-      await page.evaluate(({ text, rendered, layout }) => {
+      await page.evaluate(async ({ text, rendered, layout }) => {
         const testWindow = window as any;
         const controller = testWindow.__previewController;
         controller.setLayout(layout);
+        if (layout === 'full') {
+          document.documentElement.setAttribute('data-opening', '');
+          const pending = controller.preload(text);
+          const requests = () => testWindow.__previewMessages.filter((message: any) => message.type === 'requestPreviewRender');
+          const requestId = requests().at(-1).requestId;
+          controller.acceptRenderResponse({ type: 'previewRenderResult', requestId, result: { ok: true, value: rendered } });
+          await pending;
+          document.documentElement.removeAttribute('data-opening');
+          if (document.querySelector<HTMLIFrameElement>('.preview-frame')?.hasAttribute('srcdoc')) {
+            throw new Error('Hidden opening Preview mounted a competing diagram frame');
+          }
+          controller.host.style.height = '100vh';
+          controller.setVisible(true);
+          await controller.requestRender(text);
+          if (requests().length !== 1) throw new Error('Activation discarded the matching opening payload');
+          return;
+        }
         controller.setVisible(true);
         controller.host.style.height = '100vh';
         controller.requestRender(text, { force: true, restoreLine: 1 });

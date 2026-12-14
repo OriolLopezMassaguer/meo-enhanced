@@ -312,6 +312,7 @@ const controller = createPreviewController({
   vscode: { postMessage(message) { previewMessages.push(message); } },
   uiLanguage: 'en',
   getEditorAppearance: () => 'dark',
+  isOpening: () => document.documentElement.hasAttribute('data-opening'),
   isCurrentText: (text: string) => {
     const current = (window as typeof window & { __previewCurrentText?: string }).__previewCurrentText;
     return current === undefined || current === text;

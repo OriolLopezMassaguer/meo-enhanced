@@ -9,7 +9,7 @@ export type MermaidDiagramRenderRequest = {
   readonly themeKey: string;
   readonly configKey: string;
   readonly priority?: MermaidRenderPriority;
-  /** An already-visible diagram update should not yield to deferred document refreshes. */
+  /** The leading diagram and visible edits take precedence over deferred refreshes. */
   readonly interactive?: boolean;
 };
 

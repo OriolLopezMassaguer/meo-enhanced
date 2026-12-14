@@ -2836,6 +2836,13 @@ export function createEditor({
         mermaidDiagramPresentationConsumer
       ),
       markdownContentStyleTheme,
+      // CodeMirror replaces the root class attribute on focus and reading
+      // changes. Keep the mode in that write so a selection measurement
+      // never lays out the entire viewport with the fallback typography.
+      EditorView.editorAttributes.of(() => ({
+        class: (currentMode === 'live' ? 'meo-mode-live' : 'meo-mode-source')
+          + (gitGutterVisible ? '' : ' meo-git-gutter-hidden')
+      })),
       documentBlocksCompartment.of(documentBlocks ? documentBlocksFacet.of(documentBlocks) : []),
       liveShikiSession,
       sourcePreparationCompartment.of(lightweightSourceSyntax ? [] : sourceSyntaxPreparation),
@@ -2918,7 +2925,6 @@ export function createEditor({
           update.view.scrollDOM.dispatchEvent(new Event('meo-viewport-layout-change'));
         }
 
-        syncModeClasses();
         if (!liveDerivedRefresh && (presentationMayHaveChanged || gitDiffResultRefresh)) {
           requestLiveInputDerivedWork(update.view, gitDerivedConsumer, () => {
             syncGitGutterVisibility();

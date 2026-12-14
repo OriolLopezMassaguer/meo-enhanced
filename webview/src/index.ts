@@ -1958,7 +1958,7 @@ const previewController = createPreviewController({
   getLatexDelimiters: () => latexDelimiters,
   getEditorAppearance: () => resolveEditorAppearanceForPreview(),
   isCurrentText: (text) => normalizeDocumentText(getCurrentEditorText()) === text,
-  isOpening: () => startupLoadingPresentation.pending && getActiveEditorMode() === 'preview',
+  isOpening: () => startupLoadingPresentation.pending,
   isSourceMode: () => getActiveEditorMode() === 'source',
   confirmedRevisionFor: text => documentSessionAdapter.confirmedRevisionFor(text),
   getCodePalette: (appearance) => resolveCodePaletteForPreview(appearance),

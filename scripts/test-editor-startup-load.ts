@@ -242,6 +242,27 @@ try {
       assert.ok(statisticsLoads.length > 0 && statisticsLoads.every(load => load.ready),
         'Real statistics worker loading must follow the current interactive surface');
       assert.ok(renderSettings.length > 0, 'Startup must exercise the real Preview bridge');
+      if (phase === 'startup' && expectedMode !== 'preview') {
+        const changes = await page.evaluate(async mode => {
+          const root = document.querySelector<HTMLElement>('.editor-host .cm-editor')!;
+          const content = root.querySelector<HTMLElement>('.cm-content')!;
+          const classes: string[] = [];
+          const observer = new MutationObserver(records => {
+            for (const change of records) classes.push(change.oldValue ?? '');
+          });
+          observer.observe(root, { attributes: true, attributeFilter: ['class'], attributeOldValue: true });
+          const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+          content.blur();
+          await frame();
+          content.focus();
+          await frame();
+          observer.disconnect();
+          classes.push(root.className);
+          return { focused: root.classList.contains('cm-focused'), missing: classes.filter(value =>
+            !value.split(' ').includes('meo-mode-' + mode) || !value.split(' ').includes('meo-git-gutter-hidden')) };
+        }, expectedMode);
+        assert.deepEqual(changes, { focused: true, missing: [] }, 'focus must not temporarily remove mode or gutter styles');
+      }
       assert.equal(renderSettings[0]!.language, custom ? 'zh-CN' : 'en',
         'Initial Preview request must capture the configured UI language');
       if (custom) assert.equal(renderSettings[0]!.fontSize, 32,
