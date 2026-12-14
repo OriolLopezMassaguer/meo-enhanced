@@ -313,7 +313,27 @@ function lineNumberExtensions(
     : [preference, lineNumbers({ formatNumber: formatSourceLineNumber }), highlightActiveLineGutter()];
 }
 
-export function createEditor({
+export function createEditor(options: CreateEditorOptions) {
+  return prepareEditor(options).mount();
+}
+
+/** State construction is synchronous. Only a first Live diagram can need
+ * the gap before the view takes ownership of DOM, listeners and resources. */
+export function prepareEditor(options: CreateEditorOptions) {
+  const creation = createEditorSteps(options);
+  const prepared = creation.next();
+  if (prepared.done) throw new Error('Missing editor state');
+  return {
+    discard: prepared.value,
+    mount() {
+      const mounted = creation.next();
+      if (!mounted.done || !mounted.value) throw new Error('Missing editor view');
+      return mounted.value;
+    }
+  };
+}
+
+function* createEditorSteps({
   parent,
   text: initialDocument,
   onApplyTransaction,
@@ -2999,6 +3019,18 @@ export function createEditor({
     ]
   });
 
+  const releasePresentationResources = () => {
+    mermaidDiagramPresentationConsumer.dispose();
+    imagePresentationFactory.dispose();
+    imagePresentationResourcePool.dispose();
+  };
+  yield () => {
+    releasePresentationResources();
+    tableColumnWidthAdapter.adapter.dispose();
+    tableCommandRuntime.dispose();
+    tableTransactionProvenanceAdapter.dispose();
+  };
+
   view = new EditorView({
     dispatchTransactions: (transactions, editorView) => {
       interactionContinuity?.captureBeforeTransactions(transactions);
@@ -3887,7 +3919,9 @@ export function createEditor({
       const sourceReady = opening && presentationMode === 'source' && !lightweightSourceSyntax
         ? prepareSourceSyntax(view, () => !editorDestroyed && currentMode === presentationMode && performance.now() < deadline)
         : undefined;
-      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      const joinInitialMeasure = opening?.atTop === true && presentationMode === 'live'
+        && !boundedEditorWork && !isLiveInputDerivedWorkPending(view.state);
+      if (!joinInitialMeasure) await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
       // Stable geometry can precede the input generation's idle refresh.
       // Observe its owner without registering new desired work or forcing IME.
       while (!editorDestroyed && currentMode === presentationMode
@@ -3902,7 +3936,8 @@ export function createEditor({
       let viewportSettled = false;
       const viewportReady = viewportController.whenPresentationSettled(
         Math.max(0, deadline - performance.now()),
-        () => !editorDestroyed && currentMode === presentationMode
+        () => !editorDestroyed && currentMode === presentationMode,
+        joinInitialMeasure
       ).then(() => { viewportSettled = true; });
       if (presentationMode === 'live') {
         let timeout: number | null = null;
@@ -4407,9 +4442,7 @@ export function createEditor({
       if (assessmentTimer !== null) clearTimeout(assessmentTimer);
       if (assessmentIdle !== null) cancelIdleCallback(assessmentIdle);
       view.destroy();
-      mermaidDiagramPresentationConsumer.dispose();
-      imagePresentationFactory.dispose();
-      imagePresentationResourcePool.dispose();
+      releasePresentationResources();
     },
     setText(textValue: string, resetHistory = false,
       { preservePendingNativeHistory = false }: { preservePendingNativeHistory?: boolean } = {}) {

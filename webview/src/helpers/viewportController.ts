@@ -2316,8 +2316,8 @@ export class ViewportController {
   }
 
   /** Waits for the post-reconfiguration height map, anchor projection, and visible block geometry. */
-  whenPresentationSettled(timeoutMs: number, isCurrent: () => boolean = () => true): Promise<void> {
-    return this.waitForStableViewport(timeoutMs, isCurrent, true);
+  whenPresentationSettled(timeoutMs: number, isCurrent: () => boolean = () => true, joinInitialMeasure = false): Promise<void> {
+    return this.waitForStableViewport(timeoutMs, isCurrent, true, joinInitialMeasure);
   }
 
   // A widget owns its busy flag until layout settles. Waiting for all busy
@@ -2326,7 +2326,8 @@ export class ViewportController {
     return this.waitForStableViewport(timeoutMs, isCurrent, false);
   }
 
-  private async waitForStableViewport(timeoutMs: number, isCurrent: () => boolean, waitForResources: boolean): Promise<void> {
+  private async waitForStableViewport(timeoutMs: number, isCurrent: () => boolean, waitForResources: boolean,
+    joinInitialMeasure = false): Promise<void> {
     if (this.destroyed || timeoutMs <= 0 && !this.hasActiveDocumentAnchorStabilization()) return;
     const deadline = performance.now() + timeoutMs;
     let previousSignature: string | null = null;
@@ -2415,7 +2416,10 @@ export class ViewportController {
           }
         });
       };
-      schedule();
+      // A new view already has a pending measure. Sample that pass once,
+      // then keep the regular frame boundaries between all further readings.
+      if (joinInitialMeasure) sample();
+      else schedule();
     });
   }
 

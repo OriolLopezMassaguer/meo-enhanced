@@ -132,7 +132,7 @@ let editingPreferences: EditingPreferences = { input: { ...defaultInputAssistanc
 let editingPreferencesRevision = -1;
 let shortcutHints = effectiveShortcuts(editingPreferences.shortcuts, webviewShortcutPlatform, editingPreferences.customShortcuts);
 
-type CreateEditorFactory = (typeof import('./editor'))['createEditor'];
+type EditorModule = typeof import('./editor');
 
 class TransientEditorLoadError extends Error {
   readonly originalError: unknown;
@@ -1703,7 +1703,9 @@ const editorNotice = createEditorNoticeController(
   () => handleEditorNoticeDismiss()
 );
 
-toolbar.replaceChildren(outlineBtn, formatGroup, previewFormatGroup, toolbarOverflowIndicator, toolbarOverflowSection, toolbarRight, findPanelElements.panel);
+// Leave the empty toolbar in the preload shell during theme and language
+// initialization. Its disconnected controls need no intermediate layout.
+const toolbarContents = [outlineBtn, formatGroup, previewFormatGroup, toolbarOverflowIndicator, toolbarOverflowSection, toolbarRight, findPanelElements.panel];
 
 const toolbarOverflowHomes = new Map<HTMLElement, Comment>();
 let toolbarOverflowLayoutKey = '';
@@ -1728,6 +1730,7 @@ const moveToolbarItemToOverflow = (item: HTMLElement): void => {
 };
 
 const syncToolbarOverflow = () => {
+  if (toolbar.classList.contains('meo-preload-toolbar')) return;
   // Keep mouse access to the same commands in a narrow VS Code split.
   const narrow = root.dataset.mode === 'source' ? 425 : 398;
   const moveChecks = toolbar.clientWidth <= narrow;
@@ -1860,9 +1863,12 @@ const editorWrapper = existingEditorWrapper instanceof HTMLElement ? existingEdi
 editorWrapper.classList.add('editor-wrapper', 'meo-preload-editor-shell');
 editorWrapper.setAttribute('aria-hidden', 'true');
 const prepareInitialShell = (): void => {
+  if (!toolbar.classList.contains('meo-preload-toolbar')) return;
+  toolbar.replaceChildren(...toolbarContents);
   toolbar.classList.remove('meo-preload-toolbar');
   toolbar.removeAttribute('aria-hidden');
   editorWrapper.classList.remove('meo-preload-editor-shell');
+  requestToolbarOverflow();
 };
 const revealInitialShell = (): void => {
   if (!startupLoadingPresentation.pending) return;
@@ -2426,7 +2432,7 @@ let pendingDiagnostics: any[] = [];
 let pendingRevealSelection: { anchor: number; head: number; focus?: boolean } | null = null;
 let pendingRevealDocumentFragment: string | null = null;
 let pendingEditorSurfaceRecoveryRaf: number | null = null;
-let createEditorFactoryPromise: Promise<CreateEditorFactory> | null = null;
+let editorModulePromise: Promise<EditorModule> | null = null;
 let editorFontSizePreference: EditorFontSizePreference = { mode: 'auto', value: 14 };
 let editorMouseWheelZoom = true;
 let editorLineHeight = DEFAULT_EDITOR_LINE_HEIGHT;
@@ -2590,17 +2596,16 @@ uiLanguageControl.element.addEventListener('click', (event) => {
   vscode.postMessage({ type: 'setUiLanguagePreference', language: preference });
 });
 
-const loadCreateEditorFactory = async (): Promise<CreateEditorFactory> => {
-  if (!createEditorFactoryPromise) {
-    createEditorFactoryPromise = import('./editor')
-      .then((mod) => mod.createEditor)
+const loadEditorModule = async (): Promise<EditorModule> => {
+  if (!editorModulePromise) {
+    editorModulePromise = import('./editor')
       .catch((error) => {
-        createEditorFactoryPromise = null;
+        editorModulePromise = null;
         throw new TransientEditorLoadError(error);
       });
   }
 
-  return createEditorFactoryPromise;
+  return editorModulePromise;
 };
 
 let editorBundleWarmupScheduled = false;
@@ -2614,7 +2619,7 @@ const scheduleEditorBundleWarmupAfterReady = () => {
   const warm = () => {
     // Wait one frame after full document readiness before warming the heavy editor bundle.
     window.requestAnimationFrame(() => {
-      void loadCreateEditorFactory().catch((error) => {
+      void loadEditorModule().catch((error) => {
         logWebviewRenderError('warmEditorBundleAfterReady', error);
       });
     });
@@ -3441,11 +3446,14 @@ const handleRecoveryOnlyEditorChange = (source: DocumentText, edit: DocumentText
   documentSessionAdapter.localRecoveryDraftChanged(source, edit);
 };
 
+let openingDiagram: Promise<unknown> | undefined;
+let invalidateOpeningMount: (() => void) | undefined;
+
 const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal): Promise<void> => {
   if (editor) return;
   const mountingIntent = editorModeApplication.getState().intentId;
   if (mode === 'live' && pendingInitialText && !signal.aborted) preloadOpeningFlowchart(pendingInitialText);
-  const createEditor = await loadCreateEditorFactory();
+  const { createEditor, prepareEditor } = await loadEditorModule();
   if (signal.aborted) return;
   await documentSessionAdapter.whenIdle();
   if (signal.aborted) return;
@@ -3454,7 +3462,7 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
   const initialDocument = documentSessionAdapter.readCurrentText();
   if (initialDocument === null) throw new Error('Document Session is not initialized');
 
-  editor = createEditor({
+  const options: Parameters<typeof createEditor>[0] = {
     documentBlocks: documentBlocks.port,
     parent: editorHost,
     text: codeMirrorDocumentText(initialDocument),
@@ -3560,14 +3568,42 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
         previewController.writeScrollTop(scrollTop);
       }
     }
-  });
+  };
+  // The layout worker runs while CodeMirror builds its state. Give its
+  // result one bounded opportunity to join the first DOM layout.
+  const diagram = openingDiagram;
+  openingDiagram = undefined;
+  if (diagram && mode === 'live' && initialEditorPresentationPending) {
+    const prepared = prepareEditor(options);
+    let invalidated = false;
+    const invalidate = () => { invalidated = true; };
+    invalidateOpeningMount = invalidate;
+    root.addEventListener('click', invalidate, true);
+    root.addEventListener('input', invalidate, true);
+    let timer: number | undefined;
+    try {
+      await Promise.race([diagram, new Promise<void>(resolve => { timer = window.setTimeout(resolve, 64); })]);
+    } finally {
+      window.clearTimeout(timer);
+      root.removeEventListener('click', invalidate, true);
+      root.removeEventListener('input', invalidate, true);
+      if (invalidateOpeningMount === invalidate) invalidateOpeningMount = undefined;
+    }
+    if (signal.aborted || editor || invalidated || initialText !== pendingInitialText
+      || initialDocument !== documentSessionAdapter.readCurrentText()) {
+      prepared.discard();
+      if (!signal.aborted && !editor) return mountEditorForMode(mode, signal);
+      return;
+    }
+    editor = prepared.mount();
+  } else editor = createEditor(options);
   markdownlint.mounted();
   editorScrollToTopController.setScrollElement(editor.view.scrollDOM);
   documentStatistics.schedule();
   syncGitDiffDetails();
   syncGitDiffLineHighlights();
   if (initialEditorPresentationPending) editorFocusController.armInitialEditorFocus();
-  editor.focus();
+  if (!editorHost.inert) editor.focus();
   pendingInitialText = null;
   failureNotice.clearFailureNotice(editorNoticeIssue.editorMount);
   if (mode === 'live') failureNotice.clearFailureNotice(editorNoticeIssue.liveModeUnavailable);
@@ -4284,6 +4320,25 @@ function receiveHostMessage(rawMessage: unknown): void {
   }
 
   const message = decodeHostToWebviewMessage(rawMessage);
+  // These notifications update independent surfaces, or carry no new
+  // editor inputs. All other messages conservatively invalidate preparation.
+  if (message && invalidateOpeningMount) {
+    switch (message.type) {
+      case 'previewRenderResult': case 'hostWindowFocusChanged': case 'documentSaveStateChanged':
+      case 'webviewVisibilityResult': case 'sidebarOutlineSubscription': case 'extensionFeaturesChanged':
+        break;
+      case 'imageIntrinsicSizes':
+        if (message.entries.length) invalidateOpeningMount();
+        break;
+      case 'documentViewsChanged':
+        if (message.views.some(view => view.codeBlockLanguages?.length) || documentBlocks.getDescriptors().length) invalidateOpeningMount();
+        break;
+      case 'gitBaselineChanged':
+        if (gitChangesGutterVisible) invalidateOpeningMount();
+        break;
+      default: invalidateOpeningMount();
+    }
+  }
   if (message?.type === 'requestSourceSelection') {
     const selection = sourceSelectionMenuSelection?.requestId === message.requestId ? sourceSelectionMenuSelection : undefined;
     if (selection) {
@@ -4387,7 +4442,7 @@ function receiveHostMessage(rawMessage: unknown): void {
       // Initialize them before its single accepted presentation is reusable.
       handleInit(message);
       if (openingMode === 'live' && !message.saveAsViewState && !message.readingPositionRestore) {
-        prepareLeadingLiveDiagram(message.text, mermaidDiagramRenderPool);
+        openingDiagram = prepareLeadingLiveDiagram(message.text, mermaidDiagramRenderPool);
       }
       openingPreview = message.openingPreview;
       previewAdapter.start({

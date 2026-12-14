@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index a75cdaf6caef51a98adee80a57536a9ca12a1e85..15a38224e4a94776bcd13dec441cfffea4b88e6b 100644
+index a75cdaf6caef51a98adee80a57536a9ca12a1e85..b15887269bc16d6db535bcfcd6befb9ac742722c 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -3185,7 +3185,7 @@
@@ -171,10 +171,17 @@ index a75cdaf6caef51a98adee80a57536a9ca12a1e85..15a38224e4a94776bcd13dec441cfffe
              this.viewport = this.getViewport(bias, this.scrollTarget);
              result |= this.updateForViewport();
          }
-@@ -6505,6 +6556,16 @@
+@@ -6505,6 +6556,23 @@
          let marginTop = 0.5 - Math.max(-0.5, Math.min(0.5, bias / 1000 /* VP.Margin */ / 2));
          let map = this.heightMap, oracle = this.heightOracle;
          let { visibleTop, visibleBottom } = this;
++        // A covered editor already has a fixed viewport before its first measure.
++        // Include its visible rows in the initial draw, counting the existing
++        // half-margin once. Normal measurement still corrects wrapping and widgets.
++        if (!this.viewport && this.view.dom.parentElement?.inert) {
++            let height = Math.min(window.innerHeight, this.view.dom.parentElement.clientHeight);
++            visibleBottom = Math.max(0, height + 10 /* VP.MinCoverMargin */ - 500 /* VP.Margin / 2 */);
++        }
 +        // A viewport crossing a compressed gap will be unscaled when mounted.
 +        // Projecting both edges independently overestimates the needed rows
 +        // and alternately grows and shrinks the window after a long jump.
@@ -188,7 +195,7 @@ index a75cdaf6caef51a98adee80a57536a9ca12a1e85..15a38224e4a94776bcd13dec441cfffe
          let viewport = new Viewport(map.lineAt(visibleTop - marginTop * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).from, map.lineAt(visibleBottom + (1 - marginTop) * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).to);
          // If scrollTarget is given, make sure the viewport includes that position
          if (scrollTarget) {
-@@ -6801,7 +6862,7 @@
+@@ -6801,7 +6869,7 @@
          this.scale = scale;
          this.viewports = viewports;
      }
@@ -197,7 +204,7 @@ index a75cdaf6caef51a98adee80a57536a9ca12a1e85..15a38224e4a94776bcd13dec441cfffe
          let vpHeight = 0, base = 0, domBase = 0;
          let vps = viewports.map(({ from, to }) => {
              let top = heightMap.lineAt(from, QueryType.ByPos, oracle, 0, 0).top;
-@@ -6811,7 +6872,7 @@
+@@ -6811,7 +6879,7 @@
          });
          if (heightMap.height - vpHeight < 10)
              return IdScaler;
@@ -206,7 +213,7 @@ index a75cdaf6caef51a98adee80a57536a9ca12a1e85..15a38224e4a94776bcd13dec441cfffe
          for (let obj of vps) {
              obj.domTop = domBase + (obj.top - base) * scale;
              domBase = obj.domBottom = obj.domTop + (obj.bottom - obj.top);
-@@ -8239,7 +8300,7 @@
+@@ -8239,7 +8307,7 @@
                      scrollScale = this.viewState.scaleY;
                  }
                  this.updateState = 1 /* UpdateState.Measuring */;
@@ -215,7 +222,7 @@ index a75cdaf6caef51a98adee80a57536a9ca12a1e85..15a38224e4a94776bcd13dec441cfffe
                  if (!changed && !this.measureRequests.length && this.viewState.scrollTarget == null)
                      break;
                  if (i > 5) {
-@@ -8289,10 +8350,17 @@
+@@ -8289,10 +8357,17 @@
                      }
                  if (redrawn)
                      this.docView.updateSelection(true);
@@ -234,7 +241,7 @@ index a75cdaf6caef51a98adee80a57536a9ca12a1e85..15a38224e4a94776bcd13dec441cfffe
                              this.viewState.scrollTarget = null;
                              scrollAnchorHeight = -1;
                              continue;
-@@ -8305,19 +8373,29 @@
+@@ -8305,19 +8380,29 @@
                                  !(browser.ios && this.inputState.lastIOSMomentumScroll > Date.now() - 100) &&
                                  (scroll == this.scrollDOM || this.hasFocus ||
                                      Math.max(this.inputState.lastWheelEvent, this.inputState.lastTouchTime) > Date.now() - 100)) {
@@ -273,7 +280,7 @@ index a75cdaf6caef51a98adee80a57536a9ca12a1e85..15a38224e4a94776bcd13dec441cfffe
              }
          }
 diff --git a/dist/index.js b/dist/index.js
-index bda68ef32c8741c3c3f85bcf877953496ccf6e20..ff7e3b69212e5f18b15d34138f7156aade12d77a 100644
+index bda68ef32c8741c3c3f85bcf877953496ccf6e20..fc14a5ff6a059d0bcb55ce69bc93b6a68502b1e4 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -3181,7 +3181,7 @@
@@ -445,10 +452,17 @@ index bda68ef32c8741c3c3f85bcf877953496ccf6e20..ff7e3b69212e5f18b15d34138f7156aa
              this.viewport = this.getViewport(bias, this.scrollTarget);
              result |= this.updateForViewport();
          }
-@@ -6500,6 +6551,16 @@
+@@ -6500,6 +6551,23 @@
          let marginTop = 0.5 - Math.max(-0.5, Math.min(0.5, bias / 1000 /* VP.Margin */ / 2));
          let map = this.heightMap, oracle = this.heightOracle;
          let { visibleTop, visibleBottom } = this;
++        // A covered editor already has a fixed viewport before its first measure.
++        // Include its visible rows in the initial draw, counting the existing
++        // half-margin once. Normal measurement still corrects wrapping and widgets.
++        if (!this.viewport && this.view.dom.parentElement?.inert) {
++            let height = Math.min(window.innerHeight, this.view.dom.parentElement.clientHeight);
++            visibleBottom = Math.max(0, height + 10 /* VP.MinCoverMargin */ - 500 /* VP.Margin / 2 */);
++        }
 +        // A viewport crossing a compressed gap will be unscaled when mounted.
 +        // Projecting both edges independently overestimates the needed rows
 +        // and alternately grows and shrinks the window after a long jump.
@@ -462,7 +476,7 @@ index bda68ef32c8741c3c3f85bcf877953496ccf6e20..ff7e3b69212e5f18b15d34138f7156aa
          let viewport = new Viewport(map.lineAt(visibleTop - marginTop * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).from, map.lineAt(visibleBottom + (1 - marginTop) * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).to);
          // If scrollTarget is given, make sure the viewport includes that position
          if (scrollTarget) {
-@@ -6796,7 +6857,7 @@
+@@ -6796,7 +6864,7 @@
          this.scale = scale;
          this.viewports = viewports;
      }
@@ -471,7 +485,7 @@ index bda68ef32c8741c3c3f85bcf877953496ccf6e20..ff7e3b69212e5f18b15d34138f7156aa
          let vpHeight = 0, base = 0, domBase = 0;
          let vps = viewports.map(({ from, to }) => {
              let top = heightMap.lineAt(from, QueryType.ByPos, oracle, 0, 0).top;
-@@ -6806,7 +6867,7 @@
+@@ -6806,7 +6874,7 @@
          });
          if (heightMap.height - vpHeight < 10)
              return IdScaler;
@@ -480,7 +494,7 @@ index bda68ef32c8741c3c3f85bcf877953496ccf6e20..ff7e3b69212e5f18b15d34138f7156aa
          for (let obj of vps) {
              obj.domTop = domBase + (obj.top - base) * scale;
              domBase = obj.domBottom = obj.domTop + (obj.bottom - obj.top);
-@@ -8234,7 +8295,7 @@
+@@ -8234,7 +8302,7 @@
                      scrollScale = this.viewState.scaleY;
                  }
                  this.updateState = 1 /* UpdateState.Measuring */;
@@ -489,7 +503,7 @@ index bda68ef32c8741c3c3f85bcf877953496ccf6e20..ff7e3b69212e5f18b15d34138f7156aa
                  if (!changed && !this.measureRequests.length && this.viewState.scrollTarget == null)
                      break;
                  if (i > 5) {
-@@ -8284,10 +8345,17 @@
+@@ -8284,10 +8352,17 @@
                      }
                  if (redrawn)
                      this.docView.updateSelection(true);
@@ -508,7 +522,7 @@ index bda68ef32c8741c3c3f85bcf877953496ccf6e20..ff7e3b69212e5f18b15d34138f7156aa
                              this.viewState.scrollTarget = null;
                              scrollAnchorHeight = -1;
                              continue;
-@@ -8300,19 +8368,29 @@
+@@ -8300,19 +8375,29 @@
                                  !(browser.ios && this.inputState.lastIOSMomentumScroll > Date.now() - 100) &&
                                  (scroll == this.scrollDOM || this.hasFocus ||
                                      Math.max(this.inputState.lastWheelEvent, this.inputState.lastTouchTime) > Date.now() - 100)) {

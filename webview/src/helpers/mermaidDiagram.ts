@@ -418,7 +418,7 @@ export function preloadOpeningFlowchart(text: string): void {
 /** Only after accepting Live init and its theme. The first closed root
  * fence can start layout before the editor loads. A widget joins by exact
  * source/config/theme, never by the resource hint or document position. */
-export function prepareLeadingLiveDiagram(text: string, pool: MermaidDiagramRenderResources): void {
+export function prepareLeadingLiveDiagram(text: string, pool: MermaidDiagramRenderResources): Promise<unknown> | undefined {
   if (!hasOpeningFlowchart(text, true)) return;
   const prefix = text.slice(0, 2048);
   const state = EditorState.create({ doc: text.length > prefix.length
@@ -430,7 +430,7 @@ export function prepareLeadingLiveDiagram(text: string, pool: MermaidDiagramRend
   if (!canPrepareMermaidWhileScrolling(source)) return;
   const request = mermaidRenderRequest(source, getMermaidThemeSignature());
   const group = pool.acquireGroup();
-  void group.createLeaf().render({ ...request, interactive: true }).finally(() => group.end());
+  return group.createLeaf().render({ ...request, interactive: true }).finally(() => group.end());
 }
 
 export function loadMermaidRuntime(signal?: AbortSignal): Promise<MermaidRuntime> {
@@ -771,6 +771,14 @@ export class MermaidDiagramWidget extends WidgetType {
 
   get estimatedHeight(): number {
     const contentWidth = currentMermaidContentWidth();
+    if (!this.intrinsicSvg) {
+      const cached = this.presentationFactory.getCached(mermaidRenderRequest(this.diagramText, this.themeSignature));
+      if (cached?.ok) {
+        this.intrinsicSvg = cached.svg;
+        this.measuredHeight = estimateCachedMermaidHeight(cached.svg, contentWidth);
+        this.measuredContentWidth = contentWidth;
+      }
+    }
     const measuredHeight = Math.abs(contentWidth - this.measuredContentWidth) <= 1
       ? this.measuredHeight
       : estimateCachedMermaidHeight(this.intrinsicSvg ?? undefined, contentWidth);

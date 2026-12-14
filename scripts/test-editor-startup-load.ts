@@ -28,8 +28,24 @@ async function checkEditorModulePreload(browser: Awaited<ReturnType<typeof launc
   let sawModules!: () => void;
   const modulesRequested = new Promise<void>(resolve => { sawModules = resolve; });
   const requests = new Map<string, number>();
+  let replaceDuringPreparation = false;
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     const relative = decodeURIComponent(new URL(request.url).pathname).slice(1);
+    if (replaceDuringPreparation && relative === 'editor.js' && !new URL(request.url).search) {
+      return new Response(`
+        import { prepareEditor as prepare } from '/editor.js?real';
+        export { createEditor } from '/editor.js?real';
+        export function prepareEditor(options) {
+          const prepared = prepare(options);
+          queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'docChanged', version: 2, text: '# Replacement document' }
+          })));
+          return {
+            mount() { throw new Error('Mounted an obsolete opening state'); },
+            discard() { prepared.discard(); window.discardedOpening = true; }
+          };
+        }`, { headers: { 'Content-Type': 'text/javascript' } });
+    }
     if (relative === 'math.html') return new Response(`<!doctype html><html data-meo-prepare-math>
       <link rel="stylesheet" href="/katex/katex-embedded.css">
       <script>window.acquireVsCodeApi = () => ({ postMessage() {} })</script>
@@ -123,6 +139,29 @@ async function checkEditorModulePreload(browser: Awaited<ReturnType<typeof launc
     await mathPage.waitForFunction(() => ['KaTeX_Main', 'KaTeX_Math', 'KaTeX_Size2'].every(name =>
       Array.from(document.fonts).some(face => face.family === name && face.status === 'loaded')), { timeout: 5000 });
     await mathPage.close();
+    // Deliver a newer Host revision exactly between state creation and DOM
+    // attachment. The first diagram remains unresolved throughout the handoff.
+    replaceDuringPreparation = true;
+    const replacement = await context.newPage();
+    await replacement.setCacheEnabled(false);
+    replacement.on('pageerror', error => errors.push(String(error)));
+    await replacement.evaluateOnNewDocument(init => {
+      const text = '```mermaid\nflowchart LR\nA --> B\n```\n\nOld document';
+      (window as any).mermaid = { initialize() {}, render: () => new Promise(() => {}) };
+      (window as any).acquireVsCodeApi = () => ({ postMessage(message: any) {
+        if (message.type === 'ready') window.dispatchEvent(new MessageEvent('message', { data: {
+          ...init, pageId: message.pageId, mode: 'live', text, version: 1, savedRevision: { version: 1, text }
+        } }));
+      } });
+    }, init);
+    await replacement.goto(server.url.href);
+    await replacement.waitForFunction(() => !document.querySelector('.meo-startup-loading')
+      && document.querySelector('.editor-host:not([inert]) .cm-content')?.textContent?.includes('Replacement document'),
+    { timeout: 10000 });
+    assert.equal(await replacement.evaluate(() => (window as any).discardedOpening), true);
+    assert.equal(await replacement.$$eval('.cm-editor', nodes => nodes.length), 1);
+    assert.deepEqual(errors, []);
+    await replacement.close();
     console.log('Editor module prepared before shell execution and reused by Source mount');
   } finally { releaseShell(); await context.close(); server.stop(true); }
 }
