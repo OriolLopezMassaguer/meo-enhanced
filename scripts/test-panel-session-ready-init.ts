@@ -338,6 +338,11 @@ for (const outcome of ['ready', 'stale', 'pending', 'failure', 'wiki', 'style'] 
   }) as never, { version: book.version, text: book.text });
   try {
     if (outcome === 'stale') { book.version++; book.text = 'Edited\n' + book.text; }
+    if (outcome === 'ready') {
+      for (let attempt = 0; attempt < 50 && !indexed.length; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
+      assert.equal(indexed.length, 1, 'The idle worker can prepare the full index before the page handshake');
+      assert.ok(!sent.some(message => message.type === 'init'));
+    }
     await test.handleMessage({ type: 'ready', pageId });
     assert.deepEqual(sources, [first.slice(0, -1)]);
     const init = decodeInitMessage(sent.find(message => message.type === 'init'));

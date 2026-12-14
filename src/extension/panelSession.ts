@@ -311,6 +311,12 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   let preparedPreview: InitMessage['openingPreview'];
   const hint = params.previewHint?.options;
   const openingVersion = openingRevision?.version;
+  const readPreviewPreset = () => {
+    const stored = context.globalState.get(PREVIEW_PRESET_STATE_KEY);
+    return isPreviewPresetId(stored)
+      && (!stored.startsWith('user:') || params.getCustomPreviewPresets?.().some(preset => preset.id === stored))
+      && !params.getDisabledPreviewPresets?.().includes(stored) ? stored : stored === undefined ? undefined : 'default';
+  };
   if (persistedEditorMode === 'preview' && hint && !saveAsViewState && openingRevision
     && openingRevision.text.length >= 1_000_000 && !getLargeDocumentOptimizationEnabled()) {
     const section = openingPreviewSection(normalizeDocumentText(openingRevision.text));
@@ -322,6 +328,16 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       })]).then(([requestId, { document: manifest, ...value }]) => {
         if (requestId && !manifest && !disposed && openingRevision && document.version === openingVersion) {
           preparedPreview = { type: 'previewRenderResult', requestId, result: { ok: true, value } };
+          // The section has released the worker. Build the unpublished index
+          // while VS Code loads the page and transfers the document. The worker
+          // still checks the owner and every actual render input at open time.
+          if (params.preparePreviewWindow && (readPreviewPreset() ?? 'default') === 'default'
+            && hint.uiLanguage === getUiLanguage() && !!hint.latexDelimiters === getLatexDelimitersEnabled(documentUri)
+            && !(getRestoreReadingPositionOnOpen() && !viewNavigation.hasPendingExplicitNavigation() && readingPosition.readInitial())
+            && !openingRevision.text.includes('[[')) {
+            void params.preparePreviewWindow(normalizeDocumentText(openingRevision.text), hint)
+              .catch(() => { /* Normal open retries independently. */ });
+          }
         }
       }).catch(() => { /* The normal render request owns error reporting. */ });
     }
@@ -655,12 +671,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       ...(initialMode === 'preview' && preparedPreview && openingVersion === document.version && !readingPositionRestore
         ? { openingPreview: preparedPreview } : {}),
       pageId,
-      previewPreset: (() => {
-        const stored = context.globalState.get(PREVIEW_PRESET_STATE_KEY);
-        return isPreviewPresetId(stored)
-          && (!stored.startsWith('user:') || params.getCustomPreviewPresets?.().some(preset => preset.id === stored))
-          && !params.getDisabledPreviewPresets?.().includes(stored) ? stored : stored === undefined ? undefined : 'default';
-      })(),
+      previewPreset: readPreviewPreset(),
       customPreviewPresets: params.getCustomPreviewPresets?.() ?? [],
       previewPresetPreferences,
       previewPresetDiagnostics: params.getPreviewPresetDiagnostics?.() ?? [],
@@ -717,15 +728,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     };
     if (disposed || activePageId !== pageId) return false;
     preparedPreview = undefined;
-    const posting = postToWebview(encodeInitMessage(message, payload));
-    // Start the full index after dispatching the small rendered section. The
-    // Host can be busy synchronizing Markdown before the Webview calls back.
-    if (message.openingPreview && hint && params.preparePreviewWindow
-      && (message.previewPreset ?? 'default') === 'default' && hint.uiLanguage === message.uiLanguage
-      && !!hint.latexDelimiters === !!message.latexDelimiters && !initialText.includes('[[')) {
-      void params.preparePreviewWindow(initialText, hint).catch(() => { /* Normal open retries independently. */ });
-    }
-    const posted = await posting;
+    const posted = await postToWebview(encodeInitMessage(message, payload));
     if (posted && activePageId === pageId) {
       markdownlint.ready();
       await postToWebview({ type: 'hostWindowFocusChanged', focused: vscode.window.state.focused } satisfies HostEditorEvent);
