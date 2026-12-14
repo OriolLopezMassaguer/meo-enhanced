@@ -1,4 +1,4 @@
-export const imageNamingModes = ['dateTime', 'imageSequence', 'documentSequence', 'timestamp'] as const;
+export const imageNamingModes = ['auto', 'dateTime', 'imageSequence', 'documentSequence', 'timestamp'] as const;
 export type ImageNamingMode = typeof imageNamingModes[number];
 
 export type ImageStoragePreferences = {
@@ -9,7 +9,11 @@ export type ImageStoragePreferences = {
 };
 
 export const defaultImageStorage: ImageStoragePreferences = {
-  mode: 'default', folder: 'assets', rule: '${fileDirname}/assets', naming: 'documentSequence'
+  mode: 'perDocument', folder: 'assets', rule: '${fileDirname}/assets', naming: 'auto'
+};
+
+export const previousImageStorage: ImageStoragePreferences = {
+  ...defaultImageStorage, mode: 'default', naming: 'documentSequence'
 };
 
 export type ImageLocationState = {
@@ -30,6 +34,7 @@ export function decodeImageStorage(value: unknown): ImageStoragePreferences | nu
     || candidate.folder.length > 4096 || candidate.rule.length > 4096
     || (candidate.naming !== undefined && !imageNamingModes.includes(candidate.naming as ImageNamingMode))) return null;
   return { mode: candidate.mode as ImageStoragePreferences['mode'], folder: candidate.folder, rule: candidate.rule,
+    // A persisted rule without naming predates automatic naming.
     naming: (candidate.naming as ImageNamingMode | undefined) ?? 'documentSequence' };
 }
 

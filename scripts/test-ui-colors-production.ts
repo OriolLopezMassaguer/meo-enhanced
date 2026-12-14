@@ -213,7 +213,7 @@ try {
   await page.mouse.move(0, 0);
   await checkSemanticColors('native dark');
   await checkPlaceholders('native dark');
-  assert.deepEqual(await page.$$eval('.settings-tab-label', elements => elements.map(e => e.textContent)), ['常规', '外观', '输入辅助', '图片保存', '预览预设', '快捷键', '关于']);
+  assert.deepEqual(await page.$$eval('.settings-tab-label', elements => elements.map(e => e.textContent)), ['常规', '外观', '输入辅助', '图片与附件', '预览预设', '快捷键', '关于']);
   assert.equal(await page.$('.settings-tab[data-tab="extensions"]'), null, 'Theme changes keep unpublished Extras hidden');
   await page.click('.settings-tab[data-tab="general"]'); await page.keyboard.press('ArrowUp');
   assert.equal(await page.$eval('.settings-tab[aria-selected="true"]', e => (e as HTMLElement).dataset.tab), 'about');

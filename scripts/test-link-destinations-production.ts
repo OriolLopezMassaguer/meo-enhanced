@@ -6,6 +6,7 @@ import { launchTestBrowser } from './browser-test-helpers';
 import { defaultInputAssistance } from '../src/foundation/editingPreferences';
 import { assessLargeDocument } from '../src/foundation/largeDocument';
 import { encodeMarkdownPath } from '../src/foundation/linkDestination';
+import { previousImageStorage } from '../src/foundation/imageStorage';
 import { saveClipboardImageFile } from '../src/host/clipboardImageSave';
 import type { SaveImageFromClipboardRequest } from '../src/protocol/clipboardImageSave';
 
@@ -20,22 +21,23 @@ try {
   await page.addStyleTag({ path: 'webview/src/styles.css' });
   await page.addScriptTag({ content: await build.outputs[0]!.text() });
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j6L0AAAAASUVORK5CYII=', 'base64');
-  await page.exposeFunction('__saveImageForReuse', async (message: SaveImageFromClipboardRequest, caseName: string) => {
+  await page.exposeFunction('__saveImageForReuse', async (message: SaveImageFromClipboardRequest, caseName: string, upgraded: boolean) => {
     const saved = await saveClipboardImageFile({ documentFsPath: path.join(imageRoot, caseName, '重复 图片[甲]#50%.md'),
+      imageStorage: upgraded ? previousImageStorage : undefined,
       extension: message.extension, contents: Buffer.from(message.imageData.split(',')[1], 'base64') });
     return { type: 'savedImagePath', requestId: message.requestId,
       result: { ok: true, value: { path: saved.relativePath, fileName: saved.fileName } } };
   });
-  for (const mode of ['live', 'source']) for (const large of [false, true]) {
-    const caseName = `${mode}-${large ? 'large' : 'ordinary'}`;
+  for (const mode of ['live', 'source']) for (const large of [false, true]) for (const upgraded of [false, true]) {
+    const caseName = `${mode}-${large ? 'large' : 'ordinary'}-${upgraded ? 'upgraded' : 'new'}`;
     const original = 'Before\n\n' + (large ? 'Plain filler.\n\n'.repeat(4_100) : '') + 'After\n\n';
     assert.equal(assessLargeDocument(original).boundedEditorWork, large);
-    const result = await page.evaluate(async ({ mode, large, original, caseName, imageBase64 }) => {
+    const result = await page.evaluate(async ({ mode, large, upgraded, original, caseName, imageBase64 }) => {
       const scope = window as any, harness = scope.TableStabilityHarness;
       harness.setImageSrcResolver(() => 'data:image/png;base64,' + imageBase64);
       harness.initializeImageHandling({ postMessage(message: any) {
         if (message.type === 'saveImageFromClipboard') {
-          void scope.__saveImageForReuse(message, caseName).then((response: any) => harness.handleSavedImagePath(response));
+          void scope.__saveImageForReuse(message, caseName, upgraded).then((response: any) => harness.handleSavedImagePath(response));
         }
       } });
       const editor = harness.createEditor({ parent: document.getElementById('app')!, text: original,
@@ -68,17 +70,18 @@ try {
         return { insertions, after, undone, redone: editor.getText(), focused,
           selection: { from: selection.from, to: selection.to }, undoDepth };
       } finally { editor.destroy(); }
-    }, { mode, large, original, caseName, imageBase64: png.toString('base64') });
-    const fileName = '重复 图片[甲]#50%-1.png';
-    const markdown = `![${fileName.replace(/[\\`*_[\]<>&]/g, '\\$&')}](${encodeMarkdownPath('assets/' + fileName)})`;
+    }, { mode, large, upgraded, original, caseName, imageBase64: png.toString('base64') });
+    const fileName = upgraded ? '重复 图片[甲]#50%-1.png' : 'image-1.png';
+    const directory = upgraded ? 'assets' : 'assets/重复 图片[甲]#50%';
+    const markdown = `![${fileName.replace(/[\\`*_[\]<>&]/g, '\\$&')}](${encodeMarkdownPath(directory + '/' + fileName)})`;
     assert.deepEqual(result.insertions, [markdown, markdown], caseName + ': repeated paste reuses the final Host path and name');
     assert.equal(result.after, original + markdown + markdown);
     assert.deepEqual(result.selection, { from: result.after.length, to: result.after.length });
     assert.ok(result.focused && result.undoDepth > 0, caseName + ': image paste retains editor focus and history');
     assert.equal(result.undone, original);
     assert.equal(result.redone, result.after);
-    assert.deepEqual(await readdir(path.join(imageRoot, caseName, 'assets')), [fileName], caseName + ': only one image file exists');
-    assert.deepEqual(await readFile(path.join(imageRoot, caseName, 'assets', fileName)), png);
+    assert.deepEqual(await readdir(path.join(imageRoot, caseName, directory)), [fileName], caseName + ': only one image file exists');
+    assert.deepEqual(await readFile(path.join(imageRoot, caseName, directory, fileName)), png);
   }
   await page.evaluate(() => (window as any).TableStabilityHarness.setImageSrcResolver((url: string) => url));
   const paths = [

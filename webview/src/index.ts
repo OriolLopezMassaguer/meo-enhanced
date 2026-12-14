@@ -3392,7 +3392,7 @@ const quickActions = createQuickActions({
   registerInput: input => editorFocusController.registerInput(input),
   focusEditor: () => getActiveEditorMode() === 'preview' ? quickActionsButton.focus() : editor?.focus(),
   extra: () => [
-    ...(getActiveEditorMode() !== 'preview' && editor && !editor.view.state.readOnly ? [attachmentOrganizer.action] : []),
+    ...(canOrganizeAttachments() ? [attachmentOrganizer.action] : []),
     { icon: ListTree, titles: ['文档目录', 'Document outline'], run: () => setOutlineVisible(!outlineController.isVisible()) },
     ...(getActiveEditorMode() !== 'preview' ? [{ icon: Hash, titles: ['跳转到行', 'Go to line'] as const, run: () => lineJumpInput.focus() }] : []),
     { icon: PanelTop, titles: editingPreferences.toolbarLayout === 'compact' ? fullToolbarTitles : ['显示精简工具栏', 'Use compact toolbar'],
@@ -4012,12 +4012,15 @@ const editorToast = createEditorToast(editorSurface, (card, kind, dialog) => {
   const background = dialog ? getComputedStyle(dialog).backgroundColor : getDocumentSurfacePalette(getActiveEditorMode() === 'preview').background;
   applyToastPalette(card, background, kind === 'info' ? 'accent-text' : kind);
 });
+function canOrganizeAttachments() {
+  return getActiveEditorMode() !== 'preview' && !!editor && !editor.view.state.readOnly;
+}
 const attachmentOrganizer = createAttachmentOrganizer({
   toast: editorToast.show,
   language: () => activeUiLanguage,
   prepare: () => editor?.prepareAttachmentEdit() ?? null,
   focusEditor: () => editor?.focus(),
-  editing: () => getActiveEditorMode() !== 'preview',
+  editing: canOrganizeAttachments,
   request: (text, signal, review) => editorServicesTransport.request({ action: 'organizeAttachments', text }, signal, review),
   registerInput: input => editorFocusController.registerInput(input)
 });
@@ -4102,7 +4105,14 @@ const refreshUiColors = () => {
   previewController.refreshDocumentBackground(refreshMermaid);
   outlineController.refreshAppearance(); documentViews?.refreshAppearance();
 };
-const imageLocationSettings = createImageLocationSettings({ language: activeUiLanguage, request: request => imageStorageTransport.request(request) });
+const imageLocationSettings = createImageLocationSettings({
+  language: activeUiLanguage, request: request => imageStorageTransport.request(request),
+  canOrganize: canOrganizeAttachments,
+  organize: () => {
+    settingsWindow?.close();
+    void attachmentOrganizer.action.run();
+  }
+});
 const previewPresetTransport = createPreviewPresetTransport(request => vscode.postMessage(request));
 const previewPresetSettings = createPreviewPresetSettings({
   toast: editorToast.show,

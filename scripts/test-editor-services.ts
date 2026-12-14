@@ -236,8 +236,9 @@ try {
     if (choice === 'folder') return { choice, revision };
     return { choice: 'confirm', revision, selected: choice === 'external' ? [0] : [] };
   };
+  let storage: import('../src/host/imageStorage').ImageStorageContext = { documentFsPath: sourcePath };
   const organize = (text: string, signal = new AbortController().signal, show = review) => organizeDocumentAttachments({
-    text, signal, review: show, document: URI.file(sourcePath) as any, language: 'en', imageRoots: async () => [base],
+    text, signal, review: show, readImageStorage: () => storage, document: URI.file(sourcePath) as any, language: 'en', imageRoots: async () => [base],
     readReferences: async value => documentReferences(value).references.filter(ref => isLocalReference(ref.target))
   });
   const rewrite = (text: string, edits: readonly { from: number; to: number; insert: string }[]) =>
@@ -268,6 +269,7 @@ try {
   assert.equal(await fs.readFile(path.join(base, 'a b.png'), 'utf8'), 'image');
   choices = ['confirm'];
   assert.deepEqual((await organize(output)).attachmentEdits, []);
+  assert.equal(messages.at(-1)!.items.filter(item => item.inPlace).length, 4, 'unique files already at the destination are counted once');
   assert.equal((await fs.readdir(target)).length, 5);
   choices = ['confirm'];
   assert.equal(rewrite(input, (await organize(input)).attachmentEdits), output, 'retry after undo reuses identical files');
@@ -287,6 +289,7 @@ try {
   assert.equal(await fs.readFile(path.join(chosen, 'outside.txt'), 'utf8'), 'private');
   assert.equal(await fs.readFile(outside, 'utf8'), 'private');
   const wire = (value: unknown) => decodeEditorServiceResponse({ type: 'editorServiceResult', requestId: 'x', result: { ok: true, value } });
+  assert.equal(wire({ attachmentReview: { ...messages[0], items: [{ ...messages[0].items[0], inPlace: 1 }] } }), null);
   assert.ok(wire(organized));
   assert.ok(wire({ attachmentReview: messages[0] }));
   assert.equal(wire({ attachmentReview: { ...messages[0], items: [{ kind: 'image', bytes: -1 }] } }), null);
@@ -308,8 +311,9 @@ try {
   assert.equal(rewrite(book, (await manual('./整理 资料')).attachmentEdits), '[book](./整理%20资料/book.pdf#page=2)');
   assert.equal(await fs.readFile(path.join(notes, '整理 资料', 'book.pdf'), 'utf8'), 'document');
   assert.equal(rewrite(book, (await manual(chosen)).attachmentEdits), '[book](./user%20folder/book.pdf#page=2)');
+  const otherDrivePath = /^z:/i.test(notes) ? 'Y:/newFolder' : 'Z:/newFolder';
   const invalidPaths = ['//server/folder', 'file:///notes', 'book.pdf', '  '];
-  if (process.platform === 'win32') invalidPaths.push(/^z:/i.test(notes) ? 'Y:/newFolder' : 'Z:/newFolder', 'images/CON', 'C:relative', 'images/bad*name');
+  if (process.platform === 'win32') invalidPaths.push(otherDrivePath, 'images/CON', 'C:relative', 'images/bad*name');
   const retried = await organize(book, undefined, async ({ revision, keepInput, folderError }) => {
     if (revision > 1) { assert.equal(keepInput, true); assert.ok(folderError); }
     return { choice: 'confirm', revision, selected: [], destination: invalidPaths[revision - 1] ?? '../公共附件' };
@@ -318,6 +322,31 @@ try {
   assert.equal(wire({ attachmentEdits: [organized.attachmentEdits[0], organized.attachmentEdits[0]] }), null);
   assert.equal(wire({ attachmentEdits: [{ from: 0, to: 2, insert: 'bad\nline' }] }), null);
   assert.equal(decodeEditorServiceRequest(request({ action: 'organizeAttachments', text: 5 })), null);
+  for (const [config, expected] of [
+    [{ imageStorage: { mode: 'default', folder: 'images', rule: 'unused' } }, './images'],
+    [{ imageStorage: { mode: 'perDocument', folder: 'files', rule: 'unused' } }, './files/方案'],
+    [{ imageStorage: { mode: 'advanced', folder: 'unused', rule: '../shared/${fileBasenameNoExtension}' } }, '../shared/方案'],
+    [{ configuredFolder: 'old', workspaceFsPath: base }, '../old']
+  ] as const) {
+    storage = { documentFsPath: sourcePath, ...config };
+    const result = await organize(book, undefined, async ({ revision, relative }) => {
+      assert.equal(relative, expected);
+      return { choice: 'confirm', revision, selected: [] };
+    });
+    assert.equal(rewrite(book, result.attachmentEdits), '[book](' + expected + '/book.pdf#page=2)');
+    assert.equal(await fs.readFile(path.resolve(notes, expected, 'book.pdf'), 'utf8'), 'document');
+    await manual('./整理 资料');
+    await organize(book, undefined, async preview => { assert.equal(preview.relative, expected); return undefined; });
+  }
+  if (process.platform === 'win32') {
+    storage = { documentFsPath: sourcePath, imageStorage: { mode: 'advanced', folder: 'unused', rule: otherDrivePath } };
+    const otherDrive = await organize(book, undefined, async preview => {
+      assert.equal(preview.relative, null); assert.match(preview.folderError ?? '', /same drive/);
+      return { choice: 'confirm', revision: preview.revision, selected: [], destination: './same-drive' };
+    });
+    assert.equal(rewrite(book, otherDrive.attachmentEdits), '[book](./same-drive/book.pdf#page=2)');
+  }
+  storage = { documentFsPath: sourcePath };
   const session = createEditorServiceSession(doc, undefined, organize);
   const command = request({ action: 'organizeAttachments', text: input });
   const work = session.handle(command, async () => true);

@@ -46,6 +46,7 @@ function isReview(value: unknown): value is AttachmentReview {
     && (value.relative === null || pathLabel(value.relative))
     && Array.isArray(value.items) && value.items.length <= maxAttachmentFiles && value.items.every(item =>
       record(item) && (item.kind === 'image' || item.kind === 'media' || item.kind === 'other')
+      && (item.inPlace === undefined || typeof item.inPlace === 'boolean')
       && natural(item.bytes) && natural(item.references) && (item.externalPath === undefined || pathLabel(item.externalPath)))
     && Array.isArray(value.missing) && value.missing.length <= maxCheckCharacters / 4
     && value.missing.every((path: unknown) => typeof path === 'string' && path.length <= maxCheckCharacters)

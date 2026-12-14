@@ -8557,6 +8557,9 @@ html[data-meo-ui-contrast='high'] .cm-editor :is(.meo-md-html-table-context-trig
 }
 .settings-window::backdrop { background: var(--meo-ui-scrim); }
 .settings-layout { flex: 1; display: grid; grid-template-columns: 202px minmax(0, 1fr); min-height: 0; }
+@media (min-width: 661px) {
+  .settings-layout:lang(en) { grid-template-columns: 240px minmax(0, 1fr); }
+}
 .settings-navigation {
   min-height: 0; min-width: 0; display: flex; flex-direction: column; padding: 15px 12px 12px;
   border-right: 1px solid var(--meo-ui-separator);
@@ -9269,7 +9272,9 @@ html[data-meo-ui-contrast='normal'] .meo-input-suggestions:not(.meo-narrow-sugge
 .image-location-token { position: relative; height: auto; min-height: 27px; padding: 4px 8px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .image-location-feedback { margin: 0; min-height: 18px; color: var(--meo-ui-text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .image-location-feedback.is-error { color: var(--meo-ui-danger, #be1100); }
-.image-location-retry { justify-self: start; }
+.image-location-retry, .image-location-organize { justify-self: start; }
+.image-location-organize { max-width: 100%; height: auto; padding-block: 5px; white-space: normal; }
+.image-location-feedback ~ .settings-section { margin-top: 20px; }
 @media (max-width: 520px) {
   .image-location-preview { grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .image-location-preview dd + dt { margin-top: 5px; }
@@ -9993,6 +9998,7 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 }
 .meo-attachment-stats { flex-wrap: wrap; gap: 6px 14px; font-variant-numeric: tabular-nums; }
 .meo-attachment-stats strong { margin-right: auto; }
+.meo-attachment-stats span[hidden] { display: none; }
 .meo-attachment-stats span { color: var(--meo-ui-text-muted-on-raised); font-size: 12px; }
 .meo-attachment-external, .meo-attachment-review details {
   border-top: 1px solid var(--meo-ui-separator); margin-top: 14px; padding-top: 12px;

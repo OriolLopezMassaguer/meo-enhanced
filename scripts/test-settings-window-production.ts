@@ -214,7 +214,7 @@ try {
             const respond=value=>queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value}}})));
             const preview=(revision,extra={})=>respond({attachmentReview:{revision,...extra,documentName:'方案.md',folder:'D:/Projects/docs/assets/方案',
               relative:revision===1?'./assets/方案':'./images',
-              items:[...Array.from({length:7},()=>({kind:'image',bytes:18350,references:1})),
+              items:[...Array.from({length:7},(_,i)=>({kind:'image',bytes:18350,references:1,inPlace:revision===1&&i<2})),
                 {kind:'other',bytes:64400,references:1,externalPath:'D:/Downloads/产品需求调研报告.pdf'}],
               missing:['demo-assets/meo-logo.png','./assets/local-preview.svg','./images/illustration.png','../reference/guide.pdf','../archive/overview.png']}});
             window.__reviewDecision=d=>{
@@ -930,6 +930,7 @@ try {
       assert.equal(await page.$eval(check, input => getComputedStyle(input).cursor), 'pointer');
       assert.ok(await page.$eval(modal, el => el.matches(':modal') && !el.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked &&
         !el.querySelector('details')!.open && el.querySelector('.meo-attachment-stats')!.textContent!.includes('7')));
+      assert.equal(await page.$eval('.meo-attachment-in-place', el => el.textContent), large ? 'Already in folder: 2' : '已在目标目录 2');
       await capture(large ? 'attachments-light' : 'attachments-dark');
       await page.click(check);
       await page.click(modal + ' summary');
@@ -940,6 +941,7 @@ try {
       await page.waitForFunction(() => document.querySelector<HTMLInputElement>('#meo-attachment-path')?.value === './images');
       assert.ok(await page.$eval(modal, el => el.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked && el.querySelector('details')!.open &&
         el.querySelector('.meo-attachment-stats')!.textContent!.includes('8')));
+      assert.ok(await page.$eval('.meo-attachment-in-place', el => !el.getClientRects().length));
       await page.setViewport({ width: 320, height: 370 });
       assert.ok(await page.$eval(modal, el => el.scrollWidth <= el.clientWidth && el.querySelector('footer')!.getBoundingClientRect().bottom <= innerHeight &&
         el.querySelector('.meo-review-body')!.scrollWidth <= el.querySelector('.meo-review-body')!.clientWidth));
@@ -1016,6 +1018,18 @@ try {
         await chord('z');
         assert.equal((await editor()).text, original);
       }
+      await page.click('.more-tools-wrapper > .format-button');
+      await page.click('.more-tools-settings-button');
+      await page.click('.settings-tab[data-tab=images]');
+      await page.waitForSelector('.image-location-organize:enabled');
+      await page.$eval('.image-location-organize', el => el.scrollIntoView({block: 'center'}));
+      await capture(large ? 'organize-settings-light' : 'organize-settings-dark');
+      await page.click('.image-location-organize');
+      await page.waitForSelector(modal);
+      assert.equal(await page.$('.settings-window[open]'), null);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector(modal, { hidden: true });
+      assert.equal((await editor()).text, original, 'cancel from settings leaves the document untouched');
       await page.evaluate(() => { (window as any).__holdOrganization = true; });
       await action('整理文档附件');
       await page.waitForSelector(modal);
@@ -3260,8 +3274,12 @@ try {
     }, value);
   };
   const waitImageSaved = async () => { await page.waitForFunction(() => document.querySelector('.image-location-feedback')?.textContent === '已自动保存'); };
-  assert.equal(await page.$eval('.image-naming-modes input:checked', element => (element as HTMLInputElement).value), 'documentSequence');
-  for (const naming of ['dateTime', 'imageSequence', 'timestamp', 'documentSequence']) {
+  assert.equal(await page.$eval('.image-naming-modes input:checked', element => (element as HTMLInputElement).value), 'auto');
+  assert.equal(await page.$eval('.image-location-modes input:checked', element => (element as HTMLInputElement).value), 'perDocument');
+  assert.equal(await page.$eval('.image-naming-preview dd', element => element.textContent), path.join(os.tmpdir(), 'meo-image-notes', 'assets', 'draft', 'image-1.png'));
+  await page.click('.image-location-modes input[value="default"]'); await waitImageSaved();
+  assert.equal(await page.$eval('.image-naming-preview dd', element => element.textContent), path.join(os.tmpdir(), 'meo-image-notes', 'assets', 'draft-1.png'));
+  for (const naming of ['dateTime', 'imageSequence', 'timestamp', 'documentSequence', 'auto']) {
     await page.click('.image-naming-modes input[value="' + naming + '"]'); await waitImageSaved();
     assert.equal(imageContext.imageStorage?.naming, naming);
     if (naming === 'documentSequence') assert.ok((await page.$eval('.image-naming-preview dd', element => element.textContent))?.endsWith('draft-1.png'));
@@ -3287,8 +3305,8 @@ try {
   await page.click('.image-location-modes input[value="default"]'); await waitImageSaved();
   assert.equal(await page.$eval('#meo-image-folder', element => (element as HTMLInputElement).value), '图片');
   await page.focus('.image-location-modes input[value="default"]');
-  await page.keyboard.press('ArrowDown'); await waitImageSaved();
-  assert.equal(imageContext.imageStorage!.mode, 'perDocument', 'native radio keyboard navigation selects the next mode');
+  await page.keyboard.press('ArrowUp'); await waitImageSaved();
+  assert.equal(imageContext.imageStorage!.mode, 'perDocument', 'native radio keyboard navigation selects the previous mode');
   assert.equal(await page.$eval('#meo-image-folder', element => (element as HTMLInputElement).value), '图片', 'moving the folder controls preserves the draft');
   await page.click('.image-location-modes input[value="advanced"]'); await waitImageSaved();
   await fillImage('#meo-image-rule', '${fileDirname}/assets'); await waitImageSaved();
@@ -3302,6 +3320,7 @@ try {
   const previousRule = imageContext.imageStorage!.rule;
   await fillImage('#meo-image-rule', '${unknown}/images');
   await page.waitForSelector('.image-location-feedback.is-error');
+  assert.ok(await page.$('.image-location-organize:disabled'), 'a failed draft must not organize into the previously saved folder');
   assert.equal(imageContext.imageStorage!.rule, previousRule, 'invalid rules retain the last valid config');
   assert.equal(await page.$eval('#meo-image-rule', element => (element as HTMLInputElement).value), '${unknown}/images');
   await fillImage('#meo-image-rule', '${fileDirname}/pictures/${fileBasenameNoExtension}'); await waitImageSaved();
@@ -3338,7 +3357,7 @@ try {
   assert.equal(imageContext.imageStorage!.rule, '${fileDirname}/closed');
   imageContext = { documentFsPath: null, imageStorage: imageContext.imageStorage };
   await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {data: {type: 'imageStorageChanged'}})));
-  await page.waitForFunction(() => document.querySelector('.image-location-preview dd:last-child')?.textContent === '先保存文档，再粘贴图片。');
+  await page.waitForFunction(() => document.querySelector('.image-location-preview dd:last-child')?.textContent === '请先将文档保存到本地。');
   imageContext = { ...imageContext, documentFsPath: path.join(os.tmpdir(), 'meo-image-notes', 'renamed.md') };
   await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {data: {type: 'imageStorageChanged'}})));
   await page.waitForFunction(() => document.querySelector('.image-location-preview dd:first-of-type')?.textContent?.includes('renamed.md'));
@@ -3725,6 +3744,7 @@ try {
     ['typing', 'html', '闭合标签', 'attribute'],
     ['typing', 'slash', '命令面板', 'command palette'], ['typing', 'emoji', '小黄脸', 'smiley'],
     ['images', 'imageStorage', '自定义路径', 'image storage'],
+    ['images', 'imageStorage', '整理附件', 'organize attachments'], ['images', 'imageStorage', '拖入', 'drop'],
     ['shortcuts', 'save', '存盘', 'persist'], ['shortcuts', 'undo', '回退', 'rollback'],
     ['shortcuts', 'bold', '字重', 'strong'], ['shortcuts', 'plain', '无格式粘贴', 'unformatted'],
     ['shortcuts', 'wikiLink', '双向链接', 'backlink'], ['shortcuts', 'codeBlock', '代码片段', 'snippet'],
@@ -3800,9 +3820,11 @@ try {
     await page.click('.settings-search-clear'); await page.click('.settings-tab[data-tab=appearance]');
     await page.click('.settings-search'); await page.keyboard.type('图片 path');
     assert.equal(await page.$eval('.settings-tab[data-tab=images] .settings-tab-badge', el => el.textContent), '1');
-    assert.equal(await page.$eval('.settings-search-links button', el => el.textContent), language === 'en' ? 'Image saving' : '图片保存');
+    assert.equal(await page.$eval('.settings-search-links button', el => el.textContent), language === 'en' ? 'Images & attachments' : '图片与附件');
     await page.click('.settings-search-links button');
-    assert.equal(await page.$eval('.settings-page-title', el => el.textContent), language === 'en' ? 'Image saving' : '图片保存');
+    assert.equal(await page.$eval('.settings-page-title', el => el.textContent), language === 'en' ? 'Images & attachments' : '图片与附件');
+    assert.ok(await page.$eval('.settings-tab[data-tab=images]', el => el.scrollWidth <= el.clientWidth + 1),
+      language + ': image and attachment category fits with its search count');
     assert.deepEqual(await page.$$eval('.settings-item', elements => elements.map(element => (element as HTMLElement).dataset.setting)), ['imageStorage']);
     await page.click('.settings-search-clear'); await page.keyboard.type('图片 theme');
     assert.deepEqual(await page.$$eval('.settings-tab-badge', elements => elements.map(element => element.textContent)), ['0', '0', '0', '0', '0', '0', '0']);
@@ -3813,7 +3835,7 @@ try {
     await page.click('.settings-search-clear'); await page.keyboard.type(language === 'en' ? 'image' : '图片');
     await page.click('.settings-tab[data-tab=images]');
     await page.waitForFunction(() => !!document.querySelector<HTMLInputElement>('#meo-image-rule') && !document.querySelector<HTMLInputElement>('#meo-image-rule')!.disabled);
-    assert.equal(await page.$eval('.image-location-settings .settings-section-title', element => element.textContent), language === 'en' ? 'Image save location' : '图片保存位置');
+    assert.equal(await page.$eval('.image-location-settings .settings-section-title', element => element.textContent), language === 'en' ? 'Attachment folder' : '附件保存位置');
     if (language === 'zh-CN' && appearance === 'dark') {
       for (let round = 0; round < 4; round++) for (const mode of ['default', 'perDocument', 'advanced']) {
         await page.setViewport({ width: round % 2 ? 320 : 1100, height: 780 });

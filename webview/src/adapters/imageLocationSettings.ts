@@ -14,6 +14,8 @@ const node = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, 
 
 /** Owns a temporary draft; destinations and persisted values always come from Host responses. */
 export function createImageLocationSettings(options: {
+  canOrganize(): boolean;
+  organize(): void;
   language: UiLanguage; request: (request: Request) => Promise<ImageLocationResponse['result']>;
 }) {
   let language = options.language;
@@ -44,7 +46,7 @@ export function createImageLocationSettings(options: {
   const targetLabel = node('dt', ''); const targetValue = node('dd', '');
   preview.append(documentLabel, documentValue, targetLabel, targetValue);
   const modes = node('div', 'settings-radio-group image-location-modes'); modes.setAttribute('role', 'radiogroup');
-  const modeControls = (['default', 'perDocument', 'advanced'] as const).map(mode => {
+  const modeControls = (['perDocument', 'default', 'advanced'] as const).map(mode => {
     const option = node('div', 'image-location-option'); option.dataset.imageMode = mode;
     const label = node('label', 'settings-radio');
     const input = node('input', 'settings-radio-input'); input.type = 'radio'; input.name = 'meo-image-storage'; input.value = mode;
@@ -113,9 +115,20 @@ export function createImageLocationSettings(options: {
   const retry = node('button', 'settings-button image-location-retry'); retry.type = 'button'; retry.hidden = true;
   locationCard.append(description, preview, modes);
   location.append(title, locationCard);
-  namingCard.append(naming, example);
+  namingCard.append(naming, example, notice);
   namingSection.append(namingTitle, namingCard);
-  element.append(location, namingSection, legacy, notice, feedback, retry);
+  const organizeSection = node('section', 'settings-section');
+  const organizeTitle = node('h3', 'settings-section-title');
+  const organizeCard = node('div', 'settings-card');
+  const organizeHint = node('p', 'settings-description');
+  const organize = node('button', 'settings-button image-location-organize');
+  organize.type = 'button';
+  organize.addEventListener('click', () => {
+    if (!organize.disabled && options.canOrganize()) options.organize();
+  });
+  organizeCard.append(organizeHint, organize);
+  organizeSection.append(organizeTitle, organizeCard);
+  element.append(location, namingSection, legacy, feedback, retry, organizeSection);
   folder.maxLength = rule.maxLength = 4096;
   basicHint.id = 'meo-image-folder-hint'; folder.setAttribute('aria-describedby', basicHint.id);
   advancedHint.id = 'meo-image-rule-hint'; rule.setAttribute('aria-describedby', advancedHint.id);
@@ -157,36 +170,37 @@ export function createImageLocationSettings(options: {
   }
   function present(nextLanguage = language) {
     language = nextLanguage;
-    title.textContent = t('图片保存位置', 'Image save location');
-    description.textContent = t('截图粘贴后，自动保存图片并插入文档。', 'Save pasted screenshots and insert them into the document.');
+    title.textContent = t('附件保存位置', 'Attachment folder');
+    description.textContent = t('粘贴、拖入和替换图片时保存到这里。整理附件时默认使用同一目录。', 'Pasted, dropped and replacement images go here. Attachment organization starts in the same folder.');
     documentLabel.textContent = t('当前文档', 'Current document');
-    targetLabel.textContent = t('图片将保存到', 'Images will be saved to');
+    targetLabel.textContent = t('保存目录', 'Save folder');
     documentValue.textContent = state?.documentPath ?? t('未保存的文档', 'Unsaved document');
     targetValue.textContent = status === 'loading' ? t('正在读取…', 'Loading…')
-      : !state?.documentPath ? t('先保存文档，再粘贴图片。', 'Save the document before pasting images.')
+      : !state?.documentPath ? t('请先将文档保存到本地。', 'Save the document locally first.')
       : previewPending ? t('正在计算…', 'Calculating…')
       : state.error ? t('路径无效，请检查下方输入。', 'Invalid path. Check the input below.')
       : state.targetDirectory ?? '—';
     modes.setAttribute('aria-label', title.textContent);
-    modeControls[0].text.textContent = t('文档旁的文件夹（默认）', 'Beside document (default)');
-    modeControls[0].summary.textContent = t('同一目录下的文档共用这个图片文件夹。', 'Documents in the same directory share this image folder.');
-    modeControls[1].text.textContent = t('文档旁，按文档名分开', 'Beside document, by name');
-    modeControls[1].summary.textContent = t('图片仍在文档旁，并按文档名分别存放。', 'Keep images beside the document, in a subfolder named after it.');
+    modeControls[0].text.textContent = t('按文档名分开（默认）', 'Separate by document (default)');
+    modeControls[0].summary.textContent = t('在附件目录下，为每篇文档建立同名文件夹。', 'Use a subfolder named after each document.');
+    modeControls[1].text.textContent = t('同目录文档共用', 'Shared folder');
+    modeControls[1].summary.textContent = t('同一目录下的文档共用一个附件文件夹。', 'Documents in the same directory share one folder.');
     modeControls[2].text.textContent = t('自定义路径（高级）', 'Custom path (advanced)');
     modeControls[2].summary.textContent = t('选择其他文件夹，或用文档名等变量组合路径。', 'Choose another folder or build a path using file-name variables.');
     folderLabel.textContent = t('文件夹名称', 'Folder name');
     basicHint.textContent = preferences.mode === 'perDocument'
       ? t('./ 表示当前 Markdown 文档所在目录；末尾文档名自动生成，不含扩展名。', './ starts in the current Markdown directory. The file name is added without its extension.')
       : t('./ 表示当前 Markdown 文档所在目录。', './ starts in the current Markdown directory.');
-    ruleLabel.textContent = t('图片目录或路径规则', 'Image folder or path rule');
+    ruleLabel.textContent = t('附件目录或路径规则', 'Attachment folder or path rule');
     advancedHint.textContent = t('支持绝对路径、相对当前文档的路径及下方变量。点击变量可插入。', 'Use an absolute path, a path relative to the document, or the variables below. Click a variable to insert it.');
     picker.textContent = t('选择文件夹…', 'Choose folder…');
     picker.disabled = !loaded || selecting;
     namingTitle.textContent = t('图片命名', 'Image naming');
     const namingLabels = {
+      auto: t('自动（默认）', 'Automatic (default)'),
       dateTime: t('日期时间', 'Date and time'),
       imageSequence: t('图片序号', 'Image number'),
-      documentSequence: t('文档名＋序号（默认）', 'Document name + number (default)'),
+      documentSequence: t('文档名＋序号', 'Document name + number'),
       timestamp: t('毫秒时间戳', 'Timestamp in milliseconds')
     };
     for (const item of namingControls) item.text.textContent = namingLabels[item.mode];
@@ -195,7 +209,14 @@ export function createImageLocationSettings(options: {
     for (const token of tokens) token.button.textContent = t(token.zh, token.en);
     legacy.hidden = !state?.legacy || dirty;
     legacy.textContent = t('沿用原有目录配置；主动修改后使用这里的新规则。', 'Your previous folder configuration is preserved until you change it here.');
-    notice.textContent = t('有效修改自动保存，仅影响新粘贴的图片。示例使用 .png，实际后缀跟随图片格式。', 'Valid changes save automatically and apply to newly pasted images. The example uses .png; the actual extension follows the image format.');
+    notice.textContent = t('按文档分开时，自动命名为 image-1、image-2。其他目录使用文档名＋序号。设置自动保存，不移动已有文件。',
+      'Automatic uses image-1 in per-document folders and the document name plus a number elsewhere. Changes save automatically and leave existing files in place.');
+    organizeTitle.textContent = t('附件整理', 'Organize attachments');
+    organize.textContent = t('整理当前文档附件…', 'Organize attachments in this document…');
+    const editable = options.canOrganize();
+    organize.disabled = !editable || !loaded || !state?.documentPath || !!state.error || dirty || selecting || composing || status === 'failed';
+    organizeHint.textContent = !editable ? t('请在可编辑的实时或源码模式下整理附件。', 'Switch to an editable Live or Source view to organize attachments.')
+      : t('预览后复制本地附件并更新链接，保留原件。可临时选择其他目录。', 'Review local files before copying and updating links. Originals are kept. You can choose another folder for this operation.');
     feedback.textContent = status === 'failed' ? t('未保存：', 'Not saved: ') + errorText(failure)
       : state?.error ? t('路径无效：', 'Invalid path: ') + errorText(state.error)
       : status === 'saving' ? t('正在保存…', 'Saving…')
@@ -242,7 +263,7 @@ export function createImageLocationSettings(options: {
   folder.addEventListener('input', event => { if (composing || (event as InputEvent).isComposing) return; preferences = { ...preferences, folder: folder.value }; edit(); });
   rule.addEventListener('input', event => { if (composing || (event as InputEvent).isComposing) return; preferences = { ...preferences, rule: rule.value }; edit(); });
   for (const input of [folder, rule]) {
-    input.addEventListener('compositionstart', () => { composing = true; });
+    input.addEventListener('compositionstart', () => { composing = true; organize.disabled = true; });
     input.addEventListener('compositionend', () => {
       composing = false;
       input.dispatchEvent(new Event('input'));
@@ -252,7 +273,7 @@ export function createImageLocationSettings(options: {
   }
   retry.addEventListener('click', () => { if (loaded && dirty) void save(); else void refresh(); });
   picker.addEventListener('click', async () => {
-    selecting = true; picker.disabled = true; const current = version;
+    selecting = true; picker.disabled = organize.disabled = true; const current = version;
     const result = await options.request({ action: 'selectFolder' });
     selecting = false;
     if (disposed) return;

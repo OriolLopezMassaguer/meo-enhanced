@@ -4,7 +4,7 @@ import type { Stats } from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { DocumentReference } from '../application/documentReferences';
-import { defaultImageStorage } from '../foundation/imageStorage';
+import type { ImageStorageContext } from './imageStorage';
 import type { UiLanguage } from '../foundation/uiLanguage';
 import { attachmentSelection, type AttachmentItem } from '../foundation/attachmentSelection';
 import type { AttachmentEdit, AttachmentOrganization, ReviewAttachments } from '../protocol/editorServices';
@@ -23,6 +23,7 @@ type Request = {
   review: ReviewAttachments;
   readReferences(text: string): Promise<readonly DocumentReference[]>;
   imageRoots(): Promise<string[]>;
+  readImageStorage(): ImageStorageContext;
 };
 type Source = { file: string; stat: Stats; refs: DocumentReference[]; external: boolean };
 const cancelled: AttachmentOrganization = { attachmentEdits: [] };
@@ -176,9 +177,15 @@ export async function organizeDocumentAttachments(request: Request): Promise<Att
   const { sources, skipped } = await collect(request, documentPath, workspace?.scheme === 'file' ? workspace.fsPath : undefined);
   signal.throwIfAborted();
   if (!sources.length && !skipped.size) return { attachmentEdits: [] };
-  let folder = resolveClipboardImageDirectory({ documentFsPath: documentPath,
-    imageStorage: { ...defaultImageStorage, mode: 'perDocument' } }).targetDirectory;
-  const items = sources.map<AttachmentItem>(source => ({
+  let folder: string;
+  try {
+    folder = resolveClipboardImageDirectory({ ...request.readImageStorage(), documentFsPath: documentPath }).targetDirectory;
+  } catch {
+    return { attachmentEdits: [], warning: t('附件保存位置无效，请在“图片与附件”中检查路径。',
+      'Invalid attachment folder. Check the path in Images & attachments.') };
+  }
+  const itemsFor = (destination: string) => sources.map<AttachmentItem>(source => ({
+    inPlace: identity(path.dirname(source.file)) === identity(destination),
     kind: attachmentKind(source.file)!, bytes: source.stat.size, references: source.refs.length,
     externalPath: source.external ? displayPath(source.file) : undefined
   }));
@@ -188,9 +195,12 @@ export async function organizeDocumentAttachments(request: Request): Promise<Att
   for (let revision = 1; ; revision++) {
     signal.throwIfAborted();
     const relative = relativeFolder(documentPath, folder);
+    const items = itemsFor(folder);
     const decision = await request.review({
       revision, documentName: displayPath(path.basename(documentPath)), folder: displayPath(folder),
-      relative: relative === null ? null : displayPath(relative), items, missing, keepInput, folderError
+      relative: relative === null ? null : displayPath(relative), items, missing, keepInput,
+      folderError: folderError ?? (relative === null ? t('整理需要相对链接，请临时选择与文档同盘的本地目录。',
+        'Relative links require a local folder on the same drive. Choose one for this operation.') : undefined)
     });
     signal.throwIfAborted();
     if (!decision || decision.revision !== revision) return cancelled;

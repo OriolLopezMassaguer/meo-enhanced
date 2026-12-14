@@ -3,6 +3,7 @@ import type { ImageNamingMode } from '../foundation/imageStorage';
 /** Naming is pure; the Host still claims each candidate with an exclusive create. */
 export function* imageFileNameCandidates(context: {
   readonly naming: ImageNamingMode;
+  readonly perDocument?: boolean;
   readonly documentName: string;
   readonly extension: string;
   readonly timestamp: number;
@@ -10,13 +11,14 @@ export function* imageFileNameCandidates(context: {
 }): Generator<string> {
   const extension = context.extension.toLowerCase();
   if (!/^[a-z0-9][a-z0-9.+-]{0,31}$/.test(extension)) throw new Error('Invalid image file extension.');
-  const sequential = context.naming === 'documentSequence' || context.naming === 'imageSequence';
+  const naming = context.naming === 'auto' ? (context.perDocument ? 'imageSequence' : 'documentSequence') : context.naming;
+  const sequential = naming === 'documentSequence' || naming === 'imageSequence';
   const date = new Date(context.timestamp);
   const pad = (value: number) => String(value).padStart(2, '0');
   const documentName = context.documentName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/[. ]+$/g, '') || 'image';
-  const stem = context.naming === 'documentSequence' ? documentName
-    : context.naming === 'imageSequence' ? 'image'
-    : context.naming === 'timestamp' ? String(context.timestamp)
+  const stem = naming === 'documentSequence' ? documentName
+    : naming === 'imageSequence' ? 'image'
+    : naming === 'timestamp' ? String(context.timestamp)
     : `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
   let sequence = 0;
   if (sequential) {

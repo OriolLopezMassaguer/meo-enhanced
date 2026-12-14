@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { defaultImageStorage, type ImageLocationState, type ImageStoragePreferences } from '../foundation/imageStorage';
+import { defaultImageStorage, previousImageStorage, type ImageLocationState, type ImageStoragePreferences } from '../foundation/imageStorage';
 import { previewClipboardImagePath, resolveClipboardImageDirectory, type ClipboardImageDirectoryRequest } from './clipboardImageSave';
 import type { ImageLocationRequest, ImageLocationResponse } from '../protocol/imageStorage';
 
@@ -10,7 +10,7 @@ export type ImageStorageContext = Omit<ClipboardImageDirectoryRequest, 'document
 async function stateFor(context: ImageStorageContext, draft?: ImageStoragePreferences): Promise<ImageLocationState> {
   const legacy = !draft && !context.imageStorage && !!context.configuredFolder?.trim();
   const preferences = draft ?? context.imageStorage ?? (legacy ? {
-    ...defaultImageStorage, mode: 'advanced' as const,
+    ...previousImageStorage, mode: 'advanced' as const,
     rule: context.workspaceFsPath ? path.resolve(context.workspaceFsPath, context.configuredFolder!.trim())
       : '${fileDirname}/' + context.configuredFolder!.trim().replace(/\\/g, '/')
   } : defaultImageStorage);
@@ -63,6 +63,7 @@ export function createImageStorageHost(options: {
     } catch (cause) { return fail(request.requestId, cause); }
   }
   return {
+    read: options.read,
     handle(request: ImageLocationRequest, resource: string): Promise<ImageLocationResponse> {
       const signature = JSON.stringify([resource, request]);
       const previous = requests.get(request.requestId);

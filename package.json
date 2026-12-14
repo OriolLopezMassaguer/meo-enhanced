@@ -809,12 +809,13 @@
             "naming": {
               "type": "string",
               "enum": [
+                "auto",
                 "dateTime",
                 "imageSequence",
                 "documentSequence",
                 "timestamp"
               ],
-              "default": "documentSequence"
+              "default": "auto"
             }
           }
         },

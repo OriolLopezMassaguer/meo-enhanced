@@ -52,7 +52,7 @@
   "config.lineHighlights": "在源码模式中以淡色标示修改过的行。",
   "config.imageFolder": "保存粘贴图片的文件夹名称（相对于工作区根目录）。",
   "config.editing.preferences": "输入辅助与编辑器快捷键偏好。可在编辑器的“更多设置”窗口中调整。",
-  "config.imageStorage": "粘贴图片的保存与命名方式。在编辑器“设置 → 输入 → 粘贴”中选择目录和命名预设，默认使用文档名＋序号。",
+  "config.imageStorage": "在编辑器“设置 → 图片与附件”中设置附件目录和图片命名。粘贴、拖入、替换图片和整理附件共用目录。新用户默认按文档名分开并自动命名。",
   "config.imageFolderDeprecated": "旧目录配置会保留原有位置；请在编辑器设置中选择新的图片保存方式。",
   "config.preview.codeFontFamily": "Preview 与 HTML/PDF 导出的默认代码字体系列，同时用于行内代码与代码块；留空时使用默认字体。",
   "config.disabledExtraFeatures": "已关闭的 MEO Extras 可选功能，可在编辑器的“设置 > 扩展功能”中管理。",

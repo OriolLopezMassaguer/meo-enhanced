@@ -846,10 +846,12 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   };
 
   const exportSnapshotTransport = createExportSnapshotTransport(postToWebview);
+  const readImageStorage = () => params.imageStorage
+    ? params.imageStorage.read(params.documentUri.toString()) : readVscodeImageStorage(params.documentUri);
   const editorServices = createEditorServiceSession(params.documentUri, params.scanDocument, async (text, signal, review) => {
     if (!params.readAttachments) throw new Error('Document scanner unavailable');
     return organizeDocumentAttachments({
-      document: params.documentUri, language: getUiLanguage(), text, signal, review,
+      document: params.documentUri, language: getUiLanguage(), text, signal, review, readImageStorage,
       readReferences: params.readAttachments, imageRoots: () => resolveImageSearchRoots(params.documentUri)
     });
   }, postToWebview);
@@ -1446,7 +1448,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         return;
       }
       case 'saveImageFromClipboard': {
-        const response = await handleSaveImageFromClipboard(raw, documentUri);
+        const response = await handleSaveImageFromClipboard(raw, readImageStorage);
         await postToWebview(response);
         return;
       }
@@ -1687,10 +1689,10 @@ async function applyDocumentChanges(
 
 async function handleSaveImageFromClipboard(
   message: SaveImageFromClipboardRequest,
-  documentUri: vscode.Uri
+  readImageStorage: () => ReturnType<typeof readVscodeImageStorage>
 ): Promise<SavedImagePathResponse> {
   try {
-    const storage = readVscodeImageStorage(documentUri);
+    const storage = readImageStorage();
     if (!storage.documentFsPath) throw new Error('Save the document as a local Markdown file before pasting images.');
     const base64Data = message.imageData.replace(/^data:image\/[^;]+;base64,/, '');
     const imageBuffer = Buffer.from(base64Data, 'base64');

@@ -110,7 +110,7 @@ export function createAttachmentReview(initial: AttachmentReview, textLength: nu
   const confirm = reviewButton(organize, 'meo-attachment-confirm meo-review-primary');
   if (items.length) {
     const note = document.createElement('p');
-    note.textContent = t('复制附件并改用相对路径，保留原文件。', 'Copy files and use relative links. Originals stay in place.');
+    note.textContent = t('复制附件并改用相对路径，保留原文件。更改目录仅对本次整理生效。', 'Copy files and use relative links. Originals stay in place. Folder changes apply only this time.');
     body.append(note);
     footer.append(confirm);
   }
@@ -120,6 +120,8 @@ export function createAttachmentReview(initial: AttachmentReview, textLength: nu
   function destination() {
     return folder.value === (current.relative ?? current.folder) ? undefined : folder.value.trim();
   }
+  const archived = document.createElement('span');
+  archived.className = 'meo-attachment-in-place';
   function refreshStats(total: ReturnType<typeof attachmentSelection>) {
     const summary = document.createElement('strong');
     summary.textContent = t('已选 ' + total.count + ' 个附件', total.count + (total.count === 1 ? ' file selected' : ' files selected')) + ' · ' + size(total.bytes);
@@ -130,13 +132,16 @@ export function createAttachmentReview(initial: AttachmentReview, textLength: nu
       part.append(createElement(icon, { width: 14, height: 14 }), label + ' ' + count);
       stats.append(part);
     }
+    stats.append(archived);
     externalTitle.textContent = t('工作区外附件', 'External files') + '  ·  ' + selected.size + ' / ' + checks.length;
   }
   function refresh(pathOnly = false) {
     const path = destination() ?? current.relative;
     const invalid = !path || path.length > 32768 || /^[\\/]{2}/.test(path) || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(path);
-    const total = attachmentSelection(items, selected, invalid ? null : path, textLength);
+    const total = attachmentSelection(current.items, selected, invalid ? null : path, textLength);
     if (!pathOnly) refreshStats(total);
+    archived.hidden = !total.inPlace || destination() !== undefined || invalid;
+    archived.textContent = t('已在目标目录 ' + total.inPlace, 'Already in folder: ' + total.inPlace);
     folder.setAttribute('aria-invalid', String(!!folderError || invalid));
     folder.title = destination() ?? current.folder;
     issue.hidden = !total.issue && !folderError;

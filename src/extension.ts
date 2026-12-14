@@ -102,7 +102,7 @@ import type { ReadingSnapshot } from './protocol/exportSnapshot';
 import type { HostConfigurationEvent } from './protocol/hostConfigurationEvents';
 import { normalizeUiLanguagePreference, resolveUiLanguage } from './foundation/uiLanguage';
 import type { ImageStorageChangedEvent } from './protocol/imageStorage';
-import { createVscodeImageStorage } from './host/vscodeImageStorage';
+import { createVscodeImageStorage, imageStorageDefaults } from './host/vscodeImageStorage';
 import { createVscodeEditingPreferences } from './host/vscodeEditingPreferences';
 import { migrateLargeDocumentOpening } from './host/vscodeLargeDocumentOpening';
 import { EDITING_PREFERENCES_SETTING } from './host/editingPreferences';
@@ -211,6 +211,7 @@ function availablePreviewPreset(catalog: Awaited<ReturnType<typeof createVscodeP
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<DocumentViewsApi> {
+  const imageDefaults = await imageStorageDefaults(context.globalState);
   context.subscriptions.push({ dispose: disposeWikiResources });
   const appearanceStore = createVscodeAppearanceSettingsStore(context);
   const appearanceSettings = await createAppearanceSettingsOwner(appearanceStore);
@@ -249,7 +250,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Docume
   pendingDraftShutdownRecovery = shutdownRecovery;
   documentViews.api.registerFeature = extensionFeatures.registerFeature;
   context.subscriptions.push(documentViews, extensionFeatures);
-  const provider = new MarkdownWebviewProvider(context, agentReviewHandoff, appearanceSettings, editingPreferences, createVscodeImageStorage(), customPreviewPresets, documentViews, extensionFeatures, shutdownRecovery);
+  const provider = new MarkdownWebviewProvider(context, agentReviewHandoff, appearanceSettings, editingPreferences, createVscodeImageStorage(imageDefaults), customPreviewPresets, documentViews, extensionFeatures, shutdownRecovery);
   context.subscriptions.push(vscode.commands.registerCommand('meoEnhanced.managePreviewPresets', () => provider.managePreviewPresets()));
   context.subscriptions.push(
     watchVscodeSelectionTargets(),

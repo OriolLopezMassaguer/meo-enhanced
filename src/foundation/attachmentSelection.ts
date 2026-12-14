@@ -8,13 +8,15 @@ export type AttachmentItem = {
   readonly bytes: number;
   readonly references: number;
   readonly externalPath?: string;
+  readonly inPlace?: boolean;
 };
 
 export function attachmentSelection(items: readonly AttachmentItem[], selected: ReadonlySet<number>,
   relative: string | null, textLength: number) {
-  let image = 0, media = 0, other = 0, bytes = 0, references = 0;
+  let image = 0, media = 0, other = 0, inPlace = 0, bytes = 0, references = 0;
   items.forEach((item, index) => {
     if (item.externalPath !== undefined && !selected.has(index)) return;
+    if (item.inPlace) inPlace++;
     if (item.kind === 'image') image++;
     else if (item.kind === 'media') media++;
     else other++;
@@ -24,5 +26,5 @@ export function attachmentSelection(items: readonly AttachmentItem[], selected: 
   const maxLength = references * ((relative?.length ?? 0) * 3 + 256) + textLength;
   const issue = relative === null ? 'folder' : references > maxAttachmentEdits ||
     maxLength > maxAttachmentEditCharacters ? 'references' : bytes > maxAttachmentBytes ? 'size' : undefined;
-  return { image, media, other, count: image + media + other, bytes, issue };
+  return { image, media, other, inPlace, count: image + media + other, bytes, issue };
 }

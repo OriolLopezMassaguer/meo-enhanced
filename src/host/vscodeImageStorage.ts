@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { decodeImageStorage } from '../foundation/imageStorage';
+import { decodeImageStorage, defaultImageStorage, previousImageStorage } from '../foundation/imageStorage';
 import { createImageStorageHost, type ImageStorageContext } from './imageStorage';
 
 export function readVscodeImageStorage(uri: vscode.Uri): ImageStorageContext {
@@ -14,9 +14,24 @@ export function readVscodeImageStorage(uri: vscode.Uri): ImageStorageContext {
     ...(imageStorage ? { imageStorage } : {}) };
 }
 
-export function createVscodeImageStorage() {
+// Classify the profile before activation writes any other extension state.
+// Existing profiles already have state even if the user never changed image settings.
+export async function imageStorageDefaults(state: Pick<vscode.Memento, 'get' | 'keys' | 'update'>) {
+  const key = 'imageStorageDefaultMode';
+  let mode = state.get<string>(key);
+  if (mode === undefined) {
+    mode = state.keys().length ? 'default' : 'perDocument';
+    await state.update(key, mode);
+  }
+  return mode === 'perDocument' ? defaultImageStorage : previousImageStorage;
+}
+
+export function createVscodeImageStorage(defaults = defaultImageStorage) {
   return createImageStorageHost({
-    read: resource => readVscodeImageStorage(vscode.Uri.parse(resource)),
+    read: resource => {
+      const context = readVscodeImageStorage(vscode.Uri.parse(resource));
+      return context.imageStorage || context.configuredFolder?.trim() ? context : { ...context, imageStorage: defaults };
+    },
     write: async (resource, preferences) => {
       const config = vscode.workspace.getConfiguration('meoEnhanced', vscode.Uri.parse(resource));
       const current = config.inspect('imageStorage');
