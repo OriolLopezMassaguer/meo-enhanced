@@ -807,8 +807,9 @@ try {
     assert.equal((await editor()).text, beforeBatch);
     assert.ok(await page.$(modal + ' input[value=MD012]:checked'));
     assert.ok(await page.$(modal + ' input[value=MD009]:not(:checked)'));
-    const all = modal + ' .meo-lint-review-all input';
+    const all = modal + ' footer .meo-lint-review-all input';
     const ruleChecks = modal + ' input[value]';
+    assert.equal(await page.$$eval(modal + ' .meo-review-body input', items => items.length), 2, 'only rules take up rows in the list');
     assert.equal(await page.$$eval(ruleChecks, items => items.length), 2, 'one checkbox per rule');
     assert.equal(await page.$eval(modal + ' .meo-lint-review-all', node => node.textContent), '全选');
     assert.ok(await page.$(all + ':indeterminate:focus'));
@@ -1383,6 +1384,27 @@ try {
       await page.click(selectAll);
       assert.equal(await page.$eval('.meo-lint-review[open] [role=status]', el => el.textContent), '已选 55 处');
       await page.keyboard.press('Escape');
+      const languageForReview = (language: string) => page.evaluate(language => window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'uiLanguageChanged', uiLanguagePreference: language, uiLanguage: language, automaticUiLanguage: language }
+      })), language);
+      await page.setViewport({ width: 320, height: 650 });
+      for (const language of ['en', 'zh-CN']) {
+        await languageForReview(language);
+        await page.click('.meo-check-batch');
+        await page.click(selectAll);
+        assert.equal(await page.$eval('.meo-lint-review-all', el => el.textContent), language === 'en' ? 'Select all' : '全选');
+        assert.ok(await page.$eval('.meo-lint-review footer', footer => {
+          const boxes = Array.from(footer.children, el => el.getBoundingClientRect());
+          const middle = boxes[0].top + boxes[0].height / 2;
+          return boxes.length === 4 && footer.scrollWidth <= footer.clientWidth &&
+            boxes.every((box, i) => box.top < middle && box.bottom > middle && (!i || boxes[i - 1].right <= box.left));
+        }), 'select all, count and both actions share one footer row');
+        if (process.argv.includes('--capture-writing-ui')) {
+          await page.screenshot({ path: '.local/writing-ui/check-footer-' + language + (large ? '-dark' : '-light') + '.png' });
+        }
+        await page.keyboard.press('Escape');
+      }
+      await page.setViewport({ width: large ? 390 : 1060, height: 650 });
       assert.equal((await editor()).text, text);
       const beforeRepair = await headings();
       await page.click('.meo-lint-fix');

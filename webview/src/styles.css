@@ -10218,13 +10218,20 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center;
   padding: 10px 6px; cursor: pointer; border-radius: 6px;
 }
-.meo-lint-review-body .meo-lint-review-all {
-  font-weight: 600; border-bottom: 1px solid var(--meo-ui-separator); border-radius: 0; margin-bottom: 3px;
+.meo-lint-review-all {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 30px;
+  padding-inline: 6px; border-radius: 6px; cursor: pointer;
 }
-.meo-lint-review-body label:hover { background: var(--meo-ui-surface-hover); }
+.meo-lint-review label:hover { background: var(--meo-ui-surface-hover); }
 .meo-lint-review-body p { margin-bottom: 8px; }
-.meo-lint-review-body input { margin: 0; accent-color: var(--meo-ui-accent); cursor: pointer; }
+.meo-lint-review input { margin: 0; accent-color: var(--meo-ui-accent); cursor: pointer; }
 .meo-lint-review footer small { margin-right: auto; }
+@media (max-width: 380px) {
+  .meo-lint-review > footer { gap: 4px; padding-inline: 8px; font-size: 12px; }
+  .meo-lint-review-all { gap: 5px; padding-inline: 0; }
+  .meo-lint-review footer small { font-size: 11px; }
+  .meo-lint-review footer button { padding-inline: 4px; }
+}
 .settings-item-expanded > .settings-inline-radios { display: flex; flex-wrap: wrap; gap: 8px 18px; }
 @container document-check (max-height: 400px) {
   .meo-check-header { min-height: 34px; }

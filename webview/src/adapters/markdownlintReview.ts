@@ -18,14 +18,12 @@ export function chooseFixes(items: readonly (LintTarget & { message: string })[]
   const note = document.createElement('p');
   note.textContent = t('按规则选择要修复的问题，仅处理检查栏中列出的结果。',
     'Select rules to fix only the listed findings.');
-  const allRow = document.createElement('label');
-  allRow.className = 'meo-lint-review-all';
+  modal.body.append(note);
+  const allLabel = document.createElement('label');
+  allLabel.className = 'meo-lint-review-all';
   const all = document.createElement('input');
   all.type = 'checkbox';
-  const allTitle = document.createElement('span');
-  allTitle.textContent = t('全选', 'Select all');
-  allRow.append(all, allTitle);
-  modal.body.append(note, allRow);
+  allLabel.append(all, t('全选', 'Select all'));
   const rules = [...groups].map(([code, group]) => {
     const row = document.createElement('label');
     const check = document.createElement('input');
@@ -58,7 +56,7 @@ export function chooseFixes(items: readonly (LintTarget & { message: string })[]
   }
   back.addEventListener('click', cancel);
   confirm.addEventListener('click', () => { if (!confirm.disabled) close(selected()); });
-  modal.footer.append(total, back, confirm);
+  modal.footer.append(allLabel, total, back, confirm);
   update();
   modal.show();
   all.focus({ preventScroll: true });
