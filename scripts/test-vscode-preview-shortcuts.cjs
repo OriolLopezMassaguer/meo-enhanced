@@ -22,18 +22,18 @@ exports.run = async () => {
     await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
     report.phase = 'connect';
     browser = await puppeteer.connect({ browserURL: process.env.MEO_SHORTCUT_BROWSER_URL, defaultViewport: null });
+    const waitForWebview = async (heading) => {
+      const deadline = Date.now() + 30000;
+      while (Date.now() < deadline) {
+        try { return await findActiveWebview(browser, heading); }
+        catch { await new Promise(resolve => setTimeout(resolve, 50)); }
+      }
+      throw Error(`MEO webview did not open for ${heading}`);
+    };
     report.phase = 'open';
     await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(file), 'meoEnhanced.editor');
     report.phase = 'find-webview';
-    let target;
-    const deadline = Date.now() + 30000;
-    while (!target && Date.now() < deadline) {
-      try { target = await findActiveWebview(browser, 'Select and copy this paragraph.'); }
-      catch { /* The new disposable document has not been presented yet. */ }
-      if (!target) await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    assert.ok(target, 'MEO webview did not open');
-    const { frame, page } = target;
+    const { frame, page } = await waitForWebview('Select and copy this paragraph.');
     await frame.waitForFunction(() => document.querySelector('.editor-host')?.inert === false
       && document.querySelector('.editor-loading')?.hidden === true);
     await page.bringToFront();
@@ -333,6 +333,115 @@ exports.run = async () => {
     const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
     assert.equal(document.getText(), text, 'Host shortcuts must not change the in-memory document');
     assert.equal(document.isDirty, false, 'Host shortcuts must not leave pending edits');
+
+    const codex = vscode.extensions.getExtension('openai.chatgpt');
+    const claude = vscode.extensions.getExtension('anthropic.claude-code');
+    assert.ok(codex && claude, 'The disposable extensions directory must provide both selection command doubles');
+    const codexLabel = /^(Send to Codex|发送到 Codex)$/;
+    const claudeLabel = /^(Send to Claude Code|发送到 Claude Code)$/;
+    const chatLabel = /^(Add Selection to Chat|将选区添加到聊天)$/;
+    const clickMenuItem = async label => {
+      await page.waitForFunction(pattern => [...document.querySelectorAll('.context-view .action-label')].some(item =>
+        new RegExp(pattern).test(item.textContent.trim()) && item.getBoundingClientRect().height > 0), { timeout: 5000 }, label.source);
+      const point = await page.evaluate(pattern => {
+        const item = [...document.querySelectorAll('.context-view .action-label')].find(element =>
+          new RegExp(pattern).test(element.textContent.trim()) && element.getBoundingClientRect().height > 0);
+        const box = item.getBoundingClientRect();
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      }, label.source);
+      await page.mouse.click(point.x, point.y);
+    };
+    for (const [mode, large, assistant, label] of [['source', false, codex, codexLabel], ['live', true, claude, claudeLabel]]) {
+      report.phase = `${mode}-assistant-selection`;
+      const heading = `Original selection menu fixture for ${mode}.`;
+      const witness = large ? `Unsaved selection in ${mode}` : heading;
+      const initial = `${heading}\n\n`
+        + (large ? 'Large document paragraph for the selection menu test.\n\n'.repeat(5200) : 'Other text.');
+      const fixture = vscode.Uri.file(path.join(workspace, `assistant-selection-${mode}.md`));
+      fs.writeFileSync(fixture.fsPath, initial);
+      await vscode.commands.executeCommand('vscode.openWith', fixture, 'meoEnhanced.editor');
+      const selectionTarget = await waitForWebview(heading);
+      const selectionFrame = selectionTarget.frame;
+      await selectionFrame.$eval(`[data-mode="${mode}"]`, button => button.click());
+      await selectionFrame.waitForFunction(mode => document.querySelector('#app')?.dataset.mode === mode
+        && document.querySelector('.editor-host')?.inert === false
+        && document.querySelector('.editor-loading')?.hidden === true, {}, mode);
+      await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+      await selectionFrame.$eval('.editor-host .cm-content', content => content.focus({ preventScroll: true }));
+      await chord('Home');
+      if (large) await page.keyboard.type(witness);
+      await page.keyboard.down('Shift');
+      try { await page.keyboard.press(large ? 'Home' : 'End'); }
+      finally { await page.keyboard.up('Shift'); }
+      await selectionFrame.waitForFunction(witness => getSelection()?.toString() === witness, {}, witness);
+      const selectionPoint = await selectionFrame.evaluate(() => {
+        const box = getSelection().getRangeAt(0).getClientRects()[0];
+        return { x: box.left + 12, y: box.top + box.height / 2 };
+      });
+      const root = (await readWebviewPoint(selectionTarget, selectionPoint)).root;
+      await page.mouse.click(root.x, root.y, { button: 'right' });
+      await page.waitForFunction(pattern => [...document.querySelectorAll('.context-view .action-label')].some(item =>
+        new RegExp(pattern).test(item.textContent.trim()) && item.getBoundingClientRect().height > 0), {}, label.source);
+      const menu = (await readMenuItems()).filter(item => item.label);
+      assert.deepEqual(menu.slice(0, 3).map(item => item.label), report.menuComparison.native.items.map(item => item.label));
+      const hasChat = menu.some(item => chatLabel.test(item.label));
+      assert.equal(menu.length, hasChat ? 6 : 5);
+      assert.match(menu[3].label, codexLabel);
+      assert.match(menu[4].label, claudeLabel);
+      if (hasChat) assert.match(menu[5].label, chatLabel);
+      assert.ok(menu.every(item => !item.disabled));
+      await page.screenshot({ path: path.join(output, `context-menu-assistant-${mode}.png`) });
+      const count = assistant.isActive ? assistant.exports.length : 0;
+      const group = vscode.window.tabGroups.activeTabGroup;
+      const originalTab = group.activeTab;
+      const expectedTabs = group.tabs.length + (large ? 1 : 0);
+      await clickMenuItem(label);
+      const deadline = Date.now() + 5000;
+      while ((!assistant.isActive || assistant.exports.length <= count || group.activeTab !== originalTab || group.tabs.length !== expectedTabs)
+        && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      assert.ok(assistant.isActive, 'The menu command must activate the selected extension');
+      assert.deepEqual(assistant.exports.slice(count), [{ path: fixture.fsPath, startLine: 1, endLine: 1, text: witness }]);
+      assert.equal(group.activeTab, originalTab);
+      assert.equal(group.tabs.length, expectedTabs);
+      const textTab = group.tabs.find(tab => tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === fixture.toString());
+      assert.equal(!!textTab, large, 'Only a text tab with unsaved changes should stay open');
+      assert.equal(fs.readFileSync(fixture.fsPath, 'utf8'), initial, 'Adding the selection must not write the source file');
+      const after = await vscode.workspace.openTextDocument(fixture);
+      assert.equal(after.isDirty, large, 'The handoff must preserve the MEO draft');
+      assert.equal(after.getText(), large ? witness + initial : initial);
+      report.runs.push({ surface: mode, gesture: `selection / ${assistant.id}`, large, exact: true });
+      if (hasChat && large) {
+        report.phase = 'live-built-in-chat';
+        await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+        let switchedEditor = false;
+        const observeEditor = () => {
+          switchedEditor ||= group.activeTab !== originalTab || group.tabs.length !== expectedTabs;
+        };
+        const observers = [vscode.window.tabGroups.onDidChangeTabs(observeEditor),
+          vscode.window.onDidChangeActiveTextEditor(observeEditor)];
+        try {
+          await page.mouse.click(root.x, root.y, { button: 'right' });
+          await clickMenuItem(chatLabel);
+          await page.waitForFunction(name => [...document.querySelectorAll('.chat-attached-context-attachment')].some(item => {
+            const text = item.textContent.trim();
+            return text === `${name}:1` || text === `${name}:1-1`;
+          }), { timeout: 8000 }, path.basename(fixture.fsPath));
+          observeEditor();
+        } finally {
+          observers.forEach(observer => observer.dispose());
+        }
+        const [major, minor] = vscode.version.split('.').map(Number);
+        if (major > 1 || (major === 1 && minor >= 105)) {
+          assert.equal(switchedEditor, false, 'Attaching a range to Chat must keep the MEO editor active throughout');
+        }
+        assert.equal(fs.readFileSync(fixture.fsPath, 'utf8'), initial);
+        assert.equal(after.isDirty, true);
+        assert.equal(after.getText(), witness + initial);
+        report.runs.push({ surface: mode, gesture: 'selection / built-in Chat', large, exact: true });
+      }
+    }
     report.passed = true;
   } catch (error) {
     report.error = String(error.stack || error);

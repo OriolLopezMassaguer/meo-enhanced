@@ -61,6 +61,7 @@ const ownedBrowserStates = new WeakMap<Browser, OwnedBrowserState>();
 export async function launchTestBrowser(
   dependencies?: TestBrowserLaunchDependencies,
   deviceScaleFactor?: number,
+  showScrollbars = false,
 ): Promise<Browser> {
   let executablePath: string | undefined;
   try {
@@ -80,6 +81,7 @@ export async function launchTestBrowser(
     return await launchOwnedTestBrowser({
       createUserDataDir: () => fs.promises.mkdtemp(path.join(os.tmpdir(), 'meo-test-browser-profile-')),
       launch: ({ userDataDir }) => puppeteer.launch({ executablePath, headless: true, args, userDataDir,
+        ...(showScrollbars ? { ignoreDefaultArgs: ['--hide-scrollbars'] } : {}),
         ...(deviceScaleFactor !== undefined && { defaultViewport: null }) }),
       cleanupUserDataDir: (userDataDir) => fs.promises.rm(userDataDir, { recursive: true, force: false })
     });

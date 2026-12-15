@@ -20,6 +20,7 @@ const fixtures = [
   { name: 'blank JSON row in large document', prefix, language: 'json', rows: 23, target: 13, quote: '' },
   { name: 'last code row before closing fence', prefix, language: 'json', rows: 23, target: 23, quote: '', atEnd: true },
   { name: '99 to 100 rows', prefix, language: 'text', rows: 99, target: 96, quote: '' },
+  { name: 'middle of a 12000-row source fence', prefix: '', language: 'text', rows: 12_000, target: 7_200, quote: '', atEnd: true },
   { name: 'embedded Markdown', prefix, language: 'markdown', rows: 23, target: 3, quote: '' },
   { name: 'quoted JSON', prefix, language: 'json', rows: 23, target: 3, quote: '> ', paint: true }
 ];

@@ -99,7 +99,6 @@ export async function runHistoryRenderedBlockInteraction<Handle, Point>(
   adapter: HistoryRenderedBlockInteractionAdapter<Handle, Point>
 ): Promise<HistoryRenderedBlockInteractionResult> {
   let observer: HistoryRenderedBlockObserver | undefined;
-  let currentHandle: Handle | undefined;
   const acquiredHandles = new Map<Handle, 'owned'>();
   const disposedHandles = new Set<Handle>();
   let pointerNeedsRelease = false;
@@ -157,7 +156,7 @@ export async function runHistoryRenderedBlockInteraction<Handle, Point>(
     );
     const initialPoint = await foreground('initialValidate', () => adapter.validateCurrentHandle(supersededHandle, 'pointerdown'));
     await foreground('prepareDown', () => adapter.preparePointerDown(initialPoint));
-    currentHandle = await foreground(
+    const currentHandle = await foreground(
       'reacquire2', () => adapter.acquireCurrentHandle(interaction), (handle) => acquiredHandles.set(handle, 'owned')
     );
     if (!Object.is(currentHandle, supersededHandle)) {

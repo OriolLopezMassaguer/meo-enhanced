@@ -11,7 +11,7 @@ let saveFailure = false;
 let openFailure = false;
 let saveCount = 0;
 let gate: Promise<void> | undefined;
-let onNativeSave = () => undefined;
+let onNativeSave: () => void = () => undefined;
 let targetEditorActive = true;
 let beforePreparedSave = () => undefined;
 let reportSavedDocument = true;
@@ -197,7 +197,7 @@ for (const separateGroups of [false, true]) {
   for (const destination of [undefined, target, source]) {
     const { native, meo, meoGroup } = resetTabs(separateGroups);
     selected = destination;
-    const before = saveCount;
+    const before: number = saveCount;
     const result = await focusAdapter.handle(request(`focus-${separateGroups}-${destination?.path}`));
     assert.equal(result.result.ok, true);
     assert.equal(saveCount, before + 1, 'two views of the same file must still show only one Save As dialog');
@@ -224,7 +224,7 @@ for (const scenario of ['inactive-panel', 'native-tab', 'different-document', 'd
   if (scenario === 'different-document') meo.input = new TabInputCustom(target, 'meoEnhanced.editor');
   if (scenario === 'different-custom-editor') meo.input = new TabInputCustom(source, 'other.editor');
   if (scenario === 'preparation-focus-change') beforePreparedSave = () => { meoGroup.activeTab = native; };
-  const before = saveCount;
+  const before: number = saveCount;
   const result = await guarded.handle(request(scenario));
   assert.equal(result.result.ok, false, `${scenario} must reject a request that no longer owns the active MEO tab`);
   assert.equal(saveCount, before, 'a stale request must not save another editor');

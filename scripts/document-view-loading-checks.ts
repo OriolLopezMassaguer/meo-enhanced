@@ -37,7 +37,9 @@ export async function checkDocumentViewLoading(page: Page, out: string, holdAsse
   await page.evaluate(() => {
     const original = Worker.prototype.postMessage;
     let send: (() => void) | undefined;
-    Worker.prototype.postMessage = function (...args: Parameters<Worker['postMessage']>) { send = () => original.apply(this, args); };
+    Worker.prototype.postMessage = function (data, ...options) {
+      send = () => { Reflect.apply(original, this, [data, ...options]); };
+    };
     (window as any).__releaseMapUpdate = () => { Worker.prototype.postMessage = original; send?.(); };
     (window as any).__hasMapUpdate = () => !!send;
     window.dispatchEvent(new MessageEvent('message', { data: { type: 'docChanged', version: 1001, text: '# Changed\n- Updated item' } }));

@@ -15,7 +15,7 @@ try {
   fs.copyFileSync(path.join(__dirname, '..', 'dist', 'extension.js'), installedEntryPath);
   // VS Code supplies this external module; every other dependency must be bundled.
   Module._load = function (request, parent, isMain) {
-    if (request === 'vscode') return {};
+    if (request === 'vscode') return { version: '1.94.0' };
     return originalLoad.call(this, request, parent, isMain);
   };
   const extension = require(installedEntryPath);

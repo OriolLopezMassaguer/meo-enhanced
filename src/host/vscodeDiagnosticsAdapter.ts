@@ -1,38 +1,16 @@
 import * as vscode from 'vscode';
+import { createNormalizedOffsetMapper } from '../foundation/documentText';
 import type { SerializedDiagnostic } from '../protocol/diagnostics';
 
 export type VscodeDiagnosticsAdapter = {
-  read(): SerializedDiagnostic[];
+  read(skipMarkdownlint?: boolean): SerializedDiagnostic[];
 };
 
 /** Serializes diagnostics already owned by VS Code without creating MEO diagnostics. */
 export function createVscodeDiagnosticsAdapter(document: vscode.TextDocument): VscodeDiagnosticsAdapter {
   return {
-    read: () => serializeDiagnostics(document)
+    read: skipMarkdownlint => serializeDiagnostics(document, skipMarkdownlint)
   };
-}
-
-function mapDocumentOffsetToNormalizedOffset(documentText: string, documentOffset: number): number {
-  const target = Math.max(0, Math.min(documentOffset, documentText.length));
-  let normalizedIndex = 0;
-  let documentIndex = 0;
-
-  while (documentIndex < target) {
-    if (documentText.charCodeAt(documentIndex) === 13) {
-      if (documentText.charCodeAt(documentIndex + 1) === 10 && documentIndex + 1 < target) {
-        documentIndex += 2;
-      } else {
-        documentIndex += 1;
-      }
-      normalizedIndex += 1;
-      continue;
-    }
-
-    documentIndex += 1;
-    normalizedIndex += 1;
-  }
-
-  return normalizedIndex;
 }
 
 function normalizeDiagnosticCode(code: vscode.Diagnostic['code']): string | undefined {
@@ -51,16 +29,19 @@ function clampDiagnosticRange(from: number, to: number, textLength: number): { f
   return { from: clampedFrom, to: clampedTo };
 }
 
-function serializeDiagnostics(document: vscode.TextDocument): SerializedDiagnostic[] {
-  const diagnostics = vscode.languages.getDiagnostics(document.uri);
+function serializeDiagnostics(document: vscode.TextDocument, skipMarkdownlint = false): SerializedDiagnostic[] {
+  const all = vscode.languages.getDiagnostics(document.uri);
+  // Filter before offset mapping. A dense file can have thousands of external findings.
+  const diagnostics = skipMarkdownlint ? all.filter(item => item.source !== 'markdownlint') : all;
   if (!diagnostics.length) return [];
 
   const documentText = document.getText();
-  const normalizedTextLength = documentText.replace(/\r\n?/g, '\n').length;
+  const normalizedOffset = createNormalizedOffsetMapper(documentText);
+  const normalizedTextLength = normalizedOffset(documentText.length);
   const serialized: SerializedDiagnostic[] = [];
   for (const diagnostic of diagnostics) {
-    const from = mapDocumentOffsetToNormalizedOffset(documentText, document.offsetAt(diagnostic.range.start));
-    const to = mapDocumentOffsetToNormalizedOffset(documentText, document.offsetAt(diagnostic.range.end));
+    const from = normalizedOffset(document.offsetAt(diagnostic.range.start));
+    const to = normalizedOffset(document.offsetAt(diagnostic.range.end));
     const range = clampDiagnosticRange(from, to, normalizedTextLength);
     if (!range) continue;
     const severity = diagnostic.severity;

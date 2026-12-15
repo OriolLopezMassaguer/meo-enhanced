@@ -4,8 +4,20 @@ import {
   selectInitialEditorMode
 } from '../src/application/largeDocumentPolicy';
 import { createLargeDocumentFixtures } from './large-document-fixtures';
+import { documentWorkLimits } from '../src/foundation/largeDocument';
 
 const fixtures = new Map(createLargeDocumentFixtures().map((fixture) => [fixture.kind, fixture]));
+for (const text of [...Array.from(fixtures.values(), fixture => fixture.text),
+  '界'.repeat(100_000), 'a'.repeat(299_950), 'a'.repeat(300_000), '\n'.repeat(7999)]) {
+  const full = assessLargeDocument(text);
+  for (const limits of [documentWorkLimits(text), documentWorkLimits(text, full.dimensions.lines)]) {
+    for (const key of ['boundedEditorWork', 'preferSource', 'windowedPreview', 'lightweightSourceSyntax'] as const) {
+      assert.equal(limits[key], full[key], key);
+    }
+  }
+}
+assert.equal(documentWorkLimits('x'.repeat(300_000)).dimensions, null);
+assert.equal(documentWorkLimits('\n'.repeat(7999), 8000).dimensions, null);
 const ordinary = assessLargeDocument(fixtures.get('ordinary')!.text);
 // Exercise growth across independent optimization boundaries, not just one
 // oversized fixture. Opening mode need not change with the earlier work limit.
@@ -15,6 +27,23 @@ assert.equal(assessLargeDocument(fence.repeat(48)).boundedEditorWork, true);
 assert.equal(assessLargeDocument(fence.repeat(127)).windowedPreview, false);
 assert.equal(assessLargeDocument(fence.repeat(128)).windowedPreview, true);
 assert.equal(assessLargeDocument(fence.repeat(128)).preferSource, false);
+const richImages = Array.from({ length: 128 }, (_, index) => `![图 ${index}](photo(${index}).png)`);
+for (const separator of [' ', '\n', '']) {
+  const images = assessLargeDocument(richImages.join(separator));
+  assert.equal(images.dimensions.images, 128);
+  assert.equal(images.windowedPreview, true);
+  assert.equal(images.boundedEditorWork, true);
+}
+assert.equal(assessLargeDocument('~~~\n' + richImages.join(' ') + '\n~~~').dimensions.images, 0);
+assert.equal(assessLargeDocument('![]('.repeat(50_000) + '\n![next](a.png)').dimensions.images, 1);
+assert.equal(assessLargeDocument('![a [nested] label](x) ![a\\]b](y)').dimensions.images, 2);
+const delimiterRows = '| A | B |\n|---|---|\n' + '|---|---|\n'.repeat(512);
+const singleTable = assessLargeDocument(delimiterRows);
+assert.equal(singleTable.dimensions.tables, 1, 'delimiter-shaped body rows do not open new tables');
+assert.equal(singleTable.dimensions.maxTableRows, 512);
+assert.equal(singleTable.lightweightSourceSyntax, false);
+assert.equal(singleTable.windowedPreview, false);
+assert.equal(assessLargeDocument(delimiterRows + '\n' + delimiterRows).dimensions.tables, 2);
 const bytesHeavy = assessLargeDocument(fixtures.get('bytes-heavy')!.text);
 const linesHeavy = assessLargeDocument(fixtures.get('lines-heavy')!.text);
 const richHeavy = assessLargeDocument(fixtures.get('rich-heavy')!.text);

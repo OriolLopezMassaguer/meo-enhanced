@@ -18,10 +18,61 @@ const text = '# Before\n\n| Name | Value |\n| --- | --- |\n'
   + Array.from({ length: rows }, (_, row) => `| ROW-${row} | **Value** ${row % 73 === 0 ? 'long content '.repeat(12) : row}<br>next |`).join('\n')
   + '\n\nAfter table.\n';
 const options = { markdownText: text, sourceDocumentPath: 'C:/fixture/table.md', uiLanguage: 'en' as const };
+{
+  const paragraphs = Array.from({ length: 800 }, (_, i) =>
+    `| Label | Value |\n| :--- | ---: |\n| **Record ${i}** | [link][ref] and $x$ |\n| extra | ${i} |`);
+  const markdownText = ['# Tables', ...paragraphs, '[ref]: https://example.test/path'].join('\n\n');
+  const input = { ...options, markdownText };
+  const proto = new MarkdownIt().block.State.prototype, push = proto.push;
+  let cells = 0;
+  proto.push = function(type, tag, nesting) {
+    if (type === 'td_open') cells++;
+    return push.call(this, type, tag, nesting);
+  };
+  try {
+    const reader = preparePreviewDocument(input, true);
+    const tables = reader.blocks.filter(block => block.kind === 'table_open');
+    assert.equal(tables.length, paragraphs.length);
+    const before = cells;
+    assert.equal(before, 0, 'No data cells are needed to index rectangular tables');
+    const last = reader.renderBlock(tables.at(-1)!.index).html;
+    assert.equal(cells - before, 4, 'Expand just the requested table on first access');
+    assert.equal(reader.renderBlock(tables.at(-1)!.index).html, last);
+    assert.equal(cells - before, 4, 'Keep prepared cells on repeated reads');
+    assert.match(last, /https:\/\/example\.test\/path/);
+    const eager = preparePreviewDocument(input);
+    assert.deepEqual(reader.blocks, eager.blocks);
+    assert.equal(last, eager.renderBlock(tables.at(-1)!.index).html);
+    assert.equal(reader.renderAll().html, eager.renderAll().html);
+  } finally { proto.push = push; }
+}
+{
+  // Mix eligible rows and cases requiring full parser context. Check both
+  // reading layouts, including late definitions, source map offsets and EOF.
+  const table = '| A | B |\n|:---|---:|\n| [a][ref] | ~~b~~ |';
+  const markdownText = ['# Start', 'text '.repeat(13_000), table,
+    table + '\nnot a pipe row', table + '\n| missing |', table + '\n| `b\\|c` | 4 |',
+    table + '\n| <span>word</span> | 5 |', table + '\n| ![img](local.png) | 6 |',
+    table.split('\n').map(row => '> ' + row).join('\n'), '<details>', table, '</details>',
+    '[ref]: https://example.test', table].join('\n\n').replaceAll('\n', '\r\n');
+  for (const layout of ['side', 'full'] as const) {
+    const input = { ...options, markdownText, layout };
+    const lazy = preparePreviewDocument(input, true), eager = preparePreviewDocument(input);
+    assert.deepEqual(lazy.blocks, eager.blocks);
+    for (const block of [...lazy.blocks].reverse()) {
+      assert.equal(lazy.renderBlock(block.index).html, eager.renderBlock(block.index).html);
+    }
+    assert.equal(lazy.renderAll().html, eager.renderAll().html);
+  }
+}
 const prepared = preparePreviewDocument(options, true);
 const tableBlocks = prepared.blocks.filter(block => block.kind === 'table_open');
 assert.ok(tableBlocks.length >= 25, `A giant table must expose bounded reading bands, got ${tableBlocks.length}`);
-for (const block of [...tableBlocks].reverse()) prepared.renderBlock(block.index);
+for (const block of [...tableBlocks].reverse()) {
+  const html = prepared.renderBlock(block.index).html;
+  assert.match(html, /data-meo-preview-table-origin="3"/,
+    'Opening a continuation before the header must still identify the original source table');
+}
 let mountedRows = 0;
 for (const block of tableBlocks) {
   const html = prepared.renderBlock(block.index).html;
@@ -38,6 +89,22 @@ for (const block of tableBlocks) {
 assert.equal(mountedRows, rows + 1, 'The authored header and all body rows occur exactly once');
 assert.equal(prepared.renderAll().html, preparePreviewDocument(options).renderAll().html,
   'Standalone rendering and exports retain one complete original table');
+
+const oneWideCell = preparePreviewDocument({ ...options,
+  markdownText: text.replace('ROW-1599', `<https://example.test/${'long-path-'.repeat(24)}>`) }, true);
+const firstAndLastBands = oneWideCell.blocks.filter(block => block.kind === 'table_open').filter((_, index, bands) => (
+  index === 0 || index === bands.length - 1
+));
+assert.equal(firstAndLastBands.length, 2);
+const bandMeasurements = firstAndLastBands.map(block => {
+  const html = oneWideCell.renderBlock(block.index).html;
+  const attrs = DomUtils.findAll(element => element.name === 'table', parseDocument(html).children)[0]!.attribs;
+  return { natural: attrs['data-meo-preview-table-widths'].split(',').map(Number),
+    typical: attrs['data-meo-preview-table-typical-widths'].split(',').map(Number) };
+});
+assert.deepEqual(bandMeasurements[0], bandMeasurements[1], 'all bands use the complete source table');
+assert.ok(bandMeasurements[0]!.typical[0] < bandMeasurements[0]!.natural[0] / 2,
+  'a distant isolated value is included in the natural width but does not define the typical width');
 const document = createPreviewDocument('table-bands', options);
 try {
   const opened = document.open(805);
@@ -93,14 +160,18 @@ try {
 } finally { prototype.parse = parse; }
 {
   const preferences = createPreviewTableColumnPreferences();
-  const table = (line: number, widths: string) => ({ dataset: { meoPreviewTableOrigin: String(line), meoPreviewTableWidths: widths } }) as HTMLTableElement;
-  assert.deepEqual(preferences.read(table(3, '8,100'), 2), [8, 100]);
+  const table = (line: number, widths: string, typical?: string) => ({ dataset: {
+    meoPreviewTableOrigin: String(line), meoPreviewTableWidths: widths, meoPreviewTableTypicalWidths: typical
+  } }) as HTMLTableElement;
+  const accepted = { widths: [8, 100], typical: [8, 40] };
+  assert.deepEqual(preferences.read(table(3, '8,100', '8,40'), 2), accepted);
   preferences.revise('Before\n\n| A | B |\n|---|---|\nold', 'Before\n\n| A | B |\n|---|---|\nvery long edited value');
-  assert.deepEqual(preferences.read(table(3, '80,100'), 2), [8, 100], 'Content edits retain accepted columns');
+  assert.deepEqual(preferences.read(table(3, '80,100'), 2), accepted, 'Content edits retain accepted columns');
   preferences.revise('Before\n\n| A | B |', 'Prefix\n\nBefore\n\n| A | B |');
-  assert.deepEqual(preferences.read(table(5, '80,100'), 2), [8, 100], 'Source-prefix edits map the original table identity');
-  assert.deepEqual(preferences.read(table(5, '1,2,3'), 3), [1, 2, 3], 'A changed column schema accepts fresh preferences');
+  assert.deepEqual(preferences.read(table(5, '80,100'), 2), accepted, 'Source-prefix edits map the original table identity');
+  assert.deepEqual(preferences.read(table(5, '1,2,3'), 3), { widths: [1, 2, 3], typical: [1, 2, 3] },
+    'A changed column schema accepts fresh preferences');
   preferences.revise(null, 'Replacement');
-  assert.deepEqual(preferences.read(table(5, '4,5,6'), 3), [4, 5, 6]);
+  assert.deepEqual(preferences.read(table(5, '4,5,6'), 3), { widths: [4, 5, 6], typical: [4, 5, 6] });
 }
 console.log(`Preview table bands: ${rows} authored rows, ${tableBlocks.length} bounded blocks; complete export/search/copy and source identities`);

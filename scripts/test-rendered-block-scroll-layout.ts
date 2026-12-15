@@ -28,7 +28,7 @@ const build = await Bun.build({
   } }]
 });
 if (!build.success) throw new Error(build.logs.map(String).join('\n'));
-const browser = await launchTestBrowser();
+const browser = await launchTestBrowser(undefined, undefined, true);
 let primaryError: unknown;
 try {
   const page = await browser.newPage();
@@ -194,6 +194,26 @@ try {
       const view = (window as any).scrollLayoutEditor.view;
       for (let n = 0; n < 12; n++) await new Promise(requestAnimationFrame);
       const block = view.contentDOM.querySelector(kind === 'table' ? '.meo-md-html-table-wrap' : '.meo-mermaid-block')!;
+      if (kind === 'mermaid') {
+        if (block.getAttribute('aria-busy') === 'true') throw new Error('A settled diagram is waiting for its own busy marker');
+        // A different visible resource must still hold the outer reveal.
+        const controller = (window as any).RenderedBlockScrollLayoutHarness.getViewportController(view);
+        block.setAttribute('aria-busy', 'true');
+        let revealed = false;
+        const ready = controller.whenPresentationSettled(5000).then(() => { revealed = true; });
+        for (let n = 0; n < 10; n++) await new Promise(requestAnimationFrame);
+        if (revealed) throw new Error('Viewport reveal ignored a pending resource');
+        block.removeAttribute('aria-busy');
+        await ready;
+        // A settled view needs one initial reading and two further stable
+        // frames. Budget one extra frame for a measurement already scheduled.
+        let frames = 0, done = false;
+        const count = () => { if (!done) { frames++; requestAnimationFrame(count); } };
+        requestAnimationFrame(count);
+        await controller.whenPresentationSettled(5000);
+        done = true;
+        if (frames < 3 || frames > 4) throw new Error('Unexpected stable viewport frame count: ' + frames);
+      }
       const scroller = view.scrollDOM;
       scroller.scrollTop += block.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 650;
       for (let n = 0; n < 8; n++) await new Promise(requestAnimationFrame);
@@ -350,6 +370,77 @@ try {
     scope.__readingEditor.destroy();
   });
   console.log('Live visible content keeps priority; offscreen buffer preparation uses the existing frame owner');
+  for (const large of [false, true]) {
+    const grip = await page.evaluate(async large => {
+      const scope = window as any, api = scope.RenderedBlockScrollLayoutHarness;
+      const text = Array.from({ length: large ? 900 : 36 }, (_, i) =>
+        `Section ${i}\n\n| Item | Count |\n| --- | --- |\n| Row ${i} | ${i} |\n\n`).join('');
+      const editor = api.createEditor({ parent: document.getElementById('app'), text, initialMode: 'live', onApplyChanges() {} });
+      await editor.prepareLiveSyntax(() => true);
+      for (let frame = 0; frame < 8; frame++) await new Promise(requestAnimationFrame);
+      const view = editor.view, scroll = view.scrollDOM, viewport = api.getViewportController(view);
+      if (!!api.getLivePresentationBand(view.state) !== large || api.usesLargeDocumentDerivedWorkBudget(view.state) !== large)
+        throw Error('Exercise ordinary and windowed Live dragging');
+      view.focus();
+      if (document.activeElement !== view.contentDOM) throw Error('The body must own the keyboard before dragging');
+      const drag = scope.__drag = { editor, text, viewport, selection: view.state.selection, commits: 0, scrolls: 0 };
+      const dispatch = view.dispatch.bind(view);
+      view.dispatch = (...specs: any[]) => {
+        for (const spec of specs) {
+          const effects = Array.isArray(spec.effects) ? spec.effects : spec.effects ? [spec.effects] : [];
+          drag.commits += effects.filter(api.isLiveViewportPresentationEffect).length;
+        }
+        return dispatch(...specs);
+      };
+      scroll.addEventListener('scroll', () => { if (viewport.isScrollbarDragging()) drag.scrolls++; });
+      const rect = scroll.getBoundingClientRect();
+      if (scroll.offsetWidth === scroll.clientWidth) throw Error('Missing native scrollbar');
+      return { x: rect.right - (scroll.offsetWidth - scroll.clientWidth) / 2, y: rect.top + 10 };
+    }, large);
+    const settledRow = () => {
+      const { editor } = (window as any).__drag, scroll = editor.view.scrollDOM;
+      const bounds = scroll.getBoundingClientRect();
+      const visible = (node: Element) => {
+        const rect = node.getBoundingClientRect();
+        return rect.bottom > bounds.top + 2 && rect.top < bounds.bottom - 2;
+      };
+      if ([...scroll.querySelectorAll('.meo-live-viewport-placeholder')].some(visible)) return false;
+      const row = [...scroll.querySelectorAll('.meo-md-html-table tbody tr')].find(visible);
+      return row?.querySelector('td')?.textContent?.match(/Row (\d+)/)?.[1] ?? false;
+    };
+    await page.mouse.move(grip.x, grip.y);
+    await page.mouse.down();
+    await page.waitForFunction(() => (window as any).__drag.viewport.isScrollbarDragging());
+    for (let step = 1; step <= 10; step++) {
+      await page.mouse.move(grip.x, grip.y + step * 40);
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+    }
+    const motion = await page.evaluate(() => {
+      const { scrolls, commits } = (window as any).__drag;
+      return { scrolls, commits };
+    });
+    assert.ok(motion.scrolls >= 4, `Exercise repeated native thumb motion: ${JSON.stringify(motion)}`);
+    // Count against the ten pointer moves, not scroll events: CodeMirror
+    // height corrections can themselves emit additional scroll events.
+    assert.ok(large ? motion.commits <= 2 : motion.commits === 0,
+      `Fast thumb motion must coalesce intermediate Live presentations: ${JSON.stringify(motion)}`);
+    const paused = Number(await (await page.waitForFunction(settledRow, { timeout: 2000 })).jsonValue());
+    assert.ok(paused > (large ? 450 : 18) && paused < (large ? 900 : 36),
+      `Paused thumb should show the distant table while still held: ${paused}`);
+    await page.mouse.move(grip.x, grip.y + 120);
+    await page.mouse.up();
+    await page.waitForFunction(() => !(window as any).__drag.viewport.isScrollbarDragging());
+    const released = Number(await (await page.waitForFunction(settledRow, { timeout: 2000 })).jsonValue());
+    assert.ok(released > 0 && released < paused / 2, `Reverse drag should settle at the latest table: ${released}`);
+    await page.evaluate(() => {
+      const { editor, text, selection } = (window as any).__drag;
+      if (editor.getText() !== text) throw Error('Dragging changed the document');
+      if (!editor.view.state.selection.eq(selection)) throw Error(`Dragging changed the selection from ${selection.main.head} to ${editor.view.state.selection.main.head}`);
+      if (document.activeElement !== editor.view.contentDOM) throw Error(`Scrollbar retained keyboard focus on ${document.activeElement?.className}`);
+      editor.destroy();
+    });
+    console.log('Native Live thumb motion, pause and reversal passed', { large, ...motion, paused, released });
+  }
 } catch (error) { primaryError = error; }
 finally {
   fs.rmSync(temp, { recursive: true, force: true });

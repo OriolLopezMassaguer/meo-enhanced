@@ -1,6 +1,6 @@
 import { commandContext, customShortcutActionAvailableAt, customShortcutActionCanContinue, customShortcutCanRunAt, resolveShortcut,
   shortcutPlatformFor, shortcutStrokeCandidates, type ShortcutLocation, type ShortcutPlatform, type ShortcutStroke } from '../../../src/application/editingPreferences';
-import type { CustomShortcut, CustomShortcutAction, EditorCommandId, ShortcutOverrides } from '../../../src/foundation/editingPreferences';
+import { isViewCommand, type ViewCommandId, type CustomShortcut, type CustomShortcutAction, type EditorCommandId, type ShortcutOverrides } from '../../../src/foundation/editingPreferences';
 export const webviewShortcutPlatform = shortcutPlatformFor(navigator.platform);
 export const isPrimaryModifier = (event: KeyboardEvent): boolean => event.metaKey !== event.ctrlKey && (event.metaKey || event.ctrlKey);
 export const isShortcutKey = (event: KeyboardEvent, key: string, code: string): boolean => event.key.toLowerCase() === key || event.code === code;
@@ -51,6 +51,8 @@ export interface ShortcutHandlerContext {
   insertSnippet?: (template: string) => boolean;
   setMode?: (mode: 'live' | 'source' | 'preview') => void | Promise<void>;
   platform?: ShortcutPlatform;
+  requestViewCommand?: (command: ViewCommandId) => boolean;
+  canRunViewCommand?: (command: ViewCommandId) => boolean;
   requestSave: () => void;
   requestSaveAs?: () => void | Promise<void>;
   openFindPanel: (target: 'find' | 'replace') => void;
@@ -72,7 +74,7 @@ export const handleEditorShortcut = (event: KeyboardEvent, context: ShortcutHand
   // the outer window would miss its input and contenteditable controls.
   const targetElement = typeof (target as Element | null)?.closest === 'function' ? target as Element : null;
   if (targetElement) {
-    if (targetElement.closest('[data-meo-settings]')) { matcher?.cancel(); return false; }
+    if (targetElement.closest('[data-meo-settings], dialog[open]')) { matcher?.cancel(); return false; }
     const input = targetElement.closest('input, textarea, [contenteditable="true"]');
     if (input && !editor?.view?.dom.contains(input)) { matcher?.cancel(); return false; }
   }
@@ -92,41 +94,10 @@ export const handleEditorShortcut = (event: KeyboardEvent, context: ShortcutHand
       if (editor.isCustomShortcutTableFocused?.() ?? editor.isTableFocused?.()) return editor.isTableInputFocused?.() ? 'tableInput' : 'table';
       return editor.view?.hasFocus && targetElement && editor.view.contentDOM.contains(targetElement) ? 'prose' : 'outsideEditor';
     };
-    const available = (action: CustomShortcutAction) => action.type === 'snippet'
-      ? context.canInsertSnippet?.(action.template) ?? Boolean(context.insertSnippet)
-      : action.type === 'command' && commandContext(action.command) !== 'global'
-        ? editor.canRunCustomShortcutCommand?.(action.command) ?? true : true;
     const location = editingLocation(editorFocused);
-    const rule = matcher.match(event, stroke, rules, location, context.editableMode, available);
+    const rule = matcher.match(event, stroke, rules, location, context.editableMode, action => actionAvailable(action, context));
     if (rule === 'waiting') { consume(); return true; }
-    if (rule) {
-      let handled = false;
-      for (const [index, action] of rule.actions.entries()) {
-        if (!customShortcutActionAvailableAt(action, location)) continue;
-        const report = (error: unknown) => context.reportCustomShortcutError?.(rule, index, error);
-        try {
-          const currentLocation = editingLocation(editor.hasFocus());
-          if (currentLocation !== location
-            && !customShortcutCanRunAt({ scope: rule.scope, actions: [action] }, currentLocation, context.editableMode)) continue;
-          if (!available(action)) continue;
-          const result = action.type === 'snippet' ? context.insertSnippet?.(action.template) ?? false
-            : action.type === 'mode' ? context.setMode?.(action.mode) ?? Boolean(context.setMode)
-              : runShortcutCommand(action.command, context, report);
-          if (result === false) continue;
-          handled = true;
-          if (typeof result !== 'boolean') {
-            void result.catch(report);
-            break;
-          }
-          if (!customShortcutActionCanContinue(action)) break;
-        } catch (error) {
-          handled = true;
-          report(error);
-          break;
-        }
-      }
-      if (handled) { consume(); return true; }
-    }
+    if (rule && runCustomShortcut(rule, context, location, () => editingLocation(editor.hasFocus()))) { consume(); return true; }
   }
   const command = resolveShortcut(stroke, context.shortcuts ?? {}, platform, scope, rules);
   if (command === 'openFileTree' || command === 'resetWindowZoom') {
@@ -144,13 +115,64 @@ export const handleEditorShortcut = (event: KeyboardEvent, context: ShortcutHand
     if (removedDefault) { consume(); return true; }
     return false;
   }
+  if (isViewCommand(command) && !context.canRunViewCommand?.(command)) return false;
   consume();
-  runShortcutCommand(command, context);
+  if (!event.repeat || !isViewCommand(command)) runShortcutCommand(command, context);
   return true;
 };
 
-function runShortcutCommand(command: EditorCommandId, context: ShortcutHandlerContext, report?: (error: unknown) => void): boolean | Promise<void | boolean> {
+function actionAvailable(action: CustomShortcutAction, context: ShortcutHandlerContext) {
+  if (action.type === 'snippet') return context.canInsertSnippet?.(action.template) ?? Boolean(context.insertSnippet);
+  if (action.type !== 'command') return true;
+  if (isViewCommand(action.command)) return context.canRunViewCommand?.(action.command) ?? Boolean(context.requestViewCommand);
+  return commandContext(action.command) === 'global' || (context.editor?.canRunCustomShortcutCommand?.(action.command) ?? true);
+}
+
+export function actionLocation(context: ShortcutHandlerContext): ShortcutLocation {
+  const { editor } = context;
+  if (!editor || !context.editorSurfaceActive) return 'outsideEditor';
+  if (editor.isCustomShortcutTableFocused?.() ?? editor.isTableFocused?.()) return editor.isTableInputFocused?.() ? 'tableInput' : 'table';
+  return 'prose';
+}
+
+export function canRunAction(rule: Pick<CustomShortcut, 'scope' | 'actions'>, context: ShortcutHandlerContext, location = actionLocation(context)) {
+  return customShortcutCanRunAt(rule, location, context.editableMode, action => actionAvailable(action, context));
+}
+
+export function runCustomShortcut(rule: CustomShortcut, context: ShortcutHandlerContext, location = actionLocation(context), current = () => actionLocation(context)) {
+  if (!canRunAction(rule, context, location)) return false;
+  const available = (action: CustomShortcutAction) => actionAvailable(action, context);
+  let handled = false;
+  for (const [index, action] of rule.actions.entries()) {
+    if (!customShortcutActionAvailableAt(action, location)) continue;
+    const report = (error: unknown) => context.reportCustomShortcutError?.(rule, index, error);
+    try {
+      const currentLocation = current();
+      if (currentLocation !== location
+        && !customShortcutCanRunAt({ scope: rule.scope, actions: [action] }, currentLocation, context.editableMode)) continue;
+      if (!available(action)) continue;
+      const result = action.type === 'snippet' ? context.insertSnippet?.(action.template) ?? false
+        : action.type === 'mode' ? context.setMode?.(action.mode) ?? Boolean(context.setMode)
+          : runShortcutCommand(action.command, context, report);
+      if (result === false) continue;
+      handled = true;
+      if (typeof result !== 'boolean') {
+        void result.catch(report);
+        break;
+      }
+      if (!customShortcutActionCanContinue(action)) break;
+    } catch (error) {
+      handled = true;
+      report(error);
+      break;
+    }
+  }
+  return handled;
+}
+
+export function runShortcutCommand(command: EditorCommandId, context: ShortcutHandlerContext, report?: (error: unknown) => void): boolean | Promise<void | boolean> {
   const editor = context.editor;
+  if (isViewCommand(command)) return context.requestViewCommand?.(command) ?? false;
   switch (command) {
     case 'save': context.requestSave(); break;
     case 'saveAs': return context.requestSaveAs?.() ?? Boolean(context.requestSaveAs);

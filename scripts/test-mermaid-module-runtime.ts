@@ -5,6 +5,25 @@ import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { launchTestBrowser, closeTestBrowser } from './browser-test-helpers';
 import exportRuntime from '../src/export/runtime';
+import { openingMermaidHints } from '../src/extension/webviewResourceHints';
+
+const topFlowchart = '~~~mermaid\r\nflowchart LR; A-->B\r\n~~~\r\n';
+const shouldPrepareOpeningFlowchart = (...args: Parameters<typeof openingMermaidHints>) =>
+  openingMermaidHints(...args).prepareOpeningFlowchart;
+assert.equal(openingMermaidHints(topFlowchart, 'source', false).preloadMermaid, false);
+assert.equal(openingMermaidHints(topFlowchart + 'x'.repeat(500_000), 'live', true).preloadMermaid, false);
+assert.equal(openingMermaidHints('x\n'.repeat(500_000) + topFlowchart, 'preview', false).preloadMermaid, false);
+assert.equal(openingMermaidHints('~~~mermaid\nsequenceDiagram\nA->>B: Hi\n~~~', 'live', false).preloadMermaid, true);
+assert.ok(shouldPrepareOpeningFlowchart(topFlowchart, 'live', false));
+assert.ok(shouldPrepareOpeningFlowchart(topFlowchart, 'preview', true));
+assert.ok(shouldPrepareOpeningFlowchart('# Title\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n' + topFlowchart, 'live', false));
+assert.ok(!shouldPrepareOpeningFlowchart(topFlowchart, 'source', false));
+assert.ok(!shouldPrepareOpeningFlowchart(topFlowchart + 'x'.repeat(500_000), 'live', true));
+for (const other of ['Mermaid in prose', '~~~mermaid\nflowchart LR; A-->B',
+  '~~~mermaid\nsequenceDiagram\nA->>B: Hi\n~~~', '~~~mermaid\nflowchart LR\n%%{init:{}}%%\n~~~',
+  '~~~text\n' + topFlowchart, '<!--\n' + topFlowchart, '\n'.repeat(10) + topFlowchart, 'x\n'.repeat(1500) + topFlowchart]) {
+  assert.ok(!shouldPrepareOpeningFlowchart(other, 'live', false));
+}
 
 const dist = path.resolve('webview/dist/mermaid');
 assert.ok(fs.existsSync(path.join(dist, 'mermaidRuntime.js')), 'Build the production Webview first');
@@ -14,6 +33,7 @@ const entry = await build.outputs[0]!.text();
 let failElkOnce = false;
 let delayElkOnce = false;
 let failDependencyOnce = false;
+let failBranchOnce: string | undefined;
 let holdRuntimeModuleOnce = false;
 let releaseHeldRuntimeModule: (() => void) | null = null;
 let markHeldRuntimeModuleRequest: (() => void) | null = null;
@@ -26,6 +46,10 @@ const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) 
   if (pathname === '/reference.js') return new Response(Bun.file('node_modules/mermaid/dist/mermaid.min.js'));
   if (pathname.startsWith('/module/') || pathname.startsWith('/mermaid/')) {
     moduleRequests.set(pathname, (moduleRequests.get(pathname) ?? 0) + 1);
+    if (pathname === failBranchOnce) {
+      failBranchOnce = undefined;
+      return new Response('Unavailable', { status: 503 });
+    }
     if (pathname.endsWith('/mermaidRuntime.js') && holdRuntimeModuleOnce) {
       holdRuntimeModuleOnce = false;
       markHeldRuntimeModuleRequest?.();
@@ -76,6 +100,26 @@ try {
   page.on('pageerror', error => errors.push(String(error)));
   await page.goto(server.url.href);
   await page.waitForFunction(() => (window as any).__loadMermaidRuntime);
+  const paletteLookup = await page.evaluate(() => {
+    const style = document.documentElement.style;
+    const identity = () => (window as any).__mermaidIdentity().themeKey;
+    const observer = new MutationObserver(() => {});
+    observer.observe(document.body, { childList: true });
+    try {
+      style.setProperty('--meo-code-background', 'rgb(24 42 63)');
+      const direct = identity();
+      const writes = observer.takeRecords().length;
+      style.setProperty('--meo-code-background', '#182a3f');
+      const resolved = identity();
+      style.setProperty('--meo-code-background', 'rgb(241 250 255)');
+      return { writes, equivalent: direct === resolved, changed: direct !== identity() };
+    } finally {
+      observer.disconnect();
+      style.removeProperty('--meo-code-background');
+    }
+  });
+  assert.deepEqual(paletteLookup, { writes: 0, equivalent: true, changed: true },
+    'resolved palette lookup avoids DOM probes and matches browser colors across theme changes');
   const sourceOnly = await page.evaluate(async () => {
     const scope = window as any;
     scope.__source = scope.__createSharedMermaidEditor({ parent: document.getElementById('source'),
@@ -144,8 +188,201 @@ try {
   await classic.goto(server.url.href);
   await classic.addScriptTag({ url: new URL('reference.js', server.url).href });
   assert.deepEqual(modular, await render(classic), 'official module and classic distributions retain graph geometry and node structure');
+  const configHistory = (target: typeof page) => target.evaluate(async () => {
+    const runtime = (window as any).mermaid, api = runtime.mermaidAPI;
+    const snapshots: unknown[] = [];
+    const read = () => {
+      const config = api.getConfig();
+      const original = JSON.stringify(config);
+      config.theme = 'mutated';
+      config.flowchart.curve = 'mutated';
+      config.themeVariables.primaryColor = '#123abc';
+      config.secure.push('mutated');
+      if (config.example) {
+        config.example.nested.value = 'mutated';
+        config.example.items.push('mutated');
+      }
+      if (JSON.stringify(api.getConfig()) !== original) throw new Error('Configuration read leaked mutable data');
+      snapshots.push(JSON.parse(original));
+    };
+    runtime.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base',
+      themeVariables: { primaryColor: '#674520' }, flowchart: { curve: 'linear' },
+      example: { nested: { value: 'original' }, items: ['a', 'b', 'a'], optional: null } });
+    read();
+    api.updateSiteConfig({ flowchart: { curve: 'step' } });
+    read();
+    await runtime.parse('---\nconfig:\n  theme: dark\n  securityLevel: loose\n---\nflowchart LR; A-->B');
+    read();
+    api.reset();
+    read();
+    runtime.initialize({ startOnLoad: false, theme: 'forest', securityLevel: 'strict' });
+    read();
+    return snapshots;
+  });
+  assert.deepEqual(await configHistory(page), await configHistory(classic),
+    'configuration copies must match upstream across overrides, directives, resets and theme changes');
   assert.ok(await page.evaluate(() => !performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/classic.js'))));
   await page.evaluate(() => (window as any).__source.destroy());
+  const warm = await browser.newPage();
+  let flowchartModules: string[];
+  let diagramModule: string;
+  try {
+    await warm.setCacheEnabled(false);
+    let sourceRequests = 0;
+    warm.on('request', request => { if (request.url().endsWith('/elk-worker-source.js')) sourceRequests++; });
+    await warm.goto(server.url.href);
+    const prepared = await warm.evaluate(async () => {
+      const scope = window as any;
+      const fence = '~~~mermaid\nflowchart LR; A-->B\n~~~';
+      for (const text of ['Mermaid in prose', 'x\n'.repeat(1500) + fence,
+        '~~~mermaid\nsequenceDiagram\nA->>B: Hello\n~~~', '~~~mermaid\nflowchart LR; A-->B']) {
+        scope.__preloadOpeningFlowchart(text);
+      }
+      if (document.querySelector('link[data-meo-elk-preload]')) throw new Error('Unrelated or distant diagram hint');
+      let workers = 0, jobs = 0;
+      const NativeWorker = Worker;
+      window.Worker = class extends NativeWorker {
+        constructor(url: string | URL, options?: WorkerOptions) { super(url, options); workers++; }
+        postMessage(message: any, ...rest: any[]) {
+          if (message.graph?.id) jobs++;
+          super.postMessage(message, ...rest);
+        }
+      };
+      scope.__preloadOpeningFlowchart('# Title\n\n' + fence);
+      scope.__preloadOpeningFlowchart(fence);
+      const hint = document.querySelector<HTMLLinkElement>('link[data-meo-elk-preload]')!;
+      await new Promise<void>((resolve, reject) => {
+        hint.onload = () => resolve();
+        hint.onerror = () => reject(new Error('Missing ELK preload'));
+        setTimeout(() => reject(new Error('ELK preload timed out')), 5000);
+      });
+      const before = { workers, jobs, executed: !!scope.mermaid || !!scope.__meoMermaidSystem };
+      const runtime = await scope.__loadMermaidRuntime();
+      runtime.initialize({ startOnLoad: false, securityLevel: 'strict' });
+      const { svg } = await runtime.render('warmOpening', 'flowchart LR; A-->B');
+      return { before, workers, jobs, rendered: svg.includes('<svg') };
+    });
+    assert.deepEqual(prepared, { before: { workers: 0, jobs: 0, executed: false }, workers: 1, jobs: 1, rendered: true },
+      'The hint only downloads assets and leaves worker admission to the renderer');
+    assert.equal(sourceRequests, 1, 'The selected ELK layout must reuse the preloaded worker source');
+    // Derive the expected graph from a real render, independent of bundle hashes.
+    const modules = await warm.evaluate(() => {
+      const entries: [string, any][] = Array.from((window as any).__meoMermaidSystem.entries());
+      return { paths: entries.map(([url]) => new URL(url).pathname),
+        diagram: new URL(entries.find(([, module]) => module.diagram)![0]).pathname };
+    });
+    flowchartModules = modules.paths.sort();
+    const openingNames: string[] = JSON.parse(fs.readFileSync(path.join(dist, 'flowchart-preload.json'), 'utf8'));
+    assert.deepEqual([...openingNames, 'elk-worker-source.js'].sort(), flowchartModules.map(name => path.basename(name)).sort(),
+      'The opening manifest and the separately preloaded worker must cover exactly the rendered flowchart');
+    diagramModule = modules.diagram;
+  } finally { await warm.close(); }
+  const opening = await browser.newPage();
+  try {
+    await opening.goto(server.url.href);
+    await opening.evaluate(() => {
+      const scope = window as any, Native = Worker;
+      scope.__workers = scope.__jobs = 0;
+      window.Worker = class extends Native {
+        constructor(url: string | URL, options?: WorkerOptions) { super(url, options); scope.__workers++; }
+        postMessage(message: any, ...rest: any[]) {
+          if (message.graph?.id) scope.__jobs++;
+          super.postMessage(message, ...rest);
+        }
+      };
+      scope.__prepareOpeningFlowchart();
+      if (document.querySelector('link[data-meo-elk-preload]')) throw new Error('Preloaded without Host hint');
+      document.documentElement.setAttribute('data-meo-prepare-flowchart', '');
+      scope.__prepareOpeningFlowchart();
+      scope.__prepareOpeningFlowchart();
+    });
+    await opening.waitForFunction(() => (window as any).__workers === 1);
+    await opening.waitForFunction(paths => paths.every(path =>
+      (window as any).__meoMermaidSystem.get(new URL(path, location.href).href)), { timeout: 5000 }, flowchartModules);
+    assert.deepEqual(await opening.evaluate(() => {
+      const entries: [string, unknown][] = Array.from((window as any).__meoMermaidSystem.entries());
+      return entries.map(([url]) => new URL(url).pathname).sort();
+    }), flowchartModules, 'Prepare precisely the default flowchart modules before the first render');
+    assert.deepEqual(await opening.evaluate(async () => {
+      const scope = window as any;
+      const before = { jobs: scope.__jobs, initialized: !!scope.mermaid };
+      const runtime = await scope.__loadMermaidRuntime();
+      runtime.initialize({ startOnLoad: false, securityLevel: 'strict' });
+      const { svg } = await runtime.render('confirmedOpening', 'flowchart LR; A-->B');
+      return { before, workers: scope.__workers, jobs: scope.__jobs, rendered: svg.includes('<svg') };
+    }), { before: { jobs: 0, initialized: false }, workers: 1, jobs: 1, rendered: true },
+    'Opening preparation must not render content and the real renderer must reuse its worker');
+    await opening.evaluate((text) => {
+      const scope = window as any;
+      const app = document.createElement('div');
+      app.id = 'app';
+      app.dataset.mode = 'live';
+      const host = document.createElement('div');
+      host.className = 'editor-host';
+      app.append(host);
+      document.body.append(app);
+      const loader = scope.__meoMermaidSystem;
+      const budget = loader.hasOpeningRenderBudget;
+      if (budget()) throw new Error('An interactive surface must keep yielding');
+      host.inert = true;
+      const editor = document.createElement('div');
+      editor.className = 'cm-editor';
+      host.append(editor);
+      if (budget()) throw new Error('A mounted editor must keep yielding even under a cover');
+      editor.remove();
+      scope.__openingImports = 0;
+      loader.hasOpeningRenderBudget = () => {
+        const allowed = budget();
+        if (allowed) scope.__openingImports++;
+        return allowed;
+      };
+      scope.__prepareLeadingLiveDiagram('~~~text\n' + text);
+      scope.__prepareLeadingLiveDiagram(text.trimEnd() + 'unfinished');
+      scope.__prepareLeadingLiveDiagram(text);
+      scope.__prepareLeadingLiveDiagram(text);
+    }, topFlowchart);
+    await opening.waitForFunction(() => (window as any).__jobs === 2);
+    await opening.waitForFunction(() => !document.querySelector('div[aria-hidden="true"] svg'));
+    assert.equal(await opening.evaluate(() => (window as any).__jobs), 2,
+      'Only the closed leading Live fence starts layout and identical requests share it');
+    assert.ok(await opening.evaluate(() => (window as any).__openingImports > 0),
+      'The confirmed leading diagram must reuse the opening turn for cached imports');
+    await opening.waitForFunction(() => !(window as any).__meoMermaidSystem.hasOpeningRenderBudget(),
+      { timeout: 1000 });
+  } finally { await opening.close(); }
+  const retryBranch = await browser.newPage();
+  try {
+    await retryBranch.setCacheEnabled(false);
+    await retryBranch.goto(server.url.href);
+    failBranchOnce = diagramModule;
+    const failed = retryBranch.waitForResponse(response =>
+      new URL(response.url()).pathname === diagramModule && response.status() === 503, { timeout: 5000 });
+    await retryBranch.evaluate(() => {
+      document.documentElement.setAttribute('data-meo-prepare-flowchart', '');
+      (window as any).__prepareOpeningFlowchart();
+    });
+    await failed;
+    await retryBranch.waitForFunction(path =>
+      !(window as any).__meoMermaidSystem.has(new URL(path, location.href).href), { timeout: 5000 }, diagramModule);
+    assert.ok(await retryBranch.evaluate(async () => {
+      const runtime = await (window as any).__loadMermaidRuntime();
+      runtime.initialize({ startOnLoad: false, securityLevel: 'strict' });
+      return (await runtime.render('retryBranch', 'flowchart LR; A-->B')).svg.includes('<svg');
+    }), 'A transient failure in a speculative diagram import must allow a real render');
+  } finally { await retryBranch.close(); }
+  const retryOpening = await browser.newPage();
+  try {
+    await retryOpening.goto(new URL('?no-preload', server.url).href);
+    failDependencyOnce = true;
+    await retryOpening.evaluate(() => {
+      document.documentElement.setAttribute('data-meo-prepare-flowchart', '');
+      (window as any).__prepareOpeningFlowchart();
+    });
+    await retryOpening.waitForFunction(() => document.documentElement.dataset.meoMermaidRuntimeLoadAttempt === '1');
+    assert.ok(await retryOpening.evaluate(async () =>
+      typeof (await (window as any).__loadMermaidRuntime()).render === 'function'),
+    'A failed early dependency must not poison the first real render');
+  } finally { await retryOpening.close(); }
   const retry = await browser.newPage();
   await retry.goto(server.url.href);
   const retried = await retry.evaluate(async () => {

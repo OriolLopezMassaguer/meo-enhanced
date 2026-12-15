@@ -187,8 +187,9 @@ assert.deepEqual(immediateSave.handle({ type: 'saveRequested' }), []);
 assert.deepEqual(immediateSave.handle({
   type: 'hostSaveFailed',
   version: 3,
-  text: 'one\ntwo'
-}), []);
+  text: 'one\ntwo',
+  reason: 'save-read-failed', message: 'unreadable'
+}), [{ type: 'showSaveFailure', reason: 'save-read-failed', message: 'unreadable' }]);
 assert.deepEqual(immediateSave.handle({ type: 'saveRequested' }), [
   { type: 'saveDocument', revision: { number: 3, text: 'one\ntwo' } }
 ]);

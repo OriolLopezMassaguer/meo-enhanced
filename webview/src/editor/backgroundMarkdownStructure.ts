@@ -7,8 +7,8 @@ import { liveInputDerivedWorkReadiness, usesLargeDocumentDerivedWorkBudget } fro
 import { acceptCompletedMarkdownStructure, clipMarkdownMixedFragments, isCompleteMarkdownStructure,
   markdownStructureIdentity, type MarkdownLanguageViewport } from './markdownStructure';
 import { createMarkdownTreeReceiver } from './markdownTreeTransfer';
-import type { MarkdownParseRequest, MarkdownParseResponse } from './markdownParseProtocol';
-import { createClassicWorkerTransport } from '../adapters/classicWorkerTransport';
+import { decodeBlockPayload, type MarkdownParseRequest } from './markdownParseProtocol';
+import { createMarkdownWorker } from './openingMarkdownWorker';
 import type { MarkdownContextPart } from '../../../src/foundation/markdownDocumentContext';
 import { mapUnchangedMarkdownDocumentContext, type MarkdownSourceContext } from './markdownSourceContext';
 import { validateMarkdownLanguageHosts } from './markdownLanguageHosts';
@@ -36,9 +36,13 @@ function createBackgroundMarkdownStructure(uri: string, nodeSet: NodeSet, contex
   let latest: Text | undefined, posted: Text | undefined, requested: Text | undefined;
   let tabSize = 4;
   let changes: ChangeSet | null = null, sequence = 0, postedRevision = 0;
-  let worker: Awaited<ReturnType<typeof createClassicWorkerTransport<MarkdownParseRequest, MarkdownParseResponse>>> | undefined;
+  let worker: Awaited<ReturnType<typeof createMarkdownWorker>> | undefined;
   let loading = false, disposed = false, queued = false, attached = false;
   let sourceContext: { revision: number; value: MarkdownSourceContext } | undefined;
+  // Keep one edit's base for bulk replay or undo during parsing. The worker
+  // still owns the posted revision and the incremental change stream.
+  let replayBase: MarkdownSourceContext | undefined, replayOf: Text | undefined;
+  let presented: MarkdownSourceContext | undefined;
   let failure: Error | undefined, flight: { id: number; base: number; before?: Text; update?: ChangeSet;
     result: Result; tabSize: number; blocks: boolean; syntaxReceived: boolean; projected?: true } | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -50,6 +54,7 @@ function createBackgroundMarkdownStructure(uri: string, nodeSet: NodeSet, contex
     if (timeout !== undefined) clearTimeout(timeout);
     timeout = undefined; worker?.dispose(); worker = undefined;
     receiver.clear(); flight = undefined; posted = undefined; changes = null; mixedFragments = []; sourceContext = undefined;
+    replayBase = replayOf = presented = undefined;
     for (const result of waiting) { result.status = 'superseded'; result.resolve(); }
     waiting.clear();
   };
@@ -72,18 +77,39 @@ function createBackgroundMarkdownStructure(uri: string, nodeSet: NodeSet, contex
     else { waiting.add(result); schedule(); }
     return result;
   };
+  const reuseReplay = (result: Result, blocks: boolean): boolean => {
+    if (!replayOf || result.tree) return false;
+    const value = replayBase?.doc === replayOf ? replayBase : sourceContext?.value;
+    const hosts = cache.get(replayOf)?.languageHosts;
+    if (!value || value.doc !== replayOf || value.tabSize !== tabSize || !hosts || (blocks && !value.blocks)) return false;
+    const { doc } = result;
+    context.receive(doc, value.tree, tabSize, { kind: 'footnotes', value: value.footnotes });
+    context.receive(doc, value.tree, tabSize, { kind: 'code', value: value.code });
+    if (value.blocks) {
+      context.receive(doc, value.tree, tabSize, { kind: 'blocks', value: value.blocks });
+      result.blocksTab = tabSize;
+    }
+    presented = { ...value, doc };
+    result.tree = value.tree; result.languageHosts = hosts; result.footnotesTab = tabSize;
+    result.status = 'ready'; result.resolve(); waiting.delete(result);
+    return true;
+  };
   const flush = async () => {
-    if (disposed || !attached || failure || flight || loading) return;
+    if (disposed || !attached || failure || loading) return;
     const doc = latest ?? requested;
     if (!doc) return;
     const result = cache.get(doc);
     if (!result || result.status === 'superseded') return;
     const blocks = context.enabled() || !!result.blocksRequested;
     if (result.tree && result.footnotesTab === tabSize && (!blocks || result.blocksTab === tabSize)) return;
+    // An undo may land while the replaced document is still being parsed.
+    // The corresponding redo can share that reply once it has been validated.
+    try { if (reuseReplay(result, blocks) || flight) return; }
+    catch (error) { fail(error); return; }
     if (!worker) {
       loading = true;
       try {
-        const loaded = await createClassicWorkerTransport<MarkdownParseRequest, MarkdownParseResponse>(uri, data => {
+        const loaded = await createMarkdownWorker(uri, data => {
           responses = responses.then(async () => {
             if (disposed || failure) return;
             try {
@@ -115,16 +141,20 @@ function createBackgroundMarkdownStructure(uri: string, nodeSet: NodeSet, contex
                 context.receive(accepted.doc, tree, flight.tabSize, { kind: 'footnotes', value: value.footnotes });
                 context.receive(accepted.doc, tree, flight.tabSize, { kind: 'code', value: value.code });
                 sourceContext = { revision: data.id, value };
+                // A late reply after undo advances the worker base, but its
+                // numbering was never presented in the current document.
+                if (latest === accepted.doc) presented = value;
                 accepted.tree = tree; accepted.languageHosts = data.languageHosts; accepted.footnotesTab = flight.tabSize;
                 accepted.status = 'ready'; accepted.resolve(); waiting.delete(accepted);
                 flight.syntaxReceived = true;
+                if (data.id === 1) performance.mark('meo.open.syntax');
                 // Publish syntax promptly. Only Live needs the later rich index;
                 // its presentation scheduler keeps waiting for that second stage.
                 if (flight.blocks) return;
               } else {
                 if (!flight.syntaxReceived || !flight.blocks || !accepted.tree || sourceContext?.revision !== data.id
                   || sourceContext.value.doc !== accepted.doc) throw new Error('Invalid Markdown block context order');
-                const value = data.projectedFrom === undefined ? data.value : sourceContext.value.blocks;
+                const value = data.projectedFrom === undefined ? decodeBlockPayload(data.value, accepted.doc.length) : sourceContext.value.blocks;
                 if (data.projectedFrom !== undefined && (!flight.projected || data.projectedFrom !== flight.base || data.value !== undefined)
                   || !value || !Array.isArray(value.blocks) || !Array.isArray(value.math)
                   || !Array.isArray(value.literals) || !Array.isArray(value.details)
@@ -132,6 +162,7 @@ function createBackgroundMarkdownStructure(uri: string, nodeSet: NodeSet, contex
                 sourceContext.value.blocks = value;
                 context.receive(accepted.doc, accepted.tree, flight.tabSize, { kind: 'blocks', value });
                 accepted.blocksTab = flight.tabSize;
+                if (data.id === 1) performance.mark('meo.open.blocks');
               }
               if (timeout !== undefined) clearTimeout(timeout);
               timeout = undefined; flight = undefined; schedule();
@@ -152,7 +183,14 @@ function createBackgroundMarkdownStructure(uri: string, nodeSet: NodeSet, contex
       else {
         update = changes ?? (posted === doc ? ChangeSet.empty(posted.length) : undefined);
         if (!update || update.length !== posted.length || update.newLength !== doc.length) throw new Error('Missing incremental Markdown parser changes');
-        request = { id, base: postedRevision, changes: update.toJSON(), tabSize, blocks };
+        // Dense replacements leave practically no reusable parse fragments.
+        // Avoid cloning and replaying thousands of tiny edits in the worker.
+        // Keep the exact changes in the editor for history and position maps.
+        let count = 0;
+        update.iterChangedRanges(() => { count++; });
+        request = count >= 2048 && doc.length <= 64 * count
+          ? { id, base: postedRevision, text: readDocumentTextProjection(doc), tabSize, blocks }
+          : { id, base: postedRevision, changes: update.toJSON(), tabSize, blocks };
       }
       flight = { id, base: request.base, before: posted, update, result, tabSize, blocks, syntaxReceived: false };
       posted = doc; postedRevision = id; changes = null;
@@ -163,8 +201,7 @@ function createBackgroundMarkdownStructure(uri: string, nodeSet: NodeSet, contex
   return {
     read,
     previousFootnoteNumbers(doc: Text, value: number): ReadonlyMap<string, number> | undefined {
-      const accepted = sourceContext?.value;
-      if (latest === doc && accepted && accepted.doc !== doc && accepted.tabSize === value) return accepted.footnotes.numberByLabel;
+      if (latest === doc && presented && presented.doc !== doc && presented.tabSize === value) return presented.footnotes.numberByLabel;
     },
     configure(value: number) { if (tabSize !== value) { tabSize = value; schedule(); } },
     presentationReady(doc: Text, value: number) {
@@ -172,17 +209,26 @@ function createBackgroundMarkdownStructure(uri: string, nodeSet: NodeSet, contex
       return result?.footnotesTab === value && result.blocksTab === value;
     },
     requestPresentation(doc: Text) { const result = read(doc); result.blocksRequested = true; schedule(); },
-    observe(before: Text, after: Text, update: ChangeSet) {
+    observe(before: Text, after: Text, update: ChangeSet, history: boolean) {
       if (disposed || before === after) return;
       if (failure) { latest = after; return; }
       if (latest && latest !== before) { fail(new Error('Markdown parser document stream mismatch')); return; }
       latest = after;
       const ranges: Array<{ fromA: number; toA: number; fromB: number; toB: number }> = [];
       update.iterChangedRanges((fromA, toA, fromB, toB) => ranges.push({ fromA, toA, fromB, toB }));
+      // Text identity changes on history replay. Equal length is insufficient,
+      // particularly after a non-historical edit. Never compare on typing.
+      replayOf = undefined;
+      if (!history) {
+        replayBase = ranges.length > 1 && presented?.doc === before ? presented : undefined;
+      } else {
+        if (flight && presented?.doc.eq(after)) replayBase = presented;
+        replayOf = [posted, replayBase?.doc].find(doc => doc?.eq(after));
+      }
       mixedFragments = TreeFragment.applyChanges(mixedFragments, ranges);
       const completed = pendingMixed.get(after);
       if (completed) { retainMixed(completed.tree, completed.partial, completed.viewport); pendingMixed.delete(after); }
-      if (posted) changes = changes ? changes.compose(update) : update;
+      if (posted) changes = replayOf === posted ? ChangeSet.empty(posted.length) : changes ? changes.compose(update) : update;
     },
     attach(doc: Text) {
       latest = doc; attached = true;
@@ -233,7 +279,8 @@ export function backgroundMarkdownStructureExtensions(uri: string | undefined, n
     return {
       update(update) {
         backend.configure(update.state.tabSize);
-        if (update.docChanged) backend.observe(update.startState.doc, update.state.doc, update.changes);
+        if (update.docChanged) backend.observe(update.startState.doc, update.state.doc, update.changes,
+          update.transactions.some(tr => tr.isUserEvent('undo') || tr.isUserEvent('redo')));
         if (!backend.error && usesLargeDocumentDerivedWorkBudget(update.state)) backend.read(update.state.doc);
       },
       destroy() { backend.dispose(); }
@@ -272,13 +319,19 @@ export function completedBackgroundMarkdownStructure(state: EditorState): Tree |
 
 /** Structural input guards need only the caret's block on synchronous documents. */
 export function resolveMarkdownStructureAt(state: EditorState, upto: number, timeout: number): Tree {
+  return ensureMarkdownStructureAt(state, upto, timeout) ?? syntaxTree(state);
+}
+
+/** Callers that must reject unresolved syntax (such as snippet insertion)
+ * can use a certified outer tree without reopening earlier mixed languages. */
+export function ensureMarkdownStructureAt(state: EditorState, upto: number, timeout: number): Tree | null {
   const published = syntaxTree(state);
   if (isCompleteMarkdownStructure(published, state.doc.length)) return published;
   const completed = completedBackgroundMarkdownStructure(state);
   if (completed) return completed;
   // Extending a synchronous parse cannot make a pending worker reply arrive.
-  if (isBackgroundMarkdownPreparationPending(state)) return published;
-  return ensureSyntaxTree(state, upto, timeout) ?? syntaxTree(state);
+  if (isBackgroundMarkdownPreparationPending(state)) return null;
+  return ensureSyntaxTree(state, upto, timeout);
 }
 
 export function usesBackgroundMarkdownStructure(state: EditorState): boolean {

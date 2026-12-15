@@ -67,7 +67,10 @@ try {
     await settle();
   };
   const clickFormat = async () => {
-    await page.click('.meo-format-math-btn');
+    if (!await page.$('.meo-math-source-actions .meo-block-menu:popover-open')) {
+      await page.click('.meo-math-source-actions .meo-block-more');
+    }
+    await page.click('.meo-block-menu:popover-open .meo-format-math-btn');
     await page.waitForFunction(() => !(document.querySelector('.meo-format-math-btn') as HTMLButtonElement)?.disabled);
     await settle();
   };
@@ -125,10 +128,15 @@ try {
     const actions = await page.$eval('.meo-math-source-actions', root => Array.from(root.children).map(node => ({
       name: node.className, text: node.textContent, width: node.getBoundingClientRect().width
     })));
-    assert.match(actions[0].name, /select-all/); assert.match(actions[1].name, /format-math/);
-    assert.equal(actions[1].text, ''); assert.ok(actions[1].width <= 24);
-    await page.hover('.meo-format-math-btn');
-    await page.waitForSelector('.meo-tooltip:not([hidden])');
+    assert.match(actions[0].name, /copy-code/);
+    assert.match(actions[1].name, /block-more/);
+    assert.match(actions[2].name, /block-menu/);
+    assert.ok(await page.$('.meo-math-source-actions .meo-block-menu .meo-select-all-code-btn'));
+    assert.equal(actions[0].text, ''); assert.ok(actions[0].width <= 24);
+    await page.click('.meo-math-source-actions .meo-block-more');
+    await page.hover('.meo-block-menu:popover-open .meo-format-math-btn');
+    assert.equal(await page.$('.meo-tooltip:not([hidden])'), null);
+    assert.equal(await page.$eval('.meo-format-math-btn', node => getComputedStyle(node, '::before').content), 'none');
     assert.equal(await page.$eval('.meo-format-math-btn', node => (node as HTMLElement).dataset.tooltipShortcut), 'Alt + Shift + F');
     const preview = await page.$eval('.meo-math-live-result .katex', node => node.innerHTML);
     await clickFormat();
@@ -347,7 +355,7 @@ try {
     const info = await page.$eval('.meo-mermaid-toolbar', node => {
       const select = node.querySelector<HTMLElement>('.meo-select-all-code-btn')!;
       return { hidden: select.hidden, display: getComputedStyle(select).display,
-        first: node.firstElementChild?.classList.contains('meo-mermaid-mode-btn'), second: node.firstElementChild?.nextElementSibling === select };
+        first: node.firstElementChild?.classList.contains('meo-mermaid-mode-btn'), second: !!node.querySelector(':scope > .meo-mermaid-mode-btn + .meo-block-more') && !!select.closest('.meo-block-menu') };
     });
     assert.equal(info.hidden, mode === 'preview'); assert.equal(info.display === 'none', mode === 'preview');
     assert.ok(info.first && info.second); assert.equal(await page.$('.meo-mermaid-toolbar .meo-source-format-btn'), null);

@@ -8,6 +8,28 @@ export const normalizeDocumentText = (text: string): string => (
   text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text
 );
 
+function preceding(sorted: readonly number[], target: number): number {
+  let first = 0, last = sorted.length;
+  while (first < last) {
+    const middle = first + Math.floor((last - first) / 2);
+    if (sorted[middle]! < target) first = middle + 1;
+    else last = middle;
+  }
+  return first;
+}
+
+/** Reverse mapping for a batch of Host ranges, including offsets inside CRLF. */
+export function createNormalizedOffsetMapper(text: string): (documentOffset: number) => number {
+  const lineFeeds: number[] = [];
+  for (let at = text.indexOf('\r\n'); at >= 0; at = text.indexOf('\r\n', at + 2)) {
+    lineFeeds.push(at + 1);
+  }
+  return offset => {
+    const target = Math.max(0, Math.min(offset, text.length));
+    return target - preceding(lineFeeds, target);
+  };
+}
+
 /** Map logical LF offsets onto a single immutable Host text snapshot. */
 export function createDocumentOffsetMapper(text: string): (normalizedOffset: number) => number {
   const crlfOffsets: number[] = [];
@@ -20,15 +42,9 @@ export function createDocumentOffsetMapper(text: string): (normalizedOffset: num
       crlfOffsets.push(nextCrlf - crlfOffsets.length);
       nextCrlf = text.indexOf('\r\n', nextCrlf + 2);
     }
-    let first = 0, last = crlfOffsets.length;
-    while (first < last) {
-      const middle = first + Math.floor((last - first) / 2);
-      if (crlfOffsets[middle]! < target) first = middle + 1;
-      else last = middle;
-    }
     // The offset on a newline maps to its CR. Only earlier CRLF pairs
     // increase the physical offset. A standalone CR occupies one unit.
-    return Math.min(text.length, target + first);
+    return Math.min(text.length, target + preceding(crlfOffsets, target));
   };
 }
 

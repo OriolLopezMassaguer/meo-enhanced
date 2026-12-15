@@ -6,12 +6,6 @@ import { getReadingPresetStyles } from './presets/reading/styles.js';
 import { normalizePreviewFontFamily } from '../protocol/editorStyleEnvironment';
 import { readingMathReflowCss } from '../shared/mathStyles';
 
-const themedViewportScrollbar = `
-html:where(:not([data-meo-export-target='html'])) { scrollbar-color: color-mix(in srgb, var(--meo-fg) 38%, transparent) var(--meo-bg); }
-html:where(:not([data-meo-export-target='html']))::-webkit-scrollbar-track,
-html:where(:not([data-meo-export-target='html'])) body::-webkit-scrollbar-track { background: var(--meo-bg); }
-`;
-
 export function buildPresetPreviewStyles(
   preset: PreviewPresetId,
   environment: ExportStyleEnvironment,
@@ -94,7 +88,6 @@ function buildPresetStyles(
 .meo-export-mermaid:not(.is-math), .meo-export-graph { background: transparent; border: 0; }
 body, .meo-export-page, .meo-export-doc { background: var(--meo-bg); }
 .meo-export-doc { color: var(--meo-fg); }
-${themedViewportScrollbar}
 ${custom.css.common ?? ''}
 ${custom.css[effective] ?? ''}
 ${fontOverride}
@@ -121,18 +114,13 @@ ${fontSizeStyles}
 :where(.meo-export-doc) table { font-size: inherit; line-height: inherit; }
 `;
     const effective = resolvePresetAppearance(definition, appearance, appearance);
-    return `${buildPreviewStyles(baseEnvironment, effective)}\n${getReadingPresetStyles(preset, effective)}\n${themedViewportScrollbar}\n${fontOverride}\n${codeFontOverride}\n${fontSizeStyles}`;
+    return `${buildPreviewStyles(baseEnvironment, effective)}\n${getReadingPresetStyles(preset, effective)}\n${fontOverride}\n${codeFontOverride}\n${fontSizeStyles}`;
   }
   const background = appearance === 'light' ? '#ffffff' : '#0d1117';
   const foreground = appearance === 'light' ? '#1f2328' : '#f0f6fc';
   return `${getGithubMarkdownStyles(appearance)}
 ${fontSizeStyles}
 html { --meo-fg: ${foreground}; --meo-code-fg: ${foreground}; --meo-bg: ${background}; --meo-mermaid-background: ${background}; --meo-mermaid-node-background: ${appearance === 'light' ? '#f6f8fa' : '#151b23'}; --meo-mermaid-foreground: ${foreground}; --meo-mermaid-border: ${appearance === 'light' ? '#d1d9e0' : '#3d444d'}; --meo-mermaid-line: ${foreground}; }
-/* Transparent native tracks expose the VS Code host rather than the reading background. */
-html[data-meo-preview-preset='github-readme'],
-html[data-meo-preview-preset='github-readme'] body { scrollbar-color: color-mix(in srgb, var(--meo-fg) 38%, transparent) var(--meo-bg); }
-html[data-meo-preview-preset='github-readme']::-webkit-scrollbar-track,
-html[data-meo-preview-preset='github-readme'] body::-webkit-scrollbar-track { background: var(--meo-bg) !important; }
 body { margin: 0; background: ${background}; color: ${foreground}; }
 .meo-export-page { min-height: 100vh; }
 .markdown-body { --borderColor-muted: ${appearance === 'light' ? '#d1d9e0b3' : '#3d444db3'}; box-sizing: border-box; padding: 32px; width: 100%; max-width: 1076px; margin: 0 auto; font-family: 'Mona Sans VF', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji'; }

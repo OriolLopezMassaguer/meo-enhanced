@@ -8,6 +8,10 @@ type MountedBlock = { start: Comment; end: Comment };
 type CopyValue = { text: string; html: string };
 const ignoredText = 'script,style,noscript,svg,.meo-preview-code-actions,.meo-preview-search-overview-ruler';
 
+// Keep physical coordinates below the single-pixel precision limit (2^24),
+// with space for page padding, margins and the optional editor scroll end.
+const scrollHeightLimit = (window: Window) => 16_000_000 / Math.max(1, window.devicePixelRatio);
+
 /** Prepare a complete bounded reading band before replacing an accepted frame.
  * The renderer's small seed alone may leave the current viewport inside a gap. */
 export async function preparePreviewWindow(root: HTMLElement, manifest: PreviewDocumentManifest, anchorLine: number,
@@ -54,14 +58,16 @@ export function previewWindowProjection(root: HTMLElement, manifest: PreviewDocu
   const style = window.getComputedStyle(root), fontSize = Number.parseFloat(style.fontSize) || 16;
   const layout = createPreviewBlockLayout(manifest.blocks, { width: root.clientWidth || window.innerWidth,
     fontSize, lineHeight: Number.parseFloat(style.lineHeight) || fontSize * 1.6 });
+  const chunks = [...manifest.chunks].sort((left, right) => left.index - right.index);
+  const projection = layout.project(chunks.map(chunk => chunk.index), scrollHeightLimit(window));
   const parts: string[] = [];
   const gap = (from: number, to: number) => {
     if (from === 0 && to === 0) parts.push('<div class="meo-preview-viewport-gap" data-meo-preview-gap="true" aria-hidden="true" style="height:0px;margin:0;padding:0;overflow-anchor:none;pointer-events:none"></div>');
     for (const range of gapRanges(manifest.blocks, from, to)) parts.push(
-      `<div class="meo-preview-viewport-gap" data-meo-preview-gap="true"${range.footnotes ? ' data-meo-preview-footnotes="true"' : ''} data-source-line="${range.start}" data-source-end-line="${range.end}" aria-hidden="true" style="height:${layout.top(range.to) - layout.top(range.from)}px;margin:0;padding:0;overflow-anchor:none;pointer-events:none"></div>`);
+      `<div class="meo-preview-viewport-gap" data-meo-preview-gap="true"${range.footnotes ? ' data-meo-preview-footnotes="true"' : ''} data-source-line="${range.start}" data-source-end-line="${range.end}" aria-hidden="true" style="height:${projection.toDOM(layout.top(range.to)) - projection.toDOM(layout.top(range.from))}px;margin:0;padding:0;overflow-anchor:none;pointer-events:none"></div>`);
   };
   let from = 0;
-  for (const chunk of [...manifest.chunks].sort((left, right) => left.index - right.index)) {
+  for (const chunk of chunks) {
     gap(from, chunk.index);
     const template = document.createElement('template'); template.innerHTML = chunk.html;
     for (const element of Array.from(template.content.children)) (element as HTMLElement).dataset.meoPreviewBlock = String(chunk.index);
@@ -109,6 +115,9 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
   let navigationGeneration = 0;
   let leadingGapOffset = 0;
   let layout = createLayout();
+  let limit = scrollHeightLimit(window);
+  let projection = layout.project([], limit);
+  let projectedLayout: typeof layout | undefined;
 
   function createLayout() {
     const style = window.getComputedStyle(root);
@@ -118,6 +127,18 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
       fontSize, lineHeight: Number.parseFloat(style.lineHeight) || fontSize * 1.6 });
   }
   const origin = () => root.getBoundingClientRect().top + scroll.scrollTop + leadingGapOffset;
+  const logicalOffset = (viewportOffset = 0) =>
+    projection.fromDOM(Math.max(0, scroll.scrollTop + viewportOffset - origin()));
+  const windowTop = () => {
+    const top = Math.max(0, scroll.scrollTop - origin());
+    if (layout.total() <= limit) return top;
+    // A thumb jump lands in a compressed gap. Invert a point in the viewport,
+    // preserving the first pixel at the start and the last pixel at the end.
+    const height = window.innerHeight;
+    const extent = Math.max(1, projection.toDOM(layout.total()) - height);
+    const reference = Math.min(1, top / extent) * height;
+    return Math.max(0, projection.fromDOM(top + reference) - reference);
+  };
   const nodes = (block: MountedBlock): Node[] => {
     const result: Node[] = [];
     for (let node = block.start.nextSibling; node && node !== block.end; node = node.nextSibling) result.push(node);
@@ -174,7 +195,7 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
     }
   };
   const desired = (retainMounted = false): number[] => {
-    const offset = Math.max(0, scroll.scrollTop - origin());
+    const offset = windowTop();
     const height = window.innerHeight;
     const band = layout.window(offset, height);
     const indices = new Set(forced.keys());
@@ -210,7 +231,7 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
     gap.setAttribute('aria-hidden', 'true');
     const next = before?.nextSibling instanceof window.HTMLElement ? before.nextSibling : null;
     const margin = next ? Number.parseFloat(window.getComputedStyle(next).marginTop) || 0 : 0;
-    gap.style.cssText = `height:${Math.max(0, layout.top(range.to) - layout.top(range.from) - margin + (range.from === 0 ? leadingGapOffset : 0))}px;margin:0;padding:0;overflow-anchor:none;pointer-events:none`;
+    gap.style.cssText = `height:${Math.max(0, projection.toDOM(layout.top(range.to)) - projection.toDOM(layout.top(range.from)) - margin + (range.from === 0 ? leadingGapOffset : 0))}px;margin:0;padding:0;overflow-anchor:none;pointer-events:none`;
     root.insertBefore(gap, before); gaps.add(gap);
     }
   };
@@ -218,6 +239,8 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
     for (const gap of gaps) gap.remove();
     gaps.clear();
     const indices = [...mounted.keys()].sort((left, right) => left - right);
+    projection = layout.project(indices, limit);
+    projectedLayout = layout;
     let from = 0;
     for (const index of indices) { addGap(from, index, mounted.get(index)!.start); from = index + 1; }
     addGap(from, manifest.blocks.length, null);
@@ -245,7 +268,10 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
     const wanted = new Set(indices);
     const structureChanged = [...mounted.keys()].some(index => !wanted.has(index))
       || indices.some(index => !mounted.has(index) && cache.has(index));
-    if (!structureChanged && !geometryDirty) return;
+    const nextLimit = scrollHeightLimit(window);
+    const reproject = limit !== nextLimit || projectedLayout !== layout;
+    if (!structureChanged && !geometryDirty && !reproject) return;
+    limit = nextLimit;
     const atBottom = !dependencies.hasScrollEnd?.() && scroll.scrollHeight > scroll.clientHeight
       && scroll.scrollTop >= scroll.scrollHeight - scroll.clientHeight - 1;
     geometryDirty = false;
@@ -276,7 +302,7 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
       if (structureChanged) rebuildGaps();
       if (structureChanged) dependencies.prepare?.();
       const measured = measure();
-      if (structureChanged || measured) { rebuildGaps(); dependencies.changed(); }
+      if (structureChanged || measured || reproject) { rebuildGaps(); dependencies.changed(); }
     });
     // Replacing estimated gaps can change the native range. A bottom navigation
     // intent refers to the document boundary, not the old numerical scrollTop.
@@ -379,6 +405,7 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
     } finally { for (const requested of indices) unpin(requested); refresh(); }
   };
 
+  window.addEventListener('resize', refresh, { signal: events.signal });
   document.addEventListener('selectionchange', refresh, { signal: events.signal });
   document.addEventListener('scroll', refresh, { passive: true, signal: events.signal });
   document.addEventListener('pointerdown', () => { logicalAll = false; navigationGeneration += 1; }, { capture: true, signal: events.signal });
@@ -394,6 +421,21 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
       refresh();
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
       // Copy consumes the logical selection, including currently unmounted blocks.
+    } else if ((event.key === 'Home' || event.key === 'End') && !event.ctrlKey && !event.metaKey
+      && !event.shiftKey && !event.altKey && !event.defaultPrevented && !event.isComposing
+      && (event.target === document.body || event.target === document.documentElement || event.target === document)
+      && manifest.blocks.length && active) {
+      // Native smooth scrolling targets the old estimated height. Mount the
+      // destination first, then jump to the boundary of the measured range.
+      event.preventDefault(); logicalAll = false;
+      const end = event.key === 'End';
+      const intent = navigationGeneration, revision = documentGeneration;
+      const isCurrent = () => !disposed && active && intent === navigationGeneration && revision === documentGeneration;
+      void ensure({ block: end ? manifest.blocks.length - 1 : 0, scroll: false, isCurrent }).then(() => {
+        if (!isCurrent()) return;
+        scroll.scrollTo({ top: end ? scroll.scrollHeight : 0, behavior: 'instant' });
+        refresh();
+      }).catch(dependencies.error);
     } else if ((event.ctrlKey || event.metaKey) && ['Home', 'End'].includes(event.key)) {
       event.preventDefault(); logicalAll = false;
       const index = event.key === 'Home' ? 0 : manifest.blocks.length - 1;
@@ -493,7 +535,7 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
   for (const chunk of manifest.chunks) pin(chunk.index);
   if (manifest.blocks.length) pin(initial);
   commit();
-  if (manifest.anchorLine > 1) scroll.scrollTop = origin() + layout.top(initial);
+  if (manifest.anchorLine > 1) scroll.scrollTop = origin() + projection.toDOM(layout.top(initial));
   forced.clear();
   refresh();
   return {
@@ -504,7 +546,7 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
     async prepareReadingCache(isCurrent: () => boolean, content?: { prepared(chunk: PreviewDocumentChunk): boolean }): Promise<readonly PreviewDocumentChunk[]> {
       if (disposed || !active || chunkFlight || !isCurrent()) return [];
       const revision = documentGeneration;
-      const top = Math.max(0, scroll.scrollTop - origin());
+      const top = windowTop();
       const band = readingPreparationRange(top, top + window.innerHeight, 'idle-cache');
       const anchor = layout.at(top), from = layout.at(Math.max(0, band.from)), to = layout.at(band.to);
       const indices: number[] = [];
@@ -604,7 +646,7 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
     isReadingLine: (line: number) => atLine(line) === atLine(line, true),
     readAnchor(viewportOffset = 0, readingFlow = false) {
       if (!manifest.blocks.length) return null;
-      const offset = Math.max(0, scroll.scrollTop + viewportOffset - origin());
+      const offset = logicalOffset(viewportOffset);
       let index = layout.at(offset);
       const visualBlock = manifest.blocks[index]!;
       const outsideReadingFlow = readingFlow && visualBlock.kind === 'footnotes' && visualBlock.sourceLine < bodyLastLine;
@@ -620,8 +662,8 @@ export function createPreviewViewport(root: HTMLElement, manifest: PreviewDocume
       if (options.invalidateGeometry) { layout = createLayout(); geometryDirty = true; }
       refresh();
     },
-    position: (index: number, ratio = 0) => layout.top(index) + layout.height(index) * ratio,
-    totalHeight: () => layout.total(),
+    position: (index: number, ratio = 0) => projection.toDOM(layout.top(index) + layout.height(index) * ratio),
+    totalHeight: () => projection.toDOM(layout.total()),
     selectedText: () => {
       const selected = selection();
       if (logicalAll) return '';

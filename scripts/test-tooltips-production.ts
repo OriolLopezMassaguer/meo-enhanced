@@ -20,12 +20,19 @@ try {
   await page.addScriptTag({ path: 'node_modules/mermaid/dist/mermaid.min.js' });
   await page.addScriptTag({ content: `
     window.acquireVsCodeApi=()=>({getState(){},setState(){},postMessage(message){
+      if (message.type === 'applyChanges') {
+        queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', { data: {
+          type: 'applied', requestId: message.requestId, version: message.baseVersion + 1
+        } })));
+        return;
+      }
       if(message.type!=='requestPreviewRender') return;
       // The Host fixture supplies reading HTML; iframe binding remains the production path.
       queueMicrotask(()=>window.dispatchEvent(new MessageEvent('message',{data:{
         type:'previewRenderResult',requestId:message.requestId,
         result:{ok:true,value:{
-          html:'<p><a href="https://example.com" title="Link explanation">Reference</a></p><p><a id="fragment-link" href="#%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E">安装说明</a></p><p><a id="plain-link" href="https://example.com/docs?section=setup#install">Documentation</a></p><h2 id="安装说明">安装说明</h2>',
+          html:'<p><a href="https://example.com" title="Link explanation">Reference</a></p><p><a id="fragment-link" href="#%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E">安装说明</a></p><p><a id="plain-link" href="https://example.com/docs?section=setup#install">Documentation</a></p><h2 id="安装说明">安装说明</h2>'
+            + '<div class="meo-export-math-display" data-source-b64="eA=="><span class="katex-display">x</span></div>',
           hasMermaid:false,styles:{light:'body{font:18px serif}',dark:'body{font:18px serif}'}
         }}
       }})));
@@ -357,7 +364,7 @@ try {
   assert.equal(await page.$eval(stateful, element => element.matches(':focus-visible')), true,
     'the stateful probe must receive keyboard focus');
   await page.waitForFunction(() => !!document.querySelector('.meo-tooltip.is-visible'));
-  for (const key of ['Enter', 'Space']) {
+  for (const key of ['Enter', 'Space'] as const) {
     await page.keyboard.press(key);
     await assertCurrentHint(stateful);
   }
@@ -433,7 +440,7 @@ try {
     await page.waitForFunction(({ selector, previous }) => {
       const button = document.querySelector(selector) as HTMLElement;
       const reading = document.querySelector('.meo-mermaid-toolbar.meo-block-reading-target');
-      return button?.dataset.tooltip !== previous && document.activeElement === reading && reading.matches(':focus-visible');
+      return button?.dataset.tooltip !== previous && reading !== null && document.activeElement === reading && reading.matches(':focus-visible');
     }, {}, { selector, previous: sourceHint });
     assert.equal(await page.$eval(selector, element => document.getElementById(element.getAttribute('aria-describedby') ?? '')?.classList.contains('is-visible') ?? false), false,
       'Completion moves keyboard focus to the block and closes the former button hint');
@@ -457,9 +464,21 @@ try {
   assert.equal(await page.$(formulaSelect), null, 'Reading formulas hide source selection actions');
   await page.click('.meo-md-math-fenced-display .katex');
   await page.waitForSelector('.meo-math-source-actions');
-  await page.focus(formulaSelect);
-  await page.waitForFunction(() => !!document.querySelector('.meo-tooltip.is-visible'));
-  assert.equal(await page.$eval(formulaSelect, element => document.getElementById(element.getAttribute('aria-describedby')!)?.querySelector('.meo-tooltip-label')?.textContent), 'Select formula source');
+  const formulaMore = '.meo-math-source-actions .meo-block-more';
+  assert.equal((await show(formulaMore)).text, 'More actions');
+  await page.focus(formulaMore);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('meo-copy-image-btn')), true);
+  // Copy feedback and language changes can write the label again after mounting.
+  await page.$eval('.meo-block-menu:popover-open .meo-copy-image-btn', node => {
+    (node as HTMLElement).dataset.tooltip = node.getAttribute('aria-label')!;
+  });
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.$eval(formulaSelect, element => element === document.activeElement && element.getAttribute('aria-label')), 'Select all');
+  await page.keyboard.press('ArrowUp');
+  await new Promise(resolve => setTimeout(resolve, 260));
+  assert.equal(await page.$('.meo-tooltip.is-visible'), null, 'Refreshed menu labels stay quiet on keyboard focus');
+  await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await page.waitForSelector('.meo-math-source-line');
   assert.equal(await page.$('.meo-tooltip.is-visible'), null, 'entering formula source dismisses the action hint');
@@ -496,7 +515,7 @@ try {
     const editor = (window as any).EditingSettingsHarness.EditorView.findFromDOM(document.querySelector('.editor-host > .cm-editor'));
     editor.dispatch({ changes: { from: 0, to: editor.state.doc.line(1).to, insert: '# ' + heading } });
   }, outlineHeading);
-  await page.click('[data-action="outline-right"]');
+  await page.click('[data-action="outline"]');
   await page.waitForSelector('.outline-resizer', { visible: true });
   const outlineHint = await show('.outline-item');
   assert.equal(outlineHint.text, outlineHeading);
@@ -548,7 +567,7 @@ try {
     const button = document.querySelector('.source-preview-scroll-sync-button')!;
     return document.getElementById(button.getAttribute('aria-describedby')!)?.classList.contains('is-visible');
   });
-  for (const key of ['Enter', 'Space']) {
+  for (const key of ['Enter', 'Space'] as const) {
     const previous = await page.$eval(sync, element => (element as HTMLElement).dataset.tooltip);
     await page.keyboard.press(key);
     await page.waitForFunction(previous => (document.querySelector('.source-preview-scroll-sync-button') as HTMLElement)?.dataset.tooltip !== previous, {}, previous);
@@ -573,7 +592,8 @@ try {
       title: document.querySelector('a')?.getAttribute('title'),
       tooltip: document.querySelector<HTMLElement>('a')?.dataset.tooltip,
       styles: document.querySelectorAll('[data-meo-tooltip-style]').length,
-      hints: document.querySelectorAll('.meo-tooltip').length,
+      notice: document.querySelector('.editor-notice.is-visible')?.textContent,
+    hints: document.querySelectorAll('.meo-tooltip').length,
       theme: document.documentElement.dataset.meoTooltipAppearance,
       viewport: [innerWidth, innerHeight],
       anchor: document.querySelector('a')?.getBoundingClientRect().toJSON(),
@@ -601,6 +621,17 @@ try {
   }, 'Preview hints use the UI theme without changing the document theme or font');
   await show(find);
   assert.equal(await frame.$('.meo-tooltip.is-visible'), null, 'parent and Preview share one active hint');
+  phase = 'Preview block menu after image label refresh';
+  await frame.hover('.meo-export-math-display');
+  await frame.click('.meo-export-math-display .meo-block-more');
+  const previewImageItem = '.meo-block-menu:popover-open .meo-copy-image-btn';
+  await frame.$eval(previewImageItem, node => {
+    (node as HTMLElement).dataset.tooltip = node.getAttribute('aria-label')!;
+  });
+  await frame.hover(previewImageItem);
+  await new Promise(resolve => setTimeout(resolve, 260));
+  assert.equal(await frame.$('.meo-tooltip.is-visible'), null, 'Preview must not repeat the visible copy label');
+  await page.keyboard.press('Escape');
 
   const longHref = 'https://example.com/docs?section=' + 'installation-'.repeat(24) + '#setup';
   const encodedHref = '#%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E';
@@ -633,10 +664,11 @@ try {
       { selector: '.meo-md-html-link[data-meo-link-href="https://example.com/%E5%ZZ"]', text: 'https://example.com/%E5%ZZ', modifier: true },
       { selector: `.meo-md-html-table-cell-preview .meo-md-link[data-meo-link-href="${encodedHref}"]`, text: '#安装说明', modifier: true },
       { selector: '.meo-md-image-linked', text: 'https://example.com/picture#details' },
-      { selector: '.meo-md-image-linked .meo-md-image-controls button', text: 'https://example.com/picture#details' }
+      { selector: '.meo-md-image-linked .meo-md-image-controls > [data-tooltip-link-href]', text: 'https://example.com/picture#details' }
     ];
     for (const destination of destinations) {
       if (destination.modifier) await page.keyboard.down('Control');
+      if (destination.selector.includes('.meo-md-image-controls')) await page.hover('.meo-md-image-linked');
       const hint = await show(destination.selector);
       assert.equal(hint.text, prefix + destination.text, phase + ': ' + destination.selector);
       assert.equal(hint.shortcut, null);
@@ -654,6 +686,12 @@ try {
       await page.mouse.move(0, 0);
       if (destination.modifier) await page.keyboard.up('Control');
     }
+    await page.hover('.meo-md-image-linked');
+    await page.click('.meo-md-image-linked .meo-block-more');
+    await page.hover('.meo-block-menu:popover-open .meo-copy-markdown-btn');
+    await new Promise(resolve => setTimeout(resolve, 260));
+    assert.equal(await page.$('.meo-tooltip.is-visible'), null, 'The image menu must not inherit the outer link destination');
+    await page.keyboard.press('Escape');
     const textLinks = [
       `.cm-line .meo-md-link[data-meo-link-href="${longHref}"]`,
       `.meo-md-html-link[data-meo-link-href="${encodedFileHref}"]`,
@@ -777,6 +815,7 @@ try {
     focusedVisible: document.activeElement?.matches(':focus-visible'),
     focused: document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.className,
     hovered: Array.from(document.querySelectorAll(':hover')).map(element => element.className),
+    notice: document.querySelector('.editor-notice.is-visible')?.textContent,
     hints: Array.from(document.querySelectorAll('.meo-tooltip.is-visible')).map(element => element.textContent),
     links: Array.from(document.querySelectorAll('[data-meo-link-href]')).map(element => ({ html: element.outerHTML.slice(0, 500), hovered: element.matches(':hover'), described: element.getAttribute('aria-describedby') })),
     descriptions: Array.from(document.querySelectorAll('[aria-describedby]')).map(element => ({ tag: element.tagName, class: element.className, id: element.getAttribute('aria-describedby') })),

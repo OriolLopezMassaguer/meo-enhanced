@@ -13,8 +13,11 @@ export type WikiReference = {
   height?: number;
 };
 
+export const wikiImageExtensions = ['png', 'jpg', 'jpeg', 'jfif', 'gif', 'webp', 'avif', 'svg', 'bmp', 'ico', 'tif', 'tiff'] as const;
+const wikiImageSuffix = new RegExp('\\.(?:' + wikiImageExtensions.join('|') + ')(?:#.*)?$', 'i');
+
 export function isWikiImageTarget(target: string): boolean {
-  return /\.(?:png|jpe?g|jfif|gif|webp|avif|svg|bmp|ico|tiff?)(?:#.*)?$/i.test(target);
+  return wikiImageSuffix.test(target);
 }
 
 /** Wiki destinations are literal filenames; URI decoding belongs to transport only. */
@@ -77,11 +80,11 @@ export const wikiImageMarkdownExtension: MarkdownConfig = {
 const wikiParser = parser.configure(wikiImageMarkdownExtension);
 
 /** Parser-owned ranges exclude code and escapes; paired HTML code is also literal. */
-export function collectWikiReferences(text: string): WikiReference[] {
+export function collectWikiReferences(text: string, parsed?: ReturnType<typeof wikiParser.parse>): WikiReference[] {
   if (!text.includes('[[')) return [];
   const references: WikiReference[] = [];
   const seen = new Set<number>();
-  const tree = wikiParser.parse(text);
+  const tree = parsed ?? wikiParser.parse(text);
   const htmlStack: Array<{ name: string; from: number }> = [];
   const literalRanges: Array<{ from: number; to: number }> = [];
   tree.iterate({ enter(node) {

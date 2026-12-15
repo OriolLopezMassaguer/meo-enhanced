@@ -11,6 +11,9 @@ bun.lockb
 releases/
 tests/
 assets/
+!/scripts/fixtures/github-readme/complex/assets/
+/scripts/fixtures/github-readme/complex/assets/*
+!/scripts/fixtures/github-readme/complex/assets/*.svg
 /tmp/
 /docs/research/
 /artifacts/link-candidates/

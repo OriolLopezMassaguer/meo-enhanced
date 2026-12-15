@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import type { KeyInput } from 'puppeteer-core';
 import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
 import exportRuntime from '../src/export/runtime';
 
@@ -20,7 +21,7 @@ try {
       await page.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}</style><div id="app"></div>');
       await page.addStyleTag({ path: 'webview/src/styles.css' });
       await page.exposeFunction('__renderShortcutPreview', (message: any) => {
-        if (message.type === 'applyChanges') return { type: 'applied', version: message.baseVersion + 1 };
+        if (message.type === 'applyChanges') return { type: 'applied', requestId: message.requestId, version: message.baseVersion + 1 };
         if (message.type === 'saveDocumentAs') return {
           type: 'documentSaveAsResult', requestId: message.requestId,
           result: { ok: true, value: { status: 'not-completed' } }
@@ -72,7 +73,7 @@ try {
       await new Promise(resolve => setTimeout(resolve, 250));
       const frame = await (await page.$('.preview-frame'))!.contentFrame();
       assert.ok(frame);
-      const chord = async (key: string, alt = false) => {
+      const chord = async (key: KeyInput, alt = false) => {
         await page.keyboard.down('Control');
         if (alt) await page.keyboard.down('Alt');
         try { await page.keyboard.press(key); }

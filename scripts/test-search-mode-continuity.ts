@@ -8,7 +8,7 @@ const build = await Bun.build({
   target: 'browser', format: 'iife'
 });
 if (!build.success) throw new Error(build.logs.map(String).join('\n'));
-const browser = await launchTestBrowser();
+const browser = await launchTestBrowser(undefined, undefined, true);
 let primaryError: unknown;
 try {
   const page = await browser.newPage();
@@ -54,7 +54,7 @@ try {
     inputs[0]!.value = 'needle';
     inputs[0]!.dispatchEvent(new Event('input', { bubbles: true }));
     inputs[1]!.value = 'replacement';
-    for (const option of document.querySelectorAll<HTMLButtonElement>('.find-option-button')) option.click();
+    for (const option of document.querySelectorAll<HTMLButtonElement>('.find-option-button:not(.find-regex)')) option.click();
   });
   // Navigate to a middle hit before switching. No mode switch may perform another find.
   await page.focus('.find-input');
@@ -102,10 +102,14 @@ try {
         const marks = Array.from(doc.querySelectorAll<HTMLElement>('.meo-preview-search-match'));
         const markers = Array.from(ruler.children) as HTMLElement[];
         return { count: marks.length, markers: markers.map(marker => Number.parseFloat(marker.style.top)),
+          gutter: doc.defaultView!.innerWidth - scroll.clientWidth,
+          markerGap: scroll.clientWidth - ruler.getBoundingClientRect().right,
           expected: [...new Set(marks.map(mark => Math.min(ruler.clientHeight - 3,
             Math.max(0, Math.round((mark.getBoundingClientRect().top + scroll.scrollTop) / scroll.scrollHeight * ruler.clientHeight)))))] };
       });
       assert.equal(geometry.count, 6);
+      assert.equal(geometry.gutter, 18, 'Preview reserves the document scrollbar hit area');
+      assert.ok(geometry.markerGap > 0, 'Preview search markers clear the native scrollbar');
       assert.deepEqual(geometry.markers, geometry.expected, 'Preview markers must follow rendered positions');
     }
   }
@@ -189,6 +193,28 @@ try {
       controller.surfaceReady();
       await waitForMatches();
       if (controller.adapter.countMatches() !== 6000) throw new Error('Initial large match count is wrong');
+      const markerSelector = '.meo-preview-search-overview-ruler-marker';
+      const waitForRuler = async (previous?: Element) => {
+        const deadline = performance.now() + 5000;
+        while (!doc.querySelector(markerSelector) || previous?.isConnected) {
+          if (performance.now() > deadline) throw new Error('Preview ruler did not settle');
+          await new Promise(requestAnimationFrame);
+        }
+        for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+      };
+      await waitForRuler();
+      const originalMarker = doc.querySelector(markerSelector)!;
+      const last = controller.adapter.findPrevious('needle', {});
+      await new Promise(resolve => setTimeout(resolve, 100));
+      if (last.current !== 6000 || !originalMarker.isConnected || doc.querySelectorAll(markerSelector + '.is-active').length !== 1) {
+        throw new Error('Navigation must activate one existing marker without rebuilding all positions');
+      }
+      if (controller.adapter.findNext('needle', {}).current !== 1 || !originalMarker.classList.contains('is-active')) {
+        throw new Error('The preview ruler must wrap synchronously to the first bucket');
+      }
+      controller.refreshLayout();
+      await waitForRuler(originalMarker);
+      if (doc.querySelectorAll(markerSelector + '.is-active').length !== 1) throw new Error('Layout lost the current hit');
       controller.adapter.setSearchQuery('other');
       await new Promise(resolve => setTimeout(resolve, 0));
       // Interrupt cleanup between its batches, then resume with a new query.

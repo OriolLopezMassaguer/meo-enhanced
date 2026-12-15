@@ -7,8 +7,7 @@ import {
 import { renderMathToHtml } from '../../../src/shared/mathRenderer';
 
 export type { LatexMathMode, LatexMathRange } from '../../../src/shared/latexMathScanner';
-export { findFencedDisplayMathEnd } from '../../../src/shared/latexMathScanner';
-export { mathDelimiterLength } from '../../../src/shared/latexMathScanner';
+export { findFencedDisplayMathEnd, mathDelimiterLength, scanMathInInlineContext } from '../../../src/shared/latexMathScanner';
 
 export interface ParseLatexMathAtOptions {
   latexDelimiters?: boolean;
@@ -73,7 +72,7 @@ export function collectLatexMathRanges(
   text: string,
   options: {
     baseOffset?: number;
-    excludedRanges?: SimpleRange[];
+    excludedRanges?: readonly SimpleRange[];
     includeEmptyDisplay?: boolean;
     latexDelimiters?: boolean;
   } = {}

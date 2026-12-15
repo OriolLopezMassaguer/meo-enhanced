@@ -7,6 +7,7 @@ import {
   type CodeThemeDto
 } from './hostConfigurationEvents';
 import { normalizePreviewFontFamily } from './editorStyleEnvironment';
+import { decodeOpeningText, maxRepeatedLength, repeatedTextRun, type OpeningTextBytes } from '../foundation/repeatedText';
 import {
   isUiLanguage,
   isUiLanguagePreference,
@@ -27,6 +28,7 @@ import { decodeUiColors, type UiColors } from '../foundation/uiColors';
 import { decodeCustomPreviewPresets } from '../foundation/customPreviewPreset';
 import { decodePreviewPresetPreferences, isPreviewPresetId, type PreviewPresetDefinition, type PreviewPresetDiagnostic, type PreviewPresetId, type PreviewPresetPreferences } from '../foundation/previewPresets';
 import { decodePreviewPresetDiagnostics, decodeDisabledPreviewPresets } from './previewPresets';
+import { decodePreviewRenderResponse, type PreviewRenderResponse } from './previewRender';
 
 export type EditorMode = 'live' | 'source' | 'preview';
 export type PreviewAppearance = 'auto' | 'dark' | 'light';
@@ -50,6 +52,9 @@ export type InitMessage = {
   readonly previewPreset?: PreviewPresetId;
   readonly previewPresetPreferences?: PreviewPresetPreferences;
   readonly type: 'init';
+  readonly openingPreview?: PreviewRenderResponse;
+  /** This page can patch the exact Init revision using recovery receipt zero. */
+  readonly initialDraftCheckpoint?: true;
   /** Binds this Host initialization to exactly one Webview page evaluation. */
   readonly pageId: string;
   readonly documentId: string;
@@ -126,7 +131,64 @@ export function decodeReadyMessage(value: unknown): ReadyMessage | null {
     ? { type: 'ready', pageId: value.pageId } : null;
 }
 
+function compactOpeningText(text: string) {
+  if (text.length > maxRepeatedLength) return;
+  const repeat = repeatedTextRun(text);
+  if (!repeat || repeat.count > 128) return;
+  const { start, period, count } = repeat;
+  return { text: text.slice(0, start + period) + text.slice(start + count * period), repeat };
+}
+
+// Older extension runtimes lack String.prototype.isWellFormed. The Unicode
+// regex treats valid surrogate pairs as a single non-surrogate code point.
+function canEncodeUtf8(text: string & { isWellFormed?(): boolean }): boolean {
+  return text.isWellFormed?.() ?? !/[\ud800-\udfff]/u.test(text);
+}
+
+/** Only the binary text payload can be prepared before the page is ready.
+ * Keep the source for an exact identity check, never on the wire. */
+export function prepareInitText(text: string, encodeWide?: (text: string) => ArrayBuffer | undefined):
+  (OpeningTextBytes & { text: string }) | undefined {
+  if (text.length < 1_048_576 || !canEncodeUtf8(text)) return;
+  const compact = compactOpeningText(text);
+  const wide = !compact && encodeWide?.(text);
+  if (wide) return { text, encoding: 'utf-16le', bytes: wide };
+  return { text, encoding: 'utf-8', bytes: new TextEncoder().encode(compact?.text ?? text).buffer, repeat: compact?.repeat };
+}
+
+/** A clean large file otherwise crosses the JSON bridge twice. The wire
+ * reference is valid only for the very same version and has no text field. */
+export function encodeInitMessage(message: InitMessage, prepared?: ReturnType<typeof prepareInitText>) {
+  const saved = message.savedRevision;
+  if (message.text.length < 300_000) return message;
+  const wire = saved?.version === message.version && saved.text === message.text
+    ? { ...message, savedRevision: { version: saved.version, sameAsDocument: true } } : message;
+  // VS Code transports ArrayBuffers separately from the JSON envelope.
+  // Keep lone UTF-16 surrogates on the lossless string path.
+  const payload = prepared?.text === message.text && prepared.bytes.byteLength ? prepared : prepareInitText(message.text);
+  if (!payload) return wire;
+  const { text, ...header } = wire;
+  if (payload.encoding === 'utf-16le') return { ...header, utf16le: payload.bytes, textLength: text.length };
+  return { ...header, utf8: payload.bytes, textLength: text.length, ...(payload.repeat ? { repeat: payload.repeat } : {}) };
+}
+
 export function decodeInitMessage(value: unknown): InitMessage | null {
+  if (isRecord(value) && value.type === 'init' && ('utf8' in value || 'utf16le' in value)) {
+    const { utf8, utf16le, textLength, repeat, ...header } = value;
+    const wide = 'utf16le' in value;
+    const bytes = wide ? utf16le : utf8;
+    if ('text' in header || (wide && ('utf8' in value || 'repeat' in value))
+      || !(bytes instanceof ArrayBuffer) || typeof textLength !== 'number' || !Number.isSafeInteger(textLength)) return null;
+    try {
+      value = { ...header, text: decodeOpeningText({ bytes, encoding: wide ? 'utf-16le' : 'utf-8', repeat }, textLength) };
+    } catch { return null; }
+  }
+  if (isRecord(value) && isRecord(value.savedRevision) && 'sameAsDocument' in value.savedRevision) {
+    const saved = value.savedRevision;
+    if (saved.sameAsDocument !== true || saved.version !== value.version || 'text' in saved) return null;
+    value = { ...value, savedRevision: { version: saved.version, text: value.text } };
+  }
+  if (isRecord(value) && value.initialDraftCheckpoint !== undefined && value.initialDraftCheckpoint !== true) return null;
   if (isRecord(value) && value.latexDelimiters !== undefined && typeof value.latexDelimiters !== 'boolean') return null;
   if (isRecord(value) && value.imageIntrinsicSizes !== undefined && decodeImageIntrinsicSizes(value.imageIntrinsicSizes) === null) return null;
   if (isRecord(value) && value.editorMouseWheelZoom !== undefined && typeof value.editorMouseWheelZoom !== 'boolean') return null;
@@ -272,6 +334,7 @@ export function decodeInitMessage(value: unknown): InitMessage | null {
   }
   return {
     ...value,
+    ...(value.openingPreview === undefined ? {} : { openingPreview: decodePreviewRenderResponse(value.openingPreview) ?? undefined }),
     contentMaxWidth: value.contentMaxWidth ?? DEFAULT_EDITOR_CONTENT_WIDTH,
     ...(value.previewPresetPreferences === undefined ? {} : { previewPresetPreferences: decodePreviewPresetPreferences(value.previewPresetPreferences)! }),
     uiColors: decodeUiColors(value.uiColors) ?? { light: {}, dark: {} },

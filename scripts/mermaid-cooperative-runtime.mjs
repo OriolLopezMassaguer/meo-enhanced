@@ -22,11 +22,21 @@ function cooperativeMermaidRenderer(source, taskModule) {
 }
 
 export function cooperativeMermaidPlugin(taskModule, elkModule) {
-  let patchedRenderer = false, patchedLayoutLoader = false;
+  let patchedRenderer = false, patchedLayoutLoader = false, patchedConfig = false;
   return {
     plugin: { name: 'mermaid-cooperative-dom', setup(builder) {
       builder.onLoad({ filter: /mermaid[\\/]dist[\\/]chunks[\\/].*\.mjs$/ }, args => {
         const source = readFileSync(args.path, 'utf8');
+        const readConfig = 'var getConfig = /* @__PURE__ */ __name(() => {\n  return assignWithDepth_default({}, currentConfig);';
+        if (source.includes(readConfig)) {
+          if (patchedConfig || source.split(readConfig).length !== 2 || !source.includes('  currentConfig = cfg;')
+            || !source.includes('((dst, src, { depth = 2 } = {}) => {')) throw new Error('Mermaid configuration copy boundary changed');
+          patchedConfig = true;
+          return { loader: 'js', contents:
+            `import { createMermaidConfigReader } from ${JSON.stringify(taskModule)};\n` +
+            source.replace(readConfig, 'var copyConfig = createMermaidConfigReader(assignWithDepth_default);\n' +
+              'var getConfig = /* @__PURE__ */ __name(() => {\n  return copyConfig(currentConfig);') };
+        }
         if (source.includes('function createCommonLayoutRenderer(')) {
           if (patchedRenderer) throw new Error('Multiple Mermaid common DOM renderers');
           patchedRenderer = true;
@@ -42,6 +52,7 @@ export function cooperativeMermaidPlugin(taskModule, elkModule) {
       });
     } },
     verify() {
+      if (!patchedConfig) throw new Error('Mermaid configuration copy boundary was not found');
       if (!patchedRenderer || !patchedLayoutLoader) throw new Error('Mermaid cooperative render or layout load boundary was not found');
     }
   };

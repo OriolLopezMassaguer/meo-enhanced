@@ -43,7 +43,10 @@ type VscodeMockOverrides = {
   readonly WorkspaceEdit?: new (...args: never[]) => unknown;
   readonly executeCommand?: (command: string) => Promise<unknown>;
   readonly onWillSaveTextDocument?: (listener: (event: never) => void) => PanelSessionTestDisposable;
-  readonly onDidChangeTextDocument?: (listener: (event: never) => void) => PanelSessionTestDisposable;
+  readonly onDidChangeTextDocument?: (listener: (event: {
+    document: PanelSessionTestDocument;
+    contentChanges: Array<{ rangeOffset: number; rangeLength: number; text: string }>;
+  }) => void) => PanelSessionTestDisposable;
   readonly onDidChangeWindowState?: (listener: (state: { focused: boolean; active: boolean }) => void) => PanelSessionTestDisposable;
   readonly onDidSaveTextDocument?: (listener: (document: never) => void) => PanelSessionTestDisposable;
   readonly createFileSystemWatcher?: () => {
@@ -60,7 +63,7 @@ type VscodeMockOverrides = {
 export const createPanelSessionVscodeMock = (
   document: PanelSessionTestDocument,
   overrides: VscodeMockOverrides = {}
-): Record<string, unknown> => ({
+) => ({
   ConfigurationTarget: { Global: 1 },
   EndOfLine: { LF: 1, CRLF: 2 },
   Range: overrides.Range ?? class PanelSessionTestRange {},
@@ -97,6 +100,7 @@ export const createPanelSessionVscodeMock = (
       update: async () => undefined
     }),
     onWillSaveTextDocument: overrides.onWillSaveTextDocument ?? (() => panelSessionDisposable()),
+    onDidChangeConfiguration: () => panelSessionDisposable(),
     onDidChangeTextDocument: overrides.onDidChangeTextDocument ?? (() => panelSessionDisposable()),
     onDidSaveTextDocument: overrides.onDidSaveTextDocument ?? (() => panelSessionDisposable()),
     createFileSystemWatcher: overrides.createFileSystemWatcher ?? (() => ({

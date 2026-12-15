@@ -1,3 +1,8 @@
+import { addBlockMenu } from './blockActions';
+import { markdownLanguage } from '@codemirror/lang-markdown';
+import { imageAsMarkdown, imageCopyActions, imageMarkdownRange } from './imageActions';
+import { previewMarkdown } from './previewCodeSource';
+import { createLinkOpenIcon } from './linkOpenButton';
 import { AppWindow, createElement, Maximize2, RefreshCw } from 'lucide';
 import { getUiStrings, type UiLanguage } from '../application/uiLanguage';
 import { openImageFullscreen, type ImageFullscreenViewer } from './imageFullscreen';
@@ -7,10 +12,37 @@ import { focusRenderedBlockAction, suppressRenderedBlockPointerFocus } from './r
 type ImageActions = {
   image: HTMLImageElement;
   controls: HTMLElement;
+  linkHref: string;
   refresh: HTMLElement;
+  retry: HTMLElement;
+  copy: HTMLElement;
   fullscreen: HTMLElement;
   events: AbortController;
 };
+
+function imageLinkHref(image: HTMLImageElement): string {
+  const link = image.closest('a');
+  return link?.dataset.meoPreviewHref ?? link?.getAttribute('href')?.trim() ?? '';
+}
+
+function previewImageMarkdown(image: HTMLImageElement, source: string): string {
+  const block = image.closest<HTMLElement>('[data-source-line]');
+  const text = block && previewMarkdown(block);
+  if (block && text?.includes('![')) {
+    // Match by position, including repeated URLs and labels. Only parse the
+    // owning block on demand, and avoid guessing when HTML images are mixed in.
+    const images = Array.from(block.querySelectorAll('img'));
+    const ranges: { from: number; to: number }[] = [];
+    markdownLanguage.parser.parse(text).iterate({ enter(node) {
+      if (node.name !== 'Image') return;
+      ranges.push(imageMarkdownRange(node.node));
+      return false;
+    } });
+    const range = ranges[images.indexOf(image)];
+    if (range && ranges.length === images.length) return text.slice(range.from, range.to);
+  }
+  return imageAsMarkdown(source, image.alt, imageLinkHref(image), image.title);
+}
 
 /** Reading controls remain outside image layout and are limited to mounted images. */
 export function createPreviewImageActions(owner: Document, options: {
@@ -68,13 +100,15 @@ export function createPreviewImageActions(owner: Document, options: {
   const attach = (image: HTMLImageElement) => {
     const controls = owner.createElement('span');
     controls.className = 'meo-preview-code-actions meo-preview-image-actions';
+    controls.lang = options.language();
     const imageEvents = new AbortController();
     const { signal } = imageEvents;
-    const button = (icon: typeof RefreshCw, label: string, action: (pointer: boolean) => void) => {
+    const button = (icon: typeof RefreshCw | SVGElement, label: string, action: (pointer: boolean) => void) => {
       const element = owner.createElement('span');
       element.setAttribute('role', 'button'); element.tabIndex = 0;
       element.dataset.tooltip = label; element.setAttribute('aria-label', label);
-      element.append(owner.importNode(createElement(icon, { width: 15, height: 15, 'aria-hidden': 'true' }), true));
+      const glyph = Array.isArray(icon) ? createElement(icon, { width: 15, height: 15, 'aria-hidden': 'true' }) : icon;
+      element.append(owner.importNode(glyph, true));
       const activate = (event: Event) => {
         event.preventDefault(); event.stopPropagation();
         if (element.getAttribute('aria-disabled') !== 'true') action(event.type === 'click' && (event as MouseEvent).detail > 0);
@@ -85,15 +119,26 @@ export function createPreviewImageActions(owner: Document, options: {
       controls.append(element);
       return element;
     };
-    const refresh = button(RefreshCw, strings().refreshImage, () => {
+    const runRefresh = () => {
       controls.querySelector('[role="status"]')?.remove();
       refresh.setAttribute('aria-disabled', 'true');
+      retry.setAttribute('aria-disabled', 'true');
       void options.refresh(record.image).catch(() => {
         if (!signal.aborted) reportFailure(record);
       }).finally(() => {
         if (!signal.aborted) { refresh.setAttribute('aria-disabled', 'false'); update(record); }
       });
-    });
+    };
+    const linkHref = imageLinkHref(image);
+    if (linkHref) {
+      const fragment = linkHref.startsWith('#');
+      const link = button(createLinkOpenIcon(fragment, 15), fragment ? strings().jumpWithinDocument : strings().openLink,
+        () => image.closest('a')?.click());
+      link.dataset.tooltipLinkHref = linkHref;
+      link.dataset.tooltipKind = 'description';
+      link.dataset.tooltip = linkHref;
+    }
+    const refresh = button(RefreshCw, strings().refreshImage, runRefresh);
     const external = button(AppWindow, externalLabel(image), () => options.openExternally(source(record.image)));
     external.setAttribute('aria-disabled', String(!canOpenExternally(image)));
     if (!canOpenExternally(image)) external.tabIndex = -1;
@@ -111,7 +156,11 @@ export function createPreviewImageActions(owner: Document, options: {
       });
       viewing = record;
     });
-    const record: ImageActions = { image, controls, refresh, fullscreen, events: imageEvents };
+    const retry = button(RefreshCw, strings().refreshImage, runRefresh);
+    const [copy, address, markdown] = imageCopyActions(controls, options.language(), () => ready(image) ? image : null,
+      () => source(image), () => previewImageMarkdown(image, source(image)));
+    const record: ImageActions = { image, controls, linkHref, refresh, retry, copy, fullscreen, events: imageEvents };
+    addBlockMenu(controls, options.language(), [refresh, external, copy, address, markdown]);
     const enter = () => hover(record);
     const leave = (event: PointerEvent) => {
       const next = event.relatedTarget as Node | null;
@@ -143,20 +192,22 @@ export function createPreviewImageActions(owner: Document, options: {
     const enabled = ready(record.image);
     record.fullscreen.setAttribute('aria-disabled', String(!enabled));
     record.fullscreen.tabIndex = enabled ? 0 : -1;
+    record.fullscreen.hidden = !enabled;
+    record.retry.hidden = enabled;
+    record.retry.setAttribute('aria-disabled', record.refresh.getAttribute('aria-disabled')!);
+    record.refresh.hidden = !enabled;
+    record.copy.setAttribute('aria-disabled', String(!enabled));
   };
   return {
     sync() {
-      for (const record of records.values()) if (!record.image.isConnected || !record.controls.isConnected) remove(record);
+      for (const record of records.values()) {
+        if (!record.image.isConnected || !record.controls.isConnected || record.controls.lang !== options.language()
+          || record.linkHref !== imageLinkHref(record.image)) remove(record);
+      }
       for (const image of owner.querySelectorAll<HTMLImageElement>('main.meo-export-doc img')) {
         if (source(image) && !records.has(image)) attach(image);
       }
-      for (const record of records.values()) {
-        update(record);
-        const labels = [strings().refreshImage, externalLabel(record.image), strings().fullscreenImage];
-        Array.from(record.controls.querySelectorAll<HTMLElement>('[role="button"]')).forEach((button, index) => {
-          button.dataset.tooltip = labels[index]; button.setAttribute('aria-label', labels[index]!);
-        });
-      }
+      for (const record of records.values()) update(record);
       schedulePosition();
     },
     replace(previous: HTMLImageElement, next: HTMLImageElement) {
@@ -188,5 +239,5 @@ export const previewImageActionStyles = `
 .meo-preview-image-actions > [role="button"] { flex: none; }
 .meo-preview-image-actions > .meo-preview-action-status { top: calc(100% + 1px); }
 .meo-preview-image-actions[data-meo-image-hover] { opacity: 1; pointer-events: auto; }
-.meo-preview-image-actions[hidden] { display: none; }
+.meo-preview-image-actions[hidden], .meo-preview-image-actions > [role=button][hidden] { display: none; }
 `;

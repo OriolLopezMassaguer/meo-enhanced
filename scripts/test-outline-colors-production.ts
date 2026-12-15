@@ -18,7 +18,7 @@ const build = await Bun.build({ entrypoints: ['scripts/test-preview-reading-surf
 if (!build.success) throw new Error(build.logs.map(String).join('\n'));
 const bundle = await build.outputs[0]!.text();
 const text = Array.from({ length: 35 }, (_, index) => `## Section ${index}\n\n${'Reading paragraph. '.repeat(20)}\n`).join('\n');
-const browser = await launchTestBrowser();
+const browser = await launchTestBrowser(undefined, undefined, true);
 const screenshots = process.env.MEO_TEST_SCREENSHOTS;
 if (screenshots) mkdirSync(screenshots, { recursive: true });
 const errors: string[] = [];
@@ -51,8 +51,9 @@ try {
       outlinePosition: 'right', outlineVisible: true, outlineWidth: 260,
       vscodeTheme: { name: 'fixture', type: editorAppearance, colors: {}, tokenColors: [] }
     } })), { text, editorAppearance });
+    // Live no longer renders a hidden Preview. Measure each surface once it is mounted.
     await page.waitForFunction(() => document.querySelectorAll('.outline-item').length === 35
-      && !!document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('.meo-export-doc'));
+      && document.querySelector<HTMLElement>('.editor-host')?.inert === false);
     const snapshot = () => page.evaluate(() => {
       const sidebar = document.querySelector<HTMLElement>('.outline-sidebar')!;
       const styles = getComputedStyle(sidebar);
@@ -68,7 +69,14 @@ try {
         sidebar.append(probe); const result = getComputedStyle(probe).color; probe.remove(); return result;
       };
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+      const scrollbarPalette = (element: Element) => {
+        const style = element.ownerDocument.defaultView!.getComputedStyle(element);
+        return ['rest', 'hover', 'active'].map(state => style.getPropertyValue('--meo-bar-' + state).trim());
+      };
       return {
+        outlineBar: scrollbarPalette(sidebar.querySelector('.outline-content')!),
+        editorBar: scrollbarPalette(document.querySelector('.editor-host .cm-scroller')!),
+        previewBar: scrollbarPalette(doc.documentElement),
         background: normalize(styles.backgroundColor),
         foreground: getComputedStyle(sidebar.querySelector('.outline-item:not(.is-visible-first)')!).color,
         header: getComputedStyle(sidebar.querySelector('.outline-header-label')!).color,
@@ -78,7 +86,8 @@ try {
         editorBackground: normalize(getComputedStyle(document.querySelector('.editor-host')!).backgroundColor),
         editorForeground: normalize(getComputedStyle(document.querySelector('.cm-content')!).color),
         previewBackground: normalize(doc.defaultView!.getComputedStyle(doc.body).backgroundColor),
-        previewForeground: normalize(doc.defaultView!.getComputedStyle(doc.querySelector('.meo-export-doc')!).color),
+        previewForeground: doc.querySelector('.meo-export-doc')
+          ? normalize(doc.defaultView!.getComputedStyle(doc.querySelector('.meo-export-doc')!).color) : '',
         uiSurface: getComputedStyle(document.documentElement).getPropertyValue('--meo-ui-surface')
       };
     });
@@ -90,6 +99,9 @@ try {
     const check = async (usePreview: boolean, label: string) => {
       const colors = await snapshot();
       assert.equal(colors.background, usePreview ? colors.previewBackground : colors.editorBackground, label + ': adjacent background');
+      assert.ok(colors.outlineBar.every(Boolean), label + ': complete scrollbar palette');
+      assert.deepEqual(colors.outlineBar, usePreview ? colors.previewBar : colors.editorBar,
+        label + ': the outline and adjacent document share all three thumb colors');
       assert.equal(colors.header, colors.foreground, label + ': header uses document ink');
       const expectedInk = usePreview ? colors.previewForeground : colors.editorForeground;
       if ([colors.background, colors.hover, colors.visible].every(background => contrast(expectedInk, background) >= 4.55)) {
@@ -124,6 +136,7 @@ try {
       }
       if (view === 'preview' || view === 'source+preview') {
         await page.waitForFunction(() => !document.querySelector<HTMLElement>('.preview-host')!.inert
+          && !!document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('.meo-export-doc')
           && getComputedStyle(document.querySelector('.preview-host')!).visibility !== 'hidden'
           && document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.documentElement.inert === false
           && !document.querySelector('.editor-surface')!.hasAttribute('data-source-preview-preparing')

@@ -149,16 +149,19 @@ export function createAppearanceSettings(options: AppearanceSettingsOptions) {
     language = nextLanguage; scheme = options.getScheme(); presenters = []; invalid.clear();
     const visible = items(query); const container = node('div', 'appearance-settings');
     reset.hidden = !visible.some(item => item.id !== 'mode' && !typography.includes(item.id));
-    const sections = new Map<string, HTMLElement>();
+    const note = node('p', 'settings-description appearance-note');
+    const schemeLabel = node('span', 'appearance-scheme');
+    const cards = new Map<string, HTMLElement>();
     for (const id of ['appearanceMode', 'appearanceTypography', 'appearanceColors', 'appearanceAdvanced'] as const) {
       if (!visible.some(item => sectionFor(item) === id)) continue;
       const section = node('section', 'settings-section appearance-section'); section.id = 'meo-settings-' + id;
       const titles = sectionTitles[id];
       const heading = node('div', 'appearance-section-heading'); heading.append(node('h3', 'settings-section-title', t(titles[0], titles[1])));
-      section.append(heading); sections.set(id, section); container.append(section);
+      const card = node('div', 'settings-card');
+      section.append(heading);
+      if (id === 'appearanceColors') { heading.append(schemeLabel); section.append(note, status); }
+      section.append(card); cards.set(id, card); container.append(section);
     }
-    const note = node('p', 'settings-description appearance-note');
-    const schemeLabel = node('span', 'appearance-scheme');
     presenters.push(() => {
       const high = document.documentElement.dataset.meoUiContrast === 'high';
       schemeLabel.textContent = t(scheme === 'light' ? '浅色配色' : '深色配色', `${scheme === 'light' ? 'Light' : 'Dark'} colors`);
@@ -166,9 +169,7 @@ export function createAppearanceSettings(options: AppearanceSettingsOptions) {
         : usesDefaultColors() ? t(`留空使用${colorSourceLabel()}。颜色即时生效并自动保存。`, `Leave empty to use the ${scheme} default palette. Changes take effect and save automatically.`)
         : t('留空跟随 VS Code 主题。颜色即时生效并自动保存。', 'Leave empty to follow the VS Code theme. Changes take effect and save automatically.');
     });
-    const common = sections.get('appearanceColors');
-    common?.querySelector('.appearance-section-heading')?.append(schemeLabel); common?.append(note, status);
-    if (!common) container.prepend(status);
+    if (!cards.has('appearanceColors')) container.prepend(status);
     for (const item of visible) {
       const row = node('div', 'settings-item appearance-item'); row.dataset.setting = item.id;
       const title = item.id === 'mouseWheelZoom' ? t(`${options.mac ? 'Cmd' : 'Ctrl'} + 滚轮调整字号`, `${options.mac ? 'Cmd' : 'Ctrl'} + wheel font size`) : t(item.title[0], item.title[1]);
@@ -292,10 +293,9 @@ export function createAppearanceSettings(options: AppearanceSettingsOptions) {
         input.addEventListener('blur', () => { if (!invalid.has(key)) { input.value = draft[scheme][key] ?? ''; } });
         restore.addEventListener('click', () => { input.value = ''; change(key, undefined); });
       }
-      sections.get(sectionFor(item))!.append(row);
+      cards.get(sectionFor(item))!.append(row);
     }
-    if (!visible.length) container.append(node('p', 'settings-empty', t('没有匹配的设置', 'No matching settings')));
-    present(); return container;
+    present(); return visible.length ? container : null;
   }
   return { footer, render, present, count: (query: string) => items(query).length,
     open() { closed = false; invalid.clear(); present(); },

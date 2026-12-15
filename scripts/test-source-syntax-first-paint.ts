@@ -74,6 +74,36 @@ try {
   });
   assert.equal(preparedHidden.inView, false, 'The covered preparation must exercise a measured hidden editor');
   assert.ok(preparedHidden.prepared && preparedHidden.marks > 0, 'Covered cold transitions must prepare Source before reveal');
+  const throttled = await page.evaluate(async () => {
+    const editor = (window as any).__editor;
+    editor.setMode('live');
+    editor.setText('## Ready before the next timer');
+    // A hidden Webview can throttle timers even after grammar work completes.
+    // Hold the polling tick and observe actual cache publication independently.
+    const original = window.setTimeout;
+    const held: Array<() => void> = [];
+    window.setTimeout = ((callback: () => void, delay?: number, ...args: any[]) => {
+      if (delay === 16) { held.push(callback); return -1; }
+      return original(callback, delay, ...args);
+    }) as typeof window.setTimeout;
+    let ready = false;
+    try {
+      const pending = editor.prepareSourceSyntax(() => true).then((result: boolean) => { ready = result; });
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      const deadline = performance.now() + 5000;
+      while (!(window as any).SourceLightweightShikiHarness.hasSourceTokens(editor)) {
+        if (performance.now() > deadline) throw new Error('Source tokens were not published');
+        await frame();
+      }
+      await frame();
+      const beforeTick = ready;
+      window.setTimeout = original;
+      for (const tick of held.splice(0)) tick();
+      await pending;
+      return beforeTick;
+    } finally { window.setTimeout = original; }
+  });
+  assert.equal(throttled, true, 'A completed Source preparation must not wait for a throttled polling timer');
   const cancelled = await page.evaluate(async () => {
     const editor = (window as any).__editor;
     editor.setMode('live');
@@ -82,7 +112,7 @@ try {
   });
   assert.equal(cancelled, false, 'Superseded mode intents must stop preparation');
   await page.evaluate(() => (window as any).__editor.destroy());
-  assert.deepEqual(errors, []);
+  assert.deepEqual([...errors], []);
 
   // Exercise the actual mode application and bootstrap, including a cancelled
   // cold request. Hold task boundaries, not the tokenizer or its color output.
@@ -96,7 +126,7 @@ try {
   await production.setViewport({ width: 1100, height: 700 });
   await production.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}</style><div id="app"></div>');
   await production.addStyleTag({ path: path.resolve(import.meta.dir, '../webview/src/styles.css') });
-  await production.evaluate(() => {
+  const holdTokenTasks = () => {
     (window as any).acquireVsCodeApi = () => ({ getState() {}, setState() {}, postMessage() {} });
     const NativeChannel = MessageChannel;
     (window as any).__hold = true;
@@ -123,7 +153,8 @@ try {
       if ((window as any).__hold) (window as any).__tasks.push(run);
       else run();
     }, 0);
-  });
+  };
+  await production.evaluate(holdTokenTasks);
   await production.addScriptTag({ content: await productionBuild.outputs[0]!.text() });
   await production.evaluate(({ text, theme }) => {
     window.dispatchEvent(new MessageEvent('message', { data: {
@@ -172,7 +203,7 @@ try {
     return (window as any).__sourceFrames as number[];
   });
   assert.ok(samples.every(count => count === 0), 'Every revealed Source frame must contain complete syntax colors');
-  assert.deepEqual(errors, []);
+  assert.deepEqual([...errors], []);
   const largeSource = '# Large source budget\n\n' + 'Synthetic paragraph for the source work budget.\n\n'.repeat(5_000);
   assert.equal(assessLargeDocument(largeSource).lightweightSourceSyntax, true,
     'The long fixture must cross the actual Source policy boundary');
@@ -205,7 +236,8 @@ try {
     await headingPage.setViewport({ width: 1100, height: 1100 });
     await headingPage.setContent('<!doctype html><body class="vscode-dark"><div id="app"></div></body>');
     await headingPage.addStyleTag({ path: path.resolve(import.meta.dir, '../webview/src/styles.css') });
-    await headingPage.evaluate(() => { (window as any).acquireVsCodeApi = () => ({ getState() {}, setState() {}, postMessage() {} }); });
+    await headingPage.evaluate(holdTokenTasks);
+    if (large) await headingPage.evaluate(() => { (window as any).__hold = false; });
     await headingPage.addScriptTag({ content: await productionBuild.outputs[0]!.text() });
     await headingPage.evaluate(({ text, theme }) => window.dispatchEvent(new MessageEvent('message', { data: {
       type: 'init', documentId: 'file:///heading-scopes.md', text, version: 1, savedRevision: { version: 1, text }, diagnostics: [],
@@ -214,7 +246,22 @@ try {
       gitDiffDetailsVisible: false, diffBaselineMode: 'current-edit', fixedBaselinePinned: false, fixedBaselineActive: false,
       contentMaxWidthEnabled: false, largeDocumentOptimizationEnabled: true, findOptions: { wholeWord: false, caseSensitive: false },
       outlinePosition: 'right', outlineVisible: false, outlineWidth: 260, restoreReadingPositionOnOpen: false, vscodeTheme: theme
-    } })), { text: headingFixture + (large ? '\n'.repeat(8000) : ''), theme: headingTheme });
+    } })), { text: headingFixture + '\n'.repeat(large ? 8000 : 150), theme: headingTheme });
+    if (!large) {
+      // Pause between real token batches on a direct Source open. Mounting
+      // the editor alone must not expose an uncolored first frame.
+      await headingPage.waitForFunction(() => document.querySelector('.meo-mode-source') && (window as any).__tasks.length);
+      const covered = await headingPage.evaluate(async () => {
+        // Allow the normal mount and viewport-stability frames to complete.
+        for (let i = 0; i < 8; i++) await new Promise(resolve => requestAnimationFrame(resolve));
+        const covered = !!document.querySelector('.meo-startup-loading') && !document.querySelector('.meo-source-token');
+        (window as any).__hold = false;
+        for (const task of (window as any).__tasks.splice(0)) task();
+        return covered;
+      });
+      assert.ok(covered, 'A cold Source opening must stay covered until syntax is ready');
+    }
+    await headingPage.waitForSelector('.meo-startup-loading', { hidden: true });
     await headingPage.waitForSelector(large ? '.cm-editor.meo-mode-source .cm-line span' : '.meo-source-token');
     const result = await headingPage.evaluate(() => [...document.querySelectorAll<HTMLElement>('.cm-line')].slice(0, 7).map(line => {
       const walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
@@ -284,6 +331,6 @@ try {
     await headingPage.close();
   }
   assert.deepEqual(headingResults[1], headingResults[0], 'Large Source headings, heading marks and link targets must match the native TextMate path');
-  assert.deepEqual(errors, []);
+  assert.deepEqual([...errors], []);
   console.log('Source prewarm, roundtrip, first-paint colors and large-document budget checks passed');
 } finally { await closeTestBrowser(browser); }

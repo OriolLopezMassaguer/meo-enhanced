@@ -17,6 +17,19 @@ const recovery = createPendingDraftRecovery({
 });
 let requested = 0;
 const receiver = createDraftRecoveryReceiver(recovery, () => { requested += 1; });
+{
+  let requests = 0;
+  const seeded = createDraftRecoveryReceiver({ remember: () => assert.fail('wrong base must never be applied') },
+    () => { requests++; });
+  assert.equal(seeded.seed(3, initial), true);
+  assert.equal(seeded.seed(4, 'retried init'), false, 'a ready retry cannot overwrite an advertised base');
+  const stale = { type: 'draftPatched', pageId, baseVersion: 4, baseReceiptVersion: 0, receiptVersion: 1,
+    change: { from: 0, to: 0, insert: 'x' } } as const;
+  assert.equal(seeded.accept(stale), 0);
+  assert.equal(seeded.accept(stale), 0);
+  await Promise.resolve();
+  assert.equal(requests, 1);
+}
 const messages: DraftRecoveryMessage[] = [];
 let dropPatch = false;
 const adapter = createDocumentSessionWebviewAdapter({
@@ -39,6 +52,7 @@ adapter.start({ type: 'init', pageId, documentId: 'file:///recovery.md', text: i
 let latest = initial + 'one';
 adapter.localDraftChanged(latest);
 await adapter.whenIdle();
+assert.equal(messages[0]?.type, 'draftChanged', 'without an advertised checkpoint the first recovery stays self-contained');
 assert.equal(await recovery.recover(), true);
 assert.equal(recovered, latest);
 for (const suffix of ['😀', '😁', '\nsecond\n', '', 'replacement']) {
@@ -53,7 +67,7 @@ const normalCompactPatch = messages.find(message => message.type === 'draftPatch
 assert.ok(normalCompactPatch && !('terminal' in normalCompactPatch), 'ordinary large recovery traffic is never terminal');
 assert.ok(JSON.stringify(normalCompactPatch).length < initial.length / 100,
   'ordinary large recovery keeps its compact patch transfer budget; only beforeunload materializes a full terminal snapshot');
-adapter.accept({ type: 'applied', version: 2 });
+adapter.accept({ type: 'applied', requestId: `${pageId}:1`, version: 2 });
 await adapter.whenIdle();
 recoveryVersion = 2;
 assert.equal(await recovery.recover(), true, 'an acknowledgement of an older edit must retain the newer pending draft');

@@ -123,7 +123,9 @@ export const applyUiVisualBaseline = (appearance: Exclude<EditorAppearance, 'aut
   applyUiTheme(appearance, matchesHostAppearance(appearance), colors?.[appearance]);
 };
 
-export const applyBuiltInVisualBaseline = (appearance: Exclude<EditorAppearance, 'auto'> = 'dark', colors?: UiColors): void => {
+/** Install content tokens and typography before the Host code palette. The UI
+ * contrast calculation needs the final code colors, including overrides. */
+export const applyBuiltInContentBaseline = (appearance: Exclude<EditorAppearance, 'auto'>): void => {
   const editorFontWeight = resolveEditorFontWeight();
   applyHostAppearance(appearance);
   const baseline = getBuiltInVisuals(appearance);
@@ -195,5 +197,9 @@ export const applyBuiltInVisualBaseline = (appearance: Exclude<EditorAppearance,
   rootStyle.setProperty('--meo-heading-token-weight', defaultHeadingFontWeight);
   rootStyle.setProperty('--meo-line-height-live', `var(--meo-user-editor-line-height, ${liveLineHeight})`);
   rootStyle.setProperty('--meo-line-height-source', `var(--meo-user-editor-line-height, ${sourceLineHeight})`);
+};
+
+export const applyBuiltInVisualBaseline = (appearance: Exclude<EditorAppearance, 'auto'> = 'dark', colors?: UiColors): void => {
+  applyBuiltInContentBaseline(appearance);
   applyUiVisualBaseline(appearance, colors);
 };

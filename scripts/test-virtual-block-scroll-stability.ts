@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { EditorView } from '@codemirror/view';
 import type { Page } from 'puppeteer-core';
 import { closeTestBrowser, launchTestBrowser } from './browser-test-helpers';
 
@@ -165,7 +166,7 @@ async function waitForFrames(page: Page, count = 4): Promise<void> {
 async function snapshot(page: Page, collectDocumentGeometry = false): Promise<VisibleSnapshot> {
   return page.evaluate(async (shouldCollectDocumentGeometry) => {
     const editor = (window as any).__virtualBlockEditor;
-    const view = editor.view;
+    const view: EditorView = editor.view;
     const scroller = view.scrollDOM as HTMLElement;
     // Force any pending layout now, then sample after CodeMirror has completed
     // the next paintable frame. The intermediate synchronous layout state is
@@ -367,7 +368,7 @@ async function main(): Promise<void> {
       const assertIntegrity = async (step: string, failOnMismatch = true): Promise<void> => {
         const result = await page.evaluate(() => {
           const editor = (window as any).__virtualBlockEditor;
-          const view = editor.view;
+          const view: EditorView = editor.view;
           const viewport = view.scrollDOM.getBoundingClientRect();
           const sourceLineNumbers = new Map<string, number | null>();
           for (let lineNumber = 1; lineNumber <= view.state.doc.lines; lineNumber += 1) {

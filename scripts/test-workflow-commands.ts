@@ -1,4 +1,38 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { TestWorkflowCommand } from './test-workflow-policy';
+
+export type TestSuites = Record<string, string[]>;
+const suiteRunner = 'bun scripts/run-test-suite.ts ';
+
+/** Keep the runner, workflow plans and staged inventory on the same ordered list. */
+export function resolveTestScripts(scripts: Record<string, string>, suites: TestSuites = {}): Record<string, string> {
+  const result = { ...scripts };
+  for (const [name, entries] of Object.entries(suites)) {
+    if (!/^test:[\w:-]+$/.test(name) || scripts[name] !== suiteRunner + name) {
+      throw new Error(`Test suite has no matching package entry: ${name}`);
+    }
+    if (!Array.isArray(entries) || !entries.length || entries.some(entry =>
+      typeof entry !== 'string' || !entry.trim() || /[&\r\n]/.test(entry))) {
+      throw new Error(`Invalid test suite: ${name}. List one command per entry.`);
+    }
+    // This text is parsed by expandTestCommand, never executed by a shell.
+    result[name] = entries.join(' && ');
+  }
+  for (const [name, body] of Object.entries(scripts)) {
+    if (body.startsWith(suiteRunner) && !Object.hasOwn(suites, name)) throw new Error(`Missing test suite: ${name}`);
+  }
+  return result;
+}
+
+export function readTestScripts(root: string, requestedSuite?: string): Record<string, string> {
+  const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const { suites } = JSON.parse(readFileSync(join(root, 'scripts/test-inventory.json'), 'utf8'));
+  if (requestedSuite !== undefined && !Object.hasOwn(suites ?? {}, requestedSuite)) {
+    throw new Error(`Unknown test suite: ${requestedSuite}`);
+  }
+  return resolveTestScripts(scripts, suites);
+}
 
 export function commandIdentity(command: TestWorkflowCommand): string {
   return JSON.stringify([command.runtime ?? 'bun', command.args,

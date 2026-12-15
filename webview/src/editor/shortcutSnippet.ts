@@ -66,7 +66,7 @@ export function insertSourceCellSnippet(view: EditorView, plan: SourceCellSnippe
     annotations: [Transaction.userEvent.of('input.snippet'), isolateHistory.of('full')], scrollIntoView: true });
 }
 
-export function insertShortcutSnippet(view: EditorView, template: string, documentId: string): boolean {
+export function insertShortcutSnippet(view: EditorView, template: string, documentId: string, triggerFrom?: number): boolean {
   if (!view.hasFocus || view.state.readOnly || view.compositionStarted) return false;
   const variables = snippetVariables(documentId);
   const templateParts = parseShortcutSnippet(template);
@@ -74,6 +74,7 @@ export function insertShortcutSnippet(view: EditorView, template: string, docume
   const partsFor = (from: number, to: number) => expandSnippet(templateParts, variables, state.sliceDoc(from, to));
   const annotations = [Transaction.userEvent.of('input.snippet'), isolateHistory.of('full')];
   const { main, ranges } = state.selection;
+  if (triggerFrom !== undefined && (ranges.length !== 1 || !main.empty || triggerFrom < 0 || triggerFrom > main.head)) return false;
   const parts = partsFor(main.from, main.to);
   if (ranges.length === 1 && parts.some(part => typeof part !== 'string')) {
     const defaults = defaultsFor(parts);
@@ -89,7 +90,7 @@ export function insertShortcutSnippet(view: EditorView, template: string, docume
         annotations,
         scrollIntoView: true
       })
-    }, null, main.from, main.to);
+    }, null, triggerFrom ?? main.from, main.to);
     return true;
   }
 
@@ -99,8 +100,8 @@ export function insertShortcutSnippet(view: EditorView, template: string, docume
       const defaults = defaultsFor(parts);
       const insert = parts.map(part => typeof part === 'string' ? part : defaults.get(part.field) ?? '').join('');
       return {
-        changes: { from: range.from, to: range.to, insert },
-        range: EditorSelection.cursor(range.from + insert.length)
+        changes: { from: triggerFrom ?? range.from, to: range.to, insert },
+        range: EditorSelection.cursor((triggerFrom ?? range.from) + insert.length)
       };
     }),
     annotations,

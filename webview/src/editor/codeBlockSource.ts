@@ -111,11 +111,14 @@ export function indentedCodeBlockAt(state: EditorState, position: number, tree: 
 
 /** Source layout for a FencedCode or CodeBlock. Payload indentation is retained,
  * including the visible remainder of tabs crossing a container boundary.
- * Input commands can request one row without enumerating the whole block. */
-export function getCodeBlockSourceLines(state: EditorState, node: SyntaxNode, onlyLine?: number) {
+ * Commands and presentation windows can request just their physical rows. */
+export function getCodeBlockSourceLines(state: EditorState, node: SyntaxNode, rows?: number | { fromLine: number; toLine: number }) {
   const firstLine = state.doc.lineAt(node.from);
-  const lastLine = getCodeBlockLastLine(state, node, onlyLine);
-  if (onlyLine !== undefined && (onlyLine < firstLine.number || onlyLine > lastLine.number)) return [];
+  const from = typeof rows === 'number' ? rows : rows?.fromLine ?? firstLine.number;
+  const to = typeof rows === 'number' ? rows : rows?.toLine;
+  const lastLine = getCodeBlockLastLine(state, node, to);
+  const start = Math.max(from, firstLine.number), end = Math.min(to ?? lastLine.number, lastLine.number);
+  if (start > end) return [];
   const openingPrefix = firstLine.text.slice(0, node.from - firstLine.from);
   const marks = node.getChildren('CodeMark');
   const fenceIndent = node.name === 'FencedCode'
@@ -129,7 +132,7 @@ export function getCodeBlockSourceLines(state: EditorState, node: SyntaxNode, on
     if (mark) listMarks.push(mark);
   }
   let markIndex = 0;
-  for (let lineNo = onlyLine ?? firstLine.number; lineNo <= (onlyLine ?? lastLine.number); lineNo += 1) {
+  for (let lineNo = start; lineNo <= end; lineNo += 1) {
     const line = state.doc.line(lineNo);
     while (markIndex < marks.length && marks[markIndex]!.to <= line.from) markIndex += 1;
     const nextMark = marks[markIndex];

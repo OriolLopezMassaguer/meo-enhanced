@@ -37,7 +37,7 @@ let primaryError: unknown;
 try {
   let nextDelay = 0;
   const errors: string[] = [];
-  const open = async (state: unknown = undefined, customPreviewPresets: readonly PreviewPresetDefinition[] = [], uiLanguage: 'en' | 'zh-CN' = 'zh-CN') => {
+  const open = async (state: unknown = undefined, customPreviewPresets: readonly PreviewPresetDefinition[] = [], uiLanguage: 'en' | 'zh-CN' = 'zh-CN', previewAppearance = init.previewAppearance) => {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(String(error)));
     await page.setViewport({ width: 1400, height: 760 });
@@ -57,7 +57,7 @@ try {
     await page.addScriptTag({ content: `window.__presetState=${JSON.stringify(state ?? { sourcePreviewScrollSyncEnabled: false })};window.__presetMessages=[];window.acquireVsCodeApi=()=>({getState(){return window.__presetState},setState(state){window.__presetState=state},postMessage(message){window.__presetMessages.push(message);window.__renderPreset(message).then(response=>{if(response)window.dispatchEvent(new MessageEvent('message',{data:response}));});}});` });
     await installPackagedMermaid(page);
     await page.addScriptTag({ content: bundle });
-    await page.evaluate(init => window.dispatchEvent(new MessageEvent('message', { data: init })), { ...init, uiLanguage, customPreviewPresets });
+    await page.evaluate(init => window.dispatchEvent(new MessageEvent('message', { data: init })), { ...init, uiLanguage, customPreviewPresets, previewAppearance });
     await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.body?.textContent?.includes('Preview presets'));
     return page;
   };
@@ -204,7 +204,7 @@ try {
         })(),
         diagramPadding: style('.meo-export-mermaid').paddingTop,
         nodeFill: style('.meo-export-mermaid-svg .node rect').fill,
-        scrollbar: win.getComputedStyle(scroller).scrollbarColor,
+        scrollbar: win.getComputedStyle(scroller, '::-webkit-scrollbar').width,
         track: win.getComputedStyle(scroller, '::-webkit-scrollbar-track').backgroundColor,
         canScroll: scroller.scrollHeight > scroller.clientHeight,
         overflow: scroller.scrollWidth > scroller.clientWidth
@@ -229,8 +229,8 @@ try {
     assert.deepEqual(actual.diagramSize, [440, 152]);
     assert.equal(actual.diagramPadding, '0px');
     if (appearance === 'light') assert.equal(actual.nodeFill, 'rgb(236, 236, 255)');
-    assert.ok(actual.scrollbar.endsWith(background), 'The scrollbar track must not expose the differently themed host');
-    assert.equal(actual.track, background, 'The WebKit scrollbar fallback also has an opaque track');
+    assert.equal(actual.scrollbar, '18px', 'Presets share the vertical document scrollbar hit area');
+    assert.equal(actual.track, background, 'The opaque scrollbar track must cover the differently themed host');
     assert.ok(actual.canScroll && !actual.overflow);
     const labelGeometry = await page.evaluate(() => {
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
@@ -274,15 +274,23 @@ try {
   });
   await waitFor(() => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('.meo-export-mermaid.is-rendered svg'));
   const defaultDiagram = await readDiagram();
-  const defaultScrollbar = await page.evaluate(() => {
+  // Compare the complete palette. The pointer can still be over a dropdown
+  // option when the iframe reappears, so the current thumb may be hovered.
+  const readScrollbar = () => page.evaluate(() => {
     const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-    return doc.defaultView!.getComputedStyle(doc.scrollingElement!).scrollbarColor;
+    const style = doc.defaultView!.getComputedStyle(doc.scrollingElement!);
+    return ['rest', 'hover', 'active'].map(state => style.getPropertyValue('--meo-bar-' + state).trim());
   });
+  const defaultScrollbar = await readScrollbar();
+  assert.equal(new Set(defaultScrollbar).size, 3);
+  assert.ok(defaultScrollbar.every(Boolean));
   assert.ok((await read()).comments && (await read()).font.includes('Georgia'));
   assert.equal((await read()).highlighted, false);
   await choose('preset', 'github-readme');
   await waitPreset('github-readme');
   await waitFor(() => document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector<HTMLElement>('.meo-export-code-line-source')?.dataset.meoShiki);
+  assert.equal((await read()).background, 'rgb(255, 255, 255)', 'GitHub inherits the shared light choice despite a dark editor');
+  await page.click('[data-preview-appearance-choice="dark"]');
   let github = await read();
   assert.equal(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.querySelector('colgroup[data-meo-preview-columns]') === null), true);
   assert.deepEqual(github.hidden, [false, false, false, false]);
@@ -336,6 +344,8 @@ try {
   }, { timeout: 5000 });
   await assertGithubVisuals('dark');
   await page.screenshot({ path: 'tmp/preview-github-dark.png' });
+  await page.click('[data-preview-appearance-choice="light"]');
+  await assertGithubVisuals('light');
   // Keep a source anchor in view while switching between different typography.
   await page.evaluate(() => document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.querySelector('#section-20')!.scrollIntoView());
   await choose('preset', 'default');
@@ -349,10 +359,7 @@ try {
   assert.deepEqual(restored.hidden, [false, false, false, false]);
   assert.equal(await page.$eval('.preview-font-family-dropdown', button => (button as HTMLButtonElement).disabled), false);
   assert.equal(await page.$eval('.preview-width-dropdown', button => (button as HTMLButtonElement).disabled), true);
-  assert.equal(await page.evaluate(() => {
-    const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
-    return doc.defaultView!.getComputedStyle(doc.scrollingElement!).scrollbarColor;
-  }), defaultScrollbar, 'Switching back leaves the original Default scrollbar styling intact');
+  assert.deepEqual(await readScrollbar(), defaultScrollbar, 'Switching back restores all three Default scrollbar colors');
   assert.ok(await page.evaluate(() => {
     const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
     const rect = doc.querySelector('#section-20')!.getBoundingClientRect();
@@ -361,8 +368,9 @@ try {
   await choose('preset', 'github-readme');
   await waitPreset('github-readme');
   assert.equal((await read()).width, '1076px');
-  assert.equal((await read()).background, 'rgb(13, 17, 23)');
-  // A host Default appearance update must not reset the active platform preference.
+  assert.equal((await read()).background, 'rgb(255, 255, 255)');
+  await page.click('[data-preview-appearance-choice="dark"]');
+  // Unsupported broadcast messages cannot replace a panel's shared theme.
   await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'previewAppearanceChanged', appearance: 'light' } })));
   assert.equal((await read()).background, 'rgb(13, 17, 23)');
   await page.click('[data-preview-appearance-choice="auto"]');
@@ -515,6 +523,7 @@ try {
   await fontReopened.close();
   for (const language of ['zh-CN', 'en'] as const) {
     const whiteyPage = await open(undefined, [], language);
+    await whiteyPage.click('[data-preview-appearance-choice="auto"]');
     await whiteyPage.select('.preview-preset-control select', 'whitey');
     const waitWhitey = async (appearance: 'light' | 'dark') => whiteyPage.waitForFunction(appearance => {
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
@@ -557,7 +566,9 @@ try {
     assert.equal(snapshot.preset, 'whitey');
     assert.equal(snapshot.appearance, 'dark');
     const whiteySaved = await whiteyPage.evaluate(() => (window as any).__presetState);
-    const whiteyReopened = await open(whiteySaved, [], language);
+    const savedTheme = await whiteyPage.evaluate(() => (window as any).__presetMessages.findLast((message: any) => message.type === 'setPreviewAppearance')?.appearance);
+    assert.equal(savedTheme, 'dark');
+    const whiteyReopened = await open(whiteySaved, [], language, savedTheme);
     await whiteyReopened.waitForFunction(() => {
       const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
       return doc?.documentElement.dataset.meoPreviewPreset === 'whitey' && doc.defaultView!.getComputedStyle(doc.querySelector('.meo-export-doc')!).backgroundColor === 'rgb(30, 34, 42)';

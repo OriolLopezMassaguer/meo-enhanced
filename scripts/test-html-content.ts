@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Page } from 'puppeteer-core';
-import { launchTestBrowser } from './browser-test-helpers';
+import { launchTestBrowser, closeTestBrowser } from './browser-test-helpers';
 import { renderMarkdownToHtml } from '../src/export/renderMarkdown';
 import { formatHtmlFragment } from '../webview/src/editor/htmlFormatting';
 import { checkHtmlStyleRendering } from './test-html-styles-browser';
@@ -203,11 +203,23 @@ async function checkSourceExpansionAnchor(page: Page): Promise<void> {
       ? '<p id="expansion-target" style="text-align:center;color:#2563eb;font-size:20px;font-weight:bold">居中、蓝色、20px、加粗</p>'
       : '$$\nx^2 + 1\n$$';
     const text = `${Array.from({ length: 40 }, (_, n) => `Leading paragraph ${n}.\n`).join('\n')}\n${before}\n${block}\n\n${after}\n\n${Array.from({ length: 40 }, (_, n) => `Trailing paragraph ${n}.\n`).join('\n')}`;
-    await page.evaluate(text => {
-      const editor = (window as any).__htmlEditor;
+    const reveals = await page.evaluate(async text => {
+      const editor = (window as any).__htmlEditor, view = editor.view;
       editor.setText(text, true);
-      editor.scrollToLine(editor.view.state.doc.lineAt(text.indexOf('Expansion witness')).number, 'center');
+      const position = text.indexOf('Expansion witness');
+      editor.scrollToLine(view.state.doc.lineAt(position).number, 'center');
+      // A pending restore from setText must not scroll the freshly mounted
+      // destination back to the beginning on the following paint.
+      const frames: Array<{ mounted: boolean; top: number }> = [];
+      for (let n = 0; n < 12; n++) {
+        await new Promise(requestAnimationFrame);
+        frames.push({ mounted: view.viewport.from <= position && position <= view.viewport.to, top: view.scrollDOM.scrollTop });
+      }
+      return frames;
     }, text);
+    const landed = reveals.findIndex(frame => frame.mounted);
+    assert.ok(landed >= 0 && reveals.slice(landed).every(frame => frame.mounted && frame.top > 0),
+      `${kind}: the explicit center jump must supersede the previous document anchor: ${JSON.stringify(reveals)}`);
     const target = kind === 'html' ? '#expansion-target' : '.meo-md-math-fenced-display .katex';
     await page.waitForSelector(target);
     await page.evaluate(async target => {
@@ -521,6 +533,13 @@ async function checkInlineHtmlLinkClick(page: Page): Promise<void> {
   assert.deepEqual(await opened(), [href, href], 'The explicit open-link button is a separate action');
 }
 
+async function openHtmlMenu(page: Page) {
+  if (!await page.$('.meo-md-html-source-actions .meo-block-menu:popover-open')) {
+    await page.click('.meo-md-html-source-actions .meo-block-more');
+  }
+  return '.meo-md-html-source-actions .meo-block-menu:popover-open .meo-format-html-btn';
+}
+
 async function checkHtmlPasteEditing(page: Page): Promise<void> {
   const before = 'Before.\n\n\n\nAfter.';
   const insertAt = before.indexOf('\n\n') + 2;
@@ -573,7 +592,7 @@ async function checkHtmlPasteEditing(page: Page): Promise<void> {
     const above = await page.$eval('.cm-line', e => e.getBoundingClientRect().top);
     assert.ok(Math.abs(above - top) <= 1, `${large ? 'optimized' : 'ordinary'}/${name}: content above stays fixed (${top} → ${above})`);
     if (name === 'trailing-lines') {
-      await page.click('.meo-format-html-btn');
+      await page.click(await openHtmlMenu(page));
       await page.waitForFunction(() => !(document.querySelector('.meo-format-html-btn') as HTMLButtonElement)?.disabled);
       await page.waitForFunction(text => (window as any).__htmlEditor.getText() !== text, {}, expected);
       const caret = await page.evaluate(() => {
@@ -671,10 +690,13 @@ async function checkHtmlEditingTools(page: Page): Promise<void> {
       (window as any).__htmlEditor.setText(text, true);
     }, { text, language });
     await select(page, 'format-target', 3);
-    assert.equal(await page.$eval('.meo-format-html-btn', e => e.textContent), '', 'Formatting is icon-only');
-    assert.ok(await page.$eval('.meo-format-html-btn', e => e.getBoundingClientRect().width <= 24), 'Compact format action');
-    await page.hover('.meo-format-html-btn');
-    await page.waitForSelector('.meo-tooltip:not([hidden])');
+    assert.equal(await page.$('.meo-md-html-source-actions > .meo-format-html-btn'), null);
+    assert.ok(await page.$eval('.meo-md-html-source-actions > .meo-block-more', e => e.getBoundingClientRect().width <= 24), 'Compact menu trigger');
+    assert.equal(await page.$eval(await openHtmlMenu(page), e => e.getAttribute('aria-label')),
+      language === 'en' ? 'Format' : '格式化');
+    await page.hover(await openHtmlMenu(page));
+    assert.equal(await page.$('.meo-tooltip:not([hidden])'), null);
+    assert.equal(await page.$eval('.meo-format-html-btn', e => getComputedStyle(e, '::before').content), 'none');
     assert.equal(await page.$eval('.meo-format-html-btn', e => (e as HTMLElement).dataset.tooltipShortcut), 'Alt + Shift + F');
     assert.doesNotMatch(await page.$eval('.meo-format-html-btn', e => (e as HTMLElement).dataset.tooltip!), /[（(]/);
     const tooltip = await page.$eval('.meo-md-html-source-actions .meo-md-html-warning', element => ({
@@ -689,7 +711,7 @@ async function checkHtmlEditingTools(page: Page): Promise<void> {
     }), { padding: '8px', border: '1px' });
     assert.match(tooltip.label!, language === 'zh-CN' ? /源码已保留/ : /source retained/);
     assert.equal(await page.evaluate(() => (window as any).__htmlEditor.getText()), text, 'Policy feedback does not modify source');
-    await page.click('.meo-format-html-btn');
+    await page.click(await openHtmlMenu(page));
     await page.waitForFunction(() => !(document.querySelector('.meo-format-html-btn') as HTMLButtonElement)?.disabled);
     const formatted = await page.evaluate(() => (window as any).__htmlEditor.getText());
     assert.notEqual(formatted, text);
@@ -708,7 +730,7 @@ async function checkHtmlEditingTools(page: Page): Promise<void> {
   await page.evaluate(text => (window as any).__htmlEditor.setText(text, true), `Intro.\n\n${preserved}\n\nAfter.`);
   await select(page, 'a  b', 1);
   const beforePreserved = await page.evaluate(() => (window as any).__htmlEditor.getText());
-  await page.click('.meo-format-html-btn');
+  await page.click(await openHtmlMenu(page));
   await page.waitForFunction(() => !(document.querySelector('.meo-format-html-btn') as HTMLButtonElement)?.disabled);
   assert.equal(await page.evaluate(() => (window as any).__htmlEditor.getText()), beforePreserved, 'Preserved whitespace is never rewritten');
   assert.match(await page.$eval('.meo-format-html-btn', element => element.getAttribute('aria-label')!), /No layout changes/);
@@ -716,7 +738,7 @@ async function checkHtmlEditingTools(page: Page): Promise<void> {
   const mixedProtected = '<div><pre> a  b\n c</pre><section><p>Hello</p></section></div>';
   await page.evaluate(text => (window as any).__htmlEditor.setText(text, true), `Intro.\n\n${mixedProtected}\n\nAfter.`);
   await select(page, 'a  b', 1);
-  await page.click('.meo-format-html-btn');
+  await page.click(await openHtmlMenu(page));
   await page.waitForFunction(() => !(document.querySelector('.meo-format-html-btn') as HTMLButtonElement)?.disabled);
   const mixedResult = await page.evaluate(() => (window as any).__htmlEditor.getText());
   assert.ok(mixedResult.includes('<pre> a  b\n c</pre>') && mixedResult.includes('\n  <section>'));
@@ -748,7 +770,7 @@ async function checkHtmlEditingTools(page: Page): Promise<void> {
   });
   await frames(page);
   const invalid = await page.evaluate(() => (window as any).__htmlEditor.getText());
-  await page.click('.meo-format-html-btn');
+  await page.click(await openHtmlMenu(page));
   await page.waitForFunction(() => !(document.querySelector('.meo-format-html-btn') as HTMLButtonElement)?.disabled);
   assert.equal(await page.evaluate(() => (window as any).__htmlEditor.getText()), invalid);
   assert.match(await page.$eval('.meo-format-html-btn', element => element.getAttribute('aria-label')!), /incomplete|invalid/);
@@ -775,8 +797,9 @@ async function checkHtmlEditingTools(page: Page): Promise<void> {
     await page.keyboard.up('Shift'); await page.keyboard.up('Alt'); await frames(page);
     assert.equal(await page.evaluate(() => (window as any).__htmlEditor.getText()), text, `${mode}: removed default cannot fall through to a local keymap`);
     if (mode === 'live') {
-      await page.hover('.meo-format-html-btn');
-      await page.waitForSelector('.meo-tooltip:not([hidden])');
+      await page.hover(await openHtmlMenu(page));
+      assert.equal(await page.$('.meo-tooltip:not([hidden])'), null);
+      assert.equal(await page.$eval('.meo-format-html-btn', e => getComputedStyle(e, '::before').content), 'none');
       assert.equal(await page.$eval('.meo-format-html-btn', e => (e as HTMLElement).dataset.tooltipShortcut), 'Ctrl + Alt + L');
       await page.screenshot({ path: path.join(artifacts, 'format-html-custom-shortcut.png') });
     }
@@ -792,9 +815,10 @@ async function checkHtmlEditingTools(page: Page): Promise<void> {
     await page.keyboard.up('Shift'); await page.keyboard.up('Alt'); await frames(page);
     assert.equal(await page.evaluate(() => (window as any).__htmlEditor.getText()), text, `${mode}: clearing the binding disables its default`);
     if (mode === 'live') {
-      await page.hover('.meo-format-html-btn');
+      await page.hover(await openHtmlMenu(page));
       assert.equal(await page.$eval('.meo-format-html-btn', e => (e as HTMLElement).dataset.tooltipShortcut), undefined);
-      await page.click('.meo-format-html-btn');
+      assert.equal(await page.$eval('.meo-format-html-btn', e => getComputedStyle(e, '::before').content), 'none');
+      await page.click(await openHtmlMenu(page));
       await page.waitForFunction(text => (window as any).__htmlEditor.getText() !== text, {}, text);
     }
   }
@@ -820,6 +844,7 @@ async function main(): Promise<void> {
     target: 'browser', format: 'iife', naming: 'bundle.js' });
   assert.ok(build.success, build.logs.map(String).join('\n'));
   const browser = await launchTestBrowser();
+  let primary: unknown;
   try {
     if (!['--format-only', '--expansion-only', '--pointer-only', '--selection-only', '--paste-only'].some(flag => process.argv.includes(flag))) {
       await checkHtmlContentLifecycle(browser, fs.readFileSync(path.join(tempDir, 'bundle.js'), 'utf8'));
@@ -1144,7 +1169,11 @@ async function main(): Promise<void> {
     await checkSourceExpansionAnchor(page);
     assert.deepEqual(errors, [], 'No runtime errors');
     console.log(`HTML fragment rendering, source editing and invisible-source tests passed. Screenshots: ${artifacts}`);
-  } finally { await browser.close(); }
+  } catch (error) { primary = error; }
+  finally {
+    if (primary === undefined) await closeTestBrowser(browser);
+    else await closeTestBrowser(browser, primary);
+  }
 }
 
 await main();

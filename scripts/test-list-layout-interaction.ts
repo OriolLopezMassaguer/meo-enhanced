@@ -1034,7 +1034,7 @@ async function main(): Promise<void> {
         details: read('.meo-md-details-summary'),
         footnote: read('.meo-md-footnote-ref'),
         footnoteBack: read('.meo-md-footnote-backref'),
-        codeActions: Array.from(document.querySelectorAll('.meo-code-block-actions [aria-label]')).map((element) => element.getAttribute('aria-label')),
+        codeActions: Array.from(document.querySelectorAll('.meo-code-block-actions [aria-label]:not([role=menu])')).map((element) => element.getAttribute('aria-label')),
         longCode: {
           lineCountVisible: Boolean(document.querySelector(
             '.meo-md-long-code-placeholder .meo-long-code-line-count'
@@ -1042,7 +1042,7 @@ async function main(): Promise<void> {
           action: read('.meo-md-long-code-placeholder .meo-long-code-action')
         },
         imageActions: Array.from(document.querySelectorAll<HTMLElement>(
-          '.meo-md-image-controls [aria-label]'
+          '.meo-md-image-controls [aria-label]:not([role=menu])'
         )).map((element) => element.getAttribute('aria-label'))
       };
       const revealText = async (needle: string) => {
@@ -1107,9 +1107,9 @@ async function main(): Promise<void> {
       openLink: '打开链接',
       footnote: '跳转到脚注 1',
       footnoteBack: '跳转到脚注引用 1',
-      codeActions: ['全选代码', '复制源码', '全选代码', '复制源码'],
+      codeActions: ['复制源码', '更多操作', '全选', '复制为 Markdown', '复制源码', '更多操作', '全选', '复制为 Markdown'],
       longCode: { lineCountVisible: false, action: '显示其余 10 行代码' },
-      imageActions: ['打开链接', '刷新图片', '使用系统应用打开', '全屏查看图片'],
+      imageActions: ['打开链接', '全屏查看图片', '更多操作', '刷新', '替换…', '使用系统应用打开', '复制为图片', '复制图片地址', '复制为 Markdown'],
       featureChrome: {
         alert: '备注',
         html: 'html'

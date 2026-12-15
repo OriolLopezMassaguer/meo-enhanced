@@ -1,6 +1,9 @@
+import { usesLargeDocumentDerivedWorkBudget } from '../webview/src/editor/liveInputDerivedWork';
 import { createEditor } from './test-editor-factory';
+import { createMarkdownlint } from '../webview/src/adapters/markdownlint';
 import { createDocumentSessionWebviewAdapter } from '../webview/src/adapters/documentSessionWebviewAdapter';
 import { createDocumentSaveFlushWebviewAdapter } from '../webview/src/adapters/documentSaveFlushWebviewAdapter';
+import { createDraftRecoveryReceiver } from '../src/host/draftRecoveryReceiver';
 import { decodeWebviewToHostMessage } from '../src/protocol/messages';
 import type { ApplyChangesMessage } from '../src/protocol/documentSync';
 import type { FlushDocumentEditsResponse } from '../src/protocol/documentSaveFlush';
@@ -29,7 +32,28 @@ const documentSession = createDocumentSessionWebviewAdapter({
   reportUnexpectedError: (context, error) => { throw new Error(`${context}: ${String(error)}`); }
 });
 
+const drafts = createDraftRecoveryReceiver({
+  remember(candidate, receiptVersion) {
+    persistedDraft = candidate?.text ?? null;
+    return receiptVersion;
+  }
+}, () => documentSession.accept({ type: 'requestDraftRecoverySnapshot', pageId: 'native-save-table-page' }));
+
+let lintRequests = 0;
+const lint = createMarkdownlint({
+  document: () => editor?.view.state.doc,
+  bounded: () => !!editor?.boundedEditorWork,
+  prepare: () => editor?.prepareTextEdit() ?? null,
+  request: async (text, _signal, fix) => {
+    if (fix !== 'onSave') throw new Error('Unexpected background lint request');
+    lintRequests++;
+    return { lint: [], partial: false, fixed: text.replace('#  Demo', '# Demo') };
+  },
+  changed() {}, configure: async () => true
+});
+
 const saveFlush = createDocumentSaveFlushWebviewAdapter({
+  beforeSave: () => lint.beforeSave(),
   postMessage: handleWebviewMessage,
   commitTransientEdits: () => { editor?.commitTransientEdits(); },
   getCurrentText: () => editor?.getTextForSave() ?? '',
@@ -46,14 +70,14 @@ function applyChanges(message: ApplyChangesMessage): void {
     nextText = nextText.slice(0, change.from) + change.insert + nextText.slice(change.to);
   }
   hostRevision = { version: hostRevision.version + 1, text: nextText };
-  documentSession.accept({ type: 'applied', version: hostRevision.version });
+  documentSession.accept({ type: 'applied', requestId: message.requestId, version: hostRevision.version });
 }
 
 function handleWebviewMessage(raw: unknown): void {
   const message = decodeWebviewToHostMessage(raw);
   if (!message) throw new Error('Webview emitted an invalid Protocol message');
-  if (message.type === 'draftChanged') {
-    persistedDraft = message.text;
+  if (message.type === 'draftChanged' || message.type === 'draftPatched') {
+    drafts.accept(message);
     return;
   }
   if (message.type === 'applyChanges') {
@@ -92,10 +116,13 @@ const harness = {
       text,
       initialMode: mode,
       initialGitGutter: false,
-      onApplyTransaction: edit => documentSession.localDraftChanged(edit),
+      onApplyTransaction: edit => { lint.edited(); documentSession.localDraftChanged(edit); },
       onOpenLink: () => undefined,
       onSelectionChange: () => undefined
     });
+  },
+  enableFixOnSave() {
+    lint.accept({ type: 'markdownlintChanged', reason: 'settings', run: 'manual', writing: false, fixOnSave: true });
   },
   nativeSave() {
     if (pendingSave) throw new Error('Native save already pending');
@@ -122,11 +149,12 @@ const harness = {
     if (!editor) throw new Error('Editor not initialized');
     const active = document.activeElement;
     return {
-      hostRevision: { ...hostRevision },
+      lintRequests, hostRevision: { ...hostRevision },
       diskText,
       persistedDraft,
       mode: editor.view.dom.classList.contains('meo-mode-live') ? 'live' : 'source',
       top: editor.getTopVisiblePosition(),
+      large: usesLargeDocumentDerivedWorkBudget(editor.view.state),
       activeTableInput: active instanceof HTMLTextAreaElement
         && active.closest('.meo-md-html-table') !== null,
       tableValue: document.querySelector<HTMLTextAreaElement>(
@@ -135,6 +163,7 @@ const harness = {
     };
   },
   destroy() {
+    lint.dispose();
     saveFlush.dispose();
     documentSession.dispose();
     editor?.destroy();

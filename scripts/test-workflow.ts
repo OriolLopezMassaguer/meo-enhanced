@@ -1,3 +1,4 @@
+import { readTestScripts } from './test-workflow-commands';
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -80,7 +81,7 @@ async function main(): Promise<void> {
   const root = process.cwd();
   const { checkTestInventory } = await import('./check-test-inventory');
   const resources = await checkTestInventory(root);
-  const scripts = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts as Record<string, string>;
+  const scripts = readTestScripts(root);
   const captureBrowser = process.env.MEO_TEST_CAPTURE_BROWSER?.trim();
   const stages = prepareWorkflow(plan, scripts, { ...resources, 'run typecheck': 'process', 'run architecture:check': 'process' },
     captureBrowser ? resolve(captureBrowser) : undefined);

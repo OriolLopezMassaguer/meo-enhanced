@@ -74,7 +74,10 @@ assert.equal(resolveFinalCodePalette(currentDark, fallbackLight, 'light', source
 const sourceVariables = new Map<string, string>();
 const appliedShikiThemes: unknown[] = [];
 const codePaletteAdapter = createCodePaletteWebviewAdapter({
-  sourceStyle: { setProperty: (name, value) => { sourceVariables.set(name, value); } },
+  sourceStyle: { setProperty: (name, value) => {
+    if (value === null) sourceVariables.delete(name);
+    else sourceVariables.set(name, value);
+  } },
   setShikiTheme: (theme) => appliedShikiThemes.push(theme)
 });
 const productionInversePalette = codePaletteAdapter.resolve(currentDark, 'light');

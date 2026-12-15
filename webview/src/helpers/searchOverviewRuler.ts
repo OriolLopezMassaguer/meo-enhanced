@@ -79,7 +79,7 @@ export function createSearchOverviewRulerController({
     }
     const root = ensureHost();
     const matches = getMatches();
-    const trackHeight = Math.floor(root.clientHeight || view.dom.clientHeight || 0);
+    const trackHeight = matches.length ? Math.floor(root.clientHeight || view.dom.clientHeight || 0) : 0;
     if (!matches.length || trackHeight <= 0) {
       root.hidden = true;
       root.textContent = '';
@@ -184,7 +184,18 @@ export function createSearchOverviewRulerController({
 
   const refresh = ({ positionsChanged = false }: { positionsChanged?: boolean } = {}) => {
     if (positionsChanged) projection = null;
-    if (destroyed || frame) return;
+    if (destroyed) return;
+    if (!getMatches().length) {
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      if (!host || host.hidden) return;
+    } else if (!resizeObserver && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => refresh({ positionsChanged: true }));
+      resizeObserver.observe(view.dom);
+      resizeObserver.observe(view.scrollDOM);
+      resizeObserver.observe(view.contentDOM);
+    }
+    if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
       // Submit the actual DOM render leaf. A consumer operation must never
@@ -193,13 +204,7 @@ export function createSearchOverviewRulerController({
     });
   };
 
-  if (typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(() => refresh({ positionsChanged: true }));
-    resizeObserver.observe(view.dom);
-    resizeObserver.observe(view.scrollDOM);
-    resizeObserver.observe(view.contentDOM);
-  }
-
+  ensureHost();
   refresh();
 
   return {

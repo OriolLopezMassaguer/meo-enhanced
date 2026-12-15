@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { ChangeSet, EditorSelection, EditorState, Transaction } from '@codemirror/state';
+import { ChangeSet, EditorSelection, EditorState, Transaction, type TransactionSpec } from '@codemirror/state';
 import { history, redo, redoDepth, undo, undoDepth, isolateHistory } from '@codemirror/commands';
 import {
   createCodeMirrorHistorySelectionAdapter,
@@ -18,7 +18,7 @@ function historyHarness(text: string) {
   return {
     adapter,
     get state() { return state; },
-    apply(spec: Parameters<EditorState['update']>[0]) { state = state.update(spec).state; },
+    apply(spec: TransactionSpec) { state = state.update(spec).state; },
     undo() { return undo({ get state() { return state; }, dispatch(transaction) { state = transaction.state; } }); },
     redo() { return redo({ get state() { return state; }, dispatch(transaction) { state = transaction.state; } }); }
   };

@@ -76,7 +76,8 @@ assert.equal(updates, 1);
 
 enabled = true;
 const concurrentState = new Map<string, unknown>();
-let releaseFirstWrite: (() => void) | null = null;
+const firstWriting = Promise.withResolvers<void>();
+const firstWriteGate = Promise.withResolvers<void>();
 let firstWrite = true;
 const concurrentContext = {
   workspaceState: {
@@ -84,7 +85,8 @@ const concurrentContext = {
     update: async (key: string, value: unknown) => {
       if (firstWrite) {
         firstWrite = false;
-        await new Promise<void>((resolve) => { releaseFirstWrite = resolve; });
+        firstWriting.resolve();
+        await firstWriteGate.promise;
       }
       concurrentState.set(key, value);
     }
@@ -97,9 +99,9 @@ const secondDocument = createVscodeReadingPositionAdapter(concurrentContext as n
   isUntitled: false, lineCount: 20, uri: createUri('file', 'notes/second.md')
 } as never, () => enabled);
 const firstPending = firstDocument.remember({ line: 8, lineOffset: 0 });
-while (releaseFirstWrite === null) await Promise.resolve();
+await firstWriting.promise;
 const secondPending = secondDocument.remember({ line: 9, lineOffset: 0 });
-releaseFirstWrite();
+firstWriteGate.resolve();
 await Promise.all([firstPending, secondPending]);
 assert.deepEqual(
   Object.keys(concurrentState.get(READING_POSITION_WORKSPACE_STATE_KEY) as Record<string, unknown>).sort(),

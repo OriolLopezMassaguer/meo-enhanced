@@ -148,13 +148,13 @@ async function assertDetailRowAlignment(page: Page, label: string): Promise<void
 }
 
 async function assertWrappedDetailSignsMatchFirstVisualLine(page: Page, label: string): Promise<void> {
-  const mismatches = await page.evaluate(() => (['original', 'current'] as const).flatMap((kind) => {
+  const mismatches = await page.evaluate(() => (['original', 'current'] as const).map((kind) => {
     const row = document.querySelector<HTMLElement>(`.meo-git-diff-${kind}-line`);
     const sign = document.querySelector<HTMLElement>(`.meo-git-diff-sign.is-${kind}`);
     const lineNumber = document.querySelector<HTMLElement>(
       `.cm-lineNumbers .meo-git-diff-${kind}-gutter-row`
     );
-    if (!row || !sign) return [{ kind, missing: true }];
+    if (!row || !sign) return { kind, missing: true };
     const rowRect = row.getBoundingClientRect();
     const lineHeight = Number.parseFloat(getComputedStyle(row).lineHeight);
     const signRect = sign.getBoundingClientRect();
@@ -173,9 +173,9 @@ async function assertWrappedDetailSignsMatchFirstVisualLine(page: Page, label: s
     return geometry.visualRows < 2 ||
       Math.abs(geometry.signCenter - geometry.firstLineCenter) > 1 ||
       (geometry.lineNumberCenter !== null && Math.abs(geometry.signCenter - geometry.lineNumberCenter) > 2)
-      ? [geometry]
-      : [];
-  }));
+      ? geometry
+      : null;
+  }).filter(Boolean));
   if (mismatches.length) {
     throw new Error(`${label} diff signs did not align with the first visual line: ${JSON.stringify(mismatches)}`);
   }
@@ -210,11 +210,16 @@ async function assertConstrainedContentMatchesWindow(page: Page): Promise<void> 
             if (Math.abs(scroller.right - window.innerWidth) > 1) {
               throw new Error(`Scrollbar moved away from the window edge: ${scroller.right} vs ${window.innerWidth}`);
             }
-            for (const [selector, inset] of [['.meo-git-overview-ruler', 10], ['.meo-search-overview-ruler', 3]] as const) {
+            for (const [selector, inset] of [['.meo-git-overview-ruler', 16], ['.meo-search-overview-ruler', 20]] as const) {
               const ruler = document.querySelector(selector)!;
               if (!ruler.children.length || Math.abs(window.innerWidth - ruler.getBoundingClientRect().right - inset) > 1) {
                 throw new Error(`${selector} did not keep its markers at the window edge`);
               }
+            }
+            const search = document.querySelector('.meo-search-overview-ruler')!.getBoundingClientRect();
+            const git = document.querySelector('.meo-git-overview-ruler')!.getBoundingClientRect();
+            if (search.right > git.left || git.right >= scroller.right - 15) {
+              throw new Error('Search, Git and expanded scrollbar must occupy separate lanes');
             }
             const selectors = ['.cm-gutters', '.cm-content', '.cm-line',
               '.cm-lineNumbers .cm-gutterElement', '.meo-git-gutter-stripe',

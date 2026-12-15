@@ -9,7 +9,7 @@ import { getViewportController } from './viewportController';
 const sourceLanguage = (view: EditorView) => view.state.facet(latexDelimitersFacet) ? latexMarkdownSyntaxLanguage : 'markdown';
 const refreshSourceSyntax = StateEffect.define<null>();
 
-// The editor session retains both syntax runtimes across compartment changes.
+// Only documents using whole-document Source syntax retain this runtime.
 // Preparation has no decorations, so Source's palette never paints Live text.
 export const sourceSyntaxPreparation = ViewPlugin.fromClass(class {
   private destroyed = false;
@@ -20,7 +20,6 @@ export const sourceSyntaxPreparation = ViewPlugin.fromClass(class {
   private text = '';
   private generation = getShikiThemeVersion('source');
   private readonly releaseSource = activateShikiCodeHighlighting('source');
-  private readonly releaseEditor = activateShikiCodeHighlighting('editor');
   private readonly unsubscribe: () => void;
 
   constructor(private readonly view: EditorView) {
@@ -86,7 +85,13 @@ export const sourceSyntaxPreparation = ViewPlugin.fromClass(class {
       // A missing theme has no syntax palette to wait for (startup/failure path).
       if (!isShikiThemeReady('source') || this.request(true, isCurrent)) return true;
       if (performance.now() >= deadline) throw new Error('Source syntax preparation timed out');
-      await new Promise<void>(resolve => setTimeout(resolve, 16));
+      // A covered Webview may throttle timers. Wake on publication, retaining
+      // the tick only for cancellation, document changes and failed requests.
+      await new Promise<void>(resolve => {
+        const wake = () => { clearTimeout(timer); unsubscribe(); resolve(); };
+        const unsubscribe = subscribeShikiRefresh(wake, 'source');
+        const timer = setTimeout(wake, 16);
+      });
     }
     return false;
   }
@@ -96,7 +101,6 @@ export const sourceSyntaxPreparation = ViewPlugin.fromClass(class {
     this.cancel();
     this.unsubscribe();
     this.releaseSource();
-    this.releaseEditor();
   }
 });
 

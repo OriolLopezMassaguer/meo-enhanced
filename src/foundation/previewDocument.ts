@@ -29,7 +29,9 @@ export type PreviewDocumentOperation =
   | { readonly kind: 'blocks'; readonly indices: readonly number[] }
   | { readonly kind: 'locate'; readonly sourceLine?: number; readonly anchor?: string }
   | { readonly kind: 'search'; readonly query: string; readonly caseSensitive: boolean;
-      readonly wholeWord: boolean; readonly selectIndex?: number; readonly anchor?: { readonly line: number; readonly occurrence: number } }
+      readonly wholeWord: boolean;
+      /** Navigation may omit counts already received for this document and query. */
+      readonly includeBlockCounts?: boolean; readonly selectIndex?: number; readonly anchor?: { readonly line: number; readonly occurrence: number } }
   | { readonly kind: 'copy'; readonly from: PreviewDocumentPosition; readonly to: PreviewDocumentPosition };
 
 export type PreviewDocumentResult =

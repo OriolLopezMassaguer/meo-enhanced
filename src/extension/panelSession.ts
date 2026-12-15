@@ -1,7 +1,11 @@
 import type { createVscodeDocumentStatistics } from '../host/vscodeDocumentStatistics';
 import type { createVscodeSidebarOutline } from '../host/vscodeSidebarOutline';
 import { DEFAULT_EDITOR_LINE_HEIGHT } from '../foundation/editorLineHeight';
-import { runEditorService } from '../host/editorServices';
+import { createMarkdownlintSession } from '../host/markdownlint';
+import { createEditorServiceSession } from '../host/editorServices';
+import { organizeDocumentAttachments } from '../host/organizeAttachments';
+import type { DocumentReference } from '../application/documentReferences';
+import type { DocumentScanner } from '../application/documentCheck';
 import { resolveDocumentHtmlStyles } from '../shared/documentLinks';
 import type { createImageDimensionCatalog } from '../host/imageDimensions';
 import { onDidChangeWikiResources } from '../host/wikiResources';
@@ -66,9 +70,12 @@ import {
   getCurrentVscodeCodeTheme
 } from '../shared/extensionConfig';
 import { selectInitialEditorMode } from '../application/largeDocumentPolicy';
+import { openingMermaidHints, shouldPrepareOpeningMath } from './webviewResourceHints';
 import {
   openImageExternally,
   openLink,
+  resolveImageSearchRoots,
+  resolveLocalImageTargetUri,
   resolveLocalLinkTargets,
   resolveWebviewImageSrc,
   resolveWikiLinkTargets
@@ -77,7 +84,7 @@ import { GitDocumentState } from '../git/documentState';
 import type { GitBaselinePayload } from '../git/types';
 import { SavedRevisionTracker } from '../diff/savedRevisionTracker';
 import type { ExportStyleEnvironment } from '../export/runtime';
-import type { PreviewAppearance, PreviewRenderResult } from '../shared/preview';
+import type { PreviewAppearance } from '../shared/preview';
 import { PREVIEW_PRESET_STATE_KEY } from '../shared/preview';
 import { isPreviewPresetId } from '../foundation/previewPresets';
 import type { EditorAppearance } from '../shared/editorAppearance';
@@ -85,7 +92,7 @@ import type { RawVscodeTheme } from '../shared/vscodeTheme';
 import type { EditorFontSizePreference } from '../foundation/editorFontSize';
 import type { UiColors } from '../foundation/uiColors';
 import type { OutlinePosition } from '../shared/extensionConfig';
-import type { InitMessage, SavedRevisionDto, SourceLineNumberMode } from '../protocol/readyInit';
+import { encodeInitMessage, prepareInitText, type InitMessage, type SourceLineNumberMode } from '../protocol/readyInit';
 import type {
   AppliedMessage,
   ApplyChangesMessage,
@@ -98,10 +105,12 @@ import type { ResolvedImageSrcResponse } from '../protocol/imageResolution';
 import type { ResolvedWikiLinksResponse } from '../protocol/wikiLinkResolution';
 import type { ResolvedLocalLinksResponse } from '../protocol/localLinkResolution';
 import type { SaveImageFromClipboardRequest, SavedImagePathResponse } from '../protocol/clipboardImageSave';
-import type { PreviewRenderResponse } from '../protocol/previewRender';
+import { openingPreviewSection } from '../foundation/openingMarkdown';
+import { openingPreviewKey, type PreviewRenderOptions, type PreviewRenderPayload, type PreviewRenderResponse } from '../protocol/previewRender';
 import type { PreviewDocumentResponse } from '../protocol/previewDocument';
 import type { PreviewDocumentOperation, PreviewDocumentResult } from '../foundation/previewDocument';
-import type { ReadingSnapshot } from '../protocol/exportSnapshot';
+import type { ExportFileFormat, ReadingSnapshot } from '../protocol/exportSnapshot';
+import type { SourceSelection, SourceSelectionRequest } from '../protocol/sourceSelection';
 import { createBlockExportTransport } from '../host/blockExportTransport';
 import type { BlockExportPayload, BlockExportResult } from '../protocol/blockExport';
 import { createExportSnapshotTransport } from '../host/exportSnapshotTransport';
@@ -123,7 +132,7 @@ import { normalizeUiLanguagePreference, resolveUiLanguage } from '../foundation/
 import { defaultInputAssistance } from '../foundation/editingPreferences';
 import type { createEditingPreferencesHost } from '../host/editingPreferences';
 export type EditorMode = 'live' | 'source' | 'preview';
-export type ExportFormat = 'html' | 'pdf' | 'docx';
+export type ExportFormat = ExportFileFormat;
 export type ExportOptions = Readonly<{
   format: ExportFormat;
   includeTableOfContents: boolean;
@@ -143,7 +152,7 @@ type FindOptions = {
 const GIT_BASELINE_STARTUP_DELAY_MS = 350;
 const GIT_BASELINE_REFRESH_DELAY_MS = 150;
 type PanelDiagnostics = {
-  read(): SerializedDiagnostic[];
+  read(skipMarkdownlint?: boolean): SerializedDiagnostic[];
 };
 
 type PanelSessionControllerParams = {
@@ -175,6 +184,8 @@ type PanelSessionControllerParams = {
   managePreviewPresets?: () => Promise<void>;
   getDisabledPreviewPresets?: () => readonly import('../foundation/previewPresets').PreviewPresetId[];
   performPreviewPresetAction?: (request: import('../protocol/previewPresets').PreviewPresetRequest) => Promise<import('../protocol/previewPresets').PreviewPresetResponse>;
+  previewHint?: { options?: PreviewRenderOptions };
+  preparePreviewWindow?: (text: string, options: PreviewRenderOptions) => Promise<void>;
   renderPreview: (options: {
     markdownText: string;
     sourceDocumentPath: string;
@@ -186,8 +197,10 @@ type PanelSessionControllerParams = {
     contentWidth?: import('../foundation/previewPresets').PreviewContentWidth;
     layout?: 'side' | 'full';
     window?: { documentId: string; anchorLine: number };
-  }) => Promise<PreviewRenderResult>;
+  }) => Promise<PreviewRenderPayload>;
   renderDocumentContent?: (text: string) => Promise<{ html: string }>;
+  scanDocument?: DocumentScanner;
+  readAttachments?: (text: string) => Promise<readonly DocumentReference[]>;
   operatePreviewDocument?: (documentId: string, operation: PreviewDocumentOperation) => Promise<PreviewDocumentResult>;
   getFindOptions: () => FindOptions;
   getUiLanguage: () => InitMessage['uiLanguage'];
@@ -229,7 +242,10 @@ export type PanelSession = {
   documentUri: vscode.Uri;
   gitDocumentState: GitDocumentState;
   ensureInitDelivered: () => Promise<void>;
-  requestExportSnapshot: () => Promise<ReadingSnapshot>;
+  requestExportSnapshot: (format: ExportFormat) => Promise<ReadingSnapshot | null>;
+  ownsWebviewPage: (pageId: string) => boolean;
+  requestSourceSelection: (requestId: string) => Promise<SourceSelection | null>;
+  withNativeSelectionHandoff: (operation: () => Promise<boolean>) => Promise<boolean>;
   renderExportBlocks: (payload: BlockExportPayload) => Promise<readonly BlockExportResult[]>;
   refreshGitBaseline: (options?: GitBaselineRefreshOptions) => void;
   getGitRepoRoot: () => string | null;
@@ -237,11 +253,14 @@ export type PanelSession = {
 
 export type PanelSessionController = {
   session: PanelSession;
+  readonly preloadMermaid: boolean;
+  readonly prepareOpeningFlowchart: boolean;
+  readonly prepareOpeningMath: boolean;
   handleMessage: (raw: WebviewToHostMessage) => Promise<void>;
   dispose: () => void;
 };
 
-export function createPanelSessionController(params: PanelSessionControllerParams): PanelSessionController {
+export function createPanelSessionController(params: PanelSessionControllerParams, openingRevision?: DocumentRevisionDto): PanelSessionController {
   const {
     panel,
     document,
@@ -286,9 +305,47 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   const documentKey = document.uri.toString();
   const documentStatistics = params.documentStatistics;
   const sidebarOutline = params.sidebarOutline;
-  const saveAsViewState = params.saveAsViewStateHandoff?.take(documentKey, document.getText()) ?? null;
+  const saveAsViewState = params.saveAsViewStateHandoff?.take(documentKey, () => document.getText()) ?? null;
   const persistedMode = context.globalState.get(EDITOR_MODE_STATE_KEY);
   const persistedEditorMode: EditorMode | null = isEditorMode(persistedMode) ? persistedMode : null;
+  // Only remember style inputs, never a previous document or its HTML. Use
+  // the otherwise idle worker while the new page loads. A different page,
+  // version or set of options cannot consume the result.
+  let preparingPreview: Promise<void> | undefined;
+  let preparedPreview: InitMessage['openingPreview'];
+  const hint = params.previewHint?.options;
+  const openingVersion = openingRevision?.version;
+  const readPreviewPreset = () => {
+    const stored = context.globalState.get(PREVIEW_PRESET_STATE_KEY);
+    return isPreviewPresetId(stored)
+      && (!stored.startsWith('user:') || params.getCustomPreviewPresets?.().some(preset => preset.id === stored))
+      && !params.getDisabledPreviewPresets?.().includes(stored) ? stored : stored === undefined ? undefined : 'default';
+  };
+  if (persistedEditorMode === 'preview' && hint && !saveAsViewState && openingRevision
+    && openingRevision.text.length >= 1_000_000 && !getLargeDocumentOptimizationEnabled()) {
+    const section = openingPreviewSection(normalizeDocumentText(openingRevision.text));
+    if (section) {
+      preparingPreview = Promise.all([openingPreviewKey(section, hint), renderPreview({
+        markdownText: section, sourceDocumentPath: documentUri.fsPath, uiLanguage: hint.uiLanguage,
+        styleEnvironment: hint.environment, latexDelimiters: hint.latexDelimiters,
+        preset: 'default', contentWidth: hint.contentWidth, layout: 'full'
+      })]).then(([requestId, { document: manifest, ...value }]) => {
+        if (requestId && !manifest && !disposed && openingRevision && document.version === openingVersion) {
+          preparedPreview = { type: 'previewRenderResult', requestId, result: { ok: true, value } };
+          // The section has released the worker. Build the unpublished index
+          // while VS Code loads the page and transfers the document. The worker
+          // still checks the owner and every actual render input at open time.
+          if (params.preparePreviewWindow && (readPreviewPreset() ?? 'default') === 'default'
+            && hint.uiLanguage === getUiLanguage() && !!hint.latexDelimiters === getLatexDelimitersEnabled(documentUri)
+            && !(getRestoreReadingPositionOnOpen() && !viewNavigation.hasPendingExplicitNavigation() && readingPosition.readInitial())
+            && !openingRevision.text.includes('[[')) {
+            void params.preparePreviewWindow(normalizeDocumentText(openingRevision.text), hint)
+              .catch(() => { /* Normal open retries independently. */ });
+          }
+        }
+      }).catch(() => { /* The normal render request owns error reporting. */ });
+    }
+  }
   let applyQueue: Promise<void> = Promise.resolve();
   // Flush responses wait only for preceding TextDocument I/O, never for a manual save
   // that may itself be inside applyQueue and awaiting VS Code's will-save lifecycle.
@@ -350,6 +407,35 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       return false;
     }
   };
+  let pendingSourceSelection: {
+    requestId: string;
+    timer: ReturnType<typeof setTimeout>;
+    resolve: (selection: SourceSelection | null) => void;
+  } | undefined;
+  const settleSourceSelection = (requestId: string, selection: SourceSelection | null): void => {
+    if (pendingSourceSelection?.requestId !== requestId) return;
+    const { resolve, timer } = pendingSourceSelection;
+    pendingSourceSelection = undefined;
+    clearTimeout(timer);
+    resolve(selection);
+  };
+  const requestSourceSelection = (requestId: string): Promise<SourceSelection | null> => {
+    if (disposed || !initDelivered || pendingSourceSelection) return Promise.resolve(null);
+    return new Promise(resolve => {
+      const timer = setTimeout(() => settleSourceSelection(requestId, null), 5_000);
+      pendingSourceSelection = { requestId, timer, resolve };
+      void postToWebview({ type: 'requestSourceSelection', requestId } satisfies SourceSelectionRequest).then(posted => {
+        if (!posted) settleSourceSelection(requestId, null);
+      });
+    });
+  };
+  let nativeSelectionHandoff = false;
+  const withNativeSelectionHandoff = async (operation: () => Promise<boolean>): Promise<boolean> => {
+    if (disposed || nativeSelectionHandoff) return false;
+    nativeSelectionHandoff = true;
+    try { return await operation(); }
+    finally { nativeSelectionHandoff = false; }
+  };
   type DraftRecoveryReceiver = ReturnType<typeof createDraftRecoveryReceiver>;
   type PageRecoveryChannel = {
     readonly pageId: string;
@@ -396,10 +482,12 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   };
 
   let notifySavedRevisionChanged = (): void => undefined;
+  const currentDocumentText = () => openingRevision?.version === document.version
+    ? openingRevision.text : document.getText();
   const savedRevisionLifecycle = createSavedRevisionLifecycle({
     file: savedRevisionFile,
     timer: savedRevisionRefreshTimer,
-    readDocumentRevision: () => ({ version: document.version, text: document.getText() }),
+    readDocumentRevision: () => ({ version: document.version, text: currentDocumentText() }),
     readDocumentVersion: () => document.version,
     saveDocument,
     onRefresh: async ({ result, previousUnavailableReason, recoveredFromUnavailable }) => {
@@ -419,9 +507,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       const changed = hadDiskRevision
         ? savedRevisionTracker.noteDiskRevision(result.text)
         : savedRevisionTracker.initialize(result.text);
-      const diskText = normalizeDocumentText(result.text);
-      const documentText = normalizeDocumentText(document.getText());
-      if (!document.isDirty || diskText === documentText) {
+      if (!document.isDirty || normalizeDocumentText(result.text) === normalizeDocumentText(currentDocumentText())) {
         publishExternalFileStatus('current');
       } else if ((hadDiskRevision && changed) || recoveredFromUnavailable) {
         publishExternalFileStatus('modified-while-dirty', true);
@@ -517,7 +603,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     });
   };
 
-  const readInitialSavedRevision = async (): Promise<SavedRevisionDto | null> => {
+  const readInitialSavedText = async (): Promise<string | null> => {
     let snapshot = savedRevisionTracker.getCurrentEditBaseline();
     if (snapshot === null) {
       const initial = await savedRevisionLifecycle.readInitial();
@@ -525,21 +611,53 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       savedRevisionTracker.initialize(initial.text);
       snapshot = savedRevisionTracker.getCurrentEditBaseline();
     }
-    if (snapshot === null) return null;
-    // Init associates a version only with the same logical text as its document.
-    const text = normalizeDocumentText(snapshot.text);
-    return {
-      version: text === normalizeDocumentText(document.getText()) ? document.version : null,
-      text
-    };
+    return snapshot === null ? null : normalizeDocumentText(snapshot.text);
   };
 
+  // Let VS Code receive the Webview HTML before doing the large text
+  // conversion. The live version, preferences and saved baseline are still
+  // captured together at send time. Never retain a payload across pages.
+  let preparedText: ReturnType<typeof prepareInitText>;
+  if (openingRevision && openingRevision.text.length >= 1_048_576 && panel.active) {
+    runBackground(new Promise<void>(resolve => setImmediate(resolve)).then(() => {
+      if (disposed || !openingRevision || openingRevision.version !== document.version || !panel.active) return;
+      preparedText = prepareInitText(normalizeDocumentText(openingRevision.text), text => {
+        // V8 can copy wide strings directly. Limit any IPC growth to 25%
+        // and never expose bytes from an unrelated pooled Node buffer.
+        if (text.length < 4_194_304 || text.length * 2 > Buffer.byteLength(text) * 1.25) return;
+        const data = Buffer.from(text, 'utf16le');
+        return data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data.buffer : undefined;
+      });
+    }), 'prepareInitText');
+  }
   const sendInit = async (pageId: string): Promise<boolean> => {
-    const savedRevision = await readInitialSavedRevision();
+    const savedText = await readInitialSavedText();
+    // Finish asynchronous preparation before capturing the live text, version and mode.
+    const previewPresetPreferences = await params.getPreviewPresetPreferences?.();
+    // Encoding a large, non-repeating UTF-8 payload can hold the event loop
+    // past the worker reply. Give it a bounded turn before capturing the live
+    // revision. A busy worker must never hold init for its full render timeout.
+    if (preparingPreview && !preparedPreview && openingRevision) {
+      const pending = preparingPreview;
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 40);
+        void pending.then(() => { clearTimeout(timer); resolve(); });
+      });
+    }
+    preparingPreview = undefined;
     const diffBaselineState = diffBaselineSelection.getState();
     const editorFontSizePreference = getEditorFontSizePreference();
     // Preview compares render responses with CodeMirror's LF-normalized text.
-    const initialText = normalizeDocumentText(document.getText());
+    // Resource discovery already flattened the Host document. Release that
+    // one-shot snapshot even when the version changed during initialization.
+    const currentOpening = openingRevision?.version === document.version ? openingRevision : undefined;
+    const payload = currentOpening ? preparedText : undefined;
+    const initialText = payload?.text ?? normalizeDocumentText(currentOpening?.text ?? document.getText());
+    preparedText = undefined;
+    openingRevision = undefined;
+    const savedRevision = savedText === null ? null : {
+      version: savedText === initialText ? document.version : null, text: savedText
+    };
     const initialMode = saveAsViewState?.mode ?? selectInitialEditorMode({
       text: initialText,
       persistedMode: persistedEditorMode,
@@ -552,15 +670,14 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       : null;
     const message: InitMessage = {
       type: 'init',
+      ...(initialText.length >= 262_144 && activePageRecovery?.pageId === pageId
+        && activePageRecovery.receiver.seed(document.version, initialText) ? { initialDraftCheckpoint: true } : {}),
+      ...(initialMode === 'preview' && preparedPreview && openingVersion === document.version && !readingPositionRestore
+        ? { openingPreview: preparedPreview } : {}),
       pageId,
-      previewPreset: (() => {
-        const stored = context.globalState.get(PREVIEW_PRESET_STATE_KEY);
-        return isPreviewPresetId(stored)
-          && (!stored.startsWith('user:') || params.getCustomPreviewPresets?.().some(preset => preset.id === stored))
-          && !params.getDisabledPreviewPresets?.().includes(stored) ? stored : stored === undefined ? undefined : 'default';
-      })(),
+      previewPreset: readPreviewPreset(),
       customPreviewPresets: params.getCustomPreviewPresets?.() ?? [],
-      previewPresetPreferences: await params.getPreviewPresetPreferences?.(),
+      previewPresetPreferences,
       previewPresetDiagnostics: params.getPreviewPresetDiagnostics?.() ?? [],
       disabledPreviewPresets: params.getDisabledPreviewPresets?.() ?? [],
       documentId: documentKey,
@@ -568,7 +685,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       text: initialText,
       version: document.version,
       savedRevision,
-      diagnostics: diagnostics.read(),
+      diagnostics: diagnostics.read(markdownlint.enabled()),
       mode: initialMode,
       uiLanguage: getUiLanguage(),
       uiLanguagePreference: normalizeUiLanguagePreference(
@@ -617,8 +734,10 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       vscodeTheme: getCurrentVscodeCodeTheme(),
     };
     if (disposed || activePageId !== pageId) return false;
-    const posted = await postToWebview(message);
+    preparedPreview = undefined;
+    const posted = await postToWebview(encodeInitMessage(message, payload));
     if (posted && activePageId === pageId) {
+      markdownlint.ready();
       await postToWebview({ type: 'hostWindowFocusChanged', focused: vscode.window.state.focused } satisfies HostEditorEvent);
     }
     if (posted && activePageId === pageId && params.imageDimensions) {
@@ -634,14 +753,15 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   const sendDiagnosticsChanged = async (): Promise<boolean> => {
     const message: DiagnosticsChangedEvent = {
       type: 'diagnosticsChanged',
-      diagnostics: diagnostics.read()
+      diagnostics: diagnostics.read(markdownlint.enabled())
     };
     return postToWebview(message);
   };
 
-  const sendDocChanged = async (): Promise<boolean> => {
+  const sendDocChanged = async (rejectedRequestId?: string): Promise<boolean> => {
     const message: DocumentChangedMessage = {
       type: 'docChanged',
+      ...(rejectedRequestId ? { rejectedRequestId } : {}),
       text: document.getText(),
       version: document.version
     };
@@ -657,9 +777,9 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     runBackground(postToWebview({ type: 'documentSaveStateChanged', isDirty }), 'documentSaveStateChanged');
   };
 
-  const sendApplied = async (version: number): Promise<boolean> => {
+  const sendApplied = async (requestId: string, version: number): Promise<boolean> => {
     const message: AppliedMessage = {
-      type: 'applied',
+      type: 'applied', requestId,
       version
     };
     return postToWebview(message);
@@ -680,7 +800,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     if (current.version !== expected.version || current.text !== expected.text) {
       return {
         ok: false,
-        error: { code: 'operation-failed', message: 'Document Revision changed before save' }
+        error: { code: 'stale-revision', message: 'Document Revision changed before save' }
       };
     }
     const previousDisk = savedRevisionTracker.getCurrentEditBaseline();
@@ -688,13 +808,13 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       () => savedRevisionLifecycle.saveAndReadBack(expected)
     );
     if (!readBack.ok && readBack.reason === 'save-rejected') {
-      return { ok: false, error: { code: 'operation-failed', message: 'VS Code rejected the document save' } };
+      return { ok: false, error: { code: 'save-rejected', message: 'VS Code rejected the document save' } };
     }
     if (!readBack.ok && readBack.reason === 'read-failed') {
-      return { ok: false, error: { code: 'operation-failed', message: 'Saved document could not be read back' } };
+      return { ok: false, error: { code: 'save-read-failed', message: 'Saved document could not be read back' } };
     }
     if (!readBack.ok) {
-      return { ok: false, error: { code: 'operation-failed', message: 'Saved text differs from the requested Revision' } };
+      return { ok: false, error: { code: 'save-mismatch', message: 'Saved text differs from the requested Revision' } };
     }
     if (readBack.text !== null) {
       savedRevisionTracker.getCurrentEditBaseline()
@@ -746,7 +866,10 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     }
     if (pageActivation?.pageId === pageId) return pageActivation.promise;
     if (switchingPage) {
+      if (pendingSourceSelection) settleSourceSelection(pendingSourceSelection.requestId, null);
       if (activePageId !== null) {
+        editorServices.close();
+        exportSnapshotTransport.close('The editor was reloaded before export completed.');
         retiredPageIds.push(activePageId);
         if (retiredPageIds.length > 16) retiredPageIds.shift();
       }
@@ -776,13 +899,14 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     return activation.promise;
   };
 
-  const requestExportSnapshot = async (): Promise<ReadingSnapshot> => {
+  const requestExportSnapshot = async (format: ExportFormat): Promise<ReadingSnapshot | null> => {
     await ensureInitDelivered();
     if (disposed) {
       throw new Error('The editor was closed before export completed.');
     }
-    const result = await exportSnapshotTransport.request();
+    const result = await exportSnapshotTransport.request(format);
     if (result.ok === false) {
+      if (result.error.code === 'cancelled') return null;
       throw new Error(result.error.message);
     }
     return result.value;
@@ -806,6 +930,17 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   };
 
   const exportSnapshotTransport = createExportSnapshotTransport(postToWebview);
+  const readImageStorage = () => params.imageStorage
+    ? params.imageStorage.read(params.documentUri.toString()) : readVscodeImageStorage(params.documentUri);
+  const markdownlint = createMarkdownlintSession(documentUri, workspaceRoot, context, postToWebview,
+    () => runBackground(sendDiagnosticsChanged(), 'markdownlint.diagnostics'));
+  const editorServices = createEditorServiceSession(params.documentUri, params.scanDocument, async (text, signal, review) => {
+    if (!params.readAttachments) throw new Error('Document scanner unavailable');
+    return organizeDocumentAttachments({
+      document: params.documentUri, language: getUiLanguage(), text, signal, review, readImageStorage,
+      readReferences: params.readAttachments, imageRoots: () => resolveImageSearchRoots(params.documentUri)
+    });
+  }, postToWebview, markdownlint);
   const blockExportTransport = createBlockExportTransport(postToWebview);
 
   const postFocusEditor = async (): Promise<void> => {
@@ -827,6 +962,9 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     gitDocumentState,
     ensureInitDelivered,
     requestExportSnapshot,
+    ownsWebviewPage: pageId => activePageId === pageId,
+    requestSourceSelection,
+    withNativeSelectionHandoff,
     renderExportBlocks: blockExportTransport.request,
     refreshGitBaseline,
     getGitRepoRoot: () => gitDocumentState.getRepoRoot()
@@ -842,6 +980,10 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       return;
     }
     switch (raw.type) {
+      case 'sourceSelectionResult':
+        await latestDocumentApplyCompletion;
+        settleSourceSelection(raw.requestId, raw.selection);
+        return;
       case 'documentStatistics':
         documentStatistics?.update(raw.statistics);
         return;
@@ -875,9 +1017,15 @@ export function createPanelSessionController(params: PanelSessionControllerParam
           result: { ok: false, error: { code: 'operation-failed', message: 'Image storage owner is unavailable' } }
         });
         return;
-      case 'editorService':
-        await postToWebview(await runEditorService(raw, params.documentUri));
+      case 'editorService': {
+        let roots: Promise<string[]> | undefined;
+        const result = await editorServices.handle(raw, async target => {
+          roots ??= resolveImageSearchRoots(params.documentUri);
+          return !!await resolveLocalImageTargetUri(target, params.documentUri, await roots);
+        });
+        if (result) await postToWebview(result);
         return;
+      }
       case 'updateEditingPreferences': {
         const response = params.editingPreferences ? await params.editingPreferences.update(raw) : {
           type: 'updatedEditingPreferences' as const, requestId: raw.requestId, revision: 0,
@@ -1108,6 +1256,22 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         refreshLocalLinks();
         return;
       }
+      case 'saveDiagramSvg': {
+        const zh = getUiLanguage() === 'zh-CN';
+        const uri = await vscode.window.showSaveDialog({
+          defaultUri: vscode.Uri.joinPath(documentUri, '..', 'diagram.svg'),
+          filters: { SVG: ['svg'] },
+          saveLabel: zh ? '导出 SVG' : 'Export SVG'
+        });
+        if (!uri) return;
+        try {
+          if (!/\.svg$/i.test(uri.path)) throw new Error(zh ? '请选择 .svg 文件' : 'Choose an .svg file');
+          await vscode.workspace.fs.writeFile(uri, Buffer.from(raw.artifact.data, 'utf8'));
+        } catch (error) {
+          void vscode.window.showErrorMessage((zh ? '导出 SVG 失败 ' : 'Could not export SVG ') + String(error));
+        }
+        return;
+      }
       case 'openImageExternally':
         await openImageExternally(raw.url, documentUri);
         return;
@@ -1198,6 +1362,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       case 'blockExportResult':
         blockExportTransport.accept(raw);
         return;
+      case 'exportSnapshotReview':
       case 'exportSnapshotResult':
         exportSnapshotTransport.accept(raw);
         return;
@@ -1218,7 +1383,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
             result: { ok: false, error: { code: 'stale-revision', message: 'Preview document revision is unavailable' } } } satisfies PreviewRenderResponse);
           return;
         }
-        let response: PreviewRenderResponse;
+        let response: PreviewRenderResponse<PreviewRenderPayload>;
         try {
           const rendered = await renderPreview({
             markdownText: raw.text ?? normalizeDocumentText(document.getText()),
@@ -1232,6 +1397,12 @@ export function createPanelSessionController(params: PanelSessionControllerParam
             layout: raw.layout,
             ...(raw.window ? { window: { documentId: raw.requestId, anchorLine: raw.window.anchorLine } } : {})
           });
+          if (params.previewHint && raw.preset === 'default' && raw.layout === 'full') {
+            params.previewHint.options = {
+              environment: raw.environment, uiLanguage: raw.uiLanguage, latexDelimiters: raw.latexDelimiters,
+              preset: raw.preset, contentWidth: raw.contentWidth, layout: raw.layout
+            };
+          }
           response = {
             type: 'previewRenderResult',
             requestId: raw.requestId,
@@ -1269,9 +1440,20 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         return;
       }
       case 'applyChanges':
+        // Admission is synchronous. A later ready message changes activePageId
+        // immediately, but its Init is queued behind edits we already accepted.
+        if (!activePageId || !raw.requestId.startsWith(activePageId + ':')) return;
         agentReviewHandoff.noteRecentMEOOwnedFileChangeForUri(document.uri);
         const applyCompletion = enqueue(async () => {
-          await applyDocumentChanges(document, raw, sendDocChanged, sendApplied, documentEditEcho);
+          let version: number | null;
+          try {
+            version = await applyDocumentChanges(document, raw, documentEditEcho);
+          } catch (error) {
+            console.error('Workspace edit failed', error);
+            version = null;
+          }
+          if (version === null) await sendDocChanged(raw.requestId);
+          else await sendApplied(raw.requestId, version);
         });
         latestDocumentApplyCompletion = applyCompletion.then(() => undefined, () => undefined);
         await applyCompletion;
@@ -1363,7 +1545,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         return;
       }
       case 'saveImageFromClipboard': {
-        const response = await handleSaveImageFromClipboard(raw, documentUri);
+        const response = await handleSaveImageFromClipboard(raw, readImageStorage);
         await postToWebview(response);
         return;
       }
@@ -1408,6 +1590,7 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     if (savedDocument.uri.toString() !== documentKey) {
       return;
     }
+    markdownlint.saved();
     publishSaveState();
     publishExternalFileStatus('current');
     runBackground(enqueue(async () => {
@@ -1444,14 +1627,17 @@ export function createPanelSessionController(params: PanelSessionControllerParam
   });
 
   const textEditorSelectionSubscription = vscode.window.onDidChangeTextEditorSelection((event) => {
+    if (nativeSelectionHandoff) return;
     runBackground(viewNavigation.revealSelectionForEditor(event.textEditor), 'viewNavigation.selection');
   });
 
   const activeTextEditorSubscription = vscode.window.onDidChangeActiveTextEditor((textEditor) => {
+    if (nativeSelectionHandoff) return;
     runBackground(viewNavigation.revealSelectionForEditor(textEditor), 'viewNavigation.activeEditor');
   });
 
   const visibleTextEditorsSubscription = vscode.window.onDidChangeVisibleTextEditors(() => {
+    if (nativeSelectionHandoff) return;
     runBackground(viewNavigation.revealCurrentEditorSelection(), 'viewNavigation.visibleEditors');
   });
 
@@ -1465,8 +1651,10 @@ export function createPanelSessionController(params: PanelSessionControllerParam
         await sendDocChanged();
       }), 'sendDocChanged.viewState');
       runBackground(viewNavigation.flush(), 'viewNavigation.flush');
-      runBackground(viewNavigation.revealCurrentEditorSelection(), 'viewNavigation.viewState');
-      runBackground(postFocusEditor(), 'postFocusEditor');
+      if (!nativeSelectionHandoff) {
+        runBackground(viewNavigation.revealCurrentEditorSelection(), 'viewNavigation.viewState');
+        runBackground(postFocusEditor(), 'postFocusEditor');
+      }
     }
     onPanelViewStateChanged();
   });
@@ -1508,6 +1696,11 @@ export function createPanelSessionController(params: PanelSessionControllerParam
       return;
     }
     disposed = true;
+    markdownlint.dispose();
+    preparedText = undefined;
+    openingRevision = undefined;
+    editorServices.close();
+    if (pendingSourceSelection) settleSourceSelection(pendingSourceSelection.requestId, null);
     documentStatistics?.dispose();
     sidebarOutline?.dispose();
     params.imageDimensions?.dispose();
@@ -1549,8 +1742,14 @@ export function createPanelSessionController(params: PanelSessionControllerParam
     onPanelDisposed(panel);
   };
 
+  const openingText = openingRevision?.text ?? '';
+  const optimization = !saveAsViewState && getLargeDocumentOptimizationEnabled();
+  const hints = openingMermaidHints(openingText, saveAsViewState?.mode ?? persistedEditorMode, optimization);
   return {
     session,
+    preloadMermaid: hints.preloadMermaid,
+    prepareOpeningFlowchart: !saveAsViewState && hints.prepareOpeningFlowchart,
+    prepareOpeningMath: !saveAsViewState && shouldPrepareOpeningMath(openingText, persistedEditorMode, optimization),
     handleMessage,
     dispose
   };
@@ -1559,14 +1758,9 @@ export function createPanelSessionController(params: PanelSessionControllerParam
 async function applyDocumentChanges(
   document: vscode.TextDocument,
   message: ApplyChangesMessage,
-  sendDocChanged: () => Promise<boolean>,
-  sendApplied: (version: number) => Promise<boolean>,
   echoFilter: ReturnType<typeof createDocumentEditEchoFilter>
-): Promise<void> {
-  if (message.baseVersion !== document.version) {
-    await sendDocChanged();
-    return;
-  }
+): Promise<number | null> {
+  if (message.baseVersion !== document.version) return null;
 
   const edit = new vscode.WorkspaceEdit();
   const sortedChanges = [...message.changes].sort((a, b) => b.from - a.from);
@@ -1596,20 +1790,16 @@ async function applyDocumentChanges(
     acceptedVersion = receipt.close();
   }
 
-  if (!applied) {
-    await sendDocChanged();
-    return;
-  }
-
-  await sendApplied(acceptedVersion ?? document.version);
+  const version = acceptedVersion ?? document.version;
+  return applied && version > message.baseVersion ? version : null;
 }
 
 async function handleSaveImageFromClipboard(
   message: SaveImageFromClipboardRequest,
-  documentUri: vscode.Uri
+  readImageStorage: () => ReturnType<typeof readVscodeImageStorage>
 ): Promise<SavedImagePathResponse> {
   try {
-    const storage = readVscodeImageStorage(documentUri);
+    const storage = readImageStorage();
     if (!storage.documentFsPath) throw new Error('Save the document as a local Markdown file before pasting images.');
     const base64Data = message.imageData.replace(/^data:image\/[^;]+;base64,/, '');
     const imageBuffer = Buffer.from(base64Data, 'base64');

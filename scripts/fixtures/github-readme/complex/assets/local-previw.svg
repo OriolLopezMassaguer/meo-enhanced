@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="96" viewBox="0 0 240 96">
+  <title>Local link 2</title>
+  <rect width="240" height="96" fill="#f6f8fa"/>
+  <rect x="8" y="8" width="224" height="80" rx="4" fill="none" stroke="#8250df" stroke-width="1"/>
+  <text x="120" y="54" font-family="Arial,sans-serif" text-anchor="middle" font-size="18" fill="#24292f">Local link 2</text>
+</svg>

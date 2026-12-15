@@ -4,6 +4,7 @@ import { outlineHeadingKeys, visibleOutlineHeadingIndexes } from '../../../src/f
 import type { HeadingInlineSegment } from './markdownSyntax';
 import { getUiStrings, type UiLanguage } from '../application/uiLanguage';
 import { applyOutlinePalette, type OutlinePaletteInput } from './uiTheme';
+import { bindPanelResize } from '../adapters/panelResize';
 
 export interface OutlineHeading {
   text: string;
@@ -52,8 +53,6 @@ interface OutlineControllerOptions {
   root: HTMLElement;
   editorWrapper: HTMLElement;
   outlineButton: HTMLElement;
-  outlineLeftButton?: HTMLElement;
-  additionalOutlineLeftButtons?: HTMLElement[];
   getEditor: () => EditorApi | null;
   /** Extra tabs shown beside the outline tree; the outline tab is always first. */
   panes?: readonly SidebarPane[];
@@ -79,15 +78,15 @@ interface OutlineController {
   /** Switch the sidebar to a tab; unknown ids are ignored. */
   showPane: (paneId: string) => void;
   getActivePane: () => string;
+  setCoveredByCheck: (covered: boolean) => void;
   refresh: () => void;
   refreshAppearance: () => void;
   /** Re-measures the current viewport after Preview layout changes, without rebuilding headings. */
   refreshViewport: () => void;
   setPosition: (position: OutlinePosition) => void;
-  requestPosition: (position: OutlinePosition) => void;
-  getPosition: () => OutlinePosition;
   setMode: (mode: OutlineMode) => void;
   setWidth: (width: number) => void;
+  bindCheckResizer: (handle: HTMLElement) => () => void;
   setUiLanguage: (language: UiLanguage) => void;
   isVisible: () => boolean;
 }
@@ -162,8 +161,6 @@ export function createOutlineController({
   root,
   editorWrapper,
   outlineButton,
-  outlineLeftButton,
-  additionalOutlineLeftButtons = [],
   getEditor,
   panes = [],
   getPalette,
@@ -229,14 +226,14 @@ export function createOutlineController({
   visibleRangeHighlight.hidden = true;
   const outlineResizer = document.createElement('div');
   outlineResizer.className = 'outline-resizer';
-  outlineResizer.setAttribute('role', 'separator');
-  outlineResizer.setAttribute('aria-orientation', 'vertical');
   outlineResizer.setAttribute('aria-label', uiStrings.outlineResize);
   outlineSidebar.append(outlineHeader, tabStrip, ...paneList.map((pane) => pane.element), outlineResizer);
 
   let visible = false;
+  let requestedVisible = false;
+  let coveredByCheck = false;
   let mode: OutlineMode = 'fixed';
-  let position: OutlinePosition = 'right';
+  let position: OutlinePosition = 'left';
   let width = DEFAULT_OUTLINE_WIDTH;
   let currentOutlineHeadings: OutlineHeading[] = [];
   let currentOutlineHeadingIndexByFrom = new Map<number, number>();
@@ -272,7 +269,7 @@ export function createOutlineController({
   };
   const applyOutlineWidth = () => {
     outlineSidebar.style.width = `${width}px`;
-    editorWrapper.style.setProperty('--meo-outline-width', `${width}px`);
+    root.style.setProperty('--meo-outline-width', `${width}px`);
   };
   const refreshAppearance = () => {
     if (visible && getPalette && outlineSidebar.isConnected) applyOutlinePalette(outlineSidebar, getPalette(position));
@@ -738,15 +735,16 @@ export function createOutlineController({
     positionButton.setAttribute('aria-label', positionButton.dataset.tooltip ?? '');
   };
 
+  const updateToolbarButton = () => {
+    const label = visible ? uiStrings.hideOutline : uiStrings.showOutline;
+    outlineButton.dataset.tooltip = label;
+    outlineButton.setAttribute('aria-label', label);
+    outlineButton.classList.toggle('is-active', visible);
+    outlineButton.setAttribute('aria-pressed', String(visible));
+  };
+
   const updateOutlineUI = () => {
-    const updateToolbarButton = (button: HTMLElement, active: boolean) => {
-      button.classList.toggle('is-active', active);
-      button.setAttribute('aria-pressed', active ? 'true' : 'false');
-    };
-    updateToolbarButton(outlineButton, visible && position === 'right');
-    for (const button of [outlineLeftButton, ...additionalOutlineLeftButtons]) {
-      if (button) updateToolbarButton(button, visible && position === 'left');
-    }
+    updateToolbarButton();
     root.classList.toggle('outline-visible', visible);
     editorWrapper.dataset.outlineMode = mode;
     editorWrapper.dataset.outlinePosition = position;
@@ -810,7 +808,7 @@ export function createOutlineController({
     tabButtons.get(next)?.focus();
   });
 
-  const setVisible = (nextVisible: boolean) => {
+  const presentVisibility = (nextVisible: boolean, preserve = true) => {
     if (!nextVisible) {
       pendingTreeProjection = null;
       cancelHeadingRefresh();
@@ -822,12 +820,17 @@ export function createOutlineController({
       visible = nextVisible === true;
       updateOutlineUI();
     };
-    if (changed && mode === 'fixed') mutateLayoutWithViewportPreserved(update);
+    if (preserve && changed && mode === 'fixed') mutateLayoutWithViewportPreserved(update);
     else update();
     if (visible && changed) {
       refresh();
       if (rowMetricsPending) renderTree({ preserveScroll: true });
     }
+  };
+
+  const setVisible = (nextVisible: boolean) => {
+    requestedVisible = nextVisible;
+    if (!coveredByCheck) presentVisibility(nextVisible);
   };
 
   const requestVisible = (nextVisible: boolean) => {
@@ -864,7 +867,7 @@ export function createOutlineController({
   };
 
   const setPosition = (nextPosition: OutlinePosition) => {
-    position = nextPosition === 'left' ? 'left' : 'right';
+    position = nextPosition === 'right' ? 'right' : 'left';
     updateOutlineUI();
   };
 
@@ -953,13 +956,8 @@ export function createOutlineController({
   document.addEventListener('pointerdown', (event) => {
     if (!visible || mode !== 'floating') return;
     const target = event.target instanceof Node ? event.target : null;
-    if (
-      !target ||
-      outlineSidebar.contains(target) ||
-      outlineButton.contains(target) ||
-      outlineLeftButton?.contains(target) ||
-      additionalOutlineLeftButtons.some((button) => button.contains(target))
-    ) return;
+    if (!target || outlineSidebar.contains(target) || outlineButton.contains(target) ||
+        target instanceof Element && target.closest('[data-action="checkDocument"]')) return;
     requestVisible(false);
   }, true);
 
@@ -970,40 +968,21 @@ export function createOutlineController({
     requestVisible(false);
   }, true);
 
-  outlineResizer.addEventListener('pointerdown', (event) => {
-    const startX = event.clientX;
-    const startWidth = width;
-    const pointerId = event.pointerId;
-    document.body.classList.add('outline-resizing');
-    outlineResizer.setPointerCapture(pointerId);
-    const onMove = (moveEvent: PointerEvent) => {
-      const direction = position === 'left' ? 1 : -1;
-      const nextWidth = normalizeOutlineWidth(startWidth + (moveEvent.clientX - startX) * direction);
-      if (nextWidth === width) return;
-      width = nextWidth;
-      applyOutlineWidth();
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      if (outlineResizer.hasPointerCapture(pointerId)) {
-        outlineResizer.releasePointerCapture(pointerId);
-      }
-      document.body.classList.remove('outline-resizing');
+  const bindWidthResizer = (handle: HTMLElement, panel: HTMLElement, side: () => OutlinePosition, bodyClass: string) =>
+    bindPanelResize(handle, 'x', bodyClass, () => {
+      const startWidth = panel.getBoundingClientRect().width;
+      const direction = side() === 'left' ? 1 : -1;
+      return delta => {
+        const nextWidth = normalizeOutlineWidth(startWidth + delta * direction);
+        if (nextWidth === width) return;
+        width = nextWidth;
+        applyOutlineWidth();
+      };
+    }, () => {
       onResizeEnd?.();
       notifyUiState();
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    event.preventDefault();
-  });
-
-  outlineResizer.addEventListener('wheel', (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-  }, { passive: false });
+    });
+  bindWidthResizer(outlineResizer, outlineSidebar, () => position, 'outline-resizing');
 
   updateOutlineUI();
 
@@ -1012,14 +991,20 @@ export function createOutlineController({
     setVisible,
     showPane,
     getActivePane: () => activePaneId,
+    setCoveredByCheck(covered) {
+      if (coveredByCheck === covered) return;
+      coveredByCheck = covered;
+      // Document check already owns the layout transaction. Keep the outline
+      // preference intact, including changes sent by the host while covered.
+      if (requestedVisible) presentVisibility(!covered, false);
+    },
     refresh,
     refreshAppearance,
     refreshViewport: scheduleActiveRefresh,
     setPosition,
-    requestPosition,
-    getPosition: () => position,
     setMode,
     setWidth,
+    bindCheckResizer: handle => bindWidthResizer(handle, handle.parentElement!, () => 'right', 'check-width-resizing'),
     setUiLanguage: (language) => {
       uiStrings = getUiStrings(language);
       uiLanguage = language;
@@ -1031,6 +1016,7 @@ export function createOutlineController({
       expandButton.setAttribute('aria-label', expandButton.dataset.tooltip ?? '');
       closeButton.setAttribute('aria-label', uiStrings.outlineClose);
       outlineResizer.setAttribute('aria-label', uiStrings.outlineResize);
+      updateToolbarButton();
       updateModeButton();
       updatePositionButton();
       renderTree();

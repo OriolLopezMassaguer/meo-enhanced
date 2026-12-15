@@ -35,16 +35,21 @@ try {
     }, text);
     await settle();
   };
-  const copy = async (selector: string, expected: string) => {
+  const copy = async (selector: string, expected: string, label = '复制源码') => {
     const before = await page.evaluate(() => { const editor = (window as any).copyEditor; return {
       text: editor.getText(), selection: editor.view.state.selection.toJSON(), history: editor.getHistoryDepth()
     }; });
-    await page.$eval(selector, node => {
-      if (node.getAttribute('aria-label') !== '复制源码' || (node as HTMLElement).dataset.tooltip !== '复制源码') {
+    if (await page.$eval(selector, node => !!node.closest('.meo-block-menu'))) {
+      await page.hover('.meo-mermaid-toolbar');
+      await page.click('.meo-mermaid-toolbar .meo-block-more');
+      assert.ok(await page.$('.meo-block-menu:popover-open .meo-copy-code-btn'));
+    }
+    await page.$eval(selector, (node, label) => {
+      if (node.getAttribute('aria-label') !== label || (!node.closest('.meo-block-menu') && (node as HTMLElement).dataset.tooltip !== label)) {
         throw new Error('All block copy controls must use the same concise label');
       }
-      (node as HTMLElement).click();
-    });
+    }, label);
+    await page.click(selector);
     await settle();
     assert.equal(await page.evaluate(() => (window as any).copiedBlock), expected);
     assert.deepEqual(await page.evaluate(() => { const editor = (window as any).copyEditor; return {
@@ -64,6 +69,7 @@ try {
         }
         assert.equal(await page.$eval('.meo-mermaid-toolbar', node => (node as HTMLElement).dataset.meoMermaidMode), mode);
         await copy('.meo-mermaid-toolbar .meo-copy-code-btn', body);
+        await copy('.meo-mermaid-toolbar .meo-copy-markdown-btn', text.slice(before.length + 2, -'\n\nAfter'.length), '复制为 Markdown');
         checked++;
       }
       await page.$eval('.meo-mermaid-toolbar .meo-select-all-code-btn', node => (node as HTMLElement).click()); await settle();

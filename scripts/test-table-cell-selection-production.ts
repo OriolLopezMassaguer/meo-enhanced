@@ -1522,47 +1522,47 @@ async function main() {
     }
 
     const commandFault = await page.evaluate(() => {
-      const primaryCause = new Error('controlled target disposal cause');
-      const primary = new Error('controlled target disposal failure', { cause: primaryCause });
-      let lateCleanup: (() => void) | null = null;
-      const registry = (window as any).TableStabilityHarness.createTableCommandTargetRegistry((cleanup: () => void) => {
-        lateCleanup = cleanup;
-        throw primary;
-      });
+      const primaryCause = new Error('controlled target replacement cause');
+      const primary = new Error('controlled target replacement failure', { cause: primaryCause });
+      const registry = (window as any).TableStabilityHarness.createTableCommandTargetRegistry();
       const target = {
-        view: {}, identityKey: 'same-table', from: 0, isConnected: () => true,
+        view: {}, tableFrom: 0,
         buildAtomicCommandTransaction: () => ({ transaction: null, outcome: 'no-op' }),
         preserveViewport: (run: () => void) => run()
       };
       const registration = registry.register(target);
       let observed: unknown = null;
       try {
-        registration.dispose();
+        registry.whileReplacing(registration.id, 1, () => { throw primary; });
       } catch (error) {
         observed = error;
       }
-      const cleanupVisible = registry.resolve(registration.id) === null;
-      const replacement = { ...target, from: 1 };
+      const originalRetained = registry.resolve(registration.id) === target;
+      const replacement = { ...target, tableFrom: 1 };
       const replacementRegistration = registry.register(replacement);
-      lateCleanup?.();
-      const lateRejected = registry.resolve(replacementRegistration.id) === replacement;
+      const lateRejected = replacementRegistration.id !== registration.id;
+      registration.dispose();
+      const cleanupVisible = registry.resolve(registration.id) === null
+        && registry.resolve(replacementRegistration.id) === replacement;
       registry.dispose();
       return {
         message: observed instanceof Error ? observed.message : String(observed),
         cause: observed instanceof Error && observed.cause instanceof Error ? observed.cause.message : '',
+        originalRetained,
         cleanupVisible,
         lateRejected,
         disposed: registry.resolve(replacementRegistration.id) === null
       };
     });
     if (
-      commandFault.message !== 'controlled target disposal failure' ||
-      commandFault.cause !== 'controlled target disposal cause' ||
+      commandFault.message !== 'controlled target replacement failure' ||
+      commandFault.cause !== 'controlled target replacement cause' ||
+      !commandFault.originalRetained ||
       !commandFault.cleanupVisible ||
       !commandFault.lateRejected ||
       !commandFault.disposed
     ) {
-      throw new Error(`target disposal did not preserve primary/cause or reject late cleanup: ${JSON.stringify(commandFault)}`);
+      throw new Error(`target replacement did not preserve primary/cause or reject a late registration: ${JSON.stringify(commandFault)}`);
     }
 
     const framePage = await browser.newPage();

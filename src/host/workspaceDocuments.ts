@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
+import { markdownSearchGlob, workspaceSearchExcludes } from './workspaceFileSearch';
 import { createHash } from 'node:crypto';
-import { normalizeDocumentText } from '../foundation/documentText';
+import { createDocumentOffsetMapper, normalizeDocumentText } from '../foundation/documentText';
 import type { MarkdownListItem, WorkspaceDocumentsValue } from '../foundation/workspaceDocument';
 import { decodeWorkspaceDocumentsRequest, decodeDocumentOperationResponse, type DocumentOperation, type DocumentOperationResponse, type WorkspaceDocumentsRequest } from '../protocol/workspaceDocuments';
 
@@ -77,7 +78,7 @@ export function createWorkspaceDocumentsHost(dependencies: {
           vscode.workspace.onDidChangeWorkspaceFolders(() => { changed(); close(request.sessionId); }),
           vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('files.exclude') || e.affectsConfiguration('search.exclude')) changed(); }));
         for (const root of vscode.workspace.workspaceFolders ?? []) {
-          const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**/*.{md,markdown,mdx,mdc}'));
+          const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, markdownSearchGlob));
           current.subscriptions.push(watcher, watcher.onDidChange(uri => changed(uri)), watcher.onDidCreate(() => changed()), watcher.onDidDelete(() => changed()));
         }
       }
@@ -93,10 +94,8 @@ export function createWorkspaceDocumentsHost(dependencies: {
         if (operation.scope === 'workspace') {
           for (const root of roots) {
             live();
-            const exclude = { ...vscode.workspace.getConfiguration('files', root.uri).get<Record<string, boolean>>('exclude', {}),
-              ...vscode.workspace.getConfiguration('search', root.uri).get<Record<string, boolean>>('exclude', {}) };
-            const patterns = ['**/{.git,node_modules,dist,.cache,.obsidian}/**', ...Object.entries(exclude).filter(([, v]) => v === true).map(([k]) => k)];
-            const found = await vscode.workspace.findFiles(new vscode.RelativePattern(root, '**/*.{md,markdown,mdx,mdc}'), `{${patterns.join(',')}}`, MAX_FILES + 1, scope.cancellation.token);
+            const found = await vscode.workspace.findFiles(new vscode.RelativePattern(root, markdownSearchGlob),
+              workspaceSearchExcludes(root.uri), MAX_FILES + 1, scope.cancellation.token);
             live();
             for (const uri of found) { if (files.size >= MAX_FILES && !files.has(uri.toString())) { complete = false; break; } files.set(uri.toString(), uri); }
           }
@@ -134,7 +133,7 @@ export function createWorkspaceDocumentsHost(dependencies: {
         else {
           const raw = targetDocument.getText();
           if (normalizeDocumentText(raw) !== text) throw stale();
-          const rawOffset = (offset: number) => { let at = 0, normalized = 0; while (normalized < offset && at < raw.length) { if (raw[at] === '\r' && raw[at + 1] === '\n') at++; at++; normalized++; } return at; };
+          const rawOffset = createDocumentOffsetMapper(raw);
           const change = new vscode.WorkspaceEdit();
           change.replace(uri, new vscode.Range(targetDocument.positionAt(rawOffset(edit.from)), targetDocument.positionAt(rawOffset(edit.from + edit.expected.length))), edit.insert);
           if (!await vscode.workspace.applyEdit(change)) throw new Error('Edit was rejected / 编辑未能完成');

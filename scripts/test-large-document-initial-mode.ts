@@ -38,7 +38,7 @@ const context = {
   }
 };
 
-const openPanel = async (text: string, targetDocument = document) => {
+const openPanel = async (text: string, targetDocument = document, staleOpening = false) => {
   const pageId = `large-document-page-${++pageSequence}`;
   targetDocument.text = text;
   targetDocument.version += 1;
@@ -68,7 +68,8 @@ const openPanel = async (text: string, targetDocument = document) => {
       hasPending: () => false
     },
     overrides: { context }
-  }) as never);
+  }) as never, staleOpening ? { version: targetDocument.version - 1, text: 'stale opening' }
+    : { version: targetDocument.version, text });
   await controller.handleMessage({ type: 'ready', pageId });
   const init = messages.find((message) => message.type === 'init');
   assert.ok(init, 'the Host must deliver one Init snapshot');
@@ -85,6 +86,10 @@ const automaticSource = await openPanel(fixtures.get('composite')!);
 assert.equal(automaticSource.init.mode, 'source', 'an unpreferred large document must open silently in Source');
 await automaticSource.controller.handleMessage({ type: 'setMode', mode: 'live' });
 automaticSource.controller.dispose();
+
+const editedWhileOpening = await openPanel(fixtures.get('composite')!, document, true);
+assert.equal(editedWhileOpening.init.mode, 'source', 'stale resource discovery must not override the current revision');
+editedWhileOpening.controller.dispose();
 
 const manualLive = await openPanel(fixtures.get('composite')!);
 assert.equal(manualLive.init.mode, 'source', 'a new panel session must reassess a large document');

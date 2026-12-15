@@ -1,4 +1,4 @@
-import { ensureSyntaxTree, forceParsing, syntaxTree, syntaxTreeAvailable } from '@codemirror/language';
+import { forceParsing, syntaxTreeAvailable } from '@codemirror/language';
 import { ViewPlugin, type EditorView } from '@codemirror/view';
 import { usesLargeDocumentDerivedWorkBudget } from './liveInputDerivedWork';
 
@@ -21,9 +21,10 @@ export const markdownSyntaxPublication = ViewPlugin.fromClass(class {
       if (this.disposed) return;
       const state = this.view.state;
       if (!usesLargeDocumentDerivedWorkBudget(state) || !syntaxTreeAvailable(state, state.doc.length)) return;
-      const completed = ensureSyntaxTree(state, state.doc.length, 0);
-      if (!completed || completed === syntaxTree(state)) return;
-      forceParsing(this.view, state.doc.length, 0);
+      // The entire tree is ready. Publish it without requesting a source range.
+      // Even at zero timeout a nonempty prefix reopens offscreen languages
+      // that CodeMirror deliberately skipped, including those before the view.
+      forceParsing(this.view, 0, 0);
     });
   }
 

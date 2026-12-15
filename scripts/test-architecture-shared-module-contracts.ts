@@ -172,6 +172,22 @@ try {
   write('scripts/architecture-baseline.json', JSON.stringify({
     targetRoots: ['webview/src/application'], knownLegacyTestFailures: []
   }));
+  for (const suffix of ['mts', 'cts']) {
+    const modulePath = 'webview/src/application/forbidden.' + suffix;
+    write(modulePath, "import 'node:fs';\n");
+    const invalidModule = runCheck();
+    assert.equal(invalidModule.ok, false, 'module suffix must not bypass layer checks: ' + suffix);
+    assert.match(invalidModule.output, /ARCH004.*node:fs.*forbidden/);
+    rmSync(join(fixtureRoot, modulePath));
+  }
+  write('webview/src/application/module-entry.mts', "import './module-helper.mjs';\n");
+  write('webview/src/application/module-helper.mts', "export { value } from './module-entry.mts';\n");
+  const moduleCycle = runCheck();
+  assert.equal(moduleCycle.ok, false, 'explicit and emitted ESM imports must remain in the cycle graph');
+  assert.match(moduleCycle.output, /ARCH001.*module-entry\.mts/);
+  rmSync(join(fixtureRoot, 'webview/src/application/module-entry.mts'));
+  rmSync(join(fixtureRoot, 'webview/src/application/module-helper.mts'));
+
   const applicationExternalDependencyFixtures = [
     "import fallback from '@shikijs/themes/github-light';\nexport const palette = fallback;\n",
     "import 'shiki';\nexport const palette = true;\n",
@@ -2165,6 +2181,16 @@ try {
   });
   assert.match(unstagedAlias, /Architecture checks passed/);
 
+  const stagedModulePath = 'src/export/module-entry.mts';
+  mkdirSync(join(stagedRoot, 'src/export'), { recursive: true });
+  writeFileSync(join(stagedRoot, stagedModulePath), "import './module-entry.mjs';\n");
+  execFileSync('git', ['add', '--', stagedModulePath], { cwd: stagedRoot });
+  writeFileSync(join(stagedRoot, stagedModulePath), 'export const value = 1;\n');
+  const stagedModule = inspectArchitecture(stagedRoot, true);
+  assert.equal(stagedModule.ok, false);
+  assert.match(stagedModule.output, /ARCH001.*module-entry\.mts/, 'read staged module source independently of disk');
+  execFileSync('git', ['add', '--', stagedModulePath], { cwd: stagedRoot });
+
   writeFileSync(join(stagedRoot, 'README.md'), 'meoEnhanced.import.theme\n');
   execFileSync('git', ['add', '--', 'README.md'], { cwd: stagedRoot });
   writeFileSync(join(stagedRoot, 'README.md'), 'No custom appearance capability here.\n');
@@ -2836,6 +2862,8 @@ try {
   }
 
   const removedStage10Fixtures = [
+    ['src/host/retired.mts', 'export const setGlobalLineNumbersStateProvider = {};\n'],
+    ['src/host/export-browser-path-runtime-config.cts', 'export const value = {};\n'],
     ['package.json', JSON.stringify({ contributes: { configuration: { properties: { 'meoEnhanced.rememberPosition.lines': { type: 'number' } } } } })],
     ['package.json', JSON.stringify({ contributes: { configuration: { properties: { 'meoEnhanced.lineNumbers.visible': { type: 'boolean' } } } } })],
     ['package.json', JSON.stringify({ contributes: { configuration: { properties: { 'meoEnhanced.export.html.imageMode': { type: 'string' } } } } })],
@@ -2874,6 +2902,7 @@ try {
   }
 
   const retainedStage10Fixtures = [
+    ['src/host/retained.mts', 'export const setGlobalLineNumbersStateProviderNotes = {};\n'],
     ['src/application/navigation.ts', 'export const revealSelection = (_preserveViewport: boolean) => undefined;\n'],
     ['webview/src/editor.ts', 'export const extensions = [lineNumbers()];\n'],
     ['webview/src/helpers/codeBlocks.ts', 'export const addCodeBlockLineNumbers = () => undefined;\n'],

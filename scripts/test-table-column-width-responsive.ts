@@ -70,8 +70,11 @@ async function exerciseUi(browser: Awaited<ReturnType<typeof launchTestBrowser>>
   const alternate = ['| 类型 | 内容 | 标记 | 日期 |', '| --- | --- | --- | --- |', `| 混排 | ${description.repeat(2)} | 是 | 10-17 |`].join('\n');
   const labels = Array.from({ length: 12 }, (_, index) => String(index + 1));
   const many = `| ${labels.join(' | ')} |\n| ${labels.map(() => '---').join(' | ')} |\n| ${labels.map(() => '内容').join(' | ')} |`;
+  const outlier = ['| 编号或链接 | 详细说明 |', '| --- | --- |', ...Array.from({ length: 30 }, (_, index) => (
+    `| ${index === 2 ? `<https://example.test/${'long-path-'.repeat(24)}>` : `A0${index}`} | ${description.repeat(2)} |`
+  ))].join('\n');
   const text = ['# Tables', '', '## Description at right', '', fixture, '', '## Empty column', '', empty, '',
-    '## Description in middle', '', alternate, '', '## Many columns', '', many, '', '## HTML tables', '',
+    '## Description in middle', '', alternate, '', '## Many columns', '', many, '', '## Single long link', '', outlier, '', '## HTML tables', '',
     `<table id="html-long"><thead><tr><th>编号</th><th>状态</th><th>说明</th></tr></thead><tbody><tr><td>H01</td><td>完成</td><td>${description}</td></tr></tbody></table>`, '',
     `<table id="html-merged"><thead><tr><th rowspan="2">分组</th><th colspan="2">检查内容</th></tr><tr><th>项目</th><th>说明</th></tr></thead><tbody><tr><td rowspan="2">编辑</td><td>短内容</td><td>${description}</td></tr><tr><td>恢复</td><td>${description}</td></tr></tbody></table>`, '',
     `<table id="html-many"><thead><tr>${labels.map(label => `<th>${label}</th>`).join('')}</tr></thead><tbody><tr>${labels.map(() => '<td>内容</td>').join('')}</tr></tbody></table>`
@@ -104,6 +107,7 @@ async function exerciseUi(browser: Awaited<ReturnType<typeof launchTestBrowser>>
     } })), { text, theme });
     await page.waitForSelector(selector);
     const seen = new Map<string, number[]>();
+    const outlierSurfaces = new Set<string>();
     const check = async (surface: string, stage: string) => {
       await settle(page);
       const tables = await page.evaluate(surface => {
@@ -142,6 +146,10 @@ async function exerciseUi(browser: Awaited<ReturnType<typeof launchTestBrowser>>
         if (table.available >= 450 && table.headers.join('/') === '编号//说明/备注') {
           assert.ok(table.widths[2] > table.widths[1] * 2 && table.widths[1] <= Math.max(100, table.total * 0.2), context);
         }
+        if (table.available >= 450 && table.available <= 800 && table.headers.join('/') === '编号或链接/详细说明') {
+          assert.ok(table.widths[1] > table.widths[0] * 2, `A single long link must leave room for typical descriptions: ${context}`);
+          outlierSurfaces.add(surface);
+        }
         const key = `${surface}:${table.key}:${Math.round(table.available)}`;
         const previous = seen.get(key);
         if (previous) assert.ok(table.widths.every((width, index) => Math.abs(width - previous[index]) < 2), `Same container must restore automatic widths: ${context}; previous=${previous}`);
@@ -160,32 +168,39 @@ async function exerciseUi(browser: Awaited<ReturnType<typeof launchTestBrowser>>
         await check(surface, `window-${width}`);
       }
       // Exercise actual outline buttons rather than dispatching layout events.
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await check(surface, 'outline-open');
       await page.click('.outline-item[data-tooltip="Empty column"]');
       await check(surface, 'outline-navigate-empty');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await check(surface, 'outline-close');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await page.click('.outline-item[data-tooltip="Description at right"]');
       await check(surface, 'outline-navigate-back');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await check(surface, 'outline-restore');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await page.click('.outline-header-button[data-action="toggle-mode"]');
       await check(surface, 'floating-outline-open');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await check(surface, 'floating-outline-close');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await page.click('.outline-header-button[data-action="toggle-mode"]');
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await check(surface, 'fixed-outline-restore');
+      await page.setViewport({ width: surface === 'source+preview' ? 1480 : 800, height: 1000 });
+      await page.click('[data-action="outline"]');
+      await page.click('.outline-item[data-tooltip="Single long link"]');
+      await page.click('[data-action="outline"]');
+      await check(surface, 'single-long-link');
+      assert.ok(outlierSurfaces.has(surface), `The long-link geometry must be verified in ${surface}`);
     }
     fs.mkdirSync(path.resolve('tmp'), { recursive: true });
     await page.click('button[data-mode="live"]');
-    await page.click('[data-action="outline-right"]');
+    await page.setViewport({ width: 1600, height: 1000 });
+    await page.click('[data-action="outline"]');
     await page.click('.outline-item[data-tooltip="Description at right"]');
-    await page.click('[data-action="outline-right"]');
+    await page.click('[data-action="outline"]');
     await settle(page);
     const firstWidths = () => page.$eval(selector, table => Array.from((table as HTMLTableElement).rows[0].cells).map(cell => cell.getBoundingClientRect().width));
     const before = await firstWidths();
@@ -193,7 +208,7 @@ async function exerciseUi(browser: Awaited<ReturnType<typeof launchTestBrowser>>
     const manual = await firstWidths();
     assert.ok(manual[0] > before[0] + 50, 'UI drag must change the first table');
     for (let toggle = 0; toggle < 4; toggle++) {
-      await page.click('[data-action="outline-right"]');
+      await page.click('[data-action="outline"]');
       await settle(page);
       const actual = await firstWidths();
       assert.ok(actual.every((width, index) => Math.abs(width - manual[index]) < 2), 'Manual columns that fit must remain fixed while the outline opens/closes');

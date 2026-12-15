@@ -12,6 +12,13 @@ import { createDocumentTextReplacement } from '../../../src/foundation/documentT
 import { equalDocumentText, readDocumentText, type DocumentText } from '../../../src/foundation/documentSnapshot';
 
 export type DocumentSessionNotice =
+  | 'change-rejected'
+  | 'save-failed'
+  | 'save-unconfirmed'
+  | 'save-rejected'
+  | 'save-mismatch'
+  | 'save-read-failed'
+  | 'stale-revision'
   | 'external-conflict'
   | 'resync-failed'
   | 'reload-from-disk-failed';
@@ -42,7 +49,8 @@ export type DocumentSessionActionAdapterDependencies = {
   ) => boolean | void | Promise<boolean | void>;
   readonly executeRemote: (action: RemoteDocumentSessionAction) => Promise<DocumentSessionInput>;
   readonly handleInput: (input: DocumentSessionInput) => readonly DocumentSessionAction[];
-  readonly showNotice: (notice: DocumentSessionNotice) => void;
+  readonly showNotice: (notice: DocumentSessionNotice, detail?: string) => void;
+  readonly clearNotice?: (kind: 'change' | 'save') => void;
 };
 
 const MAX_REVISION_REQUEST_ATTEMPTS = 2;
@@ -52,12 +60,15 @@ const MAX_REVISION_REQUEST_ATTEMPTS = 2;
  * Application coordinator supplied through handleInput.
  */
 export function createDocumentSessionActionAdapter(
-  dependencies: DocumentSessionActionAdapterDependencies
+  dependencies: DocumentSessionActionAdapterDependencies,
+  initialDraft?: { version: number; text: DocumentText }
 ): DocumentSessionActionAdapter {
+  let nextChangeId = 1;
   let failedPresentation: Extract<DocumentSessionAction, { readonly type: 'presentText' }> | null = null;
   // Compression checkpoints only. Draft truth and receipt allocation remain in
   // the coordinator; null recovery clears retain the last text checkpoint.
-  let recoveryCheckpoint: { text: DocumentText; receiptVersion: number } | null = null;
+  let recoveryCheckpoint: { text: DocumentText; receiptVersion: number; initialVersion?: number } | null =
+    initialDraft ? { text: initialDraft.text, receiptVersion: 0, initialVersion: initialDraft.version } : null;
   let latestRecovery: Extract<DocumentSessionAction, { readonly type: 'rememberDraft' }> | null = null;
   const postRecovery = (
     action: NonNullable<typeof latestRecovery>, forceSnapshot = false, terminal = false
@@ -67,7 +78,8 @@ export function createDocumentSessionActionAdapter(
       throw new Error('Draft recovery candidate is missing its Host base revision');
     }
     if (!forceSnapshot && !terminal && action.text !== null && action.conflictBaseText === undefined
-      && action.text.length >= 262_144 && recoveryCheckpoint) {
+      && action.text.length >= 262_144 && recoveryCheckpoint
+      && (recoveryCheckpoint.initialVersion === undefined || action.baseVersion === recoveryCheckpoint.initialVersion)) {
       const changes = action.edit && equalDocumentText(recoveryCheckpoint.text, action.edit.before)
         ? action.edit.changes
         : equalDocumentText(recoveryCheckpoint.text, action.text) ? []
@@ -139,11 +151,13 @@ export function createDocumentSessionActionAdapter(
             action.text ?? dependencies.readCurrentText(), failedPresentation.text
           )) failedPresentation = null;
           postRecovery(action);
+          if (action.text === null) dependencies.clearNotice?.('change');
           continue;
         }
         if (action.type === 'applyTextChange') {
           dependencies.postMessage({
             type: 'applyChanges',
+            requestId: `${dependencies.pageId}:${nextChangeId++}`,
             baseVersion: action.baseVersion,
             changes: Array.from(action.changes)
           });
@@ -155,12 +169,22 @@ export function createDocumentSessionActionAdapter(
           }
           continue;
         }
+        if (action.type === 'showChangeRejected') {
+          dependencies.showNotice('change-rejected');
+          continue;
+        }
+        if (action.type === 'showSaveFailure') {
+          dependencies.showNotice(action.reason === 'timeout' ? 'save-unconfirmed'
+            : action.reason ?? 'save-failed', action.message);
+          continue;
+        }
         if (action.type === 'showExternalConflict') {
           dependencies.showNotice('external-conflict');
           continue;
         }
         if (action.type === 'requestRevision'
           && revisionRequestAttempts >= MAX_REVISION_REQUEST_ATTEMPTS) {
+          dependencies.handleInput({ type: 'resyncFailed' });
           dependencies.showNotice('resync-failed');
           continue;
         }
@@ -169,11 +193,14 @@ export function createDocumentSessionActionAdapter(
           revisionRequestAttempts += 1;
         }
         const input = await dependencies.executeRemote(action);
-        const nextActions = dependencies.handleInput(input);
+        const nextActions = dependencies.handleInput(input.type === 'hostRevisionChanged'
+          ? { ...input, confirmed: true } : input);
+        if (input.type === 'hostSaveSucceeded') dependencies.clearNotice?.('save');
         if (input.type === 'hostRevisionRequestFailed') {
           if (revisionRequestAttempts < MAX_REVISION_REQUEST_ATTEMPTS) {
             queue.unshift(action);
           } else {
+            dependencies.handleInput({ type: 'resyncFailed' });
             dependencies.showNotice('resync-failed');
           }
           continue;

@@ -121,6 +121,8 @@ try {
       images.push(event.data);
     };
     if (capturePaint) {
+      client.on('Page.screencastFrame', receiveFrame);
+      await client.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
       await page.evaluate(() => {
         const app = document.querySelector('#app')!;
         assertWitness(app.querySelector('.cm-content > :nth-child(21 of .cm-line)')?.textContent === 'AFTER_FORMULA');
@@ -128,8 +130,6 @@ try {
         app.classList.add('meo-paint-observe');
         function assertWitness(present: boolean) { if (!present) throw new Error('Paint witness does not match the fixture source row'); }
       });
-      client.on('Page.screencastFrame', receiveFrame);
-      await client.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([paintReady, new Promise((_, reject) => {

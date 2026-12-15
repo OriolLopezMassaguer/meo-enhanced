@@ -118,6 +118,7 @@ try {
       if (language === 'math' && ['quote', 'list-continuation'].includes(fixture.name)) {
         await page.screenshot({ path: `.local/display-math-alignment/${fixture.name}.png` });
       }
+      await page.click('.meo-math-source-actions .meo-block-more');
       await page.click('.meo-math-source-actions .meo-select-all-code-btn');
       assert.equal(await page.evaluate(() => { const view = (window as any).mathEditor.view;
         return view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to); }), 'x^2 + 1');
@@ -215,6 +216,7 @@ try {
     assert.equal(await page.evaluate(() => (window as any).copiedMath), expected);
     assert.equal(await page.$('.meo-md-math-fenced-display .meo-select-all-code-btn'), null);
     await page.click('.meo-md-math-fenced-display .katex'); await settle();
+    await page.click('.meo-math-source-actions .meo-block-more');
     await page.click('.meo-math-source-actions .meo-select-all-code-btn'); await settle();
     assert.equal(await page.evaluate(() => { const state = (window as any).mathEditor.view.state;
       return state.doc.sliceString(state.selection.main.from, state.selection.main.to); }), expected);
@@ -237,6 +239,7 @@ try {
   for (const language of ['math', 'latex', 'tex', 'katex']) {
     const text = 'Before\n\n```' + language + '\nx=1\n```\n\nAfter';
     await setup(text); await page.click('.meo-md-math-fenced-display .katex'); await settle();
+    await page.click('.meo-math-source-actions .meo-block-more');
     await page.click('.meo-math-source-actions .meo-select-all-code-btn');
     await page.keyboard.type('\\frac{'); await settle();
     assert.ok(await page.$('.meo-math-result-status[role="status"]'), 'Incomplete input retains the last valid result');
@@ -257,6 +260,7 @@ try {
     for (const plain of [false, true]) {
       const text = 'Before\n\n> ```' + language + '\n> x=1\n> ```\n\nAfter';
       await setup(text); await page.click('.meo-md-math-fenced-display .katex'); await settle();
+      await page.click('.meo-math-source-actions .meo-block-more');
       await page.click('.meo-math-source-actions .meo-select-all-code-btn');
       await page.evaluate(plain => {
         const ed = (window as any).mathEditor;

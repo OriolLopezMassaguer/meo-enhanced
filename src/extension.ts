@@ -8,12 +8,14 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import * as vscode from 'vscode';
 import { createVscodeDocumentStatistics } from './host/vscodeDocumentStatistics';
+import { sendVscodeNativeSelection, watchVscodeSelectionTargets, type NativeSelectionTarget } from './host/vscodeNativeSelection';
 import { createVscodeSidebarOutline } from './host/vscodeSidebarOutline';
 import { createBackgroundPreviewRenderer } from './host/previewRenderWorker';
 import { createImageDimensionCatalog } from './host/imageDimensions';
-import { disposeWikiResources, resolveDocumentWikiResources } from './host/wikiResources';
+import { disposeWikiResources, invalidateWikiSearch, resolveDocumentWikiResources } from './host/wikiResources';
 import type { ResolvedWikiResources } from './foundation/wikiReference';
-import { shouldPreloadMermaid, webviewPreloadModules } from './extension/webviewResourceHints';
+import { webviewPreloadModules } from './extension/webviewResourceHints';
+import { exceedsLargeDocumentTextBudget } from './foundation/largeDocument';
 import { createGitApiWatcher, refreshRepositorySessions } from './git/gitApiWatch';
 import {
   AGENT_REVIEW_FILE_OVERRIDE_CLEANUP_DELAY_MS,
@@ -86,7 +88,7 @@ import { createVscodeViewNavigationAdapter } from './host/vscodeViewNavigationAd
 import { createVscodeReadingPositionAdapter } from './host/vscodeReadingPositionAdapter';
 import { createDocumentSaveAsViewStateHandoff } from './application/documentSaveAsViewState';
 import { cleanupRetiredWorkspaceState } from './host/vscodeRetiredWorkspaceStateCleanup';
-import { type PreviewRenderResult } from './shared/preview';
+import { PREVIEW_PRESET_STATE_KEY, type PreviewRenderResult } from './shared/preview';
 import {
   createAppearanceSettingsOwner,
   UI_COLORS_SETTING_KEY,
@@ -94,7 +96,7 @@ import {
   type AppearanceSettingsStore
 } from './host/appearanceSettings';
 import {
-  collectWebviewImageResources,
+  prepareOpeningImageResources,
   getDocumentFragmentHref,
   resolveImageSearchRoots,
   resolveLocalLinkTargetUri
@@ -107,7 +109,7 @@ import type { ReadingSnapshot } from './protocol/exportSnapshot';
 import type { HostConfigurationEvent } from './protocol/hostConfigurationEvents';
 import { normalizeUiLanguagePreference, resolveUiLanguage } from './foundation/uiLanguage';
 import type { ImageStorageChangedEvent } from './protocol/imageStorage';
-import { createVscodeImageStorage } from './host/vscodeImageStorage';
+import { createVscodeImageStorage, imageStorageDefaults } from './host/vscodeImageStorage';
 import { createVscodeEditingPreferences } from './host/vscodeEditingPreferences';
 import { migrateLargeDocumentOpening } from './host/vscodeLargeDocumentOpening';
 import { EDITING_PREFERENCES_SETTING } from './host/editingPreferences';
@@ -115,7 +117,7 @@ import type { EditingPreferencesChangedEvent } from './protocol/editingPreferenc
 import { createVscodePreviewPresets } from './host/vscodePreviewPresets';
 import { getPreviewPreset, type PreviewPresetDefinition, type PreviewPresetId } from './foundation/previewPresets';
 import { createPreviewFonts, readSystemPreviewFonts } from './host/previewFonts';
-import { createPreviewPresetPreferences, PREVIEW_PRESET_PREFERENCES_STATE_KEY } from './host/previewPresetPreferences';
+import { createPreviewPresetPreferences, migratePreviewPresetThemes, PREVIEW_PRESET_PREFERENCES_STATE_KEY } from './host/previewPresetPreferences';
 import type { PreviewPresetsChanged, PreviewPresetRequest, PreviewPresetResponse } from './protocol/previewPresets';
 
 const ACTIVE_EDITOR_CONTEXT_KEY = 'meoEnhanced.activeEditor';
@@ -128,6 +130,7 @@ type FindOptionsState = {
 };
 
 type ExportRuntimeModule = {
+  writeMarkdownArchive: typeof import('./export/markdownArchive').writeMarkdownArchive;
   materializeContributedBlocks: typeof import('./export/contributedBlocks').materializeContributedBlocks;
   renderExportHtmlDocument: (options: {
     wikiResources?: ResolvedWikiResources;
@@ -137,7 +140,7 @@ type ExportRuntimeModule = {
     imageSearchRoots: readonly string[];
     workspaceRootPath?: string;
     outputFilePath: string;
-    target: ExportFormat;
+    target: Exclude<ExportFormat, 'zip'>;
     mermaidRuntimeSrc: string;
     mermaidRuntimeDirectory?: string;
     katexStylesHref: string;
@@ -209,9 +212,16 @@ const createVscodeAppearanceSettingsStore = (context: vscode.ExtensionContext): 
   updateLegacy: (key, value) => Promise.resolve(context.globalState.update(key, value))
 });
 
+function availablePreviewPreset(catalog: Awaited<ReturnType<typeof createVscodePreviewPresets>>, id: PreviewPresetId) {
+  if (catalog.disabled().includes(id)) return undefined;
+  return id.startsWith('user:') ? catalog.get(id) : getPreviewPreset(id);
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<DocumentViewsApi> {
+  const imageDefaults = await imageStorageDefaults(context.globalState);
   context.subscriptions.push({ dispose: disposeWikiResources });
-  const appearanceSettings = await createAppearanceSettingsOwner(createVscodeAppearanceSettingsStore(context));
+  const appearanceStore = createVscodeAppearanceSettingsStore(context);
+  const appearanceSettings = await createAppearanceSettingsOwner(appearanceStore);
   void vscode.commands.executeCommand('setContext', ACTIVE_EDITOR_CONTEXT_KEY, false);
   const agentReviewHandoff = new AgentReviewHandoffController({
     viewType: VIEW_TYPE,
@@ -232,6 +242,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Docume
     vscode.workspace.getConfiguration(EXTENSION_CONFIG_SECTION).get('language', 'auto'), vscode.env.language
   ));
   const customPreviewPresets = await createVscodePreviewPresets(context);
+  await migratePreviewPresetThemes(appearanceStore, context.globalState.get(PREVIEW_PRESET_STATE_KEY),
+    id => availablePreviewPreset(customPreviewPresets, id))
+    .catch(error => console.warn('Could not migrate preview themes', error));
   const documentViews = createDocumentViewsRegistry();
   const extensionFeatures = createExtensionFeatures();
   const shutdownRecovery = createVscodePendingDraftShutdownRecovery({
@@ -244,8 +257,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<Docume
   pendingDraftShutdownRecovery = shutdownRecovery;
   documentViews.api.registerFeature = extensionFeatures.registerFeature;
   context.subscriptions.push(documentViews, extensionFeatures);
-  const provider = new MarkdownWebviewProvider(context, agentReviewHandoff, appearanceSettings, editingPreferences, createVscodeImageStorage(), customPreviewPresets, documentViews, extensionFeatures, shutdownRecovery);
+  const provider = new MarkdownWebviewProvider(context, agentReviewHandoff, appearanceSettings, editingPreferences, createVscodeImageStorage(imageDefaults), customPreviewPresets, documentViews, extensionFeatures, shutdownRecovery);
   context.subscriptions.push(vscode.commands.registerCommand('meoEnhanced.managePreviewPresets', () => provider.managePreviewPresets()));
+  context.subscriptions.push(
+    watchVscodeSelectionTargets(),
+    vscode.commands.registerCommand('meoEnhanced.sendSelectionToCodex', (menuContext: unknown) =>
+      provider.sendSourceSelection('codex', menuContext)),
+    vscode.commands.registerCommand('meoEnhanced.sendSelectionToClaude', (menuContext: unknown) =>
+      provider.sendSourceSelection('claude', menuContext)),
+    vscode.commands.registerCommand('meoEnhanced.addSelectionToChat', (menuContext: unknown) =>
+      provider.sendSourceSelection('chat', menuContext))
+  );
   // Disabled readonly menu entries must also stay inert when called directly.
   context.subscriptions.push(
     vscode.commands.registerCommand('meoEnhanced.preview.copy', async (context: unknown) => {
@@ -272,7 +294,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Docume
   );
 
   context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(() => invalidateWikiSearch()),
     vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration('files.exclude') || event.affectsConfiguration('search.exclude')) {
+        invalidateWikiSearch();
+      }
       if (event.affectsConfiguration('workbench.colorTheme')
         || event.affectsConfiguration('workbench.colorCustomizations')
         || event.affectsConfiguration('editor.tokenColorCustomizations')) {
@@ -430,6 +456,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Docume
 }
 
 class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
+  private readonly previewHint: { options?: import('./protocol/previewRender').PreviewRenderOptions } = {};
   private readonly previewRenderer: ReturnType<typeof createBackgroundPreviewRenderer>;
   private nextPreviewOwner = 0;
   private readonly previewFonts = createPreviewFonts(() => vscode.env.remoteName
@@ -438,6 +465,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
   private readonly activePanels = new Set<vscode.WebviewPanel>();
   private readonly workspaceDocuments: ReturnType<typeof createWorkspaceDocumentsHost>;
   private readonly panelSessions = new Map<vscode.WebviewPanel, PanelSession>();
+  private sharedWebviewModules?: readonly string[];
   private readonly saveAsViewStateHandoff = createDocumentSaveAsViewStateHandoff();
   private lastActivePanel: vscode.WebviewPanel | null = null;
   private readonly sidebarOutline: ReturnType<typeof createVscodeSidebarOutline>;
@@ -472,8 +500,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     this.previewPresetPreferences = createPreviewPresetPreferences({
       readStored: () => context.globalState.get(PREVIEW_PRESET_PREFERENCES_STATE_KEY),
       writeStored: preferences => context.globalState.update(PREVIEW_PRESET_PREFERENCES_STATE_KEY, preferences),
-      getPreset: id => customPreviewPresets.disabled().includes(id) ? undefined
-        : id.startsWith('user:') ? customPreviewPresets.list().find(preset => preset.id === id) : getPreviewPreset(id)
+      getPreset: id => availablePreviewPreset(customPreviewPresets, id)
     });
   }
 
@@ -697,11 +724,13 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     panel: vscode.WebviewPanel,
     _token: vscode.CancellationToken
   ): Promise<void> {
+    const initialVersion = document.version;
+    const initialText = document.getText();
     const pendingReview = findLikelyAgentReviewState(
       document.uri,
       getComparableResourceKey,
       getOpenTextDocumentForUri,
-      document.getText()
+      initialText
     );
     if (pendingReview) {
       this.agentReviewHandoff.scheduleDeferredReopen(document.uri);
@@ -719,7 +748,9 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     const documentUri = resolveWorktreeUri(document);
     const distRoot = vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist');
     const developmentStylesRoot = vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'src');
-    const imageResources = collectWebviewImageResources(document.getText(), documentUri);
+    const openingVersion = document.version;
+    const openingText = openingVersion === initialVersion ? initialText : document.getText();
+    const imageResources = prepareOpeningImageResources(openingText, documentUri);
     const imageDimensions = createImageDimensionCatalog(imageResources.localImages);
     panel.webview.options = {
       enableScripts: true,
@@ -788,16 +819,28 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
       saveAsViewStateHandoff: this.saveAsViewStateHandoff,
       saveDocument: async () => document.save(),
       onExportDocument: (session, options) => this.exportSessionDocument(session, options),
+      previewHint: this.previewHint,
+      preparePreviewWindow: (markdownText, hint) => this.previewRenderer.prepare(previewOwner, {
+        markdownText, sourceDocumentPath: documentUri.fsPath, uiLanguage: hint.uiLanguage,
+        styleEnvironment: hint.environment, latexDelimiters: hint.latexDelimiters,
+        preset: 'default', presetDefinition: getPreviewPreset('default'), contentWidth: hint.contentWidth,
+        layout: 'full', wikiResources: {}
+      }),
       renderDocumentContent: text => this.previewRenderer.renderContent(text),
+      scanDocument: this.previewRenderer.scanDocument,
+      readAttachments: this.previewRenderer.readAttachments,
       renderPreview: async (options) => {
         const definition = options.preset?.startsWith('user:') ? this.customPreviewPresets.get(options.preset) : getPreviewPreset(options.preset);
         if (!definition || definition.custom && definition.custom.revision !== options.presetRevision) throw new Error('Preview preset was removed or updated; select it again.');
-        const request = { ...options, presetDefinition: definition,
+        // Only content and presentation options belong to the parsed index.
+        // Window identity and custom revision validation stay with this request.
+        const { window, presetRevision: _revision, ...presentation } = options;
+        const request = { ...presentation, presetDefinition: definition,
           wikiResources: await resolveDocumentWikiResources(options.markdownText, documentUri)
         };
         if (!this.activePanels.has(panel)) throw new Error('Preview was closed');
         const [rendered, fontStyles] = await Promise.all([
-          options.window ? this.previewRenderer.open(previewOwner, options.window.documentId, request, options.window.anchorLine)
+          window ? this.previewRenderer.open(previewOwner, window.documentId, request, window.anchorLine)
             : this.previewRenderer.render(previewOwner, request),
           definition.controls.fontFamily.mode === 'editable' && !vscode.env.remoteName
             ? this.previewFonts.styles([options.styleEnvironment?.previewFontFamily ?? '', options.styleEnvironment?.previewCodeFontFamily ?? '']) : Promise.resolve('')
@@ -856,7 +899,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
         }
         this.updateActiveEditorContext();
       }
-    });
+    }, { version: openingVersion, text: openingText });
 
     const workspaceConnection = this.workspaceDocuments.attach(panel, document, () => controller.session.ensureInitDelivered(), this.documentViews.hasWorkspaceView);
     const workspaceCatalogSubscription = this.documentViews.onDidChange(() => workspaceConnection.refresh());
@@ -866,7 +909,9 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
 
     // A conservative hint preserves immediate diagram transitions without a
     // second Markdown parser. New diagrams can still load the runtime later.
-    panel.webview.html = this.getWebviewHtml(panel.webview, shouldPreloadMermaid(document.getText()));
+    panel.webview.html = this.getWebviewHtml(panel.webview, controller.preloadMermaid,
+      exceedsLargeDocumentTextBudget(openingText.length, document.lineCount), controller.prepareOpeningFlowchart,
+      controller.prepareOpeningMath);
     this.panelSessions.set(panel, controller.session);
     if (panel.active) {
       this.lastActivePanel = panel;
@@ -945,6 +990,24 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     );
   }
 
+  async sendSourceSelection(target: NativeSelectionTarget, menuContext: unknown): Promise<void> {
+    if (typeof menuContext !== 'object' || menuContext === null
+      || !('webview' in menuContext) || menuContext.webview !== VIEW_TYPE
+      || !('meoEnhancedSelectionPage' in menuContext) || typeof menuContext.meoEnhancedSelectionPage !== 'string'
+      || !('meoEnhancedSourceSelection' in menuContext) || typeof menuContext.meoEnhancedSourceSelection !== 'string') return;
+    const { meoEnhancedSelectionPage: pageId, meoEnhancedSourceSelection: requestId } = menuContext;
+    const session = Array.from(this.panelSessions.values()).find(candidate => candidate.ownsWebviewPage(pageId));
+    if (!session) return;
+    await sendVscodeNativeSelection({
+      target,
+      document: session.document,
+      panel: session.panel,
+      readSelection: () => session.requestSourceSelection(requestId),
+      withNativeSelectionHandoff: session.withNativeSelectionHandoff,
+      language: this.getUiLanguage()
+    });
+  }
+
   private async exportSessionDocument(
     session: PanelSession,
     options: ExportOptions
@@ -959,13 +1022,33 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
       return;
     }
 
+    let snapshot: ReadingSnapshot;
+    const presetsAtStart = this.customPreviewPresets.list();
     await runVscodeExportWithFeedback({
       sourceDocumentUri: session.documentUri,
       format,
-      uiLanguage: this.getUiLanguage()
+      uiLanguage: this.getUiLanguage(),
+      prepare: async () => {
+        const checked = await session.requestExportSnapshot(format);
+        if (!checked) return false;
+        snapshot = checked;
+        return true;
+      }
     }, async ({ targetUri, report }) => {
-      const presetsAtStart = this.customPreviewPresets.list();
-      const snapshot = await session.requestExportSnapshot();
+      if (format === 'zip') {
+        report('writingZip');
+        const runtime = await loadExportRuntimeModule(this.context.extensionUri);
+        const { skipped } = await runtime.writeMarkdownArchive({
+          documentPath: session.documentUri.fsPath, outputPath: targetUri.fsPath, text: snapshot.text,
+          workspaceRoot: vscode.workspace.getWorkspaceFolder(session.documentUri)?.uri.fsPath,
+          imageRoots: await resolveImageSearchRoots(session.documentUri),
+          wikiResources: await resolveDocumentWikiResources(snapshot.text, session.documentUri)
+        });
+        if (skipped) return { warning: snapshot.uiLanguage === 'zh-CN'
+          ? 'ZIP 已导出。' + skipped + ' 个本地引用因文件缺失、路径范围、类型或大小限制保留了原链接。'
+          : 'ZIP exported. ' + skipped + ' local references kept their original links due to missing files, path, type or size limits.' };
+        return;
+      }
       const definition = format === 'docx' ? getPreviewPreset('default') : snapshot.preset?.startsWith('user:')
         ? presetsAtStart.find(preset => preset.id === snapshot.preset && preset.custom?.revision === snapshot.presetRevision) : getPreviewPreset(snapshot.preset);
       if (!definition) throw new Error(this.getUiLanguage() === 'zh-CN' ? '预设刚刚发生变化，请等待预览更新后重新导出。' : 'The preset changed; wait for Preview to update and export again.');
@@ -1041,7 +1124,7 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
       presetDefinition?: PreviewPresetDefinition;
       sourceDocumentUri: vscode.Uri;
       outputFileUri: vscode.Uri;
-      target: ExportFormat;
+      target: Exclude<ExportFormat, 'zip'>;
       includeTableOfContents: boolean;
     }
   ): Promise<ExportRuntimeHtmlResult> {
@@ -1144,13 +1227,32 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     panel.dispose();
   }
 
-  private getWebviewHtml(webview: vscode.Webview, preloadMermaid: boolean): string {
-    const modulePreloads = webviewPreloadModules(preloadMermaid).map(module =>
+  private getWebviewHtml(webview: vscode.Webview, preloadMermaid: boolean, preloadMarkdown: boolean,
+    prepareFlowchart: boolean, prepareMath: boolean): string {
+    // Development rebuilds change chunk hashes while the Host stays alive.
+    if (!this.sharedWebviewModules || this.context.extensionMode === vscode.ExtensionMode.Development) {
+      try {
+        const modules: unknown = JSON.parse(readFileSync(
+          vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'preload.json').fsPath, 'utf8'
+        ));
+        if (!Array.isArray(modules) || !modules.every(name => typeof name === 'string' && /^[\w-]+\.js$/.test(name))) {
+          throw new Error('Invalid Webview preload manifest');
+        }
+        this.sharedWebviewModules = modules;
+      } catch (error) {
+        // A rebuild can temporarily remove the hint. Normal imports still work.
+        this.sharedWebviewModules = [];
+        console.warn('[MEO] Could not preload shared Webview modules.', error);
+      }
+    }
+    const modulePreloads = [...this.sharedWebviewModules, ...webviewPreloadModules(preloadMermaid, prepareFlowchart)].map(module =>
       webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', module)).toString());
     const mermaidPreloads: string[] = preloadMermaid ? JSON.parse(readFileSync(
-      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'mermaid', 'preload.json').fsPath, 'utf8'
+      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'mermaid',
+        prepareFlowchart ? 'flowchart-preload.json' : 'preload.json').fsPath, 'utf8'
     )) : [];
     const logoUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'logo.png')).toString();
+    const bootstrapUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'bootstrap.js'));
     const scriptUri = webview
       .asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'index.js'))
       .toString();
@@ -1194,13 +1296,15 @@ class MarkdownWebviewProvider implements vscode.CustomTextEditorProvider {
     ].join('; ');
 
     return `<!DOCTYPE html>
-    <html lang="${this.getUiLanguage()}"${initialHtmlClass}>
+    <html lang="${this.getUiLanguage()}"${initialHtmlClass}${preloadMarkdown ? ' data-meo-preload-markdown' : ''}${prepareFlowchart ? ' data-meo-prepare-flowchart' : ''}${prepareMath ? ' data-meo-prepare-math' : ''}>
       <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="meo-logo" content="${logoUri}" />
         <meta http-equiv="Content-Security-Policy" content="${csp};" />
         <title>MEO Enhanced</title>
+        <script type="module" nonce="${nonce}" src="${bootstrapUri}"></script>
+        ${prepareFlowchart ? `<link rel="preload" as="script" crossorigin="anonymous" data-meo-elk-preload href="${webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist', 'mermaid', 'elk-worker-source.js'))}" />` : ''}
         <style>${getWebviewPreloadShellCss()}</style>
         <link href="${katexStyleUri}" rel="stylesheet" />
         <link href="${styleUri}" rel="stylesheet" />

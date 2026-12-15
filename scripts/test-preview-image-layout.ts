@@ -30,7 +30,9 @@ const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) 
 const browser = await launchTestBrowser();
 let caseNumber = 0;
 try {
-  for (const preset of presets) for (const appearance of ['light', 'dark'] as const)
+  held = new Promise<void>(resolve => { release = resolve; });
+  await checkTableImageWidths();
+  if (!process.argv.includes('--table-only')) for (const preset of presets) for (const appearance of ['light', 'dark'] as const)
     for (const [viewportWidth, layout] of [[1100, 'full'], [600, 'side']] as const) {
       const label = `${preset.id}/${appearance}/${layout}`;
       held = new Promise<void>(resolve => { release = resolve; });
@@ -133,9 +135,87 @@ try {
       await page.evaluate(() => (window as any).__previewController.dispose());
       await page.close();
     }
-  console.log(`Preview image ratios, reserved geometry and authored dimensions passed: ${caseNumber} preset/theme/layout cases`);
+  if (caseNumber) console.log(`Preview image ratios, reserved geometry and authored dimensions passed: ${caseNumber} preset/theme/layout cases`);
 } finally {
   release();
   server.stop(true);
   await browser.close();
+}
+
+async function checkTableImageWidths() {
+  const page = await browser.newPage();
+  const src = new URL('/wide.svg?table', server.url).href;
+  const text = [
+    '| ID | Image | Notes |', '| --- | --- | --- |',
+    `| 1 | ![Table image](${src}) | ${'Long notes need room alongside a responsive image. '.repeat(12)} |`
+  ].join('\n');
+  try {
+    await page.setViewport({ width: 1400, height: 900 });
+    await page.setContent('<!doctype html><style>html,body{height:100%;margin:0}</style><body></body>');
+    await page.addStyleTag({ path: 'webview/src/styles.css' });
+    await page.addStyleTag({ content: '.preview-host:not([hidden]){height:100%;display:flex;flex-direction:column}.preview-frame{width:100%;height:100%;flex:1}' });
+    await page.exposeFunction('__renderTablePreview', (message: any) => exportRuntime.renderPreviewDocument({
+      markdownText: message.text, sourceDocumentPath: '/fixture/table.md', uiLanguage: 'en',
+      styleEnvironment: message.environment, preset: message.preset, contentWidth: message.contentWidth
+    }));
+    await page.addScriptTag({ content: bundle });
+    await page.evaluate(text => {
+      const scope = window as any, controller = scope.__previewController;
+      scope.__initializeImageHandling({ postMessage(message: any) {
+        if (message.type === 'resolveImageSrc') queueMicrotask(() => scope.__settleImageSrcRequest({
+          type: 'resolvedImageSrc', requestId: message.requestId, result: { ok: true, value: { resolvedUrl: message.url } }
+        }));
+      } });
+      scope.__previewHostMessage = (message: any) => {
+        if (message.type === 'requestPreviewRender') void scope.__renderTablePreview(message).then((value: unknown) =>
+          controller.acceptRenderResponse({ type: 'previewRenderResult', requestId: message.requestId, result: { ok: true, value } }));
+      };
+      controller.setVisible(true);
+      void controller.requestRender(text, { force: true, layout: 'full' });
+    }, text);
+    const waitForFrame = (preset: string, decoded: boolean) => page.waitForFunction(({ preset, decoded }) => {
+      const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
+      const image = doc?.querySelector<HTMLImageElement>('table img');
+      return doc?.documentElement.dataset.meoPreviewPreset === preset && !doc.documentElement.inert && image
+        && (decoded ? image.dataset.meoPreviewImageReady === 'true' : image.naturalWidth === 1);
+    }, {}, { preset, decoded });
+    const widths = () => page.evaluate(() => {
+      const table = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.querySelector('table')!;
+      return Array.from(table.rows[0]!.cells, cell => cell.getBoundingClientRect().width);
+    });
+    const choose = (preset: string) => page.evaluate(preset => (window as any).__previewController.setPreset(preset), preset);
+    await waitForFrame('default', false);
+    const placeholder = await widths();
+    release();
+    await waitForFrame('default', true);
+    const loaded = await widths();
+    await page.evaluate(src => {
+      (window as any).__previewImageSizes = { [src]: { width: 2400, height: 1200 } };
+    }, src);
+    await choose('github-readme');
+    await waitForFrame('github-readme', true);
+    await choose('default');
+    await waitForFrame('default', true);
+    const returned = await widths();
+    assert.ok(loaded.every((width, index) => Math.abs(width - returned[index]!) <= 1),
+      `The same decoded image must give the same tracks on first open and after switching presets: ${loaded} vs ${returned}`);
+    assert.ok(loaded[1]! > placeholder[1]! * 2, `A cold image must refit the table when it commits: ${placeholder} -> ${loaded}`);
+    await page.setViewport({ width: 490, height: 900 });
+    await page.waitForFunction(() => {
+      const table = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.querySelector('table')!;
+      return table.getBoundingClientRect().width < 490 && table.getBoundingClientRect().width <= table.parentElement!.clientWidth;
+    });
+    assert.ok((await widths())[1]! > placeholder[1]!, 'The image still gets readable space at a narrow viewport');
+    await page.setViewport({ width: 1400, height: 900 });
+    await page.waitForFunction(total => {
+      const table = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.querySelector('table')!;
+      return Math.abs(table.getBoundingClientRect().width - total) <= 1;
+    }, {}, loaded.reduce((sum, width) => sum + width, 0));
+    assert.ok((await widths()).every((width, index) => Math.abs(width - loaded[index]!) <= 1),
+      'A width round trip restores the loaded column distribution');
+    console.log('Table image columns settle on decoding and survive preset/viewport round trips');
+  } finally {
+    await page.evaluate(() => (window as any).__previewController?.dispose());
+    await page.close();
+  }
 }

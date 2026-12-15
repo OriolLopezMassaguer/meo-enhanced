@@ -29,7 +29,7 @@ const browser = await launchTestBrowser();
 let primaryError: unknown;
 try {
   for (const mode of ['live', 'source'] as const) {
-    for (const navigation of ['outline', 'fragment', 'top', 'unchanged'] as const) {
+    for (const navigation of ['outline', 'fragment', 'document', 'history', 'top', 'unchanged'] as const) {
       if (selectedCase && selectedCase !== `${mode}:${navigation}`) continue;
       const label = `${mode}: ${navigation}`;
       const page = await browser.newPage();
@@ -94,13 +94,30 @@ try {
         const frame = await (await page.$('.preview-frame'))!.contentFrame();
         assert.ok(frame);
         assert.equal(await frame.evaluate(() => document.documentElement.dataset.meoPreviewWindowed === 'true'), largeDocument);
-        if (navigation === 'outline') {
+        if (navigation === 'outline' || navigation === 'history') {
           await page.waitForSelector('.outline-item[data-tooltip="Section 12"]');
           await page.click('.outline-item[data-tooltip="Section 12"]');
+        }
+        if (navigation === 'history') {
+          await waitForPreviewHeading(page, 'Section 12');
+          for (const [button, heading] of [[3, 'Section 1'], [4, 'Section 12']] as const) {
+            const handled = await page.evaluate(button => !document.getElementById('app')!.dispatchEvent(
+              new MouseEvent('mousedown', { button, bubbles: true, cancelable: true })), button);
+            assert.ok(handled, 'Preview history must handle mouse button ' + button);
+            await waitForPreviewHeading(page, heading);
+          }
         }
         if (navigation === 'fragment') {
           await frame.focus('a[data-meo-preview-href="#section-12"]');
           await page.keyboard.press('Enter');
+        }
+        if (navigation === 'document') {
+          // A workspace reveal has no side-pane cursor at its destination.
+          const line = markdown.split('\n').indexOf('## Section 12') + 1;
+          await page.evaluate(line => window.dispatchEvent(new MessageEvent('message', { data: {
+            type: 'documentOperationRequest', requestId: 'direct-reveal', operation: { kind: 'reveal', line }
+          } })), line);
+          await waitForPreviewHeading(page, 'Section 12');
         }
         if (navigation === 'top') {
           // A cold window can still be finishing the entry projection after

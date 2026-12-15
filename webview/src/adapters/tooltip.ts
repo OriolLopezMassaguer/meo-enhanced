@@ -511,7 +511,7 @@ export function bindTooltips(root: HTMLElement, options: {
   const conflicts = new WeakSet<HTMLElement>();
   let pointer: { x: number; y: number } | undefined;
   let linkModifier = false;
-  const ignored = '.find-clear-button, .find-close-button, .outline-close-button, .editor-notice-close, .meo-hex-color-adjustment-close, .settings-about-platform';
+  const ignored = '.find-clear-button, .find-close-button, .line-jump-input:focus, .outline-close-button, .editor-notice-close, .meo-hex-color-adjustment-close, .settings-about-platform';
 
   function prepare(element: HTMLElement) {
     // Normalize authored titles before hover: a title on an outer wrapper can
@@ -534,7 +534,7 @@ export function bindTooltips(root: HTMLElement, options: {
   }
 
   function contentFor(element: HTMLElement, editableHref?: string): TooltipContent | null {
-    if (element.matches(ignored) || element.closest('[inert]')) return null;
+    if (element.matches(ignored) || element.closest('[inert], .is-insert-menu')) return null;
     const live = element.closest('.cm-editor.meo-mode-live');
     const linkButton = element.hasAttribute('data-tooltip-link-href');
     // An authored title on an image or formatted label must retain its owning
@@ -547,9 +547,9 @@ export function bindTooltips(root: HTMLElement, options: {
       ?? parentLink?.getAttribute('href') ?? editableHref)?.trim();
     if (href && !linkButton && element.closest('.cm-editor.meo-mode-source')) return null;
     if (live && href && !linkButton && !element.closest('.meo-md-image-linked') && !linkModifier) return null;
-    const description = element.dataset.tooltip?.trim();
-    const parentDescription = (parentLink?.getAttribute('title') ?? parentLink?.dataset.tooltip)?.trim();
     const language = doc.documentElement.dataset.meoTooltipLanguage ?? doc.documentElement.lang;
+    const description = (language === 'zh-CN' ? element.dataset.tooltipZh ?? element.dataset.tooltip : element.dataset.tooltip)?.trim();
+    const parentDescription = (parentLink?.getAttribute('title') ?? parentLink?.dataset.tooltip)?.trim();
     const displayHref = href ? formatLinkDestination(href) : '';
     const destination = displayHref ? getUiStrings(language === 'zh-CN' ? 'zh-CN' : 'en').linkDestination(displayHref) : '';
     const descriptions = [...new Set([parentDescription, description].filter(value => value && value !== href))];
@@ -577,6 +577,9 @@ export function bindTooltips(root: HTMLElement, options: {
 
   function fromTarget(target: EventTarget | null, editableHref?: string): HTMLElement | null {
     if (!(target instanceof view.Element)) return null;
+    // Block menus display their own labels and shortcuts. Stop before looking
+    // up a refreshed action hint or the enclosing image's link destination.
+    if (target.closest('.meo-block-menu')) return null;
     if (target.closest('.meo-md-link-marker, .meo-md-link-marker-active, .meo-md-link-label-bracket, .meo-md-link-label-bracket-active')) return null;
     if (target.closest('.meo-md-html-table-sticky-header .meo-md-html-table-column-resize-handle')) return null;
     let element = target.closest<HTMLElement>('[data-tooltip], [title], [data-meo-link-href], [data-meo-preview-href], a[href]');
@@ -677,7 +680,7 @@ export function bindTooltips(root: HTMLElement, options: {
     refreshCurrent();
     activeTooltip?.reposition();
   });
-  observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['title', 'data-tooltip', 'data-tooltip-link-href', 'data-tooltip-command', 'data-tooltip-shortcut', 'data-tooltip-kind', 'data-tooltip-placement', 'data-tooltip-positioning', 'data-tooltip-live-update', 'data-meo-link-href', 'data-meo-preview-href', 'href', 'hidden', 'open'] });
+  observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['title', 'data-tooltip', 'data-tooltip-zh', 'data-tooltip-link-href', 'data-tooltip-command', 'data-tooltip-shortcut', 'data-tooltip-kind', 'data-tooltip-placement', 'data-tooltip-positioning', 'data-tooltip-live-update', 'data-meo-link-href', 'data-meo-preview-href', 'href', 'hidden', 'open'] });
   const appearance = new view.MutationObserver(() => {
     for (const state of frames.values()) if (state.doc) {
       state.doc.documentElement.dataset.meoTooltipAppearance = doc.documentElement.dataset.meoTooltipAppearance ?? doc.documentElement.dataset.editorAppearance ?? 'light';
@@ -707,6 +710,10 @@ export function bindTooltips(root: HTMLElement, options: {
   view.addEventListener('resize', () => activeTooltip?.reposition(), { signal: events.signal });
   scan(root);
   return {
+    dismiss() {
+      hoverReadyUntil = 0;
+      activeTooltip?.hide();
+    },
     refreshShortcuts() {
       prepare(root);
       for (const element of root.querySelectorAll<HTMLElement>('[data-tooltip-command]')) prepare(element);

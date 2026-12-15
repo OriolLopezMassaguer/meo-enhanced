@@ -193,7 +193,7 @@ const controller = createPanelSessionController(createPanelSessionControllerPara
   overrides: { viewNavigation }
 }) as never);
 try {
-  for (const source of [undefined, 'preview']) {
+  for (const source of [undefined, 'preview'] as const) {
     commands.length = 0;
     await controller.handleMessage({ type: 'openLink', href: './CONTRIBUTING.md#guide', ...(source ? { source } : {}) });
     assert.equal(commands.length, 1);

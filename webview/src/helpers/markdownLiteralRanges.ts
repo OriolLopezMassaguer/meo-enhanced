@@ -1,5 +1,5 @@
 import type { EditorState } from '@codemirror/state';
-import type { Tree } from '@lezer/common';
+import { TreeBuffer, type Tree } from '@lezer/common';
 import { markdownStructureIdentity } from '../editor/markdownStructure';
 import type { MarkdownLiteralRange } from '../../../src/foundation/markdownDocumentContext';
 
@@ -18,7 +18,19 @@ export function collectMarkdownLiteralRanges(state: EditorState, tree: Tree, sco
   if (cached) return cached;
   const ranges: SourceRange[] = [];
   const codeTags: Array<{ from: number; to: number; name: string }> = [];
-  tree.iterate({ ...scope, enter(node) {
+  const readPacked = !scope && state.doc.lines >= 8_000;
+  // A SyntaxNode exposes its end through a prototype getter. Spreading the
+  // node loses that bound and visits the entire suffix on each local edit.
+  tree.iterate({ from: scope?.from, to: scope?.to, enter(node) {
+    if (readPacked && (node.name === 'Paragraph' || node.name === 'Table')) {
+      const block = node.tree;
+      const buffer = block?.children[0];
+      if (block && block.children.length === 1 && buffer instanceof TreeBuffer) {
+        const start = ranges.length;
+        if (appendPackedLiterals(buffer, node.from + block.positions[0]!, ranges)) return false;
+        ranges.length = start;
+      }
+    }
     if (node.name === 'InlineHTMLCode') {
       ranges.push({ from: node.from, to: node.to, htmlCode: { from: node.node.firstChild!.to, to: node.node.lastChild!.from } });
       return false;
@@ -46,4 +58,19 @@ export function collectMarkdownLiteralRanges(state: EditorState, tree: Tree, sco
   ranges.sort((left, right) => left.from - right.from || left.to - right.to);
   if (!scope) cache.set(identity, ranges);
   return ranges;
+}
+
+// TreeBuffer stores [type, from, to, subtreeEnd]. Leave rich metadata and
+// tags that can span paragraphs to the normal cursor walk.
+function appendPackedLiterals(buffer: TreeBuffer, offset: number, ranges: SourceRange[]): boolean {
+  const data = buffer.buffer;
+  for (let i = 0; i < data.length;) {
+    const name = buffer.set.types[data[i]!]!.name;
+    if (name === 'HTMLTag' || name === 'InlineHTMLCode' || name === 'Subscript' || name === 'Superscript') return false;
+    if (literalNodes.has(name)) {
+      ranges.push({ from: offset + data[i + 1]!, to: offset + data[i + 2]! });
+      i = data[i + 3]!;
+    } else i += 4;
+  }
+  return true;
 }

@@ -164,8 +164,14 @@ async function checkInlineActionAlignment(page: import('puppeteer-core').Page): 
           await page.waitForSelector(clear, { visible: true });
           const metrics = await page.$eval(clear, button => {
             const view = (window as any).__linkEditor.view;
-            const ink = view.coordsForChar(view.state.selection.main.head)!;
+            // The clear action sits between the last URL character and ')'. A soft
+            // wrap can put it on the next visual line with the closing delimiter.
+            const last = view.state.selection.main.head;
+            const before = view.coordsForChar(last)!;
+            const after = view.coordsForChar(last + 1)!;
             const icon = button.querySelector('svg')!.getBoundingClientRect();
+            const ink = icon.top >= before.bottom ? after : before;
+            if (icon.bottom <= ink.top || icon.top >= ink.bottom) throw Error('Clear action detached from both adjacent glyphs');
             return { delta: (icon.top + icon.bottom - ink.top - ink.bottom) / 2,
               height: button.closest('.cm-line')!.getBoundingClientRect().height };
           });

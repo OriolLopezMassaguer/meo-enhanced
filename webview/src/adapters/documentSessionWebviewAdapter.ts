@@ -1,5 +1,7 @@
 import type { HostToWebviewMessage, WebviewToHostMessage } from '../../../src/protocol/messages';
 import type { DocumentPresentationSource, DocumentSessionInput } from '../../../src/application/documentSession';
+import { DOCUMENT_SESSION_REQUEST_TIMEOUT_MS } from '../../../src/protocol/documentSession';
+import type { RequestLifecycleOptions } from './requestLifecycle';
 import type { DocumentReloadedFromDiskMessage } from '../../../src/protocol/documentSync';
 import type { InitMessage } from '../../../src/protocol/readyInit';
 import { createDocumentSessionRuntime, type DocumentSessionRuntime } from './documentSessionRuntime';
@@ -35,7 +37,9 @@ export type DocumentSessionWebviewAdapterDependencies = {
     source: DocumentPresentationSource
   ) => boolean | void | Promise<boolean | void>;
   readonly restoreReloadedView: (message: DocumentReloadedFromDiskMessage) => void;
-  readonly showNotice: (notice: DocumentSessionNotice) => void;
+  readonly showNotice: (notice: DocumentSessionNotice, detail?: string) => void;
+  readonly clearNotice?: (kind: 'change' | 'save') => void;
+  readonly requestOptions?: RequestLifecycleOptions;
   readonly reportUnexpectedError: (context: string, error: unknown) => void;
 };
 
@@ -46,13 +50,53 @@ export type DocumentSessionWebviewAdapterDependencies = {
 export function createDocumentSessionWebviewAdapter(
   dependencies: DocumentSessionWebviewAdapterDependencies
 ): DocumentSessionWebviewAdapter {
-  const transport = createDocumentSessionTransport(dependencies.postMessage);
+  const transport = createDocumentSessionTransport(dependencies.postMessage, dependencies.requestOptions);
+  const schedule = dependencies.requestOptions?.scheduleTimeout ?? globalThis.setTimeout.bind(globalThis);
+  const cancel = dependencies.requestOptions?.cancelTimeout
+    ?? ((id: unknown) => globalThis.clearTimeout(id as ReturnType<typeof setTimeout>));
+  // Only the in-flight transport receipt lives here. The coordinator owns
+  // the pending change and can keep accepting input while its receipt is missing.
+  let receipt: { id: string; base: number; timer: unknown } | null = null;
+  const retire = () => {
+    if (receipt) cancel(receipt.timer);
+    receipt = null;
+  };
+  const confirmMissingReceipt = async (id: string) => {
+    if (disposed || receipt?.id !== id) return;
+    // The Host serializes this read behind applyEdit. Never replay on a timeout.
+    const snapshot = await transport.execute({ type: 'requestRevision' });
+    if (disposed || receipt?.id !== id) return;
+    if (snapshot.type === 'hostRevisionChanged' && typeof snapshot.text === 'string' && snapshot.version >= receipt.base) {
+      acceptSessionMessage({ type: 'docChanged', text: snapshot.text, version: snapshot.version, rejectedRequestId: id });
+    } else {
+      retire();
+      enqueueSession('unconfirmed Change', [{ type: 'resyncFailed' }], async receipts => {
+        await runtime.handle({ type: 'resyncFailed' }, () => { receipts[0]!.accepted = true; });
+        if (!disposed) dependencies.showNotice('resync-failed');
+      });
+    }
+  };
   const runtime = createDocumentSessionRuntime({
     pageId: dependencies.pageId,
-    postMessage: dependencies.postMessage,
+    postMessage(message) {
+      if (message.type !== 'applyChanges') return dependencies.postMessage(message);
+      retire();
+      const id = message.requestId;
+      const check = () => void confirmMissingReceipt(id).catch(error => dependencies.reportUnexpectedError('confirm change', error));
+      const timer = schedule(check, dependencies.requestOptions?.timeoutMs ?? DOCUMENT_SESSION_REQUEST_TIMEOUT_MS);
+      receipt = { id, base: message.baseVersion, timer };
+      try { dependencies.postMessage(message); }
+      catch { cancel(timer); check(); }
+    },
     presentText: dependencies.presentText,
-    executeRemote: (action) => transport.execute(action),
-    showNotice: dependencies.showNotice
+    async executeRemote(action) {
+      const pending = receipt;
+      const input = await transport.execute(action);
+      if (pending && receipt === pending && input.type === 'hostRevisionChanged' && input.version >= pending.base) retire();
+      return input;
+    },
+    showNotice: dependencies.showNotice,
+    clearNotice: dependencies.clearNotice
   });
   let operation: Promise<void> = Promise.resolve();
   let started = false;
@@ -116,7 +160,11 @@ export function createDocumentSessionWebviewAdapter(
       return true;
     }
     if (message.type === 'docChanged') {
+      const rejected = message.rejectedRequestId !== undefined;
+      if (rejected && (!receipt || receipt.id !== message.rejectedRequestId || message.version < receipt.base)) return true;
+      if (receipt && (rejected || message.version > receipt.base)) retire();
       const input = {
+        ...(rejected ? { rejectedChange: true } : {}),
         type: 'hostRevisionChanged',
         version: message.version,
         text: message.text
@@ -127,6 +175,8 @@ export function createDocumentSessionWebviewAdapter(
       return true;
     }
     if (message.type === 'applied') {
+      if (!receipt || receipt.id !== message.requestId || message.version <= receipt.base) return true;
+      retire();
       const input = {
         type: 'hostChangeApplied',
         version: message.version
@@ -137,6 +187,7 @@ export function createDocumentSessionWebviewAdapter(
       return true;
     }
     if (message.type === 'documentReloadedFromDisk') {
+      if (receipt && message.version >= receipt.base) retire();
       enqueueSession('document reload', [], async () => {
         const completions = await runtime.handle({
           type: 'hostReloadedFromDisk',
@@ -240,6 +291,7 @@ export function createDocumentSessionWebviewAdapter(
     dispose() {
       if (disposed) return;
       disposed = true;
+      retire();
       const pendingInputs = pendingSessionOperations
         .flatMap(pending => pending.inputs)
         .filter(receipt => !receipt.accepted)

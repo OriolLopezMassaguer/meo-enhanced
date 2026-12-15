@@ -77,6 +77,7 @@ export type UiStrings = Readonly<{
   criticFilterLabel: string;
   criticInsertLabel: string;
   criticResetFilters: string;
+  boldHeadingsDescription: string;
   showComments: string;
   previewCommentsShow: string;
   previewCommentsHide: string;
@@ -112,6 +113,7 @@ export type UiStrings = Readonly<{
   exportHtmlWithContents: string;
   exportPdfWithContents: string;
   exportDocxWithContents: string;
+  exportZip: string;
   findAndReplace: string;
   more: string;
   moreTools: string;
@@ -129,6 +131,7 @@ export type UiStrings = Readonly<{
   interfaceLanguage: string;
   showLineNumbers: string;
   foldLongCodeBlocks: string;
+  foldLongCodeBlocksDescription: string;
   largeDocumentStartup: string;
   largeDocumentStartupDescription: string;
   largeDocumentStartupHint: string;
@@ -139,6 +142,7 @@ export type UiStrings = Readonly<{
   clearFind: string;
   clearReplace: string;
   wholeWord: string;
+  regex: { label: string; pending: string; preview: string; invalid: string; limit: string; timeout: string; unavailable: string; replacement: string };
   caseSensitive: string;
   previousMatch: string;
   nextMatch: string;
@@ -213,6 +217,13 @@ export type UiStrings = Readonly<{
   jumpToFootnote: (number: number) => string;
   jumpToFootnoteReference: (number: number) => string;
   indentedCodeBlockLabel: string;
+  moreBlockActions: string;
+  copyMarkdown: string;
+  exportSvg: string;
+  exportSvgFailed: string;
+  replaceImage: string;
+  replaceImageFailed: string;
+  copyImageAddress: string;
   copyCode: string;
   copyImage: string;
   copyingImage: string;
@@ -284,8 +295,7 @@ export type UiStrings = Readonly<{
   htmlUnsupportedStyle: (name: string) => string;
   htmlInvalidValue: (name: string) => string;
   htmlBlockedUrl: (name: string) => string;
-  formatHtml: string;
-  formatMath: string;
+  formatBlock: string;
   formattingMath: string;
   formattedMath: string;
   mathFormatUnchanged: string;
@@ -356,8 +366,8 @@ export type UiStrings = Readonly<{
   bulletList: string;
   numberedList: string;
   task: string;
-  showOutlineLeft: string;
-  showOutlineRight: string;
+  showOutline: string;
+  hideOutline: string;
   codeBlock: string;
   quote: string;
   horizontalRule: string;
@@ -365,8 +375,8 @@ export type UiStrings = Readonly<{
   wikiLink: string;
   image: string;
   table: string;
-  line: string;
   goToLine: string;
+  lineNumber: string;
   alignSourceToPreview: string;
   alignPreviewToSource: string;
   save: string;
@@ -428,6 +438,7 @@ export type UiStrings = Readonly<{
   dismissNotification: string;
   dismissNotificationButton: string;
   commentSelectionBlocked: string;
+  tablePasteLimit: string;
   noticeInfoTitle: string;
   noticeWarningTitle: string;
   noticeErrorTitle: string;
@@ -436,6 +447,12 @@ export type UiStrings = Readonly<{
   noticeLiveRenderIssueTitle: string;
   noticeEditorLoadFailedTitle: string;
   noticeDocumentSyncFailedTitle: string;
+  changeRejectedNotice: string;
+  saveFailureTitle: string;
+  saveUnconfirmedTitle: string;
+  saveUnconfirmedNotice: string;
+  saveFailureNotice: Record<'save-failed' | 'stale-revision' | 'save-rejected' | 'save-read-failed' | 'save-mismatch', string>;
+  retrySave: string;
   noticeExternalConflictTitle: string;
   noticeReloadDiskFailedTitle: string;
   noticeExternalFileModifiedTitle: string;
@@ -470,6 +487,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
   en: Object.freeze({
     auto: 'Auto', light: 'Light', dark: 'Dark', previewTitle: 'Markdown Preview',
     previewAppearance: 'Preview theme', previewSourceColoring: 'Preview source coloring', boldHeadings: 'Bold headings', criticMarkup: 'Highlight CriticMarkup', criticMarkupDescription: 'Color {++add++}, {--delete--}, {~~old~>new~~}, {==mark==} and {>>note<<} in Live and Source. Off shows them as plain text; Preview is not affected.', criticAccept: 'Accept', criticReject: 'Reject', criticComment: 'Add CriticMarkup comment', criticComments: 'CriticMarkup comments', criticCommentsEmpty: 'No comments in this document.', criticAuthor: 'CriticMarkup author', criticAuthorDescription: 'Name written after @ in new comments. Leave empty to omit it.', criticAcceptAll: 'Accept all', criticRejectAll: 'Reject all', criticHideResolved: 'Hide resolved', criticMarkResolved: 'Mark comment as resolved', criticReview: 'Review', criticChanges: 'Changes', criticChangesEmpty: 'No tracked changes.', criticKindAdd: 'Additions', criticKindDel: 'Deletions', criticKindSub: 'Substitutions', criticKindHl: 'Highlights', criticKindComment: 'Comments', criticInsertAdd: 'Add CriticMarkup addition', criticInsertDel: 'Add CriticMarkup deletion', criticInsertSub: 'Add CriticMarkup substitution', criticInsertHl: 'Add CriticMarkup highlight', criticNoType: 'No type', criticFilterLabel: 'Filter by mark type', criticInsertLabel: 'Insert', criticResetFilters: 'Show all', showComments: 'HTML comments', previewCommentsShow: 'Show', previewCommentsHide: 'Hide',
+    boldHeadingsDescription: 'Applies to Live and Source. Preview keeps its own heading styles.',
     latexMathDelimiters: 'LaTeX math delimiters',
     latexMathDelimitersShort: 'LaTeX math delimiters',
     latexMathDelimitersDescription: String.raw`When enabled, recognize \(...\) as inline math and \[...\] as display math.`,
@@ -502,16 +520,21 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     previewFailed: 'Preview generation failed', previewTools: 'Preview tools', exportDocument: 'Export as…',
     exportHtml: 'Export as HTML', exportPdf: 'Export as PDF', exportDocx: 'Export as Word', exportAsHtml: 'Export as HTML',
     exportAsPdf: 'Export as PDF', exportAsDocx: 'Export as Word document', exportHtmlWithContents: 'Export as HTML with Contents',
-    exportPdfWithContents: 'Export as PDF with Contents', exportDocxWithContents: 'Export as Word with Contents', findAndReplace: 'Find and replace', more: 'Settings',
+    exportPdfWithContents: 'Export as PDF with Contents', exportDocxWithContents: 'Export as Word with Contents', exportZip: 'Export ZIP with attachments', findAndReplace: 'Find and replace', more: 'Settings',
     moreTools: 'Settings', toolbarOverflow: 'More tools', supportHeading: 'Feedback & support', feedbackPrompt: 'Having trouble or ideas?', reportIssue: 'Feedback', sponsorProject: 'Support the project', sponsorAction: 'Sponsor',
     editorAppearance: 'UI theme', editorFontSize: 'Font size',
     custom: 'Custom', decreaseFontSize: 'Decrease font size', increaseFontSize: 'Increase font size',
     interfaceLanguage: 'Language', showLineNumbers: 'Show line numbers',
     foldLongCodeBlocks: 'Fold long code blocks', largeDocumentStartup: 'Large document opening: prefer Source',
+    foldLongCodeBlocksDescription: 'In Live mode, code blocks longer than 18 lines show only the first 10 lines by default. Expand them to see the rest.',
     largeDocumentStartupDescription: 'When enabled, open large documents in Source mode. When disabled, remember your last mode. You can always switch modes; automatic performance optimizations remain active.',
     largeDocumentStartupHint: 'Only changes how large documents open. When off, use your last mode; automatic performance optimizations remain active.',
     stickyTableHeader: 'Keep table headers visible',
     findAndReplacePanel: 'Find and replace', find: 'Find', replace: 'Replace',
+    regex: { label: 'Regular expression', pending: 'Searching…', preview: 'Regular expressions are available in Live and Source.',
+      invalid: 'Invalid regular expression', limit: 'Pattern, document or result exceeds the safety limit.',
+      timeout: 'Search timed out. Simplify the expression.', unavailable: 'The search worker could not start.',
+      replacement: 'Use $1, $<name>, $& or $$ in replacements.' },
     clearFind: 'Clear Find', clearReplace: 'Clear Replace', wholeWord: 'Whole word',
     caseSensitive: 'Case sensitive', previousMatch: 'Previous match', nextMatch: 'Next match',
     closeFind: 'Close Find', replaceCurrentMatch: 'Replace current match',
@@ -549,7 +572,10 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     jumpToFootnote: (number: number) => `Jump to footnote ${number}`,
     jumpToFootnoteReference: (number: number) => `Jump to footnote reference ${number}`,
     indentedCodeBlockLabel: 'Indented code block',
-    copyCode: 'Copy source', copyImage: 'Copy as image', copyingImage: 'Copying image…', copiedImage: 'Image copied', copyImageFailed: 'Could not copy image. Try again.', copied: 'copied', copy: 'copy', selectAllCode: 'Select all code', all: 'all',
+    moreBlockActions: 'More actions', copyMarkdown: 'Copy as Markdown',
+    exportSvg: 'Export SVG', exportSvgFailed: 'Could not export this diagram as SVG.',
+    replaceImage: 'Replace…', replaceImageFailed: 'Could not replace this image.', copyImageAddress: 'Copy image address',
+    copyCode: 'Copy source', copyImage: 'Copy as image', copyingImage: 'Copying image…', copiedImage: 'Image copied', copyImageFailed: 'Could not copy image. Try again.', copied: 'copied', copy: 'copy', selectAllCode: 'Select all', all: 'all',
     pasteOptions: 'Paste options', pasteKeepFormatting: 'Keep supported formatting', pasteKeepText: 'Keep text only',
     quickFix: 'Quick fix', quickFixLoading: 'Looking for fixes…', quickFixNone: 'No quick fixes available',
     codeLines: (count: number) => `${count} lines`,
@@ -573,7 +599,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     mermaidSideBySideAction: 'Switch to columns', mermaidStackedAction: 'Switch to rows',
     mermaidCurrentPreview: 'Current diagram', mermaidResizePreview: 'Resize source and preview',
     mermaidNarrowLayout: 'Stacked layout is used in a narrow editor',
-    openWithSystemApp: 'Open with system app', fullscreenImage: 'Fullscreen image', refreshImage: 'Refresh image', openImageInBrowser: 'Open image in browser', refreshImageFailed: 'Could not refresh image. Try again.',
+    openWithSystemApp: 'Open with system app', fullscreenImage: 'Fullscreen image', refreshImage: 'Refresh', openImageInBrowser: 'Open in browser', refreshImageFailed: 'Could not refresh image. Try again.',
     colorLabel: (value: string) => `Color ${value}`,
     adjustColor: (value: string) => `Adjust color ${value}`,
     colorControls: (value: string) => `Color controls for ${value}`,
@@ -587,8 +613,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     htmlUnsupportedStyle: (name: string) => `Unsupported style: ${name}`,
     htmlInvalidValue: (name: string) => `Invalid or unsupported value: ${name}`,
     htmlBlockedUrl: (name: string) => `Blocked link or image address: ${name}`,
-    formatHtml: 'Format this HTML fragment',
-    formatMath: 'Format this formula', formattingMath: 'Formatting formula…', formattedMath: 'Formula formatted',
+    formatBlock: 'Format', formattingMath: 'Formatting formula…', formattedMath: 'Formula formatted',
     mathFormatUnchanged: 'No layout changes needed',
     mathFormattedProtected: 'Formula formatted; text, comments and definitions retained',
     mathFormatBoundary: 'Cannot determine formula layout boundaries; source retained',
@@ -629,10 +654,10 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     heading: 'Heading',
     headingLevels: 'Heading levels', headingLevel: (level: number) => `Heading ${level}`,
     bulletList: 'Bullet list', numberedList: 'Numbered list', task: 'Task list',
-    showOutlineLeft: 'Show outline on left', showOutlineRight: 'Show outline on right',
+    showOutline: 'Show outline', hideOutline: 'Hide outline',
     codeBlock: 'Code block', quote: 'Blockquote', horizontalRule: 'Horizontal rule',
-    link: 'Link', wikiLink: 'Wiki link', image: 'Image', table: 'Insert table', line: 'Lines',
-    goToLine: 'Go to line', alignSourceToPreview: 'Align to preview', alignPreviewToSource: 'Align to source', save: 'Save', saveDocument: 'Save document', saveUnsavedChanges: 'Save · Unsaved changes',
+    link: 'Link', wikiLink: 'Wiki link', image: 'Image', table: 'Insert table',
+    lineNumber: 'Line', goToLine: 'Go to line', alignSourceToPreview: 'Align to preview', alignPreviewToSource: 'Align to source', save: 'Save', saveDocument: 'Save document', saveUnsavedChanges: 'Save · Unsaved changes',
     saveAs: 'Save as…', saveAsFailed: 'Save As failed', undo: 'Undo', redo: 'Redo',
     retrySaveAs: 'Retry save as…',
     saveAsResultUnknown: 'Save As result not confirmed',
@@ -691,6 +716,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     changesComparedWith: (summary: string, baseline: string) => `${summary} · Compared with ${baseline}`,
     dismissNotification: 'Dismiss notification',
     dismissNotificationButton: 'Dismiss',
+    tablePasteLimit: 'Paste canceled. The resulting table can have up to 10,000 cells and the clipboard up to 5,000,000 characters. Split the table or paste as plain text.',
     commentSelectionBlocked: 'The selection contains a comment or code. Narrow the selection and try again.',
     noticeInfoTitle: 'Status',
     noticeWarningTitle: 'Action needed',
@@ -700,6 +726,18 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     noticeLiveRenderIssueTitle: 'Live rendering interrupted',
     noticeEditorLoadFailedTitle: 'Editor failed to load',
     noticeDocumentSyncFailedTitle: 'Document sync failed',
+    changeRejectedNotice: 'VS Code did not apply the edit. Your draft is still here. Retry saving or save a copy.',
+    saveFailureTitle: 'Could not save the document',
+    saveFailureNotice: {
+      'save-failed': 'Could not verify the saved file. Check the file before retrying, or save a copy.',
+      'stale-revision': 'The document changed before saving. Review the changes and retry, or save a copy.',
+      'save-rejected': 'VS Code declined the save. Retry or save a copy.',
+      'save-read-failed': 'Could not read the file back after saving. Check the file before retrying.',
+      'save-mismatch': 'The saved text differs from your draft. Check the file or save a separate copy.'
+    },
+    saveUnconfirmedTitle: 'Save not confirmed',
+    saveUnconfirmedNotice: 'The save may still be in progress. Check the file before trying again.',
+    retrySave: 'Retry save',
     noticeExternalConflictTitle: 'External change detected',
     noticeReloadDiskFailedTitle: 'Disk reload failed',
     noticeExternalFileModifiedTitle: 'File changed on disk',
@@ -732,6 +770,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
   'zh-CN': Object.freeze({
     auto: '自动', light: '浅色', dark: '深色', previewTitle: 'Markdown 预览',
     previewAppearance: '预览主题', previewSourceColoring: '预览源码着色', boldHeadings: '标题加粗', criticMarkup: '高亮 CriticMarkup', criticMarkupDescription: '在实时和源码模式中为 {++增加++}、{--删除--}、{~~旧~>新~~}、{==标记==} 和 {>>批注<<} 着色；关闭时按普通文本显示，预览不受影响。', criticAccept: '接受', criticReject: '拒绝', criticComment: '添加修订批注', criticComments: '修订批注', criticCommentsEmpty: '文档中没有批注。', criticAuthor: '修订作者', criticAuthorDescription: '新批注中 @ 后的名字；留空则省略。', criticAcceptAll: '全部接受', criticRejectAll: '全部拒绝', criticHideResolved: '隐藏已解决', criticMarkResolved: '标记批注为已解决', criticReview: '审阅', criticChanges: '修订', criticChangesEmpty: '没有修订。', criticKindAdd: '新增', criticKindDel: '删除', criticKindSub: '替换', criticKindHl: '高亮', criticKindComment: '批注', criticInsertAdd: '添加修订新增', criticInsertDel: '添加修订删除', criticInsertSub: '添加修订替换', criticInsertHl: '添加修订高亮', criticNoType: '无类型', criticFilterLabel: '按标记类型筛选', criticInsertLabel: '插入', criticResetFilters: '显示全部', showComments: 'HTML 注释', previewCommentsShow: '显示', previewCommentsHide: '隐藏',
+    boldHeadingsDescription: '仅影响实时和源码模式。预览模式保留自身的标题样式。',
     latexMathDelimiters: 'LaTeX 风格公式定界符',
     latexMathDelimitersShort: 'LaTeX 风格公式',
     latexMathDelimitersDescription: '开启后，将 \\(...\\) 识别为行内公式，将 \\[...\\] 识别为块级公式。',
@@ -764,18 +803,23 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     previewFailed: '预览生成失败', previewTools: '预览工具', exportDocument: '导出为…', exportHtml: '导出为 HTML',
     exportPdf: '导出为 PDF', exportDocx: '导出为 Word', exportAsHtml: '导出为 HTML', exportAsPdf: '导出为 PDF',
     exportAsDocx: '导出为 Word 文档', exportHtmlWithContents: '导出为 HTML（含目录）', exportPdfWithContents: '导出为 PDF（含目录）',
-    exportDocxWithContents: '导出为 Word（含目录）',
+    exportDocxWithContents: '导出为 Word（含目录）', exportZip: '导出为 ZIP（含引用附件）',
     findAndReplace: '查找和替换', more: '设置', moreTools: '设置', toolbarOverflow: '更多工具',
     supportHeading: '反馈与支持', feedbackPrompt: '遇到问题或有建议？', reportIssue: '去反馈', sponsorProject: '支持项目', sponsorAction: '去赞助',
     editorAppearance: '界面主题', editorFontSize: '字号大小', custom: '自定义',
     decreaseFontSize: '减小字号', increaseFontSize: '增大字号',
     interfaceLanguage: '界面语言', showLineNumbers: '显示行号',
     foldLongCodeBlocks: '折叠长代码块', largeDocumentStartup: '大文档打开方式：优先源码',
+    foldLongCodeBlocksDescription: '实时模式下，超过 18 行的代码块默认只显示前 10 行，可手动展开。',
     largeDocumentStartupDescription: '开启后，大文档优先以源码模式打开；关闭后，沿用上次选择的模式。仍可随时切换模式，各模式的自动性能优化照常启用。',
     largeDocumentStartupHint: '只影响大文档的打开方式。关闭后沿用上次选择，自动性能优化照常启用。',
     stickyTableHeader: '表格浮动表头',
     findAndReplacePanel: '查找和替换', find: '查找',
     replace: '替换', clearFind: '清除查找内容', clearReplace: '清除替换内容',
+    regex: { label: '正则表达式', pending: '查找中…', preview: '正则查找仅在实时和源码模式可用。',
+      invalid: '正则表达式无效', limit: '表达式、文档或结果超出安全上限。',
+      timeout: '查找超时，请简化表达式。', unavailable: '无法启动查找线程。',
+      replacement: '替换时可使用 $1、$<名称>、$& 或 $$。' },
     wholeWord: '全字匹配', caseSensitive: '区分大小写', previousMatch: '上一个匹配项',
     nextMatch: '下一个匹配项', closeFind: '关闭查找', replaceCurrentMatch: '替换当前匹配项',
     replaceAllMatches: '替换全部匹配项', noMatches: '无匹配项', enterText: '请输入文本',
@@ -812,7 +856,10 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     jumpToFootnote: (number: number) => `跳转到脚注 ${number}`,
     jumpToFootnoteReference: (number: number) => `跳转到脚注引用 ${number}`,
     indentedCodeBlockLabel: '缩进代码块',
-    copyCode: '复制源码', copyImage: '复制为图片', copyingImage: '正在复制图片…', copiedImage: '已复制图片', copyImageFailed: '无法复制图片，请重试。', copied: '已复制', copy: '复制', selectAllCode: '全选代码', all: '全选',
+    moreBlockActions: '更多操作', copyMarkdown: '复制为 Markdown',
+    exportSvg: '导出 SVG', exportSvgFailed: '无法将此图表导出为 SVG。',
+    replaceImage: '替换…', replaceImageFailed: '无法替换此图片。', copyImageAddress: '复制图片地址',
+    copyCode: '复制源码', copyImage: '复制为图片', copyingImage: '正在复制图片…', copiedImage: '已复制图片', copyImageFailed: '无法复制图片，请重试。', copied: '已复制', copy: '复制', selectAllCode: '全选', all: '全选',
     pasteOptions: '粘贴选项', pasteKeepFormatting: '保留常用格式', pasteKeepText: '仅保留文字',
     quickFix: '快速修复', quickFixLoading: '正在查找修复…', quickFixNone: '没有可用的快速修复',
     codeLines: (count: number) => `${count} 行`,
@@ -851,7 +898,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
       };
       return `Mermaid 错误：${runtimeMessages[message] ?? `暂时无法渲染图表。\n原始错误：${message}`}`;
     },
-    openWithSystemApp: '使用系统应用打开', fullscreenImage: '全屏查看图片', refreshImage: '刷新图片', openImageInBrowser: '在浏览器中打开图片', refreshImageFailed: '无法刷新图片，请重试。',
+    openWithSystemApp: '使用系统应用打开', fullscreenImage: '全屏查看图片', refreshImage: '刷新', openImageInBrowser: '用浏览器打开', refreshImageFailed: '无法刷新图片，请重试。',
     colorLabel: (value: string) => `颜色 ${value}`,
     adjustColor: (value: string) => `调整颜色 ${value}`,
     colorControls: (value: string) => `${value} 的颜色调整器`,
@@ -865,8 +912,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     htmlUnsupportedStyle: (name: string) => `不支持的样式：${name}`,
     htmlInvalidValue: (name: string) => `值无效或不受支持：${name}`,
     htmlBlockedUrl: (name: string) => `已拦截的链接或图片地址：${name}`,
-    formatHtml: '格式化当前 HTML 片段',
-    formatMath: '格式化当前公式', formattingMath: '正在格式化公式…', formattedMath: '公式已格式化',
+    formatBlock: '格式化', formattingMath: '正在格式化公式…', formattedMath: '公式已格式化',
     mathFormatUnchanged: '无需调整布局',
     mathFormattedProtected: '公式已格式化，文字、注释和宏定义已保留',
     mathFormatBoundary: '无法确定公式的布局边界，已保留原文',
@@ -906,10 +952,10 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     alignColumnLeftShort: '左对齐', alignColumnCenterShort: '居中', alignColumnRightShort: '右对齐',
     heading: '标题', headingLevels: '标题级别',
     headingLevel: (level: number) => `${level} 级标题`, bulletList: '无序列表',
-    numberedList: '有序列表', task: '任务列表', showOutlineLeft: '在左侧显示目录',
-    showOutlineRight: '在右侧显示目录', codeBlock: '代码块', quote: '引用',
+    numberedList: '有序列表', task: '任务列表', showOutline: '展开目录',
+    hideOutline: '收起目录', codeBlock: '代码块', quote: '引用',
     horizontalRule: '分隔线', link: '链接', wikiLink: 'Wiki 链接', image: '图片', table: '插入表格',
-    line: '行号', goToLine: '跳转到行', alignSourceToPreview: '按预览对齐', alignPreviewToSource: '按源码对齐', save: '保存', saveDocument: '保存文档', saveUnsavedChanges: '保存 · 有未保存的更改',
+    lineNumber: '行号', goToLine: '跳转到行', alignSourceToPreview: '按预览对齐', alignPreviewToSource: '按源码对齐', save: '保存', saveDocument: '保存文档', saveUnsavedChanges: '保存 · 有未保存的更改',
     saveAs: '另存为…', saveAsFailed: '另存为失败', undo: '撤销', redo: '重做',
     retrySaveAs: '重试另存为…',
     saveAsResultUnknown: '尚未确认另存为结果',
@@ -966,6 +1012,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     changesComparedWith: (summary: string, baseline: string) => `${summary} · 与${baseline}对比`,
     dismissNotification: '关闭通知',
     dismissNotificationButton: '关闭',
+    tablePasteLimit: '未粘贴。粘贴后的表格最多可有 10,000 个单元格，剪贴板内容最多 5,000,000 个字符。请拆分表格或粘贴为纯文本。',
     commentSelectionBlocked: '选区包含已有注释或代码，请缩小选区后重试。',
     noticeInfoTitle: '状态',
     noticeWarningTitle: '需要处理',
@@ -975,6 +1022,18 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     noticeLiveRenderIssueTitle: '实时渲染暂时中断',
     noticeEditorLoadFailedTitle: '编辑器加载失败',
     noticeDocumentSyncFailedTitle: '文档同步失败',
+    changeRejectedNotice: 'VS Code 未应用这次编辑。本地草稿已保留，可以重试保存或另存副本。',
+    saveFailureTitle: '文档保存失败',
+    saveFailureNotice: {
+      'save-failed': '未能确认文件已正确保存。请检查文件后重试，或另存副本。',
+      'stale-revision': '保存前文档已发生变化。请核对改动后重试，或另存副本。',
+      'save-rejected': 'VS Code 未接受本次保存。请重试或另存副本。',
+      'save-read-failed': '保存后无法重新读取文件。请检查文件内容后再重试。',
+      'save-mismatch': '保存后的文件与当前草稿不一致。请核对文件，或将草稿另存为副本。'
+    },
+    saveUnconfirmedTitle: '尚未确认保存结果',
+    saveUnconfirmedNotice: '保存可能仍在进行中，请先检查目标文件再重试。',
+    retrySave: '重试保存',
     noticeExternalConflictTitle: '检测到外部修改',
     noticeReloadDiskFailedTitle: '磁盘重新加载失败',
     noticeExternalFileModifiedTitle: '磁盘文件已修改',

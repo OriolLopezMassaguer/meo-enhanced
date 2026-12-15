@@ -204,6 +204,65 @@ async function main(): Promise<void> {
       editor.destroy();
     });
     assert.equal(await page.evaluate(() => document.querySelectorAll('.cm-editor').length), 0);
+    // A bracket opened above the viewport still colors every nested pair.
+    // Strings and comments must not affect the depth at a distant line.
+    await page.evaluate(() => {
+      const harness = (window as any).SourceLightweightShikiHarness;
+      harness.applyTheme();
+      const code = ['const root = {', ...Array.from({ length: 1_599 }, (_, i) =>
+        i === 4 ? '  text: "}}]",' : i === 8 ? '  // }' : i % 79 === 0 ? '' : '  item: [1, 2],'), '};'].join('\n');
+      const editor = harness.createEditor({ parent: document.getElementById('app')!,
+        text: '~~~javascript\n' + code + '\n~~~', initialMode: 'live', initialLongCodeBlockFolding: false });
+      (window as any).__liveFence = { editor, code };
+    });
+    await page.waitForFunction(() => (window as any).SourceLightweightShikiHarness
+      .getShikiTokens('javascript', (window as any).__liveFence.code) !== null);
+    const rows = await page.evaluate(async () => {
+      const { editor } = (window as any).__liveFence;
+      const h = (window as any).SourceLightweightShikiHarness;
+      const view = editor.view, samples = [];
+      const colors = h.getShikiThemeMeta().bracketColors;
+      const sample = (number: number) => {
+        const line = view.state.doc.line(number);
+        const pos = line.from + line.text.indexOf(number === 1602 ? '}' : '[');
+        let marks = 0, style = '', pending = false;
+        for (const source of view.state.facet(h.EditorView.decorations)) {
+          if (typeof source !== 'function') continue;
+          source(view).between(0, view.state.doc.length, (from: number, to: number, mark: any) => {
+            if (mark.spec.shikiLanguage !== 'javascript') return;
+            marks++;
+            if (from <= pos && pos < to) {
+              style = mark.spec.attributes.style;
+              pending = !!mark.spec.shikiPending;
+            }
+          });
+        }
+        samples.push({ number, marks, style, pending, expected: 'color:' + colors[number === 1602 ? 0 : 1],
+          visible: view.viewport.from <= pos && pos < view.viewport.to });
+      };
+      for (const number of [900, 1602, 18]) {
+        const pos = view.state.doc.line(number).from;
+        editor.revealSelection(pos, pos, { focusEditor: true, align: 'center' });
+        for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+        sample(number);
+      }
+      // Scroll synchronously before the token worker can return. The extra
+      // row must shift the prior palette without exposing a different color.
+      const from = view.state.doc.line(18).from;
+      view.dispatch({ changes: { from, insert: '  added: 1,\n' } });
+      const target = view.state.doc.line(901).from;
+      view.dispatch({ selection: { anchor: target }, effects: h.EditorView.scrollIntoView(target, { y: 'center' }) });
+      view.measure(false);
+      sample(901);
+      editor.destroy();
+      return samples;
+    });
+    assert.deepEqual(rows.map(row => row.pending), [false, false, false, true], JSON.stringify(rows));
+    for (const row of rows) {
+      assert.equal(row.visible, true);
+      assert.equal(row.style, row.expected, 'Long fences retain bracket depth on line ' + row.number);
+      assert.ok(row.marks < 2_000, 'Do not decorate every token of a distant fence: ' + JSON.stringify(row));
+    }
     assert.equal(await page.evaluate(() => (window as any).SourceLightweightShikiHarness.verifyBatchedTokens()), 64);
   } finally {
     await browser.close();

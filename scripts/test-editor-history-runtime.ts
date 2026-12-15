@@ -12,14 +12,13 @@ import { createEditorHistoryRuntime } from '../webview/src/adapters/editorHistor
 const events: string[] = [];
 const errors: string[] = [];
 let restoreResult: EditorHistoryRestoreAttempt = 'not-rendered';
-let scheduledRetry: (() => void) | null = null;
+const callbacks: { retry?: () => void; isCurrent?: () => boolean } = {};
 let retryCancels = 0;
 let nativeResult: { applied: boolean; changedRange: { from: number; to: number } | null } = {
   applied: true,
   changedRange: { from: 16, to: 16 }
 };
 let releaseNative: (() => void) | null = null;
-let latestRestoreIsCurrent: (() => boolean) | null = null;
 
 const capabilities: EditorHistoryEffectCapabilities = {
   captureContext: () => ({
@@ -37,7 +36,7 @@ const capabilities: EditorHistoryEffectCapabilities = {
     return nativeResult;
   },
   attemptBoundaryRestore(request, isCurrent) {
-    latestRestoreIsCurrent = isCurrent;
+    callbacks.isCurrent = isCurrent;
     events.push(`boundary:${request.replayId}`);
     return restoreResult;
   },
@@ -45,7 +44,7 @@ const capabilities: EditorHistoryEffectCapabilities = {
     events.push(`editor:${request.replayId}:${request.targetPosition ?? 'none'}:${request.previousViewport.scrollTop}`);
   },
   scheduleFocusRetry(run) {
-    scheduledRetry = run;
+    callbacks.retry = run;
     events.push('schedule-retry');
     return () => {
       retryCancels += 1;
@@ -64,10 +63,10 @@ assert.equal(await runtime.dispatch({ type: 'requestReplay', direction: 'undo' }
 await runtime.whenIdle();
 assert.deepEqual(events, ['commit', 'native:undo', 'boundary:1', 'editor:1:16:120']);
 assert.equal(runtime.getState().pendingReplay, null);
-assert.equal(latestRestoreIsCurrent?.(), true);
+assert.equal(callbacks.isCurrent?.(), true);
 await runtime.dispatch({ type: 'cancelRestore' });
 assert.equal(
-  latestRestoreIsCurrent?.(),
+  callbacks.isCurrent?.(),
   false,
   'new user interaction must invalidate delayed restore work after the Application has returned to idle'
 );
@@ -92,7 +91,7 @@ await runtime.dispatch({ type: 'requestReplay', direction: 'undo' });
 assert.deepEqual(events, ['commit', 'native:undo', 'boundary:4', 'schedule-retry']);
 assert.equal(runtime.getState().pendingReplay?.phase, 'restoring');
 restoreResult = 'restored';
-const retry = scheduledRetry;
+const retry = callbacks.retry;
 assert.ok(retry);
 runtime.flushPendingRestore();
 await new Promise((resolve) => setTimeout(resolve, 0));
@@ -106,26 +105,26 @@ await runtime.dispatch({ type: 'requestReplay', direction: 'undo' });
 let presentationSettled = false;
 const presentationCompletion = runtime.whenSettled().then(() => { presentationSettled = true; });
 for (let attempt = 0; attempt < 64; attempt++) {
-  assert.ok(scheduledRetry);
-  scheduledRetry();
+  assert.ok(callbacks.retry);
+  callbacks.retry();
   await Promise.resolve();
 }
 assert.equal(presentationSettled, false, 'Pending presentation cannot exhaust the focus retry budget');
 assert.equal(runtime.getState().pendingReplay?.phase, 'restoring');
 assert.equal(events.some(event => event.startsWith('editor:')), false, 'A generic fallback cannot accept an unfinished presentation');
 restoreResult = 'restored';
-scheduledRetry!();
+callbacks.retry!();
 await presentationCompletion;
 assert.equal(runtime.getState().pendingReplay, null);
 
 events.length = 0;
 restoreResult = 'pending-presentation';
 await runtime.dispatch({ type: 'requestReplay', direction: 'undo' });
-const staleRetry = scheduledRetry;
+const staleRetry = callbacks.retry;
 assert.ok(staleRetry);
 const externalPresentation = runtime.dispatch({ type: 'externalDocumentPresented' });
 assert.equal(
-  latestRestoreIsCurrent?.(),
+  callbacks.isCurrent?.(),
   false,
   'new public input must invalidate delayed restore work before its queued Application turn'
 );
@@ -163,7 +162,7 @@ assert.deepEqual(events, [
 events.length = 0;
 restoreResult = 'retry';
 await runtime.dispatch({ type: 'requestReplay', direction: 'undo' });
-const disposedRetry = scheduledRetry;
+const disposedRetry = callbacks.retry;
 assert.ok(disposedRetry);
 runtime.dispose();
 disposedRetry();
@@ -192,6 +191,7 @@ budgetRuntime.dispose();
 assert.equal(errors.length, 0);
 
 const restoreRequest: EditorHistoryRestoreRequest = {
+  type: 'restoreHistoryInteraction',
   replayId: 99,
   direction: 'undo',
   targetPosition: 7,

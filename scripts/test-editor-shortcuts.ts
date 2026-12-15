@@ -51,7 +51,7 @@ const cases: readonly ShortcutCase[] = [
     name: 'Preview body can Save As without editing the hidden editor',
     focused: false,
     editorSurfaceActive: false,
-    event: { key: 's', code: 'KeyS', ctrlKey: true, shiftKey: true, target: { nodeName: 'BODY' } as EventTarget },
+    event: { key: 's', code: 'KeyS', ctrlKey: true, shiftKey: true, target: Object.assign(new EventTarget(), { nodeName: 'BODY' }) },
     expectedHandled: true,
     expectedEffects: ['saveAs']
   },
@@ -126,34 +126,34 @@ const cases: readonly ShortcutCase[] = [
   {
     name: 'detached table focus leaves body as history shortcut target',
     focused: false,
-    event: { key: 'z', code: 'KeyZ', ctrlKey: true, target: { nodeName: 'BODY' } as EventTarget },
+    event: { key: 'z', code: 'KeyZ', ctrlKey: true, target: Object.assign(new EventTarget(), { nodeName: 'BODY' }) },
     expectedHandled: true,
     expectedEffects: ['undo']
   },
   {
     name: 'body redo restores editor history after detached table focus',
     focused: false,
-    event: { key: 'y', code: 'KeyY', ctrlKey: true, target: { nodeName: 'BODY' } as EventTarget },
+    event: { key: 'y', code: 'KeyY', ctrlKey: true, target: Object.assign(new EventTarget(), { nodeName: 'BODY' }) },
     expectedHandled: true,
     expectedEffects: ['redo']
   },
   {
     name: 'body focus does not steal select all',
     focused: false,
-    event: { key: 'a', code: 'KeyA', ctrlKey: true, target: { nodeName: 'BODY' } as EventTarget },
+    event: { key: 'a', code: 'KeyA', ctrlKey: true, target: Object.assign(new EventTarget(), { nodeName: 'BODY' }) },
     expectedHandled: false
   },
   {
     name: 'other unfocused input keeps its own history',
     focused: false,
-    event: { key: 'z', code: 'KeyZ', ctrlKey: true, target: { nodeName: 'INPUT' } as EventTarget },
+    event: { key: 'z', code: 'KeyZ', ctrlKey: true, target: Object.assign(new EventTarget(), { nodeName: 'INPUT' }) },
     expectedHandled: false
   },
   {
     name: 'Preview body does not replay hidden editor history',
     focused: false,
     editorSurfaceActive: false,
-    event: { key: 'z', code: 'KeyZ', ctrlKey: true, target: { nodeName: 'BODY' } as EventTarget },
+    event: { key: 'z', code: 'KeyZ', ctrlKey: true, target: Object.assign(new EventTarget(), { nodeName: 'BODY' }) },
     expectedHandled: false
   },
   {
@@ -186,9 +186,9 @@ for (const testCase of cases) {
     customShortcuts: undefined,
     platform: testCase.platform ?? 'other',
     requestSave: () => effects.push('save'),
-    requestSaveAs: () => effects.push('saveAs'),
+    requestSaveAs: () => { effects.push('saveAs'); },
     openFindPanel: (target: 'find' | 'replace') => effects.push(`find:${target}`),
-    requestMode: (mode: 'live' | 'source') => effects.push(`mode:${mode}`)
+    requestMode: (mode: 'live' | 'source') => { effects.push(`mode:${mode}`); }
   }, {
     get(target, property, receiver) {
       assert.equal(property in target, true, `${testCase.name}: read undeclared context state ${String(property)}`);

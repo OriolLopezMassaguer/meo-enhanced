@@ -43,6 +43,11 @@ try {
   const text = () => page.evaluate(() => (window as any).editor.getText());
   const selection = () => page.evaluate(() => (window as any).editor.view.state.selection.main.toJSON());
   const command = (id: string) => page.evaluate(id => (window as any).editor.executeCommand(id), id);
+  const assertSuggestionsClosed = async () => {
+    // The popup is attached only on first use. Check after the scheduled input update.
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    assert.equal(await page.$('.meo-input-suggestions:not([hidden])'), null);
+  };
   const waitText = async (expected: string) => {
     try { await page.waitForFunction(expected => (window as any).editor.getText() === expected, { timeout: 5000 }, expected); }
     catch { throw new Error(JSON.stringify({ mode: currentMode, scenario, expected, actual: await text(), selection: await selection(),
@@ -166,7 +171,8 @@ try {
     await waitText('before<!----> after'); await page.keyboard.type('中文'); await waitText('before<!--中文--> after');
     await page.keyboard.press('Tab'); assert.deepEqual(await selection(), { anchor: 15, head: 15 });
     await prepare(mode, '<!--note-->', 6); await page.keyboard.type('/comment');
-    await page.waitForFunction(() => document.querySelector<HTMLElement>('.meo-input-suggestions')!.hidden);
+    await waitText('<!--no/commentte-->');
+    await assertSuggestionsClosed();
     for (const [skipMode, expected] of [['smart', '<!--note-->-->'], ['always', '<!--note-->'], ['off', '<!--note-->-->']]) {
       await prepare(mode, '<!--note-->', 8, 8, { skipMode }); await page.keyboard.type('-->'); await waitText(expected);
     }
@@ -308,7 +314,9 @@ try {
   await prepareCell('`literal`'); await page.evaluate(() => { const input = document.querySelector<HTMLTextAreaElement>('tbody textarea')!; input.setSelectionRange(3, 3); });
   assert.equal(await command('selectionComment'), false); assert.equal((await cell()).value, '`literal`');
   await prepareCell('<!--a>b-->'); await page.evaluate(() => { const input = document.querySelector<HTMLTextAreaElement>('tbody textarea')!; input.setSelectionRange(7, 7); });
-  await page.keyboard.type('/comment'); await page.waitForFunction(() => document.querySelector<HTMLElement>('.meo-input-suggestions')!.hidden);
+  await page.keyboard.type('/comment');
+  assert.equal((await cell()).value, '<!--a>b/comment-->');
+  await assertSuggestionsClosed();
   assert.deepEqual(errors, []);
   console.log('HTML comment production input: commands, slash, caret, source/live, selections, whitespace, templates, pairing, preferences, history and native table focus passed');
 } finally { await closeTestBrowser(browser); }

@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
-import { parser as markdownParser } from '@lezer/markdown';
+import { parser as markdownParser, type LeafBlockParser } from '@lezer/markdown';
+import { periodicMarkdownFragments } from '../foundation/repeatedMarkdownSections';
 import * as vscode from 'vscode';
 import { createHtmlStyleResources } from '../export/htmlStyles';
 import { resolveHtmlStyleResources } from './htmlStyleResources';
@@ -9,7 +10,7 @@ import { exportAssetMimeType } from '../export/assetPaths';
 import { safeDecodeURIComponent } from '../agents/resourceMatching';
 import { WIKI_IMAGE_SCHEME, WIKI_LINK_SCHEME, wikiTargetFromImageSrc } from '../foundation/wikiReference';
 import { resolveWikiResource } from '../host/wikiResources';
-import { canResolveImageFromRoot, getImagePathCandidates } from './imagePaths';
+import { canResolveImageFromRoot, getImagePathCandidates } from '../host/imagePaths';
 import { normalizeLinkDestination, isLikelyLocalLinkDestination } from '../foundation/linkDestination';
 import { markdownPathTarget, resolveMarkdownReference } from '../host/markdownPathTargets';
 import { isMarkdownDocumentPath, MARKDOWN_EDITOR_VIEW_TYPE } from './extensionConfig';
@@ -274,13 +275,53 @@ export async function resolveWebviewImageSrc(
   return readImageAsDataUri(imageUri);
 }
 
-export function collectWebviewImageResources(documentText: string, documentUri: vscode.Uri): {
+// Preserve all block decisions (including nested fences and HTML). Once
+// Lezer has isolated an inline span, only spans with ![ can contain Image.
+const imageParser = markdownParser.configure({ parseInline: [{
+  name: 'SkipImageFreeInline', before: 'Escape',
+  parse(context, _next, position) {
+    return position === context.offset && !context.text.includes('![') ? context.end : -1;
+  }
+}] });
+
+// After all block parsers have finished, a top-level prose paragraph with
+// no image cannot contribute a resource. Omit its tree entirely on a fresh
+// scan. Fragment reuse needs the original sequence of top-level blocks.
+const imageFreeParagraph: LeafBlockParser = {
+  nextLine: () => false,
+  finish: (_context, leaf) => !leaf.content.includes('![')
+};
+const sparseImageParser = imageParser.configure({ parseBlock: [{
+  name: 'SkipImageFreeParagraph', after: 'SetextHeading',
+  leaf: context => context.depth === 1 ? imageFreeParagraph : null
+}] });
+
+type WebviewImageResources = {
   roots: vscode.Uri[];
   localImages: { src: string; filePath: string }[];
-} {
+};
+
+function* scanWebviewImages(documentText: string, documentUri: vscode.Uri, first: number): Generator<void, WebviewImageResources> {
+  // Lezer's Markdown Image always starts with ![. Documents without it
+  // need no syntax tree here, including documents with ordinary links.
+  if (first < 0) return { roots: [], localImages: [] };
+  const last = documentText.lastIndexOf('![');
   const roots = new Map<string, vscode.Uri>();
   const localImages: { src: string; filePath: string }[] = [];
-  markdownParser.parse(documentText).iterate({
+  // A cover image shouldn't make the Host parse an entire book before it
+  // can open the Webview. Keep the full input for multiline labels, titles,
+  // and code fences. Lezer completes the block containing the last marker.
+  const fragments = last >= 1_000_000
+    ? periodicMarkdownFragments(documentText, length => imageParser.parse(documentText.slice(0, length))) : undefined;
+  const parse = fragments?.length ? imageParser.startParse(documentText, fragments) : sparseImageParser.startParse(documentText);
+  parse.stopAt(last);
+  let tree = parse.advance(), blocks = 0;
+  while (!tree) {
+    if (++blocks % 128 === 0) yield;
+    tree = parse.advance();
+  }
+  tree.iterate({
+    from: first, to: last + 2,
     enter(node) {
       if (node.name !== 'Image') {
         return;
@@ -302,6 +343,49 @@ export function collectWebviewImageResources(documentText: string, documentUri: 
     }
   });
   return { roots: Array.from(roots.values()), localImages };
+}
+
+export function collectWebviewImageResources(documentText: string, documentUri: vscode.Uri, first = documentText.indexOf('![')): WebviewImageResources {
+  const scan = scanWebviewImages(documentText, documentUri, first);
+  let result = scan.next();
+  while (!result.done) result = scan.next();
+  return result.value;
+}
+
+// The document directory is already authorized. Only defer dimension hints
+// if *every* possible image uses a plain path within it. This test never
+// authorizes a path or opens a file. Lezer still decides what is an image.
+function onlyDocumentImagePaths(text: string, first: number): boolean {
+  const local = /!\[[^\[\]\\\r\n`<>]{0,512}\]\((?:\.\/)?(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\)/y;
+  for (let at = first; at >= 0; at = text.indexOf('![', local.lastIndex)) {
+    local.lastIndex = at;
+    if (!local.test(text)) return false;
+  }
+  return true;
+}
+
+/** Webview options must be final before setting HTML. For distant images
+ * inside the document directory, the only remaining work is optional sizing.
+ * Yield to the ready handshake and stop an obsolete scan on panel disposal. */
+export function prepareOpeningImageResources(text: string, document: vscode.Uri) {
+  const first = text.indexOf('![');
+  if (first < 65_536 || document.scheme !== 'file' || text.lastIndexOf('![') < 1_000_000
+    || !onlyDocumentImagePaths(text, first)) return collectWebviewImageResources(text, document, first);
+  return {
+    roots: [],
+    localImages: async (disposed: () => boolean) => {
+      const scan = scanWebviewImages(text, document, first);
+      for (;;) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        if (disposed()) return [];
+        const deadline = performance.now() + 6;
+        do {
+          const result = scan.next();
+          if (result.done) return result.value.localImages;
+        } while (performance.now() < deadline);
+      }
+    }
+  };
 }
 
 export function collectWebviewImageResourceRoots(documentText: string, documentUri: vscode.Uri): vscode.Uri[] {

@@ -1,4 +1,5 @@
 import { readDocumentTextProjection } from '../application/documentTextProjection';
+import type { GitBaselinePayload } from '../../../src/protocol/git';
 import { RangeSetBuilder, StateEffect, StateField, EditorState, Transaction, type RangeSet, type Text } from '@codemirror/state';
 import { GutterMarker, gutter, EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { createBackgroundDocumentDiff } from './backgroundDocumentDiff';
@@ -847,9 +848,12 @@ const gitDiffGutterLiveExtension = gutter({
   }
 });
 
-export function gitDiffGutterBaselineExtensions(): any[] {
+export function gitDiffGutterBaselineExtensions(initial?: GitBaselinePayload): any[] {
   return [
-    gitBaselineField,
+    // Baselines received before mount belong to the first document layout.
+    // A later refresh still goes through the anchored transaction and resets
+    // table provenance, neither of which exists before the first editor state.
+    initial ? gitBaselineField.init(() => normalizeBaselineSnapshot(initial)) : gitBaselineField,
     gitDiffLineFlagsField,
     backgroundDiffPlugin
   ];

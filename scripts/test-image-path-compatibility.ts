@@ -89,7 +89,7 @@ try {
     assert.equal(await links.resolveWebviewImageSrc(deferred, note as never, webview as never, { delivery: 'embedded' }), embedded);
     for (const format of ['html', 'pdf', 'docx'] as const) {
       const rendered = await runtime.renderExportHtmlDocument({
-        readingSnapshot: { snapshotId: 'image-compatibility', text: source, appearance: 'light', uiLanguage: 'en', environment: { previewSourceColoring: false } },
+        readingSnapshot: { snapshotId: 'image-compatibility', text: source, appearance: 'light', uiLanguage: 'en', environment: { previewFontFamily: '', previewSourceColoring: false } },
         sourceDocumentPath: note.fsPath, imageSearchRoots: imageRoots,
         outputFilePath: path.join(fixture, `output.${format}`), target: format,
         mermaidRuntimeSrc: '', baseHref: '', title: 'Images', shikiLanguageAssetsRoot: ''

@@ -58,8 +58,8 @@ export function getCurrentVscodeCodeTheme(kind?: vscode.ColorThemeKind): RawVsco
 }
 
 export function getOutlinePosition(): OutlinePosition {
-  const value = vscode.workspace.getConfiguration(EXTENSION_CONFIG_SECTION).get<string>('outline.position', 'right');
-  return value === 'left' ? 'left' : 'right';
+  const value = vscode.workspace.getConfiguration(EXTENSION_CONFIG_SECTION).get<string>('outline.position', 'left');
+  return value === 'right' ? 'right' : 'left';
 }
 
 export function getOutlineVisible(context: vscode.ExtensionContext): boolean {

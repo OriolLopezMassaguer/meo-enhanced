@@ -1,5 +1,6 @@
 import type { createExtensionFeatureSettings } from './extensionFeatureSettings';
-import { createElement, X } from 'lucide';
+import type { createRuleSettings } from './markdownlintSettings';
+import { createElement, ImageDown, Info, Keyboard, LayoutTemplate, Palette, Puzzle, Search, SlidersHorizontal, TextCursorInput, X } from 'lucide';
 import { createAboutSettings } from './aboutSettings';
 import { createCustomShortcutSettings } from './customShortcutSettings';
 import type { EditorEnvironment } from '../../../src/protocol/editorServices';
@@ -12,26 +13,25 @@ import { builtinShortcutConflicts, canBindCommand, commandContext, effectiveShor
 import type { EditingPreferences, EditingPreferencesChange, EditorCommandId, InputSuggestionSetting } from '../../../src/foundation/editingPreferences';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
 import type { EditingPreferencesUpdateResult } from '../../../src/protocol/editingPreferences';
-import { aboutCatalog, commandTitle, commandTitles, customShortcutTitle, generalSearchKeywords, imageLocationSearchKeywords, modeOptions, nativeShortcutLabels, normalizeSettingsSearch, sectionTitles, settingsSearchMatches, settingsText, shortcutSearchKeywords, shortcutSections, shortcutDescriptions, tablePasteContexts, typingCatalog, typingSearchKeywords, typingSections, type SettingsTab } from '../application/settingsCatalog';
+import { aboutCatalog, commandTitle, commandTitles, customShortcutTitle, generalSearchKeywords, generalSections, imageLocationSearchKeywords, modeOptions, nativeShortcutLabels, normalizeSettingsSearch, sectionTitles, settingsCategories, settingsSearchMatches, settingsText, shortcutSearchKeywords, shortcutSections, shortcutDescriptions, tablePasteContexts, typingCatalog, typingSearchKeywords, typingSections, type SettingsTab } from '../application/settingsCatalog';
 
 type Section = keyof typeof sectionTitles;
 export type GeneralSetting = {
+  readonly enabled?: () => boolean;
   readonly parent?: keyof typeof generalSearchKeywords;
-  readonly id: keyof typeof generalSearchKeywords; readonly section: 'display' | 'math' | 'opening' | 'interface'; readonly title: string; readonly description?: string;
+  readonly id: keyof typeof generalSearchKeywords; readonly section: typeof generalSections[number]; readonly title: string; readonly description?: string;
   readonly control: { kind: 'switch'; get: () => boolean; set: (value: boolean) => void }
     | { kind: 'choice'; get: () => string; set: (value: string) => void; options: readonly { value: string; label: string }[] }
+    | { kind: 'action'; label: string; run(): void }
     | { kind: 'contentWidth'; get: () => number; set: (value: number) => void; enabled: () => boolean };
 };
 const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string) => {
   const node = document.createElement(tag); node.className = className; if (text !== undefined) node.textContent = text; return node;
 };
 const button = (text: string, className = 'settings-button') => { const node = element('button', className, text); node.type = 'button'; return node; };
-const searchIcon = () => {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
-  const path = document.createElementNS(svg.namespaceURI, 'path'); path.setAttribute('d', 'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0');
-  path.setAttribute('fill', 'none'); path.setAttribute('stroke', 'currentColor'); path.setAttribute('stroke-width', '1.7'); svg.append(path); return svg;
-};
+const categoryIcons = { general: SlidersHorizontal, appearance: Palette, typing: TextCursorInput, images: ImageDown,
+  presets: LayoutTemplate, shortcuts: Keyboard, extensions: Puzzle, about: Info } satisfies Record<SettingsTab, typeof Info>;
+const icon = (shape: typeof Info) => createElement(shape, { width: 16, height: 16, 'stroke-width': 1.75, 'aria-hidden': 'true' });
 
 /** Owns only window interaction. Values come from the authoritative settings projections. */
 export function createSettingsWindow(options: {
@@ -51,6 +51,7 @@ export function createSettingsWindow(options: {
   readonly imageLocation?: { element: HTMLDivElement; present(language: UiLanguage): void; refresh(): Promise<void>; flush(): void };
   readonly previewPresets?: ReturnType<typeof createPreviewPresetSettings>;
   readonly extensionFeatures?: ReturnType<typeof createExtensionFeatureSettings>;
+  readonly rules: ReturnType<typeof createRuleSettings>;
 }) {
   let language = options.initialLanguage;
   let tab: SettingsTab = 'general';
@@ -64,7 +65,7 @@ export function createSettingsWindow(options: {
   let valuePresenters: (() => void)[] = [];
   let controlDisposers: (() => void)[] = [];
   const pending = new Set<string>();
-  const scrollPositions: Record<SettingsTab, number> = { general: 0, appearance: 0, typing: 0, presets: 0, shortcuts: 0, extensions: 0, about: 0 };
+  const scrollPositions = new Map<SettingsTab, number>();
   const appearance = createAppearanceSettings({ ...options.appearance, registerInput: options.registerInput });
   const about = createAboutSettings(options);
   const abort = new AbortController();
@@ -73,28 +74,37 @@ export function createSettingsWindow(options: {
   const title = element('h2', 'settings-title');
   title.id = 'meo-settings-title';
   dialog.setAttribute('aria-labelledby', title.id);
-  const close = button('', 'settings-close'); close.append(createElement(X, { width: 16, height: 16, 'aria-hidden': 'true' }));
-  const top = element('div', 'settings-top');
+  const close = button('', 'settings-close'); close.append(icon(X));
+  const pageTitle = element('h2', 'settings-page-title');
+  titlebar.append(pageTitle, close);
   const tabs = element('div', 'settings-tabs'); tabs.setAttribute('role', 'tablist');
   const tabButtons = new Map<SettingsTab, { button: HTMLButtonElement; label: HTMLSpanElement; badge: HTMLSpanElement }>();
-  for (const id of ['general', 'appearance', 'typing', 'presets', 'shortcuts', ...(options.extensionFeatures ? ['extensions'] as const : []), 'about'] as const) {
+  for (const id of Object.keys(settingsCategories) as SettingsTab[]) {
+    if ((id === 'extensions' && !options.extensionFeatures) || (id === 'images' && !options.imageLocation)) continue;
     const control = button('', 'settings-tab'); control.dataset.tab = id; control.setAttribute('role', 'tab');
+    control.setAttribute('aria-controls', 'meo-settings-content');
     const label = element('span', 'settings-tab-label'); const badge = element('span', 'settings-tab-badge');
-    control.append(label, badge); tabs.append(control); tabButtons.set(id, { button: control, label, badge });
+    control.append(icon(categoryIcons[id]), label, badge); tabs.append(control); tabButtons.set(id, { button: control, label, badge });
     control.addEventListener('click', () => selectTab(id));
     control.addEventListener('keydown', event => {
-      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
       const ids = [...tabButtons.keys()]; const index = ids.indexOf(id);
-      const next = event.key === 'Home' ? ids[0] : event.key === 'End' ? ids.at(-1)! : ids[(index + (event.key === 'ArrowRight' ? 1 : ids.length - 1)) % ids.length];
+      const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown';
+      const next = event.key === 'Home' ? ids[0] : event.key === 'End' ? ids.at(-1)! : ids[(index + (forward ? 1 : ids.length - 1)) % ids.length];
       selectTab(next); tabButtons.get(next)!.button.focus();
     });
   }
   const searchbox = element('div', 'settings-searchbox');
   const search = element('input', 'settings-search'); search.type = 'search'; search.autocomplete = 'off';
-  const clear = button('', 'settings-search-clear'); clear.append(createElement(X, { width: 16, height: 16, 'aria-hidden': 'true' })); searchbox.append(searchIcon(), search, clear); titlebar.append(title, searchbox, close); top.append(tabs);
+  const clear = button('', 'settings-search-clear'); clear.append(icon(X)); searchbox.append(icon(Search), search, clear);
   const layout = element('div', 'settings-layout');
   const navigation = element('nav', 'settings-navigation');
+  navigation.append(title, searchbox, tabs);
+  const narrow = window.matchMedia('(max-width: 660px)');
+  const syncOrientation = () => tabs.setAttribute('aria-orientation', narrow.matches ? 'horizontal' : 'vertical');
+  narrow.addEventListener('change', syncOrientation, { signal: abort.signal });
+  syncOrientation();
   const main = element('div', 'settings-main');
   const content = element('div', 'settings-content'); content.id = 'meo-settings-content'; content.setAttribute('role', 'tabpanel');
   const status = element('p', 'settings-status'); status.setAttribute('role', 'status'); status.hidden = true;
@@ -106,10 +116,11 @@ export function createSettingsWindow(options: {
   const cancelReset = button(''); const confirmReset = button('', 'settings-button settings-primary');
   resetActions.append(cancelReset, confirmReset); resetPopover.append(resetTitle, resetDescription, resetActions); footer.append(resetPopover, reset);
   const appearanceFooter = element('footer', 'settings-footer'); appearanceFooter.append(appearance.footer); appearanceFooter.hidden = true;
-  main.append(content, footer, appearanceFooter);
-  dialog.append(titlebar, top, status, layout); document.body.append(dialog);
+  main.append(titlebar, status, content, footer, appearanceFooter);
+  dialog.append(layout); document.body.append(dialog);
   const disposeSearchFocus = options.registerInput?.(search);
   const t = (zh: string, en: string) => settingsText(language, zh, en);
+  const categoryTitle = (id: SettingsTab) => { const [zh, en] = settingsCategories[id]; return t(zh, en); };
   const query = () => normalizeSettingsSearch(search.value);
   const matches = (...parts: (string | undefined)[]) => settingsSearchMatches(query(), ...parts);
   const titleFor = (section: Section) => { const labels = sectionTitles[section]; return t(labels[0], labels[1]); };
@@ -133,7 +144,6 @@ export function createSettingsWindow(options: {
         renderedSignature = '';
         renderContent();
         content.scrollTop = shortcutListScroll;
-        updateNavigation();
       }
     }
   });
@@ -178,11 +188,33 @@ export function createSettingsWindow(options: {
     const row = settingRow(item.title, item.description); row.dataset.setting = item.id;
     if (item.parent) { row.classList.add('settings-item-dependent'); row.dataset.parentSetting = item.parent; }
     const control = item.control;
-    if (control.kind === 'switch') row.append(makeSwitch(control.get, item.title, value => { control.set(value); renderContent(); }));
-    else if (control.kind === 'contentWidth') {
+    const disabled = () => item.enabled?.() === false;
+    if (item.enabled) {
+      const showState = () => row.classList.toggle('is-disabled', disabled());
+      valuePresenters.push(showState); showState();
+    }
+    if (control.kind === 'switch') row.append(makeSwitch(control.get, item.title, value => { control.set(value); renderContent(); }, disabled));
+    else if (control.kind === 'action') {
+      const action = button(control.label);
+      action.addEventListener('click', control.run);
+      row.append(action);
+    } else if (control.kind === 'contentWidth') {
       const width = createContentWidthControl({ ...control, language, reset: true, registerInput: options.registerInput });
       const presentWidth = () => { width.present(language); row.classList.toggle('is-disabled', !control.enabled()); };
       controlDisposers.push(width.dispose); valuePresenters.push(presentWidth); presentWidth(); row.append(width.element);
+    } else if (control.options.length > 3) {
+      const choices = element('div', 'settings-radio-group settings-inline-radios');
+      choices.setAttribute('role', 'radiogroup'); choices.setAttribute('aria-label', item.title);
+      for (const choice of control.options) {
+        const label = element('label', 'settings-radio');
+        const input = element('input', 'settings-radio-input');
+        input.type = 'radio'; input.name = 'meo-' + item.id; input.value = choice.value;
+        const update = () => { input.checked = control.get() === choice.value; input.disabled = disabled(); };
+        valuePresenters.push(update); update();
+        input.addEventListener('change', () => control.set(choice.value));
+        label.append(input, element('span', '', choice.label)); choices.append(label);
+      }
+      row.classList.add('settings-item-expanded'); row.append(choices);
     } else {
       const slot = element('div', 'settings-choice');
       const choices = control.options;
@@ -282,16 +314,17 @@ export function createSettingsWindow(options: {
     const allGeneral = options.getGeneral(language);
     const matchingGeneral = allGeneral.filter(item => matches(item.id, '常规 General', ...generalText(item), ...generalText(otherGeneral.find(other => other.id === item.id)), ...sectionTitles[item.section], ...generalSearchKeywords[item.id]));
     const general = allGeneral.filter(item => matchingGeneral.includes(item) || matchingGeneral.some(child => child.parent === item.id));
-    const typing = typingCatalog.filter(item => matches(item.key, '输入 Input', ...item.title, ...item.description, ...sectionTitles[item.section], ...typingSearchKeywords[item.key],
+    const typing = typingCatalog.filter(item => matches(item.key, ...settingsCategories.typing, ...item.title, ...item.description, ...sectionTitles[item.section], ...typingSearchKeywords[item.key],
       ...(['pairMode', 'skipMode', 'deleteMode'].includes(item.key) ? (['zh-CN', 'en'] as const).flatMap(locale => modeOptions(item.key as 'pairMode' | 'skipMode' | 'deleteMode', locale).flatMap(option => [option.value, option.label])) : []),
       ...(item.key === 'convertTables' ? tablePasteContexts.flatMap(context => [...context.title, ...context.description]) : [])));
     const preferences = options.getPreferences();
     const keys = effectiveShortcuts(preferences.shortcuts, options.platform, preferences.customShortcuts);
     const shortcuts = Object.entries(shortcutSections).flatMap(([section, commands]) => commands.filter(command => matches(command, '快捷键 键位 绑定 Shortcuts hotkeys keybindings', ...commandTitles[command], ...sectionTitles[section as Section], ...(shortcutDescriptions[command] ?? []), ...shortcutSearchKeywords[command], ...(keys[command].length ? keys[command] : [nativeShortcutLabels[command]]))).map(command => ({ section: section as Section, command })));
-    const imageLocation = !!options.imageLocation && matches('imageStorage', '输入 Input', ...imageLocationSearchKeywords, ...sectionTitles.paste);
+    const images = options.imageLocation && matches('imageStorage', ...settingsCategories.images, '粘贴 Paste', ...imageLocationSearchKeywords)
+      ? [options.imageLocation] : [];
     const presets = options.previewPresets?.items(query()) ?? [];
     const about = aboutCatalog.filter(item => matches(item.id, '关于 About', ...item.title, ...item.description, ...sectionTitles[item.section], ...item.keywords, item.id === 'project' ? options.productVersion : ''));
-    return { general, typing, shortcuts, imageLocation, presets, about };
+    return { general, typing, shortcuts, images, presets, about };
   }
   function renderContent() {
     if (disposed) return;
@@ -301,18 +334,24 @@ export function createSettingsWindow(options: {
     }
     dialog.dataset.tab = tab;
     const visible = filtered();
+    const matchingTabs: SettingsTab[] = [];
     for (const [id, control] of tabButtons) {
       control.button.setAttribute('aria-selected', String(id === tab)); control.button.tabIndex = id === tab ? 0 : -1;
-      control.badge.textContent = String(id === 'extensions' ? options.extensionFeatures?.count(query()) ?? 0 : id === 'appearance' ? appearance.count(query()) : visible[id].length + (id === 'typing' && visible.imageLocation ? 1 : 0) + (id === 'shortcuts' ? customShortcuts.count(query()) : 0)); control.badge.hidden = !query();
+      const count = id === 'extensions' ? options.extensionFeatures?.count(query()) ?? 0
+        : id === 'appearance' ? appearance.count(query())
+        : visible[id].length + (id === 'shortcuts' ? customShortcuts.count(query()) : 0);
+      control.badge.textContent = String(count); control.badge.hidden = !query();
+      if (query() && count && id !== tab) matchingTabs.push(id);
       control.button.id = `meo-settings-tab-${id}`;
     }
     content.setAttribute('aria-labelledby', `meo-settings-tab-${tab}`);
+    pageTitle.textContent = categoryTitle(tab);
     dialog.dataset.settingsTab = tab;
     clear.hidden = search.value.length === 0; footer.hidden = tab !== 'shortcuts';
     appearanceFooter.hidden = tab !== 'appearance'; appearance.present();
     if (tab === 'presets') { status.textContent = options.previewPresets?.error() ?? ''; status.hidden = !status.textContent; }
     // Preset data updates rows in place; only a changed section layout rebuilds the page.
-    const signature = JSON.stringify([language, tab, query(), tab === 'extensions' ? options.extensionFeatures?.revision() : null, recording?.command, tab === 'shortcuts' ? [options.getPreferences().shortcuts, options.getPreferences().customShortcuts, [...pending]] : null, tab === 'presets' ? [...new Set(visible.presets.map(item => item.section))] : null]);
+    const signature = JSON.stringify([language, tab, query(), matchingTabs, tab === 'extensions' ? options.extensionFeatures?.revision() : null, recording?.command, tab === 'shortcuts' ? [options.getPreferences().shortcuts, options.getPreferences().customShortcuts, [...pending]] : null, tab === 'presets' ? [...new Set(visible.presets.map(item => item.section))] : null]);
     if (renderedSignature === signature) {
       const oldScroll = content.scrollTop;
       if (tab === 'presets') {
@@ -320,7 +359,7 @@ export function createSettingsWindow(options: {
         if (list) options.previewPresets?.updateList(list, visible.presets.flatMap(item => item.preset ? [item.preset] : []), language);
       }
       for (const presentValue of valuePresenters) presentValue();
-      if (tab === 'presets') { options.previewPresets?.present(); content.scrollTop = oldScroll; updateNavigation(); }
+      if (tab === 'presets') { options.previewPresets?.present(); content.scrollTop = oldScroll; }
       return;
     }
     renderedSignature = signature;
@@ -328,81 +367,116 @@ export function createSettingsWindow(options: {
     const activeRecorder = document.activeElement?.classList.contains('settings-recorder');
     options.previewPresets?.clear();
     for (const dispose of controlDisposers) dispose(); controlDisposers = [];
-    valuePresenters = []; content.replaceChildren(); navigation.replaceChildren();
+    valuePresenters = []; content.replaceChildren();
+    if (tab === 'images') for (const image of visible.images) {
+      image.present(language); content.append(image.element);
+    }
     if (tab === 'extensions' && options.extensionFeatures?.count(query())) content.append(options.extensionFeatures.render(language, query()));
-    if (tab === 'appearance') content.append(appearance.render(language, query()));
+    if (tab === 'appearance') {
+      const groups = appearance.render(language, query());
+      if (groups) content.append(groups);
+    }
     if (tab === 'about' && visible.about.length) content.append(about.render(language, visible.about));
     if (tab === 'shortcuts') {
       const section = customShortcuts.render(language, query());
       if (section) content.append(section);
     }
-    const groups = tab === 'appearance' || tab === 'extensions' || tab === 'about' ? [] : tab === 'general' ? ['math', 'display', 'opening', 'interface'] : tab === 'typing' ? typingSections : tab === 'presets' ? ['presetList', 'presetFiles'] : Object.keys(shortcutSections);
+    const groups = tab === 'general' ? generalSections : tab === 'typing' ? typingSections
+      : tab === 'presets' ? ['presetList', 'presetFiles'] : tab === 'shortcuts' ? Object.keys(shortcutSections) : [];
     for (const name of groups) {
       const section = name as Section;
       const items = tab === 'general' ? visible.general.filter(item => item.section === section).map(renderGeneral)
         : tab === 'typing' ? visible.typing.filter(item => item.section === section).map(renderTyping)
         : tab === 'presets' ? visible.presets.filter(item => item.section === section).map(item => options.previewPresets!.render(item, language))
         : visible.shortcuts.filter(item => item.section === section).map(item => renderShortcut(item.command));
-      if (tab === 'typing' && section === 'paste' && visible.imageLocation && options.imageLocation) {
-        options.imageLocation.present(language); items.unshift(options.imageLocation.element);
-      }
       if (!items.length) continue;
       const block = element('section', 'settings-section'); block.id = `meo-settings-${section}`;
       block.append(element('h3', 'settings-section-title', titleFor(section)));
       if (tab === 'presets' && section === 'presetList' && options.previewPresets) {
-        const list = element('div', 'settings-preset-list'); list.setAttribute('role', 'group'); list.setAttribute('aria-label', titleFor(section)); list.append(...items);
+        const list = element('div', 'settings-card settings-preset-list'); list.setAttribute('role', 'group'); list.setAttribute('aria-label', titleFor(section)); list.append(...items);
         const description = element('p', 'settings-description settings-preset-description', options.previewPresets.description(language));
         valuePresenters.push(() => {
           const next = options.previewPresets!.description(language);
           if (description.textContent !== next) description.textContent = next;
         });
         block.append(description, list);
-      } else block.append(...items);
+      } else {
+        const card = element('div', 'settings-card');
+        card.append(...items); block.append(card);
+      }
       content.append(block);
     }
-    // Every tab derives its navigation from the sections that survived filtering.
-    for (const block of content.querySelectorAll<HTMLElement>('.settings-section')) {
-      const jump = button(block.querySelector('.settings-section-title')!.textContent!, 'settings-jump'); jump.dataset.section = block.id.slice('meo-settings-'.length);
-      jump.addEventListener('click', () => { content.scrollTop += block.getBoundingClientRect().top - content.getBoundingClientRect().top - 20; updateNavigation(); }); navigation.append(jump);
+    if (!content.childNodes.length) {
+      content.append(element('p', 'settings-empty', matchingTabs.length
+        ? t('在以下分类中找到匹配的设置', 'Matching settings in other categories')
+        : t('没有匹配的设置', 'No matching settings')));
+      if (matchingTabs.length) {
+        const links = element('div', 'settings-search-links');
+        for (const id of matchingTabs) {
+          const link = button(categoryTitle(id));
+          link.addEventListener('click', () => { selectTab(id); tabButtons.get(id)!.button.focus(); });
+          links.append(link);
+        }
+        content.append(links);
+      }
     }
-    if (!content.childNodes.length) content.append(element('p', 'settings-empty', t('没有匹配的设置', 'No matching settings')));
-    content.scrollTop = oldScroll; updateNavigation();
+    content.scrollTop = oldScroll;
     if (activeRecorder && recording) content.querySelector<HTMLInputElement>('[data-command] .settings-recorder')?.focus();
   }
-  function updateNavigation() {
-    const blocks = [...content.querySelectorAll<HTMLElement>('.settings-section')];
-    const atEnd = content.scrollTop > 0 && content.scrollHeight - content.clientHeight - content.scrollTop <= 1;
-    const current = atEnd ? blocks.at(-1) : blocks.find(block => block.getBoundingClientRect().bottom > content.getBoundingClientRect().top + 30) ?? blocks.at(-1);
-    for (const jump of navigation.querySelectorAll<HTMLButtonElement>('button')) {
-      const active = current?.id === `meo-settings-${jump.dataset.section}`; jump.classList.toggle('is-active', active);
-      if (active) jump.setAttribute('aria-current', 'location'); else jump.removeAttribute('aria-current');
-    }
-  }
   function selectTab(next: SettingsTab) {
+    leaveRules();
+    if (tab === 'images' && next !== tab) options.imageLocation?.flush();
     if (next !== 'shortcuts') customShortcuts.close();
     if (next !== 'typing') clearRevealedSetting();
     if (tab === 'about' && next !== 'about') about.close();
-    scrollPositions[tab] = content.scrollTop; tab = next; recording = null; dismissReset(); renderContent(); content.scrollTop = scrollPositions[next]; updateNavigation();
+    scrollPositions.set(tab, content.scrollTop); tab = next; recording = null; dismissReset(); renderContent();
+    content.scrollTop = query() ? 0 : scrollPositions.get(next) ?? 0;
+    tabButtons.get(tab)?.button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     if (tab === 'about' && dialog.open) about.open();
   }
   function present() {
     options.imageLocation?.present(language);
     title.textContent = t('设置', 'Settings'); close.setAttribute('aria-label', t('关闭设置', 'Close settings'));
-    tabs.setAttribute('aria-label', t('设置分类', 'Settings categories')); navigation.setAttribute('aria-label', t('跳转到章节', 'Jump to section'));
-    for (const [id, control] of tabButtons) control.label.textContent = id === 'extensions' ? t('扩展功能', 'Extensions') : id === 'general' ? t('常规', 'General') : id === 'appearance' ? t('外观', 'Appearance') : id === 'typing' ? t('输入', 'Input') : id === 'presets' ? t('预览预设', 'Preview presets') : id === 'about' ? t('关于', 'About') : t('快捷键', 'Shortcuts');
+    tabs.setAttribute('aria-label', t('设置分类', 'Settings categories'));
+    for (const [id, control] of tabButtons) control.label.textContent = categoryTitle(id);
     search.placeholder = t('搜索设置', 'Search settings'); search.setAttribute('aria-label', search.placeholder); clear.setAttribute('aria-label', t('清除搜索', 'Clear search'));
     reset.textContent = t('恢复默认快捷键', 'Reset shortcuts'); reset.setAttribute('aria-expanded', String(resetOpen));
     resetTitle.textContent = t('恢复默认按键？', 'Restore default keybindings?');
     resetDescription.textContent = t('内置快捷键恢复默认，自定义动作的按键会清空。动作名称和内容会保留。', 'Built-in shortcuts return to their defaults. Custom keybindings are cleared. Action names and definitions are kept.');
     cancelReset.textContent = t('取消', 'Cancel'); confirmReset.textContent = t('恢复默认', 'Reset'); renderContent();
   }
-  function closeWindow() { clearRevealedSetting(); appearance.close(); about.close(); options.imageLocation?.flush(); customShortcuts.close(); recording = null; dismissReset(); if (dialog.open) dialog.close(); options.returnFocus()?.focus(); }
+  let rulePage: { dispose(): void; direct: boolean; scroll: number } | undefined;
+  function leaveRules(back = false) {
+    if (!rulePage) return;
+    const { scroll, direct } = rulePage;
+    rulePage.dispose();
+    rulePage = undefined;
+    delete dialog.dataset.page;
+    dialog.setAttribute('aria-labelledby', title.id);
+    if (back) renderContent();
+    content.scrollTop = scroll;
+    if (back) {
+      const trigger = content.querySelector<HTMLButtonElement>('[data-setting=lintRules] button');
+      if (direct) trigger?.scrollIntoView({ block: 'nearest' });
+      (trigger ?? search).focus({ preventScroll: true });
+    }
+  }
+  function openRules(target?: string) {
+    if (disposed || rulePage) return;
+    const direct = !dialog.open;
+    if (direct) openWindow('general');
+    const scroll = content.scrollTop;
+    dialog.dataset.page = 'rules';
+    dialog.setAttribute('aria-labelledby', 'meo-rules-title');
+    const dispose = options.rules.mount(main, () => leaveRules(true), closeWindow, target);
+    rulePage = { dispose, direct, scroll };
+  }
+  function closeWindow() { leaveRules(); clearRevealedSetting(); appearance.close(); about.close(); options.imageLocation?.flush(); customShortcuts.close(); recording = null; dismissReset(); if (dialog.open) dialog.close(); options.returnFocus()?.focus(); }
   close.addEventListener('click', closeWindow);
-  dialog.addEventListener('cancel', event => { event.preventDefault(); if (resetOpen) { dismissReset(); reset.focus(); } else if (recording) finishRecording(); else if (!customShortcuts.dismiss()) closeWindow(); });
+  dialog.addEventListener('cancel', event => { event.preventDefault(); if (rulePage && !rulePage.direct) leaveRules(true); else if (resetOpen) { dismissReset(); reset.focus(); } else if (recording) finishRecording(); else if (!customShortcuts.dismiss()) closeWindow(); });
   dialog.addEventListener('click', event => { if (event.target === dialog && !dialog.dataset.page) { const bounds = dialog.getBoundingClientRect(); if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeWindow(); } });
-  search.addEventListener('input', () => { clearRevealedSetting(); recording = null; dismissReset(); renderContent(); content.scrollTop = 0; updateNavigation(); });
+  search.addEventListener('input', () => { leaveRules(); clearRevealedSetting(); recording = null; dismissReset(); renderContent(); content.scrollTop = 0; });
   clear.addEventListener('click', () => { search.value = ''; search.dispatchEvent(new Event('input')); search.focus(); });
-  content.addEventListener('scroll', updateNavigation, { passive: true });
   reset.addEventListener('click', () => { recording = null; renderContent(); resetOpen = true; resetPopover.hidden = false; reset.setAttribute('aria-expanded', 'true'); cancelReset.focus(); });
   cancelReset.addEventListener('click', () => { dismissReset(); reset.focus(); });
   confirmReset.addEventListener('click', async () => { confirmReset.disabled = true; if (await save({ type: 'resetShortcuts' }, 'reset')) { dismissReset(); reset.focus(); } confirmReset.disabled = false; });
@@ -410,8 +484,14 @@ export function createSettingsWindow(options: {
   document.addEventListener('focusin', event => { if (resetOpen && event.target instanceof Node && !resetPopover.contains(event.target) && !reset.contains(event.target)) dismissReset(); }, { signal: abort.signal });
   window.addEventListener('blur', dismissReset, { signal: abort.signal });
   present();
-  function openWindow(next?: SettingsTab) { if (disposed) return; if (next) { search.value = ''; selectTab(next); } if (dialog.open) return; appearance.open(); present(); void options.imageLocation?.refresh(); options.extensionFeatures?.refresh(); dialog.showModal(); if (tab === 'about') about.open(); updateNavigation(); search.focus(); }
-  return { open: openWindow, close: closeWindow,
+  function openWindow(next?: SettingsTab) { if (disposed) return; if (next) { search.value = ''; selectTab(next); } if (dialog.open) return; appearance.open(); present(); void options.imageLocation?.refresh(); options.extensionFeatures?.refresh(); dialog.showModal(); if (tab === 'about') about.open(); search.focus(); }
+  return { open: openWindow, openRules, close: closeWindow,
+    checkPreferenceSaved(ok: boolean) {
+      if (disposed || !dialog.open) return;
+      status.hidden = ok;
+      if (!ok) status.textContent = t('文档检查设置未保存，请重试。', 'Could not save document check settings. Try again.');
+      renderContent();
+    },
     openTypingSetting(setting: InputSuggestionSetting) {
       if (disposed) return;
       clearRevealedSetting(); openWindow('typing'); revealedSetting = setting;
@@ -419,9 +499,9 @@ export function createSettingsWindow(options: {
       if (!row) return;
       row.classList.add('is-revealed');
       content.scrollTop += row.getBoundingClientRect().top - content.getBoundingClientRect().top - 20;
-      row.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true }); updateNavigation();
+      row.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
       revealTimer = setTimeout(clearRevealedSetting, 2000);
     },
     isOpen: () => dialog.open, present, setLanguage(next: UiLanguage) { language = next; present(); },
-    dispose() { disposed = true; clearRevealedSetting(); for (const dispose of controlDisposers) dispose(); appearance.dispose(); about.dispose(); customShortcuts.close(); abort.abort(); disposeSearchFocus?.(); options.previewPresets?.clear(); if (dialog.open) dialog.close(); dialog.remove(); } };
+    dispose() { disposed = true; leaveRules(); clearRevealedSetting(); for (const dispose of controlDisposers) dispose(); appearance.dispose(); about.dispose(); customShortcuts.close(); abort.abort(); disposeSearchFocus?.(); options.previewPresets?.clear(); if (dialog.open) dialog.close(); dialog.remove(); } };
 }

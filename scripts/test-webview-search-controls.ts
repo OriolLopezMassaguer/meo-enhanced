@@ -216,6 +216,14 @@ async function main() {
         document.querySelector<HTMLButtonElement>(`[data-editor-appearance="${value}"]`)!.click();
         document.querySelector<HTMLButtonElement>('[data-action="find"]')!.click();
       }, appearance);
+      const aligned = await page.evaluate(() => {
+        const [find, replace] = Array.from(document.querySelectorAll('.find-panel .find-input'), input => input.getBoundingClientRect());
+        const arrows = ['.find-prev', '.find-next'].map(selector => document.querySelector(selector)!);
+        return find.width > 0 && find.left === replace.left && find.right === replace.right &&
+          arrows.every(button => button.getAttribute('aria-label') && button.querySelector('svg') && !button.textContent?.trim()) &&
+          arrows[0].getAttribute('aria-label') !== arrows[1].getAttribute('aria-label');
+      });
+      if (!aligned) throw new Error(appearance + ' search fields must align and navigation arrows need distinct accessible names');
       for (const row of ['.find-row:first-child', '.find-replace-row']) {
         const inputSelector = '.find-panel ' + row + ' .find-input';
         const clearSelector = '.find-panel ' + row + ' .find-clear-button';
@@ -233,7 +241,7 @@ async function main() {
         });
         await page.hover(clearSelector);
         const hovered = await page.$eval(clearSelector, button => ({ color: getComputedStyle(button).color, background: getComputedStyle(button).backgroundColor }));
-        if (normal.display === 'none' || normal.radius !== '4px' || !normal.inset || normal.color === hovered.color
+        if (normal.display === 'none' || normal.radius !== '6px' || !normal.inset || normal.color === hovered.color
           || normal.background !== 'rgba(0, 0, 0, 0)' || hovered.background !== 'rgba(0, 0, 0, 0)') {
           throw new Error(`${appearance} ${row}: clear button visibility, hover or input geometry regressed: ${JSON.stringify({ normal, hovered })}`);
         }
@@ -280,7 +288,7 @@ async function main() {
           menuOnTop: Boolean(hit && menu.contains(hit))
         };
       });
-      if (popupLayout.radius !== '8px' || popupLayout.border !== '1px'
+      if (popupLayout.radius !== '10px' || popupLayout.border !== '1px'
         || !popupLayout.onRight || !popupLayout.fits || !popupLayout.overlap || !popupLayout.menuOnTop) {
         throw new Error(`${appearance} search popup layout/stacking regressed: ${JSON.stringify(popupLayout)}`);
       }

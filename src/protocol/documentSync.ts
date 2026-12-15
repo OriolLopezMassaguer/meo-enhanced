@@ -2,12 +2,15 @@ import { isWebviewPageId } from './readyInit';
 
 export type DocumentChangedMessage = {
   readonly type: 'docChanged';
+  /** Only a failed edit carries a receipt. Background echoes never settle it. */
+  readonly rejectedRequestId?: string;
   readonly text: string;
   readonly version: number;
 };
 
 export type AppliedMessage = {
   readonly type: 'applied';
+  readonly requestId: string;
   readonly version: number;
 };
 
@@ -41,6 +44,7 @@ export type TextChange = {
 
 export type ApplyChangesMessage = {
   readonly type: 'applyChanges';
+  readonly requestId: string;
   readonly baseVersion: number;
   readonly changes: TextChange[];
 };
@@ -94,6 +98,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+function isChangeRequestId(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 128 + 1 + 16) return false;
+  const [page, sequence, extra] = value.split(':');
+  return extra === undefined && isWebviewPageId(page) && !!sequence && /^[1-9]\d{0,15}$/.test(sequence);
+}
+
 function isVersion(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
@@ -131,10 +141,12 @@ export function decodeDocumentSyncMessage(value: unknown): DocumentSyncMessage |
     return { type: 'requestDraftRecoverySnapshot', pageId: value.pageId };
   }
   if (value.type === 'docChanged' && typeof value.text === 'string' && isVersion(value.version)) {
-    return { type: 'docChanged', text: value.text, version: value.version };
+    if (value.rejectedRequestId !== undefined && !isChangeRequestId(value.rejectedRequestId)) return null;
+    return { type: 'docChanged', text: value.text, version: value.version,
+      ...(value.rejectedRequestId === undefined ? {} : { rejectedRequestId: value.rejectedRequestId }) };
   }
-  if (value.type === 'applied' && isVersion(value.version)) {
-    return { type: 'applied', version: value.version };
+  if (value.type === 'applied' && isChangeRequestId(value.requestId) && isVersion(value.version)) {
+    return { type: 'applied', requestId: value.requestId, version: value.version };
   }
   if (value.type === 'documentReloadedFromDisk' && typeof value.text === 'string'
     && isVersion(value.version) && isReloadId(value.reloadId)) {
@@ -198,9 +210,9 @@ export function decodeDocumentSyncCommand(value: unknown): DocumentSyncCommand |
     };
   }
   const changes = value.changes;
-  if (value.type === 'applyChanges' && isVersion(value.baseVersion)
+  if (value.type === 'applyChanges' && isChangeRequestId(value.requestId) && isVersion(value.baseVersion)
     && Array.isArray(changes) && changes.every(isTextChange)) {
-    return { type: 'applyChanges', baseVersion: value.baseVersion, changes: changes as TextChange[] };
+    return { type: 'applyChanges', requestId: value.requestId, baseVersion: value.baseVersion, changes: changes as TextChange[] };
   }
   return null;
 }

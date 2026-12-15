@@ -1,21 +1,26 @@
-import { EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Transaction, type Extension } from '@codemirror/state';
-import { Decoration, EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
+import { EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Transaction, type ChangeDesc, type Extension } from '@codemirror/state';
+import { Decoration, EditorView, ViewPlugin, WidgetType, type ViewUpdate } from '@codemirror/view';
 import { readDocumentTextProjection } from '../application/documentTextProjection';
 import { createTextSearch } from '../application/searchCaseFolding';
 import { isLiveInputDerivedWorkRefresh, shouldDeferLiveInputDerivedWork } from './liveInputDerivedWork';
 
+import type { PreparedRegex } from '../application/regexSearch';
+
 export type SearchOptions = {
+  regex?: PreparedRegex;
   wholeWord?: boolean;
   caseSensitive?: boolean;
 };
 
 type SearchQueryState = {
+  regex: boolean;
   text: string;
   wholeWord: boolean;
   caseSensitive: boolean;
 };
 
 export type SearchMatchRange = {
+  insert?: string;
   start: number;
   end: number;
 };
@@ -35,17 +40,39 @@ const setSearchAnchorEffect = StateEffect.define<SearchMatchRange | null>();
 const searchAnchorField = StateField.define<SearchMatchRange | null>({
   create: () => null,
   update(value, tr) {
-    if (tr.docChanged || tr.selection || tr.effects.some(effect => effect.is(setSearchQueryEffect))) return null;
     for (const effect of tr.effects) if (effect.is(setSearchAnchorEffect)) return effect.value;
+    if (tr.docChanged || tr.selection || tr.effects.some(effect => effect.is(setSearchQueryEffect))) return null;
     return value;
   }
 });
+
+class EmptyMatch extends WidgetType {
+  constructor(readonly active: boolean) { super(); }
+  eq(other: EmptyMatch) { return other.active === this.active; }
+  toDOM() {
+    const mark = document.createElement('span');
+    mark.className = 'meo-search-empty' + (this.active ? ' is-active' : '');
+    return mark;
+  }
+}
+
+// Literal and accepted regex results are both ordered by source offset.
+function firstMatchStartingAtOrAfter(matches: readonly SearchMatchRange[], position: number): number {
+  let low = 0, high = matches.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (matches[middle]!.start < position) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
 
 function firstMatchEndingAfter(matches: readonly SearchMatchRange[], position: number): number {
   let low = 0, high = matches.length;
   while (low < high) {
     const middle = (low + high) >>> 1;
-    if (matches[middle]!.end <= position) low = middle + 1;
+    const match = matches[middle]!;
+    if (match.end < position || (match.end === position && match.start !== position)) low = middle + 1;
     else high = middle;
   }
   return low;
@@ -66,9 +93,11 @@ const buildSearchDecorations = (view: EditorView) => {
   let index = 0;
   for (const { from, to } of view.visibleRanges) {
     index = Math.max(index, firstMatchEndingAfter(matches, from));
-    for (; index < matches.length && matches[index]!.start < to; index++) {
+    for (; index < matches.length && matches[index]!.start <= to; index++) {
       const { start, end } = matches[index]!;
-      builder.add(start, end, start === selectionFrom && end === selectionTo ? activeSearchMatchMark : searchMatchMark);
+      const selected = start === selectionFrom && end === selectionTo;
+      if (start === end) builder.add(start, end, Decoration.widget({ widget: new EmptyMatch(selected), side: -1 }));
+      else builder.add(start, end, selected ? activeSearchMatchMark : searchMatchMark);
     }
   }
   return builder.finish();
@@ -88,6 +117,37 @@ const searchQueryField = StateField.define({
   }
 });
 
+/** Literal hits are nonempty and disjoint. Walk their endpoints and the
+ * individual changes together: mapPos restarts at the first change per call. */
+function mapPendingMatches(matches: SearchMatchRange[], changes: ChangeDesc): SearchMatchRange[] {
+  const last = matches.at(-1);
+  if (!last || !changes.touchesRange(0, last.end - 1)) return matches;
+  const mapped: SearchMatchRange[] = [];
+  let index = 0, shift = 0, start: number | undefined;
+  const advance = (from: number, to: number, nextFrom: number, nextTo: number) => {
+    while (index < matches.length) {
+      const hit = matches[index]!;
+      // A start at an insertion moves past it (+1). At the left edge of a
+      // replacement it stays there. Interior starts move to the right edge.
+      if (start === undefined) {
+        if (hit.start >= to) break;
+        start = hit.start <= from ? hit.start + shift : nextTo;
+      }
+      // Ends associate left (-1), including at a pure insertion. An end
+      // exactly at a replacement's right edge belongs to the following gap.
+      if (hit.end >= to && hit.end > from) break;
+      const end = hit.end <= from ? hit.end + shift : nextFrom;
+      if (end > start) mapped.push(start === hit.start && end === hit.end ? hit : { start, end });
+      start = undefined;
+      index++;
+    }
+    shift = nextTo - to;
+  };
+  changes.iterChangedRanges(advance, true);
+  advance(changes.length, changes.length, changes.newLength, changes.newLength);
+  return mapped;
+}
+
 const searchMatchField = StateField.define<SearchMatchRange[]>({
   create: () => [],
   update(value, tr: Transaction) {
@@ -100,14 +160,19 @@ const searchMatchField = StateField.define<SearchMatchRange[]>({
       if (effect.is(setSearchMatchesEffect)) calculated = effect.value;
     }
 
+    if (!changedQuery && !calculated && !tr.startState.field(searchQueryField).text && !value.length) return value;
+
+    // Regex results belong to exactly one accepted document. Never map stale
+    // capture groups across edits or fall back to a literal scan on refresh.
+    if ((changedQuery ?? tr.startState.field(searchQueryField)).regex) {
+      if (changedQuery) return calculated?.matches ?? [];
+      return tr.docChanged ? [] : value;
+    }
+
     // A new Find query must read the accepted document even if typing has not
     // flushed its decorations yet. Other input consumers retain their schedule.
     if (!changedQuery && !calculated && shouldDeferLiveInputDerivedWork(tr)) {
-      if (!tr.docChanged) return value;
-      return value.map((match) => ({
-        start: tr.changes.mapPos(match.start, 1),
-        end: tr.changes.mapPos(match.end, -1)
-      })).filter((match) => match.end > match.start);
+      return tr.docChanged ? mapPendingMatches(value, tr.changes) : value;
     }
 
     if (tr.docChanged || changedQuery || isLiveInputDerivedWorkRefresh(tr)) {
@@ -118,7 +183,7 @@ const searchMatchField = StateField.define<SearchMatchRange[]>({
         && calculated.query.caseSensitive === searchQuery.caseSensitive
         ? calculated.matches : null;
       return supplied ?? (searchQuery.text
-        ? findSearchMatchRanges(readDocumentTextProjection(tr.state.doc), searchQuery.text, searchQuery)
+        ? findSearchMatchRanges(readDocumentTextProjection(tr.state.doc), searchQuery.text, { wholeWord: searchQuery.wholeWord, caseSensitive: searchQuery.caseSensitive })
         : []);
     }
 
@@ -147,6 +212,7 @@ const searchHighlights = ViewPlugin.fromClass(class {
 function createSearchQueryState(query: string | null | undefined, options: SearchOptions = {}): SearchQueryState {
   return {
     text: query ?? '',
+    regex: Boolean(options.regex),
     wholeWord: options.wholeWord === true,
     caseSensitive: options.caseSensitive === true
   };
@@ -195,5 +261,6 @@ export const editorSearch = {
   calculatedMatchesEffect: (query: SearchQueryState, matches: SearchMatchRange[]) => setSearchMatchesEffect.of({ query, matches }),
   normalizeQuery: createSearchQueryState,
   findMatches: findSearchMatchRanges,
+  firstMatchStartingAtOrAfter,
   selectedMatchIndex: findSelectedSearchMatchIndex
 };

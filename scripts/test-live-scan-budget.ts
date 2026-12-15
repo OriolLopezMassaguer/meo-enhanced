@@ -19,9 +19,12 @@ import { getLiveRenderedBlocks } from '../webview/src/helpers/liveRenderedBlocks
 import { setLatexMathBlockModeEffect } from '../webview/src/helpers/latexMathEditing';
 import { setHtmlEditingRangeEffect } from '../webview/src/helpers/htmlContent';
 import { mergeConflictSourceExtensions, parseMergeConflicts } from '../webview/src/helpers/mergeConflicts';
+import { rememberDocumentTextProjection } from '../webview/src/application/documentTextProjection';
 import { markdownTagField } from '../webview/src/helpers/tags';
 import { getLivePresentationBand, liveViewportPresentationExtensions } from '../webview/src/helpers/liveViewportPresentation';
 import { livePresentationWindow } from '../webview/src/helpers/livePresentationWindow';
+import { isDisplayMathEditing } from '../webview/src/helpers/displayMathEditing';
+import { renderedBlockPreview } from '../webview/src/helpers/renderedBlockPreview';
 import { collectRenderableHtmlBlocks } from '../webview/src/helpers/htmlContent';
 import { resolvedSyntaxTree } from '../webview/src/helpers/markdownSyntax';
 import { detailsBlockStateExtensions } from '../webview/src/helpers/detailsBlocks';
@@ -81,12 +84,127 @@ import { detailsBlockStateExtensions } from '../webview/src/helpers/detailsBlock
 }
 
 {
+  const prefix = 'Start\n\n', formula = '$$\nx=1\n$$';
+  const text = prefix + (formula + '\n\n').repeat(8) + 'Paragraph\n\n'.repeat(100);
+  const from = prefix.length, to = from + formula.length;
+  const state = EditorState.create({ doc: text, extensions: [editorMarkdownLanguage, liveViewportPresentationExtensions()] });
+  for (const [anchor, head, editing] of [[0, from, false], [from, from, true], [from, 0, false],
+    [0, from + 1, true], [to, to, true], [to + 1, to + 1, false], [to + 1, to, true]] as const) {
+    assert.equal(isDisplayMathEditing(state.update({ selection: { anchor, head } }).state, 3, 5), editing);
+  }
+  const tree = ensureSyntaxTree(state, text.length, 2000)!;
+  const measured = new class extends WidgetType {
+    readonly [renderedBlockPreview] = true;
+    get estimatedHeight() { return 213; }
+    toDOM(): HTMLElement { throw new Error('No mounting in state tests'); }
+  }();
+  const first = livePresentationWindow(state, tree)!.project([
+    Decoration.replace({ block: true, widget: measured }).range(from, to)
+  ]);
+  const tail = EditorState.create({ doc: state.doc, selection: { anchor: text.length },
+    extensions: [editorMarkdownLanguage, liveViewportPresentationExtensions()] });
+  const projected = livePresentationWindow(tail, tree)!.project([], Decoration.set(first, true));
+  assert.equal(projected.length, 8);
+  assert.equal(projected[0].value.spec.widget.estimatedHeight, 213, 'only the measured block keeps its own height');
+  assert.equal(new Set(projected.slice(1).map(range => range.value)).size, 1, 'identical estimates share immutable geometry');
+  assert.equal(projected[1].value.spec.widget.estimatedHeight, 64);
+  assert.equal(new Set(projected.map(range => range.from)).size, 8, 'each block retains its own position');
+}
+
+{
   const text = '# Pending Live\n\n' + 'Ordinary **formatted** paragraph.\n\n'.repeat(8_000);
   const state = EditorState.create({ doc: text, extensions: liveViewportPresentationExtensions() });
   const placeholder = new Tree(NodeType.none, [], [], text.length);
   const window = livePresentationWindow(state, placeholder)!;
   assert.ok(window.scope.toLine <= 100,
     `A full-length anonymous parser placeholder expanded the first presentation to the whole document: ${window.scope.toLine}`);
+}
+
+{
+  const row = 'const value = 1;\n';
+  const text = '~~~js\n' + row.repeat(12_000) + '~~~';
+  const anchor = 6 + 7_000 * row.length + 2;
+  const base = EditorState.create({ doc: text, selection: { anchor }, extensions: editorMarkdownLanguage });
+  const tree = ensureSyntaxTree(base, text.length, 10_000)!;
+  const state = base.update({}).state.update({ effects: StateEffect.appendConfig.of(liveModeExtensions({ largeDocument: true })) }).state;
+  const band = getLivePresentationBand(state)!;
+  const window = livePresentationWindow(state, tree)!;
+  assert.deepEqual([window.scope.from, window.scope.to], [band.from, band.to],
+    'A top-level source fence must not pull twelve thousand code rows into the reading window');
+  function checkRows(source: EditorState) {
+    const current = getLivePresentationBand(source)!;
+    const first = source.doc.lineAt(current.from).number, last = source.doc.lineAt(current.to).number;
+    const rows: number[] = [];
+    const marks = getLivePresentationDecorations(source);
+    assert.ok(marks.size <= 5 * (last - first + 1), 'visible lines bound all code presentation, including provisional input');
+    for (const cursor = marks.iter(); cursor.value; cursor.next()) {
+      const attrs = cursor.value.spec.attributes;
+      if (attrs?.['data-meo-code-line-number']) {
+        assert.equal(Number(attrs['data-meo-code-line-number']), source.doc.lineAt(cursor.from).number - 1);
+        assert.equal(attrs.style, '--meo-code-line-number-width:5ch');
+        rows.push(cursor.from);
+      }
+    }
+    assert.deepEqual(rows, Array.from({ length: last - first + 1 }, (_, i) => source.doc.line(first + i).from));
+  }
+  checkRows(state);
+  const moved = state.update({ selection: { anchor: anchor + 2 * row.length } }).state;
+  checkRows(moved);
+  const at = moved.selection.main.head;
+  const split = moved.update({ changes: { from: at, insert: '\n' }, selection: { anchor: at + 1 }, userEvent: 'input.type' }).state;
+  checkRows(split);
+}
+
+{
+  const prose = 'A long unbroken paragraph with #ab12cd and ordinary words.\n';
+  const text = prose.repeat(12_000);
+  const anchor = prose.length * 7_000 + 2;
+  const base = EditorState.create({ doc: text, selection: { anchor }, extensions: editorMarkdownLanguage });
+  const tree = ensureSyntaxTree(base, text.length, 10_000)!;
+  const ready = base.update({}).state;
+  const slice = ready.doc.sliceString;
+  let longest = 0;
+  ready.doc.sliceString = function (from, to = this.length, separator) {
+    longest = Math.max(longest, to - from);
+    return slice.call(this, from, to, separator);
+  };
+  try { assert.deepEqual(collectRenderableHtmlBlocks(ready, tree, { from: anchor, to: anchor + 120 }), []); }
+  finally { ready.doc.sliceString = slice; }
+  assert.ok(longest <= 120, 'checking a visible span for HTML must not copy its entire paragraph: ' + longest);
+  const state = ready.update({ effects: StateEffect.appendConfig.of(liveModeExtensions({ largeDocument: true })) }).state;
+  const band = getLivePresentationBand(state)!;
+  const window = livePresentationWindow(state, tree)!;
+  assert.equal(window.scope.from, band.from, 'a leaf paragraph must not expand the window to line one');
+  assert.equal(window.scope.to, band.to, 'a leaf paragraph must not expand the window to the final line');
+  const swatches = (source: EditorState) => {
+    const positions: number[] = [];
+    const decorations = getLivePresentationDecorations(source);
+    decorations.between(band.from, band.to, (from, _to, value) => {
+      if (value.spec.widget) positions.push(from);
+    });
+    return positions.sort((a, b) => a - b);
+  };
+  const expected = swatches(state);
+  assert.ok(expected.length > 100, 'line-local presentation survives clipping');
+  const iterLines = Text.prototype.iterLines;
+  let widest = 0;
+  Text.prototype.iterLines = function (from = 1, to = this.lines + 1) {
+    widest = Math.max(widest, to - from);
+    return iterLines.call(this, from, to);
+  };
+  try {
+    const moved = state.update({ selection: { anchor: anchor + 2 * prose.length } }).state;
+    assert.deepEqual(swatches(moved), expected);
+  } finally { Text.prototype.iterLines = iterLines; }
+  assert.ok(widest < 200, 'moving the caret must not read the entire paragraph: ' + widest);
+  for (const [open, close] of [['**', '**'], ['- ', ''], ['$$\n', '\n$$'], ['<span>', '</span>']]) {
+    const source = open + 'Words in a retained root.\n'.repeat(400).trimEnd() + close;
+    const sample = EditorState.create({ doc: source, selection: { anchor: Math.floor(source.length / 2) },
+      extensions: [editorMarkdownLanguage, liveViewportPresentationExtensions()] });
+    const scope = livePresentationWindow(sample, ensureSyntaxTree(sample, source.length, 10_000)!)!.scope;
+    assert.equal(scope.fromLine, 1, open + ' keeps the opening boundary');
+    assert.equal(scope.toLine, sample.doc.lines, open + ' keeps the closing boundary');
+  }
 }
 
 {
@@ -139,6 +257,39 @@ import { detailsBlockStateExtensions } from '../webview/src/helpers/detailsBlock
       { from: 0, to: first.length }, { from: 0, to: first.length + 1 }), false,
     'shared identity and matching endpoints cannot hide compensating changes inside a different source subtree');
   } finally { Tree.prototype.cursor = factory; }
+}
+
+{
+  const prefix = 'Ordinary text.\n'.repeat(30_000);
+  const conflict = '<<<<<<< current\nOne\n=======\nTwo\n>>>>>>> incoming\n';
+  const text = conflict + prefix + 'inline <<<<<<< example\n' + prefix + conflict + prefix;
+  const expected = parseMergeConflicts(EditorState.create({ doc: text }));
+  assert.equal(expected.length, 2);
+  const plain = EditorState.create({ doc: prefix }), marked = EditorState.create({ doc: text });
+  rememberDocumentTextProjection(plain.doc, prefix);
+  rememberDocumentTextProjection(marked.doc, text);
+  const iterLines = Text.prototype.iterLines;
+  let lines = 0;
+  Text.prototype.iterLines = function (from = 1, to = this.lines + 1) {
+    lines += to - from;
+    return iterLines.call(this, from, to);
+  };
+  try {
+    assert.deepEqual(parseMergeConflicts(plain), []);
+    assert.equal(lines, 0, 'marker-free opening should reuse the exact session string');
+    assert.deepEqual(parseMergeConflicts(marked), expected, 'inline marker text must not hide a real later conflict');
+    assert.equal(lines, 0, 'opening analysis should skip ordinary lines between and after conflicts');
+  } finally { Text.prototype.iterLines = iterLines; }
+  for (const tail of ['', '=======\nno end']) {
+    const incomplete = EditorState.create({ doc: '<<<<<<< start\n'.repeat(500) + tail });
+    let seeks = 0;
+    const line = incomplete.doc.line;
+    incomplete.doc.line = function (number) { seeks++; return line.call(this, number); };
+    try {
+      assert.deepEqual(parseMergeConflicts(incomplete), []);
+      assert.ok(seeks <= incomplete.doc.lines, 'an incomplete conflict should scan the remaining lines only once');
+    } finally { incomplete.doc.line = line; }
+  }
 }
 
 {
@@ -387,6 +538,21 @@ for (const text of ['', '\n', 'a\n', '\n\n', '汉字\n😀\nlast',
   }
 }
 
+{
+  const state = EditorState.create({ doc: 'No table here.\n'.repeat(12_000), extensions: editorMarkdownLanguage });
+  const tree = ensureSyntaxTree(state, state.doc.length, 2_000)!;
+  const iterLines = Text.prototype.iterLines;
+  let walked = 0;
+  Text.prototype.iterLines = function (from = 1, to = this.lines + 1) {
+    if (this === state.doc) walked += to - from;
+    return iterLines.call(this, from, to);
+  };
+  try {
+    assert.deepEqual(getLiveRenderedBlocks(state, { tree }), []);
+  } finally { Text.prototype.iterLines = iterLines; }
+  assert.equal(walked, 0, 'block discovery must skip the table walk when the text contains no pipes');
+}
+
 // A plain document still exercises Live's HTML, list, table, tag and conflict
 // fallbacks. Count random line lookups rather than imposing machine-speed limits.
 const original = 'Plain paragraph with ordinary words.\n\n'.repeat(2_500) + 'EDIT';
@@ -631,6 +797,32 @@ console.log('Frontmatter pointer phases match authoritative presentation with bo
   }
   assert.ok(placeholders >= 190 && controls < 100,
     `large documents must retain offscreen source/height without thousands of UI instances (${placeholders}/${controls})`);
+  const distantWidgets = (source: EditorState) => {
+    const widgets: WidgetType[] = [];
+    mainDecorations(source).between(block.length * 30, block.length * 60, (_from, _to, value) => {
+      if (value.spec.widget) widgets.push(value.spec.widget);
+    });
+    return widgets;
+  };
+  const untouched = distantWidgets(state);
+  assert.ok(untouched.length >= 30);
+  const distant = getLiveRenderedBlocks(state, { includeSelectedMath: true }).filter(block => block.kind === 'math')[80]!;
+  const originalLine = Object.getOwnPropertyDescriptor(distant, 'startLine')!;
+  let distantReads = 0;
+  Object.defineProperty(distant, 'startLine', { configurable: true, get() { distantReads++; return originalLine.value; } });
+  try {
+    const start = text.indexOf('Paragraph');
+    state.update({ selection: { anchor: start, head: start + block.length * 4 } }).state;
+  } finally { Object.defineProperty(distant, 'startLine', originalLine); }
+  assert.ok(distantReads < 8, `a multiline selection must not rescan every display per row (${distantReads} distant reads)`);
+  for (const anchor of [text.length, text.indexOf('x^2 +', block.length * 140), 0]) {
+    state = state.update({ selection: { anchor } }).state;
+    const after = distantWidgets(state);
+    assert.ok(after.length === untouched.length && after.every((widget, i) => widget === untouched[i]),
+      'A caret jump must retain the identities of unrelated offscreen widgets');
+    const full = state.update({ effects: refreshLiveDecorationsAfterSearchEffect.of(true) }).state;
+    assert.deepEqual(decorationShape(mainDecorations(state)), decorationShape(mainDecorations(full)));
+  }
   for (const target of ['Child', '"value"', 'image', 'Quoted', 'x^2 +', 'After formula', 'Definition', 'Continued', '\n\n']) {
     const position = text.indexOf(target, target === 'Definition' || target === 'Continued' ? 0 : block.length * 99)
       + (target === '\n\n' ? 1 : 2);

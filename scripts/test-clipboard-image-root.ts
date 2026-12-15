@@ -67,11 +67,11 @@ try {
     extension: 'png',
     contents: Buffer.from('first')
   });
-  if (first.relativePath !== 'assets/draft-1.png') {
+  if (first.relativePath !== 'assets/draft/image-1.png') {
     throw new Error(`default image path was ${JSON.stringify(first.relativePath)}`);
   }
 
-  await writeFile(path.join(documentDirectory, 'assets', 'draft-4.png'), 'existing');
+  await writeFile(path.join(documentDirectory, 'assets', 'draft', 'image-4.png'), 'existing');
   const [second, third] = await Promise.all([
     saveClipboardImageFile({
       documentFsPath: markdownPath,
@@ -89,13 +89,13 @@ try {
     })
   ]);
   const collisionPaths = [second.relativePath, third.relativePath].sort();
-  if (JSON.stringify(collisionPaths) !== JSON.stringify(['assets/draft-5.png', 'assets/draft-6.png'])) {
+  if (JSON.stringify(collisionPaths) !== JSON.stringify(['assets/draft/image-5.png', 'assets/draft/image-6.png'])) {
     throw new Error(`collision paths were ${JSON.stringify(collisionPaths)}`);
   }
-  if ((await readFile(path.join(documentDirectory, 'assets', 'draft-1.png'), 'utf8')) !== 'first') {
+  if ((await readFile(path.join(documentDirectory, 'assets', 'draft', 'image-1.png'), 'utf8')) !== 'first') {
     throw new Error('the first image was overwritten');
   }
-  if ((await readFile(path.join(documentDirectory, 'assets', 'draft-4.png'), 'utf8')) !== 'existing') {
+  if ((await readFile(path.join(documentDirectory, 'assets', 'draft', 'image-4.png'), 'utf8')) !== 'existing') {
     throw new Error('an existing collision was overwritten');
   }
 

@@ -52,6 +52,106 @@ async function main() {
     await page.addStyleTag({ path: path.join(repoRoot, 'webview', 'src', 'styles.css') });
     await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
 
+    const sameHeaderTable = (rows: string[]) => ['| Name | Value |', '| --- | --- |', ...rows].join('\n');
+    const upperRows = ['| upper-one | one |', '| upper-two | two |', '| upper-three | three |'];
+    const lowerTable = sameHeaderTable(['| lower-one | four |', '| lower-two | five |']);
+    const betweenTables = '\n\n### Next table\n\n';
+    const twoTables = sameHeaderTable(upperRows) + betweenTables + lowerTable;
+    for (const large of [false, true]) {
+      for (const { row, cell } of [{ row: 1, cell: 'upper-one' }, { row: 3, cell: 'upper-three' }]) {
+        const padding = large ? '\n\n' + 'Plain paragraph\n'.repeat(8100) : '';
+        await page.evaluate((text) => {
+          (window as any).__sameHeaderEditor = (window as any).TableStabilityHarness.createEditor({
+            parent: document.getElementById('app'), text, initialMode: 'live', onApplyChanges() {}
+          });
+        }, twoTables + padding);
+        const shell = '.meo-md-html-table-shell';
+        try {
+          await page.waitForFunction((shell, large) => document.querySelectorAll(shell).length === 2 &&
+            (window as any).TableStabilityHarness.usesLargeDocumentDerivedWorkBudget((window as any).__sameHeaderEditor.view.state) === large,
+          {}, shell, large);
+          const point = await page.$$eval(shell, (shells, row) => {
+            const preview = shells[0].querySelector(`tbody tr:nth-child(${row}) td:first-child .meo-md-html-table-cell-preview`)!;
+            const text = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT).nextNode()!;
+            const range = document.createRange();
+            range.setStart(text, 1);
+            range.setEnd(text, 2);
+            const box = range.getBoundingClientRect();
+            return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+          }, row);
+          await page.mouse.click(point.x, point.y);
+          assert.equal(await page.evaluate(() => (document.activeElement as HTMLTextAreaElement).value), cell);
+          const [trigger] = await page.$$(`${shell} .meo-md-html-table-context-trigger`);
+          await trigger.click();
+          const [button] = await page.$$<HTMLButtonElement>(`${shell} button[data-command="delete-row"]`);
+          assert.equal(await button.evaluate(button => !button.closest('[hidden]') && !button.disabled), true);
+          await button.click();
+          const expected = sameHeaderTable(upperRows.filter((_row, index) => index !== row - 1)) + betweenTables + lowerTable + padding;
+          const result = await page.evaluate(async () => {
+            const editor = (window as any).__sameHeaderEditor;
+            for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame);
+            return editor.getText();
+          });
+          assert.equal(result, expected, `${large ? 'optimized' : 'ordinary'}: deleting upper row ${row} must leave the lower table intact`);
+          await page.waitForFunction(shell => {
+            const upper = document.querySelector(shell);
+            return document.activeElement instanceof HTMLTextAreaElement && upper?.contains(document.activeElement) &&
+              ![...document.querySelectorAll(shell)].slice(1).some(table => table.querySelector('.is-editing'));
+          }, {}, shell);
+          assert.equal(await page.evaluate(async () => {
+            const editor = (window as any).__sameHeaderEditor;
+            await editor.undo();
+            return editor.getText();
+          }), twoTables + padding, 'undo restores only the upper table');
+          assert.equal(await page.evaluate(async () => {
+            const editor = (window as any).__sameHeaderEditor;
+            await editor.redo();
+            return editor.getText();
+          }), expected, 'redo deletes only the original upper row');
+        } finally {
+          await page.evaluate(() => (window as any).__sameHeaderEditor.destroy());
+        }
+      }
+    }
+
+    const sourceCommandResult = await page.evaluate(async ({ text, replacement }) => {
+      const editor = (window as any).TableStabilityHarness.createEditor({
+        parent: document.getElementById('app'), text, initialMode: 'source', onApplyChanges() {}
+      });
+      const select = (cell: string) => editor.view.dispatch({ selection: { anchor: text.indexOf(cell) + 2 } });
+      const requestDelete = () => {
+        select('Name');
+        assertShortcut('rowAbove');
+        select('upper-one');
+        assertShortcut('rowDelete');
+      };
+      const assertShortcut = (command: string) => {
+        if (!editor.executeCommand(command)) throw new Error(`Source shortcut was not accepted: ${command}`);
+      };
+      try {
+        requestDelete();
+        select('upper-three');
+        await new Promise(requestAnimationFrame);
+        const deleted = editor.getText();
+        const caretLine = editor.view.state.doc.lineAt(editor.view.state.selection.main.head).text;
+        editor.setText(text);
+        requestDelete();
+        // Replace the original upper table through the editor while deletion is
+        // queued. A different table now occupies exactly the same source range.
+        editor.view.dispatch({ changes: { from: 0, to: text.length, insert: replacement },
+          selection: { anchor: replacement.indexOf('lower-one') + 2 } });
+        await new Promise(requestAnimationFrame);
+        return { deleted, caretLine, afterReplacement: editor.getText() };
+      } finally {
+        editor.destroy();
+      }
+    }, { text: twoTables, replacement: lowerTable });
+    assert.deepEqual(sourceCommandResult, {
+      deleted: sameHeaderTable(upperRows.slice(1)) + betweenTables + lowerTable,
+      caretLine: upperRows[2],
+      afterReplacement: lowerTable
+    }, 'queued Source shortcut uses the row at request time');
+
     const result = await page.evaluate(async () => {
       const harness = (window as any).TableStabilityHarness;
       const app = document.getElementById('app')!;

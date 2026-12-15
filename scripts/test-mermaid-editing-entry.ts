@@ -1,3 +1,4 @@
+import { initializeDiagramExport } from '../webview/src/helpers/diagramExport';
 import { StateEffect, Transaction } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { isLiveInputDerivedWorkPending, isLiveInputDerivedWorkRefresh, requestLiveInputDerivedWork, usesLargeDocumentDerivedWorkBudget } from '../webview/src/editor/liveInputDerivedWork';
@@ -72,6 +73,7 @@ function createMermaidDerivedPointerProbe(parent: HTMLElement) {
 
 (globalThis as typeof globalThis & {
   MermaidEditingHarness?: {
+    initializeDiagramExport: typeof initializeDiagramExport;
     createEditor: typeof createEditor;
     mermaidEditingReadiness: typeof mermaidEditingReadiness;
     focusMermaidEditingOffset: typeof focusMermaidEditingOffset;
@@ -90,5 +92,5 @@ function createMermaidDerivedPointerProbe(parent: HTMLElement) {
     applyBuiltInVisualBaseline: typeof applyBuiltInVisualBaseline;
     createMermaidToolbarWidget: typeof createMermaidToolbarWidget;
   };
-}).MermaidEditingHarness = { createEditor, createWidgetRemountProbe, refreshPresentation, usesLargeDocumentDerivedWorkBudget, createMermaidDerivedPointerProbe, refreshMermaidTheme, applyCodeTheme, editorViewportBounds, getViewportController, applyUiTheme, applyBuiltInVisualBaseline, createMermaidToolbarWidget,
+}).MermaidEditingHarness = { initializeDiagramExport, createEditor, createWidgetRemountProbe, refreshPresentation, usesLargeDocumentDerivedWorkBudget, createMermaidDerivedPointerProbe, refreshMermaidTheme, applyCodeTheme, editorViewportBounds, getViewportController, applyUiTheme, applyBuiltInVisualBaseline, createMermaidToolbarWidget,
   focusMermaidEditingOffset, setMermaidLayoutEffect, MermaidSourcePreviewWidget, getMermaidBlockViewport, mermaidEditingReadiness };

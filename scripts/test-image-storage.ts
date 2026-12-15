@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { defaultImageStorage, type ImageStoragePreferences } from '../src/foundation/imageStorage';
+import { defaultImageStorage, previousImageStorage, type ImageStoragePreferences } from '../src/foundation/imageStorage';
 import { resolveClipboardImageDirectory, saveClipboardImageFile } from '../src/host/clipboardImageSave';
 import { createImageStorageHost, type ImageStorageContext } from '../src/host/imageStorage';
 import { decodeHostToWebviewMessage, decodeWebviewToHostMessage } from '../src/protocol/messages';
@@ -18,10 +18,10 @@ try {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j6L0AAAAASUVORK5CYII=', 'base64');
   const differentBytes = Buffer.from(png);
   differentBytes[differentBytes.length - 1] ^= 1;
-  for (const naming of ['documentSequence', 'imageSequence', 'dateTime', 'timestamp'] as const) {
+  for (const naming of ['auto', 'documentSequence', 'imageSequence', 'dateTime', 'timestamp'] as const) {
     const directory = path.join(root, 'dedupe', naming);
     const request = { documentFsPath: path.join(directory, 'note.md'), extension: 'png', contents: png,
-      imageStorage: { ...defaultImageStorage, naming } };
+      imageStorage: { ...previousImageStorage, naming } };
     const first = await saveClipboardImageFile(request);
     assert.deepEqual(await saveClipboardImageFile(request), first, `${naming}: identical images reuse the saved path and name`);
     assert.deepEqual(await saveClipboardImageFile({ ...request, documentFsPath: path.join(directory, 'other.md') }), first,
@@ -47,7 +47,7 @@ try {
   await mkdir(existingAssets, { recursive: true });
   const existingName = '已有 图片[甲]#50%.PNG';
   await writeFile(path.join(existingAssets, existingName), png);
-  const existingRequest = { documentFsPath: path.join(existingDirectory, 'note.md'), extension: 'png', contents: png };
+  const existingRequest = { imageStorage: previousImageStorage, documentFsPath: path.join(existingDirectory, 'note.md'), extension: 'png', contents: png };
   const existing = await saveClipboardImageFile(existingRequest);
   assert.equal(existing.fileName, existingName, 'pre-existing images with arbitrary names and uppercase extensions are reused');
   assert.equal(existing.relativePath, 'assets/' + existingName);
@@ -107,7 +107,7 @@ try {
   const chineseDirectory = path.join(root, '中文资料 空格');
   await mkdir(chineseDirectory);
   const chineseDocument = path.join(chineseDirectory, '中文 方案[甲].md');
-  const chinesePreferences = {...defaultImageStorage, folder: '图片 资源(一)#50%'};
+  const chinesePreferences = {...previousImageStorage, folder: '图片 资源(一)#50%'};
   const saveChinese = (extension = 'png', documentFsPath = chineseDocument, contents = '中文图片') => saveClipboardImageFile({
     documentFsPath, imageStorage: chinesePreferences, extension, contents: Buffer.from(contents)
   });
@@ -131,6 +131,20 @@ try {
   const documentFsPath = path.join(documentDirectory, 'draft.v2.md');
   await mkdir(documentDirectory); await writeFile(documentFsPath, '# Draft');
   const context = { documentFsPath, workspaceFsPath: path.join(root, 'unrelated-workspace') };
+  for (const [imageStorage, expected] of [
+    [undefined, 'assets/draft.v2/image-1.png'],
+    [previousImageStorage, 'assets/draft.v2-1.png'],
+    [{ ...defaultImageStorage, mode: 'default', folder: 'shared' }, 'shared/draft.v2-1.png'],
+    [{ ...defaultImageStorage, mode: 'advanced', rule: 'custom' }, 'custom/draft.v2-1.png']
+  ] as const) {
+    const input = { ...context, imageStorage };
+    const owner = createImageStorageHost({ read: () => input, write: async () => {}, selectFolder: async () => null });
+    const state = await owner.handle({ type: 'imageLocation', action: 'read', requestId: 'read' }, 'document');
+    assert.ok(state.result.ok);
+    assert.equal(state.result.value.state.examplePath, path.join(documentDirectory, expected));
+    const saved = await saveClipboardImageFile({ ...input, extension: 'png', contents: png });
+    assert.equal(saved.relativePath, expected);
+  }
   const storage = (mode: ImageStoragePreferences['mode'], folder = 'images', rule = '${fileDirname}/assets'): ImageStoragePreferences => ({ mode, folder, rule });
   for (const [preferences, directory] of [
     [storage('default'), path.join(documentDirectory, 'images')],

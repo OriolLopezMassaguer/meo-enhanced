@@ -1,10 +1,14 @@
 import { createPreviewController } from '../webview/src/helpers/preview';
+import { prepareOpeningFlowchart } from '../webview/src/adapters/mermaidOpening';
 import { createCodePaletteWebviewAdapter } from '../webview/src/adapters/codePaletteWebviewAdapter';
 import { setShikiTheme } from '../webview/src/helpers/shikiHighlighter';
 import { createEditor } from '../webview/src/editor';
 import {
   initializeMermaidEditorRuntime,
+  prepareLeadingLiveDiagram,
+  getMermaidEditorPresentationIdentity,
   loadMermaidRuntime,
+  preloadOpeningFlowchart,
   normalizeMermaidDiagramText,
   renderMermaidRuntime
 } from '../webview/src/helpers/mermaidDiagram';
@@ -19,6 +23,9 @@ import { createPreviewViewport } from '../webview/src/helpers/previewViewport';
 import { getViewportController } from '../webview/src/helpers/viewportController';
 
 (window as typeof window & { __loadMermaidRuntime: typeof loadMermaidRuntime }).__loadMermaidRuntime = loadMermaidRuntime;
+(window as any).__preloadOpeningFlowchart = preloadOpeningFlowchart;
+(window as any).__prepareOpeningFlowchart = prepareOpeningFlowchart;
+(window as any).__mermaidIdentity = getMermaidEditorPresentationIdentity;
 (window as any).__isMermaidEditorScrolling = (editor: ReturnType<typeof createEditor>) =>
   getViewportController(editor.view)?.isUserScrolling() ?? false;
 
@@ -26,6 +33,7 @@ const mermaidResources = createMermaidDiagramRenderPool({
   initialize: initializeMermaidEditorRuntime,
   render: renderMermaidRuntime
 });
+(window as any).__prepareLeadingLiveDiagram = (text: string) => prepareLeadingLiveDiagram(text, mermaidResources);
 (window as any).__probePreviewIdleCache = async () => {
   const runtime = await loadMermaidRuntime(), original = runtime.render;
   const frame = document.createElement('iframe'); frame.style.height = '400px'; document.body.append(frame);
@@ -304,6 +312,7 @@ const controller = createPreviewController({
   vscode: { postMessage(message) { previewMessages.push(message); } },
   uiLanguage: 'en',
   getEditorAppearance: () => 'dark',
+  isOpening: () => document.documentElement.hasAttribute('data-opening'),
   isCurrentText: (text: string) => {
     const current = (window as typeof window & { __previewCurrentText?: string }).__previewCurrentText;
     return current === undefined || current === text;

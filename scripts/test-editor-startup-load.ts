@@ -4,26 +4,60 @@ import exportRuntime from '../src/export/runtime';
 import type { Page } from 'puppeteer-core';
 import fs from 'node:fs';
 import path from 'node:path';
-import { webviewPreloadModules } from '../src/extension/webviewResourceHints';
+import { shouldPrepareOpeningMath, webviewPreloadModules } from '../src/extension/webviewResourceHints';
 import { getWebviewPreloadShellCss, getWebviewPreloadShellMarkup } from '../src/shared/webviewPreloadShell';
 import { checkStartupPresentation } from './startup-presentation-checks';
 import { checkStartupFailureRecovery } from './startup-failure-checks';
 
 async function checkEditorModulePreload(browser: Awaited<ReturnType<typeof launchTestBrowser>>, init: Record<string, unknown>) {
+  const math = '# Heading\r\n\r\n$$\r\n\\sum_{i=0}^n i\r\n$$\r\n';
+  assert.ok(shouldPrepareOpeningMath(math, null, true));
+  assert.ok(shouldPrepareOpeningMath(math + 'x'.repeat(500_000), 'live', false));
+  assert.ok(!shouldPrepareOpeningMath(math + 'x'.repeat(500_000), 'live', true));
+  assert.ok(!shouldPrepareOpeningMath(math, 'source', false));
+  assert.ok(!shouldPrepareOpeningMath(math, 'preview', false));
+  assert.ok(!shouldPrepareOpeningMath('x'.repeat(4096) + '\n' + math, 'live', false));
+  assert.ok(!shouldPrepareOpeningMath('$$\nunclosed', 'live', false));
   const dist = path.resolve('webview/dist');
   assert.ok(fs.existsSync(path.join(dist, 'editor.js')), 'Build the production Webview before the startup contract');
   let releaseShell!: () => void;
   const shellHeld = new Promise<void>(resolve => { releaseShell = resolve; });
-  let sawEditor!: () => void;
-  const editorRequested = new Promise<void>(resolve => { sawEditor = resolve; });
-  let editorRequests = 0;
+  const shared: string[] = JSON.parse(fs.readFileSync(path.join(dist, 'preload.json'), 'utf8'));
+  assert.ok(shared.length > 0 && shared.every(name => /^chunk-[\w-]+\.js$/.test(name)));
+  const modules = [...shared, ...webviewPreloadModules(false)];
+  let sawModules!: () => void;
+  const modulesRequested = new Promise<void>(resolve => { sawModules = resolve; });
+  const requests = new Map<string, number>();
+  let replaceDuringPreparation = false;
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     const relative = decodeURIComponent(new URL(request.url).pathname).slice(1);
-    if (!relative) return new Response(`<!doctype html><style>${getWebviewPreloadShellCss()}</style><link rel="stylesheet" href="/index.css">`
-      + webviewPreloadModules(false).map(module => `<link rel="modulepreload" href="/${module}">`).join('')
+    if (replaceDuringPreparation && relative === 'editor.js' && !new URL(request.url).search) {
+      return new Response(`
+        import { prepareEditor as prepare } from '/editor.js?real';
+        export { createEditor } from '/editor.js?real';
+        export function prepareEditor(options) {
+          const prepared = prepare(options);
+          queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'docChanged', version: 2, text: '# Replacement document' }
+          })));
+          return {
+            mount() { throw new Error('Mounted an obsolete opening state'); },
+            discard() { prepared.discard(); window.discardedOpening = true; }
+          };
+        }`, { headers: { 'Content-Type': 'text/javascript' } });
+    }
+    if (relative === 'math.html') return new Response(`<!doctype html><html data-meo-prepare-math>
+      <link rel="stylesheet" href="/katex/katex-embedded.css">
+      <script>window.acquireVsCodeApi = () => ({ postMessage() {} })</script>
+      <script type="module" src="/bootstrap.js"></script><body></body></html>`, { headers: { 'Content-Type': 'text/html' } });
+    if (!relative) return new Response(`<!doctype html><script type="module" src="/bootstrap.js"></script><style>${getWebviewPreloadShellCss()}</style><link rel="stylesheet" href="/index.css">`
+      + modules.map(module => `<link rel="modulepreload" href="/${module}">`).join('')
       + `<body class="vscode-dark"><div id="app">${getWebviewPreloadShellMarkup()}</div><script type="module" src="/index.js"></script>`, { headers: { 'Content-Type': 'text/html' } });
-    if (relative === 'index.js') await shellHeld;
-    if (relative === 'editor.js') { editorRequests += 1; sawEditor(); }
+    if (modules.includes(relative)) {
+      requests.set(relative, (requests.get(relative) ?? 0) + 1);
+      if (requests.size === modules.length) sawModules();
+    }
+    if (relative === 'index.js' || relative === 'editor.js') await shellHeld;
     const file = path.resolve(dist, relative);
     return file.startsWith(dist + path.sep) && fs.existsSync(file) ? new Response(Bun.file(file)) : new Response('', { status: 404 });
   } });
@@ -42,16 +76,29 @@ async function checkEditorModulePreload(browser: Awaited<ReturnType<typeof launc
       } : null);
     await page.evaluateOnNewDocument(() => {
       const scope = window as any;
-      scope.acquireVsCodeApi = () => ({ getState() {}, setState() {}, postMessage(message: any) {
-        scope.__preloadHost(message).then((response: any) => {
-          if (response) window.dispatchEvent(new MessageEvent('message', { data: response }));
-        });
-      } });
+      scope.__acquisitions = scope.__readyCount = 0;
+      scope.acquireVsCodeApi = () => {
+        if (++scope.__acquisitions !== 1) throw new Error('Host API acquired more than once');
+        return { getState() {}, setState() {}, postMessage(message: any) {
+          if (message.type === 'ready') scope.__readyCount++;
+          scope.__preloadHost(message).then((response: any) => {
+            if (!response) return;
+            const deliver = (data: unknown) => window.dispatchEvent(new MessageEvent('message', { data }));
+            if (response.type !== 'init') { deliver(response); return; }
+            deliver({ ...response, pageId: 'page_previous', mode: 'preview' });
+            deliver(response);
+            deliver({ ...response, mode: 'live' });
+            deliver({ type: 'editorLineHeightChanged', value: 1.8 });
+            scope.__earlyInitDelivered = true;
+          });
+        } };
+      };
     });
     const navigation = page.goto(server.url.href, { waitUntil: 'load' });
     // Observe immediately so a failed navigation cannot become an unhandled rejection.
     void navigation.catch(() => {});
-    await Promise.race([editorRequested, new Promise((_, reject) => setTimeout(() => reject(new Error('Editor fetch waited for the held shell')), 5000))]);
+    await Promise.race([modulesRequested, new Promise((_, reject) => setTimeout(() => reject(new Error('Module fetch waited for the held entry points')), 5000))]);
+    await page.waitForFunction(() => (window as any).__earlyInitDelivered, { timeout: 5000 });
     assert.equal(await page.$('.cm-editor'), null, 'Module preparation must not construct an editor ahead of initialization');
     assert.equal(await page.$eval('.meo-startup-loading', element =>
       !!element.textContent?.trim() && getComputedStyle(element).display !== 'none'), true,
@@ -62,7 +109,9 @@ async function checkEditorModulePreload(browser: Awaited<ReturnType<typeof launc
       && document.querySelector('.cm-content')?.textContent?.includes('Startup content')
       && document.querySelector<HTMLElement>('.editor-loading')?.hidden === true
       && document.querySelector<HTMLElement>('.editor-host')?.inert === false, { timeout: 10000 });
-    assert.equal(editorRequests, 1, 'Mount must reuse the prepared module instead of fetching a second copy');
+    for (const name of modules) assert.equal(requests.get(name), 1, `Mount must reuse the prepared module ${name}`);
+    assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--meo-user-editor-line-height')), '1.8',
+      'A configuration message received after early init must be applied in order');
     assert.equal(await page.$('.meo-startup-loading'), null, 'Ready Source must retire the startup feedback');
     assert.equal(await page.$('.settings-window'), null, 'Startup must not construct a closed settings window');
     await page.click('.more-tools-wrapper > .format-button');
@@ -83,7 +132,36 @@ async function checkEditorModulePreload(browser: Awaited<ReturnType<typeof launc
     assert.equal(await page.$$eval('.settings-window', elements => elements.length), 1,
       'Every settings entry must reuse the same window');
     await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => (window as any).__readyCount), 1, 'Accepted early init must suppress retries');
     assert.deepEqual(errors, [], 'The separately emitted editor must retain the shell\'s shared runtime');
+    const mathPage = await context.newPage();
+    await mathPage.goto(new URL('math.html', server.url).href);
+    await mathPage.waitForFunction(() => ['KaTeX_Main', 'KaTeX_Math', 'KaTeX_Size2'].every(name =>
+      Array.from(document.fonts).some(face => face.family === name && face.status === 'loaded')), { timeout: 5000 });
+    await mathPage.close();
+    // Deliver a newer Host revision exactly between state creation and DOM
+    // attachment. The first diagram remains unresolved throughout the handoff.
+    replaceDuringPreparation = true;
+    const replacement = await context.newPage();
+    await replacement.setCacheEnabled(false);
+    replacement.on('pageerror', error => errors.push(String(error)));
+    await replacement.evaluateOnNewDocument(init => {
+      const text = '```mermaid\nflowchart LR\nA --> B\n```\n\nOld document';
+      (window as any).mermaid = { initialize() {}, render: () => new Promise(() => {}) };
+      (window as any).acquireVsCodeApi = () => ({ postMessage(message: any) {
+        if (message.type === 'ready') window.dispatchEvent(new MessageEvent('message', { data: {
+          ...init, pageId: message.pageId, mode: 'live', text, version: 1, savedRevision: { version: 1, text }
+        } }));
+      } });
+    }, init);
+    await replacement.goto(server.url.href);
+    await replacement.waitForFunction(() => !document.querySelector('.meo-startup-loading')
+      && document.querySelector('.editor-host:not([inert]) .cm-content')?.textContent?.includes('Replacement document'),
+    { timeout: 10000 });
+    assert.equal(await replacement.evaluate(() => (window as any).discardedOpening), true);
+    assert.equal(await replacement.$$eval('.cm-editor', nodes => nodes.length), 1);
+    assert.deepEqual(errors, []);
+    await replacement.close();
     console.log('Editor module prepared before shell execution and reused by Source mount');
   } finally { releaseShell(); await context.close(); server.stop(true); }
 }
@@ -220,6 +298,27 @@ try {
       assert.ok(statisticsLoads.length > 0 && statisticsLoads.every(load => load.ready),
         'Real statistics worker loading must follow the current interactive surface');
       assert.ok(renderSettings.length > 0, 'Startup must exercise the real Preview bridge');
+      if (phase === 'startup' && expectedMode !== 'preview') {
+        const changes = await page.evaluate(async mode => {
+          const root = document.querySelector<HTMLElement>('.editor-host .cm-editor')!;
+          const content = root.querySelector<HTMLElement>('.cm-content')!;
+          const classes: string[] = [];
+          const observer = new MutationObserver(records => {
+            for (const change of records) classes.push(change.oldValue ?? '');
+          });
+          observer.observe(root, { attributes: true, attributeFilter: ['class'], attributeOldValue: true });
+          const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+          content.blur();
+          await frame();
+          content.focus();
+          await frame();
+          observer.disconnect();
+          classes.push(root.className);
+          return { focused: root.classList.contains('cm-focused'), missing: classes.filter(value =>
+            !value.split(' ').includes('meo-mode-' + mode) || !value.split(' ').includes('meo-git-gutter-hidden')) };
+        }, expectedMode);
+        assert.deepEqual(changes, { focused: true, missing: [] }, 'focus must not temporarily remove mode or gutter styles');
+      }
       assert.equal(renderSettings[0]!.language, custom ? 'zh-CN' : 'en',
         'Initial Preview request must capture the configured UI language');
       if (custom) assert.equal(renderSettings[0]!.fontSize, 32,

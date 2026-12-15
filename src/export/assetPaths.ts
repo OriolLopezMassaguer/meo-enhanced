@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WIKI_IMAGE_SCHEME } from '../foundation/wikiReference';
 import { normalizeLinkDestination } from '../foundation/linkDestination';
-import { getImagePathCandidates } from '../shared/imagePaths';
+import { getImagePathCandidates } from '../host/imagePaths';
 
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const REMOTE_OR_INLINE_RE = /^(?:https?:|data:|blob:)/i;

@@ -11,6 +11,7 @@ const atomicTransactions: TransactionSpec[] = [
   { changes: { from: 0, to: 5, insert: '| A |\n| --- |\n| edited again |\n|  |' }, effects: [] }
 ];
 const atomicDispatches: TransactionSpec[] = [];
+const replacements: Array<[string, number]> = [];
 const restored: string[] = [];
 const errors: unknown[] = [];
 let atomicBuilds = 0;
@@ -23,15 +24,14 @@ const view = {
 
 const target: TableCommandEditorTarget = {
   view,
-  identityKey: 'table-1',
-  from: 0,
-  isConnected: () => true,
+  tableFrom: 0,
   buildAtomicCommandTransaction(request) {
     atomicBuilds += 1;
     assert.equal(request.command, 'insert-row-below');
     assert.deepEqual(request.target, { tableId: 'table-1', row: 1, column: 0, selection: null });
     return {
       transaction: atomicTransactions[atomicBuilds - 1],
+      replacementTableFrom: 0,
       outcome: 'changed',
       restoreInteraction: () => restored.push('changed')
     };
@@ -42,6 +42,10 @@ const target: TableCommandEditorTarget = {
 const adapter = createCodeMirrorTableCommandEffectAdapter({
   resolveTarget(tableId) {
     return tableId === 'table-1' ? target : null;
+  },
+  whileReplacing(tableId, tableFrom, run) {
+    replacements.push([tableId, tableFrom]);
+    run();
   },
   reportError(error) { errors.push(error); },
   dispose() { disposed += 1; }
@@ -54,6 +58,7 @@ const atomic = await adapter.execute({
 assert.deepEqual(atomic, { type: 'commandCompleted', commandId: 1, outcome: 'changed' });
 assert.equal(atomicBuilds, 1);
 assert.equal(atomicDispatches.length, 1, 'one atomic effect must dispatch exactly once');
+assert.deepEqual(replacements, [['table-1', 0]], 'the dispatch uses the planned replacement anchor, including offset zero');
 assert.deepEqual(atomicDispatches[0], { userEvent: 'input.table-command', ...atomicTransactions[0] },
   'the atomic edit retains its plan and enters the shared user-input presentation path');
 
@@ -86,6 +91,7 @@ const failing = createCodeMirrorTableCommandEffectAdapter({
   resolveTarget() {
     return { ...target, buildAtomicCommandTransaction() { throw new Error('expected failure'); } };
   },
+  whileReplacing() { assert.fail('a failed plan must not transfer ownership'); },
   reportError(error) { errors.push(error); },
   dispose() { disposed += 1; }
 });

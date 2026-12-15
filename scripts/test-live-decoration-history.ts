@@ -38,7 +38,8 @@ const build = await Bun.build({ entrypoints: [path.join(root, 'scripts/test-live
         .replace(rangeBoundary, rangeBoundary + ' if ((globalThis as any).__windowBuildReads) (globalThis as any).__windowBuildReads.push(scope ? { ...scope } : null);') };
     });
     for (const [file, boundary, counter] of [
-      ['livePresentationWindow', 'function blockBounds(state: EditorState, block: LiveRenderedBlock): Bounds {', 'bounds'],
+      // indexRoots now seeks both ends with separate cursors. Count once per indexed root.
+      ['livePresentationWindow', 'const root = roots[start++]!;', 'bounds'],
       ['liveViewportPresentation', 'export function createLiveViewportPlaceholder(estimatedHeight: number, previous?: WidgetType, preview = false): WidgetType {', 'placeholders']
     ]) builder.onLoad({ filter: new RegExp(`webview[\\\\/]src[\\\\/]helpers[\\\\/]${file}\\.ts$`) }, async ({ path }) => {
       const source = await Bun.file(path).text();
@@ -73,7 +74,7 @@ const build = await Bun.build({ entrypoints: [path.join(root, 'scripts/test-live
     });
     builder.onLoad({ filter: /webview[\\/]src[\\/]editor[\\/]backgroundMarkdownStructure\.ts$/ }, async ({ path }) => {
       const source = await Bun.file(path).text();
-      const boundary = 'return ensureSyntaxTree(state, upto, timeout) ?? syntaxTree(state);';
+      const boundary = 'return ensureSyntaxTree(state, upto, timeout);';
       assert.equal(source.split(boundary).length, 2);
       return { loader: 'ts', contents: source.replace(boundary,
         `const stack = new Error().stack ?? ''; if (stack.includes('buildDecorationRanges')) { ((globalThis as any).__localParseRequests ??= 0); (globalThis as any).__localParseRequests++; } if (stack.includes('projectLiveLocalInput') && stack.includes('parseFootnotes')) { ((globalThis as any).__projectedFootnoteParseRequests ??= 0); (globalThis as any).__projectedFootnoteParseRequests++; } ${boundary}`) };
@@ -116,7 +117,9 @@ try {
   let windowChanges = 0;
   const windowDirections = new Set<number>();
   const maximumWindowWork = { bounds: 0, placeholders: 0 };
-  for (const direction of [1, -1]) for (let index = 0; index < 18; index++) {
+  // Travel past the retained leading edge before reversing. On short lines
+  // the first two forward expansions can both still include line one.
+  for (const direction of [1, -1]) for (let index = 0; index < 40; index++) {
     const before = await page.evaluate(() => { const scope = window as any; scope.__windowBuildReads = []; scope.__windowIndexWork = { bounds: 0, placeholders: 0 }; return scope.__liveHistory.presentationScope(scope.__windowEditor); });
     await page.mouse.wheel({ deltaY: direction * 180 }); await windowFrames();
     const result = await page.evaluate(() => {
@@ -564,11 +567,15 @@ try {
   assert.equal(nestedParseBudget.parseRequests, 0, 'a proven local Markdown block must reuse its syntax snapshot instead of repeatedly extending embedded parsers');
   assert.equal(nestedParseBudget.footnoteParseRequests, 0, 'a certified footnote projection must not restart full embedded parsing on each following key');
   await page.waitForFunction(() => !(window as any).__liveHistory.pending((window as any).__nestedBudgetEditor));
-  const projectedNested = await page.evaluate(() => (window as any).__liveHistory.positionSnapshot((window as any).__nestedBudgetEditor));
-  assert.deepEqual(await page.evaluate(() => {
-    const scope = window as any; scope.__nestedBudgetEditor.refreshDecorations();
-    return scope.__liveHistory.positionSnapshot(scope.__nestedBudgetEditor);
-  }), projectedNested, 'the bounded nested block must match a fresh authoritative presentation');
+  // Compare the same reading band. Between two browser tasks an idle frame
+  // can legitimately extend it and add more, unrelated paragraph marks.
+  const { projectedNested, rebuiltNested } = await page.evaluate(() => {
+    const scope = window as any, editor = scope.__nestedBudgetEditor;
+    const projectedNested = scope.__liveHistory.positionSnapshot(editor);
+    editor.refreshDecorations();
+    return { projectedNested, rebuiltNested: scope.__liveHistory.positionSnapshot(editor) };
+  });
+  assert.deepEqual(rebuiltNested, projectedNested, 'the bounded nested block must match a fresh authoritative presentation');
   // Keep the outer tree partial past the quiet-time refresh. A fast host can
   // otherwise finish parsing first and conceal a redundant whole-document build.
   const nestedParseClient = await page.createCDPSession();
@@ -650,11 +657,19 @@ try {
     await page.waitForFunction(() => !(window as any).__liveHistory.pending((window as any).__plainNewlineEditor));
     assert.equal(await page.evaluate(() => ((window as any).__fullLiveBuilds ?? 0) - (window as any).__plainNewlineBuilds), 0,
       `${target}: plain Enter must not schedule a delayed full-document build`);
-    const projected = await page.evaluate(() => (window as any).__liveHistory.positionSnapshot((window as any).__plainNewlineEditor));
-    assert.deepEqual(await page.evaluate(() => {
-      const scope = window as any; scope.__plainNewlineEditor.refreshDecorations();
-      return scope.__liveHistory.positionSnapshot(scope.__plainNewlineEditor);
-    }), projected, `${target}: split and trailing blank lines must match complete presentation`);
+    // Like the reference case above, compare the exact same reading window.
+    // A frame between snapshots can add the next buffer of distant styles.
+    for (const phase of ['initial', 'buffered']) {
+      const positions = await page.evaluate(async phase => {
+        const scope = window as any, editor = scope.__plainNewlineEditor;
+        if (phase === 'buffered') for (let n = 0; n < 3; n++) await new Promise(requestAnimationFrame);
+        const before = scope.__liveHistory.positionSnapshot(editor);
+        editor.refreshDecorations();
+        return { before, after: scope.__liveHistory.positionSnapshot(editor) };
+      }, phase);
+      assert.deepEqual(positions.after, positions.before,
+        `${target} (${phase}): split and trailing blank lines must match complete presentation`);
+    }
     await page.evaluate(async () => {
       const scope = window as any;
       if (!await scope.__plainNewlineEditor.undo() || scope.__plainNewlineEditor.getText() !== scope.__plainNewlineOriginal) throw Error('Plain Enter undo must restore exact source');

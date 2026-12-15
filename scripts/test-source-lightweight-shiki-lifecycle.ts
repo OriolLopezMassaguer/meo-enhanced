@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { assessLargeDocument } from '../src/foundation/largeDocument';
 import { launchTestBrowser } from './browser-test-helpers';
 
 type ShikiMetrics = {
@@ -445,12 +446,25 @@ async function main(): Promise<void> {
         await new Promise(requestAnimationFrame);
       }
       const rect = editor.view.scrollDOM.getBoundingClientRect();
-      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      const view = editor.view;
+      const offset = view.state.doc.toString().indexOf('const cold_scroll_highlight');
+      const target = view.lineBlockAt(offset);
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2,
+        deltaY: view.documentTop + target.top - rect.top - rect.height / 2 };
     });
+    assert.ok(scrollBounds.deltaY > 0 && !await page.evaluate(() =>
+      document.querySelector('#first .cm-content')?.textContent?.includes('cold_scroll_highlight')),
+    'The cold fence must start outside the mounted viewport');
     await page.mouse.move(scrollBounds.x, scrollBounds.y);
-    await page.mouse.wheel({ deltaY: 5300 });
-    await page.waitForFunction(() => Array.from(document.querySelectorAll('#first .cm-line'))
-      .some(line => line.textContent?.includes('cold_scroll_highlight')));
+    await page.mouse.wheel({ deltaY: scrollBounds.deltaY });
+    await page.waitForFunction(() => {
+      const viewport = document.querySelector('#first .cm-scroller')!.getBoundingClientRect();
+      return Array.from(document.querySelectorAll('#first .cm-line')).some(line => {
+        if (!line.textContent?.includes('cold_scroll_highlight')) return false;
+        const rect = line.getBoundingClientRect();
+        return rect.bottom > viewport.top && rect.top < viewport.bottom;
+      });
+    });
     for (let n = 0; n < 5; n++) {
       await page.mouse.wheel({ deltaY: 1 });
       await new Promise(resolve => setTimeout(resolve, 80));
@@ -515,6 +529,46 @@ async function main(): Promise<void> {
     metrics = await readMetrics(page);
     assert.equal(metrics.disposeCalls, highlighterCount);
     assert.equal(metrics.instances.every((instance) => instance.disposeCalls === 1), true);
+
+    // This editor must be the only remaining consumer. An ordinary Source
+    // preparation plugin in another editor would mask a lost Live lease.
+    const fence = 'const held_color = 123;';
+    const largeText = '~~~javascript\n' + fence + '\n~~~\n\n' + 'Large document body with ordinary text.\n\n'.repeat(5_000);
+    assert.ok(assessLargeDocument(largeText).lightweightSourceSyntax);
+    await page.evaluate(text => {
+      const harness = (window as any).SourceLightweightShikiHarness;
+      (window as any).__largeEditor = harness.createEditor({
+        parent: document.getElementById('first'), text, initialMode: 'live', onApplyChanges() {}
+      });
+    }, largeText);
+    await page.waitForFunction(code => !!(window as any).SourceLightweightShikiHarness
+      .getShikiTokens('javascript', code), {}, fence);
+    await waitForFrames(page);
+    const roundTrip = await page.evaluate(async code => {
+      const w = window as any, editor = w.__largeEditor, harness = w.SourceLightweightShikiHarness;
+      const get = () => harness.getShikiTokens('javascript', code);
+      const tokens = get(), calls = w.__shikiLifecycleMetrics.tokenizeCalls;
+      const expected = document.createElement('span').style;
+      expected.color = tokens[0][0].color;
+      const painted = () => {
+        const spans = Array.from((editor.view.contentDOM as HTMLElement)
+          .querySelectorAll<HTMLElement>('[data-meo-code-line-number="1"] span[style*="color:"]'));
+        return spans.map(span => span.textContent).join('') === code
+          && spans.every(span => getComputedStyle(span).color === expected.color);
+      };
+      const original = painted();
+      await editor.setMode('source');
+      const retained = get() === tokens;
+      const wholeDocument = harness.hasSourceTokens(editor);
+      await editor.setMode('live');
+      const reused = get() === tokens && calls === w.__shikiLifecycleMetrics.tokenizeCalls;
+      const restored = original && painted();
+      editor.destroy();
+      return { retained, reused, restored, wholeDocument, released: get() === null };
+    }, fence);
+    assert.deepEqual(roundTrip, {
+      retained: true, reused: true, restored: true, wholeDocument: false, released: true
+    }, 'Lightweight Source must preserve completed Live colors until the last editor closes');
   } finally {
     await browser.close();
   }

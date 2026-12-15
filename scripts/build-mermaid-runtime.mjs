@@ -18,7 +18,7 @@ export async function buildMermaidRuntime(root, dist) {
     target: 'browser', format: 'esm', splitting: true, minify: true,
     // The browser's native module prefetch would fetch the same dependencies
     // again when SystemJS requests them as classic scripts.
-    modulePreload: false, outdir: directory,
+    modulePreload: false, metafile: true, outdir: directory,
     plugins: [cooperative.plugin, labels.plugin, { name: 'mermaid-off-thread-elk', setup(builder) {
       builder.onResolve({ filter: /^elkjs\/lib\/elk\.bundled\.js$/ }, () => ({
         path: elkModule
@@ -90,6 +90,10 @@ export async function buildMermaidRuntime(root, dist) {
     const importModule = loader.import;
     loader.import = function(...args) {
       return importModule.apply(this, args).then(module => new Promise(resolve => {
+        if (loader.hasOpeningRenderBudget?.()) {
+          resolve(module);
+          return;
+        }
         // Preserve an input/paint opportunity at dynamic-import completion.
         // Immediate cached resolution merged rendering stages into a measured
         // 90ms foreground task; a posted task keeps those stages separate.
@@ -153,9 +157,34 @@ export async function buildMermaidRuntime(root, dist) {
     };
   })();`;
   await Bun.write(path.join(directory, 'loader.js'), minifier.transformSync(loader));
+  // Use the exact SystemJS module IDs that Mermaid will request. Its parser
+  // and layout loader otherwise fetch two dependency chains in series.
+  const openingModules = ['flowDiagram', 'elk'].map(branch => {
+    const matches = Object.entries(build.metafile.outputs).filter(([, output]) =>
+      path.basename(output.entryPoint ?? '').startsWith(branch + '-')
+      && output.entryPoint.endsWith('.mjs'));
+    if (matches.length !== 1) throw new Error(`Expected one Mermaid ${branch} entry`);
+    return path.basename(matches[0][0]);
+  });
+  // Start the confirmed branch's static downloads alongside core.js. The
+  // renderer still owns worker admission and all document-dependent work.
+  const flowchart = new Set([...preloads, ...openingModules.flatMap(name => [...collect(name)])]);
+  await Bun.write(path.join(directory, 'flowchart-preload.json'), JSON.stringify([...flowchart]));
   await Bun.write(path.join(directory, 'mermaidRuntime.js'),
     `import './loader.js';
+     if (document.documentElement.hasAttribute('data-meo-prepare-flowchart')) {
+       // Start loading the packaged worker bytes before core evaluation.
+       // The shared client still owns worker creation, retries and disposal.
+       void globalThis.__meoMermaidSystem.import(new URL('./elk-worker-source.js', import.meta.url).href).catch(() => {});
+     }
      const module = await globalThis.__meoMermaidSystem.import(new URL('./core.js', import.meta.url).href);
+     export function prepareOpeningFlowchart() {
+       globalThis.__meoMermaidSystem.hasOpeningRenderBudget = module.hasOpeningRenderBudget;
+       module.prepareMermaidElkLayoutWorker();
+       for (const name of ${JSON.stringify(openingModules)}) {
+         void globalThis.__meoMermaidSystem.import(new URL(name, import.meta.url).href).catch(() => {});
+       }
+     }
      export default module.default;`);
   await Bun.write(path.join(dist, 'mermaid.min.js'), minifier.transformSync(`(() => {
     const base = document.currentScript.src;

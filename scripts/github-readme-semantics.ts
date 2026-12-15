@@ -1,5 +1,5 @@
 import { parseDocument } from 'htmlparser2';
-import type { ChildNode } from 'domhandler';
+import { isTag, type ChildNode } from 'domhandler';
 
 // Compare reading semantics, excluding GitHub UI wrappers, source positions,
 // syntax-highlighting spans, MathJax/KaTeX internals and generated footnote IDs.
@@ -12,19 +12,19 @@ export function githubReadmeSemantics(html: string) {
   const scan = (nodes: readonly ChildNode[]) => {
     for (const node of nodes) {
       if (node.type === 'text') { text += node.data; continue; }
-      if (!('name' in node)) continue;
+      if (!isTag(node)) continue;
       const attributes = node.attribs;
       const className = attributes.class ?? '';
       if (/\b(anchor|meo-export-code-language-label|meo-export-code-line-number|data-footnote-backref|katex-mathml|footnotes)\b/.test(className)
         || attributes['data-footnote-backref'] !== undefined || attributes.id === 'footnote-label') continue;
-      if (node.name === 'sup' && node.children.some(child => 'name' in child && child.name === 'a'
+      if (node.name === 'sup' && node.children.some(child => isTag(child) && child.name === 'a'
         && /^#(?:user-content-)?fn/.test(child.attribs.href ?? ''))) { text += '[footnote]'; continue; }
       if (attributes['data-type'] || className.includes('meo-export-mermaid')) {
         text += `[${attributes['data-type'] ?? 'mermaid'}]`; continue;
       }
       if (node.name === 'math-renderer' || className.includes('meo-export-math')) { text += '[math]'; continue; }
       if (node.name === 'svg') continue;
-      if (node.name === 'a' && attributes.href && !node.children.some(child => 'name' in child && child.name === 'img')) {
+      if (node.name === 'a' && attributes.href && !node.children.some(child => isTag(child) && child.name === 'img')) {
         links.push(attributes.href.replace('#user-content-', '#'));
       }
       if (node.name === 'img') {

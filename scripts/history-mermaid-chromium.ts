@@ -1,4 +1,5 @@
 import type { Page } from 'puppeteer-core';
+import type { EditorView } from '@codemirror/view';
 
 export type MermaidTestLayout = 'preview' | 'stacked' | 'side-by-side';
 
@@ -58,14 +59,14 @@ export async function setMermaidLayout(page: Page, editorGlobal: string, opening
     (window as any)[editorGlobal].view.dom.querySelector(`.meo-mermaid-toolbar[data-meo-block-from="${anchor}"]`)?.dataset.meoMermaidMode === 'edit', args);
   const click = async (selector: string) => {
     await page.waitForFunction(({ editorGlobal, selector }) => {
-      const view = (window as any)[editorGlobal].view, viewport = view.scrollDOM.getBoundingClientRect();
+      const view: EditorView = (window as any)[editorGlobal].view, viewport = view.scrollDOM.getBoundingClientRect();
       return Array.from(view.dom.querySelectorAll<HTMLElement>(selector)).some(node => {
         const r = node.getBoundingClientRect();
         return getComputedStyle(node).visibility !== 'hidden' && r.width > 0 && r.top >= viewport.top && r.bottom <= viewport.bottom;
       });
     }, {}, { editorGlobal, selector });
     const point = await page.evaluate(({ editorGlobal, selector }) => {
-      const view = (window as any)[editorGlobal].view, viewport = view.scrollDOM.getBoundingClientRect();
+      const view: EditorView = (window as any)[editorGlobal].view, viewport = view.scrollDOM.getBoundingClientRect();
       const node = Array.from(view.dom.querySelectorAll<HTMLElement>(selector)).find(node => {
         const r = node.getBoundingClientRect();
         return getComputedStyle(node).visibility !== 'hidden' && r.top >= viewport.top && r.bottom <= viewport.bottom;
@@ -74,7 +75,7 @@ export async function setMermaidLayout(page: Page, editorGlobal: string, opening
     }, { editorGlobal, selector });
     await page.mouse.move(point.x, point.y);
     await page.waitForFunction(({ editorGlobal, selector }) => {
-      const view = (window as any)[editorGlobal].view;
+      const view: EditorView = (window as any)[editorGlobal].view;
       return Array.from(view.dom.querySelectorAll<HTMLElement>(selector)).some(node => {
         const r = node.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
         return r.width > 0 && r.height > 0 && node.contains(hit);
@@ -84,8 +85,8 @@ export async function setMermaidLayout(page: Page, editorGlobal: string, opening
       Array.from((window as any)[editorGlobal].view.dom.querySelectorAll(selector) as NodeListOf<HTMLElement>).find(node => {
         const r = node.getBoundingClientRect();
         return node.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
-      }), { editorGlobal, selector });
-    try { await handle.asElement()!.click(); } finally { await handle.dispose(); }
+      })!, { editorGlobal, selector });
+    try { await handle.click(); } finally { await handle.dispose(); }
   };
   if (await editing() !== (layout !== 'preview')) {
     await click(`.meo-mermaid-toolbar[data-meo-block-from="${bounds.opening}"] .meo-mermaid-mode-btn`);
@@ -110,7 +111,7 @@ export async function setMermaidLayout(page: Page, editorGlobal: string, opening
 export async function readMermaidHistoryTarget(page: Page, editorGlobal: string, openingLine: number) {
   const bounds = await mermaidSourceBounds(page, editorGlobal, openingLine);
   return page.evaluate(({ editorGlobal, bounds }) => {
-    const view = (window as any)[editorGlobal].view, selection = view.state.selection.main;
+    const view: EditorView = (window as any)[editorGlobal].view, selection = view.state.selection.main;
     const coords = view.coordsAtPos(selection.head), viewport = view.scrollDOM.getBoundingClientRect();
     return { source: view.state.doc.sliceString(bounds.from, bounds.to), focused: view.hasFocus && document.activeElement === view.contentDOM,
       caretAtEnd: selection.empty && selection.head === bounds.to, head: selection.head - bounds.from, length: bounds.to - bounds.from,

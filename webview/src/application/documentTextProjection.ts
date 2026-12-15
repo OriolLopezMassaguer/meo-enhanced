@@ -5,6 +5,11 @@ const projections = new Map<ImmutableText, string>();
 const maximumBytes = 8 * 1024 * 1024;
 let retainedBytes = 0;
 
+/** Optional lookahead must not flatten a prefix or evict the current document. */
+export function cachedDocumentTextProjection(snapshot: ImmutableText): string | undefined {
+  return projections.get(snapshot);
+}
+
 /** All consumers of one immutable revision share its flattening, within a byte budget. */
 export function readDocumentTextProjection(snapshot: ImmutableText): string {
   const cached = projections.get(snapshot);

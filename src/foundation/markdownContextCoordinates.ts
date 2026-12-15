@@ -1,4 +1,4 @@
-import type { FootnoteReference, MarkdownDetailsBlock, MarkdownSourceFacts, ParsedFootnotes } from './markdownDocumentContext';
+import type { FootnoteReference, MarkdownDetailsBlock, MarkdownLiteralRange, MarkdownSourceFacts, ParsedFootnotes } from './markdownDocumentContext';
 
 /** Positions only. Editor/parser implementations supply their own change map. */
 type PositionMapping = { readonly empty: boolean; mapPos(position: number, association?: number): number };
@@ -37,9 +37,23 @@ export function mapFootnoteSourcePositions(previous: ParsedFootnotes, changes: P
 }
 
 /** Map an unchanged fact set after a caller-owned semantic/revision proof. */
-export function mapMarkdownContextCoordinates(before: MarkdownSourceFacts, changes: PositionMapping): MarkdownSourceFacts {
+export function mapMarkdownContextCoordinates(before: MarkdownSourceFacts, changes: PositionMapping,
+  extent?: { start: number; end: number; delta: number }): MarkdownSourceFacts {
   if (changes.empty) return { footnotes: before.footnotes, code: before.code, blocks: before.blocks };
   const from = (position: number) => changes.mapPos(position, 1), to = (position: number) => changes.mapPos(position, -1);
+  // The caller has proven membership. Most ranges in a large report are
+  // entirely outside the edit. Keep exact association at both boundaries.
+  const mapLiteral = (range: MarkdownLiteralRange): MarkdownLiteralRange => {
+    if (extent && !range.htmlCode) {
+      if (range.to < extent.start) return range;
+      if (range.from > extent.end) {
+        if (!extent.delta) return range;
+        if (range.script === undefined) return { from: range.from + extent.delta, to: range.to + extent.delta };
+      }
+    }
+    return { ...range, from: from(range.from), to: to(range.to),
+      ...(range.htmlCode ? { htmlCode: { from: from(range.htmlCode.from), to: to(range.htmlCode.to) } } : {}) };
+  };
   const mapDetails = (block: MarkdownDetailsBlock): MarkdownDetailsBlock => ({ ...block,
     anchorFrom: from(block.anchorFrom), anchorTo: to(block.anchorTo), summaryFrom: from(block.summaryFrom), summaryTo: to(block.summaryTo),
     lineFrom: from(block.lineFrom), lineTo: to(block.lineTo), sectionFrom: from(block.sectionFrom), sectionTo: to(block.sectionTo),
@@ -50,8 +64,7 @@ export function mapMarkdownContextCoordinates(before: MarkdownSourceFacts, chang
     blocks: before.blocks && {
       htmlStyles: before.blocks.htmlStyles,
       blocks: before.blocks.blocks.map(item => item.htmlFrom === undefined ? item : ({ ...item, htmlFrom: from(item.htmlFrom) })),
-      literals: before.blocks.literals.map(range => ({ ...range, from: from(range.from), to: to(range.to),
-        ...(range.htmlCode ? { htmlCode: { from: from(range.htmlCode.from), to: to(range.htmlCode.to) } } : {}) })),
+      literals: before.blocks.literals.map(mapLiteral),
       math: before.blocks.math.map(range => ({ ...range, from: from(range.from), to: to(range.to),
         ...(range.fenceSource ? { fenceSource: { ...range.fenceSource, from: from(range.fenceSource.from) } } : {}) })),
       details: before.blocks.details.map(mapDetails)

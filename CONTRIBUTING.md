@@ -32,10 +32,13 @@ and the new Development Host window for checking the result. Saving
 `webview/src/styles.css` updates its open MEO editors immediately, without a
 rebuild or window reload. The development extension watches that source file and
 sends the new stylesheet to each open editor; the normal installed extension
-uses the built CSS instead.
+uses the built CSS instead. Fold the named `#region` sections to navigate
+components and modes. Keep shared UI role overrides at the end so development,
+standalone browser fixtures and the packaged editor all use the same cascade.
 
 This live path covers CSS only. After changing Webview TypeScript, run
-`bun run build:webview` and restart the `Run` session to load the new JavaScript.
+`bun run build:webview` or choose **Tasks → Run Task → build:webview** in VS Code.
+Restart the `Run` session to load the new JavaScript.
 If a CSS edit does not appear, check that the file was saved and that the visible
 window is the Extension Development Host with a MEO editor open. The focused
 contract for the live style path is `bun scripts/test-development-style-refresh.ts`.
@@ -43,10 +46,13 @@ contract for the live style path is `bun scripts/test-development-style-refresh.
 ## Develop and verify
 
 Use the tiered workflow in [docs/testing-workflow.md](docs/testing-workflow.md).
-`bun run typecheck` covers the extension (including its `.mts` entry), Webview,
-and shared test infrastructure. The infrastructure entry points are listed in
-`scripts/tsconfig.json`; their imported dependencies are checked too. Browser
-fixtures and individual test scripts retain their runtime behavior checks.
+Run `bun run typecheck` for the extension (including its `.mts` entry), Webview
+and scripts. The [script checker](scripts/check-script-types.ts) reads TypeScript
+entry points from the unit suite and quick plan without executing the tests.
+It also checks the groups in [scripts/tsconfig.json](scripts/tsconfig.json),
+including shared helpers, benchmarks, fixtures, runners and selected browser tests.
+Keep new helpers in the matching group. Use `bun run typecheck:scripts` for
+a focused check and run the affected tests to verify behavior.
 When adding, moving or changing tests, follow the guide's
 [test registration procedure](docs/testing-workflow.md#adding-or-changing-tests)
 and run `bun run test:inventory`. Agents own this step without a user reminder.

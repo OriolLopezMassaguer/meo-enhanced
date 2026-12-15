@@ -4,7 +4,7 @@
 
 - Source: https://github.com/lucide-icons/lucide
 - License: ISC.
-- Usage: `media/outline.svg` reuses the ListTree paths used by the in-editor outline button. The HTML export table of contents uses Chevrons Left for its collapse button.
+- Usage: `media/outline.svg` reuses the ListTree paths used by the in-editor outline button. HTML exports use Arrow Up To Line for the back-to-top button and Chevrons Left for the table of contents collapse button.
 
 Copyright (c) 2026 Lucide Icons and Contributors
 
@@ -125,7 +125,7 @@ SOFTWARE.
 - Sources: [open-preview](https://github.com/microsoft/vscode-codicons/blob/main/src/icons/open-preview.svg), [save](https://github.com/microsoft/vscode-codicons/blob/main/src/icons/save.svg), [save-as](https://github.com/microsoft/vscode-codicons/blob/main/src/icons/save-as.svg)
 - License: Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
 - Usage: Save, Save As and Source side preview toolbar buttons in `webview/src/helpers/codicons.ts`.
-- Changes: Shapes adapted to 18px outline SVGs with a 1.5px rendered stroke; disk, pen and preview-panel paths repositioned to preserve clear gaps at toolbar size. Colors follow the current interface color.
+- Changes: Shapes adapted to outline SVGs with the same rendered stroke as adjacent Lucide icons. Disk, pen and preview-panel paths repositioned to preserve clear gaps at toolbar size. Colors follow the current interface color.
 
 ## Typora Whitey Deep palette
 
@@ -458,3 +458,30 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
 LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## markdownlint-cli2 0.24.2 and markdownlint 0.42.2
+
+- Sources: https://github.com/DavidAnson/markdownlint-cli2 and https://github.com/DavidAnson/markdownlint
+- Usage: Optional Markdown rule checks and fixes in Document check.
+
+MIT License
+
+Copyright (c) David Anson
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

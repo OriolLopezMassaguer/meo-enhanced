@@ -13,6 +13,7 @@ import {
 import { isExternalDocumentPresentation } from './externalDocumentPresentation';
 import { tableColumnResizeHighlightProperty } from './tableColumnResizeHandle';
 import { planAutomaticTableWidths } from '../application/automaticTableWidths';
+import { readTypicalTableColumnWidths, windowedTableColumnWidths } from './tableColumnMeasurements';
 
 export type TableColumnWidthAdapter = {
   acquire(): void;
@@ -44,6 +45,7 @@ type PreviewSnapshot = {
   readonly widths: readonly number[];
   /** Latest manual column proportions; container projections must not redefine them. */
   readonly intentWidths: readonly number[];
+  readonly typicalWidths?: readonly number[];
   readonly minimumWidths: readonly number[];
   readonly availableWidth: number;
   readonly policyState: TableColumnWidthPolicyState;
@@ -362,8 +364,13 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
       const facts = layoutFacts(table);
       if (intent && sameLayoutFacts(intent.snapshot, facts)) return;
       let preferredWidths = intent?.snapshot.intentWidths;
+      let typicalWidths = intent?.snapshot.typicalWidths;
       const metricsChanged = intent && !facts.minimumWidths.every((width, index) => width === intent.snapshot.minimumWidths[index]);
-      if (!preferredWidths || intent && (available > intent.snapshot.availableWidth + 0.5 || metricsChanged)) {
+      const windowed = windowedTableColumnWidths.get(table);
+      if (windowed) {
+        preferredWidths = windowed.widths;
+        typicalWidths = windowed.typical;
+      } else if (!preferredWidths || intent && (available > intent.snapshot.availableWidth + 0.5 || metricsChanged)) {
         reset(table);
         // Sample natural content before fitting. Measuring an already compressed
         // table would bake the current viewport's proportions into future layouts.
@@ -372,6 +379,7 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
         table.style.tableLayout = 'auto';
         const baseline = refreshUncommittedStartupBaseline(table);
         preferredWidths = baseline?.widths ?? layoutFacts(table).widths;
+        typicalWidths = readTypicalTableColumnWidths(table, preferredWidths, preferredColumnWidth);
       }
       const defaultWidths = preferredWidths.map(width => Math.max(width, preferredColumnWidth));
       const preferredTotalWidth = defaultWidths.reduce((sum, width) => sum + width, 0);
@@ -381,7 +389,8 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
       let result = planAutomaticTableWidths(
         preferredWidths,
         Math.min(targetWidth, naturalTotalWidth),
-        preferredColumnWidth
+        preferredColumnWidth,
+        typicalWidths
       );
       const spareWidth = targetWidth - result.totalWidth;
       if (spareWidth > 0) {
@@ -412,6 +421,7 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
         snapshot: {
           widths: [...result.widths],
           intentWidths: [...preferredWidths],
+          typicalWidths,
           minimumWidths: [...minimumWidths(table)],
           availableWidth: available,
           policyState: constrained
@@ -569,6 +579,7 @@ export function createCodeMirrorDomTableColumnWidthAdapter(
         ...intent.snapshot,
         widths: permute(intent.snapshot.widths),
         intentWidths: permute(intent.snapshot.intentWidths),
+        typicalWidths: intent.snapshot.typicalWidths && permute(intent.snapshot.typicalWidths),
         minimumWidths: permute(intent.snapshot.minimumWidths)
       };
     }

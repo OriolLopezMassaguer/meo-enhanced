@@ -7,7 +7,8 @@ import { mathFenceBodyRange } from '../src/shared/mathFence';
 import { renderMarkdownToHtml } from '../src/export/renderMarkdown';
 import exportRuntime, { preparePreviewDocument } from '../src/export/runtime';
 import { getInlineMarkdownExtensions } from '../webview/src/helpers/inlineMarkdownParser';
-import { collectDocumentMathRanges, getMathCompletionBody } from '../webview/src/helpers/displayMathBlocks';
+import { createMathLiteralSyntaxExtension } from '../webview/src/helpers/markdownLiteralSyntax';
+import { collectDocumentMathRanges, readFencedDisplayMathRanges, readMathRangesBetween, getMathCompletionBody } from '../webview/src/helpers/displayMathBlocks';
 import { latexDelimitersFacet } from '../webview/src/editor/mathSyntaxPreference';
 import { prepareMarkdownDocumentContext } from '../webview/src/markdownDocumentContext';
 import { decodePreviewRenderRequest } from '../src/protocol/previewRender';
@@ -16,6 +17,26 @@ import darkPlus from '@shikijs/themes/dark-plus';
 import { activateShikiCodeHighlighting, setShikiTheme, requestShikiTokens, getShikiTokens } from '../webview/src/helpers/shikiHighlighter';
 import { latexMarkdownSyntaxLanguage } from '../webview/src/adapters/markdownSyntaxGrammar';
 import { getPreviewPreset, previewPresets } from '../src/foundation/previewPresets';
+
+{
+  const literal: MarkdownParser = Object.create(markdownLanguage.parser);
+  let passes = 0;
+  literal.parse = (...args) => { passes++; return markdownLanguage.parser.parse(...args); };
+  const grammar = (markdownLanguage.parser as MarkdownParser).configure(createMathLiteralSyntaxExtension(literal, true));
+  const source = 'Ordinary $x+1$ and $y^2$ with [link](file.md) and `code`. '.repeat(500);
+  let formulas = 0;
+  grammar.parse(source).iterate({ enter(node) { if (node.name === 'InlineMath') formulas++; } });
+  assert.equal(formulas, 1000);
+  assert.equal(passes, 0, 'simple formulas should not reparse the entire mixed paragraph for exclusions');
+  const display = grammar.parse('$$\nS_{12} = \\sum_{j=1}^{12} x_j\n$$');
+  assert.equal(display.topNode.firstChild?.firstChild?.name, 'InlineMath');
+  assert.equal(passes, 0, 'plain display math has no literal candidates to parse');
+  const nested = grammar.parse('$x [a](u$) + 1$ and $a [b](url) + c$');
+  assert.equal(passes, 1, 'possible nested literals still use the shared full context once');
+  assert.equal(nested.topNode.firstChild?.getChildren('InlineMath').length, 2);
+  assert.equal(nested.topNode.firstChild?.firstChild?.getChildren('InlineMathExcluded').length, 2,
+    'the dollar in the URL cannot close its surrounding math');
+}
 
 const enabled = { latexDelimiters: true };
 const render = (text: string, latexDelimiters = false, contentOnly = false) => renderMarkdownToHtml({
@@ -86,12 +107,82 @@ for (const latexDelimiters of [false, true]) {
     assert.equal(collectDocumentMathRanges(state, grammar.parse(text)).length, 0);
   }
 }
+for (const on of [false, true]) {
+  const distant = 'Ordinary words.\n\n' + 'More text.\n\n'.repeat(1000) + (on ? '\\[' : '$$') + '\n\\al';
+  const initial = EditorState.create({ doc: distant, extensions: [latexDelimitersFacet.of(on)] });
+  const initialTree = parser(on).parse(distant);
+  collectDocumentMathRanges(initial, initialTree);
+  let tail = initial.doc;
+  while (tail.children) tail = tail.children.at(-1)!;
+  assert.notEqual(tail, initial.doc);
+  let reads = 0;
+  const original = tail.sliceString;
+  tail.sliceString = function (...args) { reads++; return original.apply(this, args); };
+  try {
+    assert.equal(getMathCompletionBody(initial, 8, initialTree), null);
+    assert.equal(reads, 0, 'a first-line caret must not scan the distant tail for display markers');
+    assert.ok(getMathCompletionBody(initial, distant.length, initialTree)?.display,
+      'a negative local result must not hide a later unfinished display');
+  } finally { tail.sliceString = original; }
+  const body = 'A [link](path) and $x$.\n\n$$\na+b\n$$\n\n' + (on ? '\\[\ny\n\\]\n\n' : '');
+  const text = body.repeat(600) + 'Ordinary prose near the end.';
+  const state = EditorState.create({ doc: text, extensions: [latexDelimitersFacet.of(on)] });
+  const tree = parser(on).parse(text);
+  collectDocumentMathRanges(state, tree);
+  const slice = EditorState.prototype.sliceDoc;
+  let largest = 0;
+  EditorState.prototype.sliceDoc = function (from = 0, to = this.doc.length) {
+    if (this === state) largest = Math.max(largest, to - from);
+    return slice.call(this, from, to);
+  };
+  try {
+    for (let step = 0; step < 20; step++) assert.equal(getMathCompletionBody(state, text.length - step, tree), null);
+  } finally { EditorState.prototype.sliceDoc = slice; }
+  assert.ok(largest < 128, 'caret motion after closed equations must not copy the document prefix: ' + largest);
+  for (const snippet of ['$$\n\\al', ...(on ? ['\\[\n\\al'] : [])]) {
+    const next = state.update({ changes: { from: text.length, insert: '\n\n' + snippet } }).state;
+    const unfinished = getMathCompletionBody(next, next.doc.length, parser(on).parse(next.doc.toString()));
+    assert.ok(unfinished?.display && next.doc.sliceString(unfinished.from, next.doc.length).trim() === '\\al',
+      'a newly opened display after closed formulas still supports completion');
+  }
+}
 for (const marked of ['\\( \\al| \\)', '\\( \\al|', '\\[\n\\al|\n\\]', '\\[\n\\al|', '\\(12 meters \\al|']) {
   const position = marked.indexOf('|'), text = marked.replace('|', '');
   const state = EditorState.create({ doc: text, extensions: [latexDelimitersFacet.of(true)] });
   const context = getMathCompletionBody(state, position);
   assert.ok(context, 'complete and unfinished math supports completion: ' + marked);
   assert.equal(text.slice(context.from, position).trim(), marked.includes('12 meters') ? '12 meters \\al' : '\\al');
+}
+{
+  const text = 'Intro with $x$.\n\n\\[\na+b\n\\]\n\n~~~math\ny\n~~~';
+  const off = EditorState.create({ doc: text });
+  const on = EditorState.create({ doc: off.doc, extensions: latexDelimitersFacet.of(true) });
+  const tree = markdownLanguage.parser.parse(text);
+  for (const state of [off, on, off, on]) {
+    const ranges = collectDocumentMathRanges(state, tree);
+    assert.equal(ranges.filter(range => range.fencedDisplay).length, state === on ? 2 : 1,
+      'the same text and tree must respect the active delimiter setting');
+    const displayed = readFencedDisplayMathRanges(state, tree);
+    assert.deepEqual(displayed, ranges.filter(range => range.fencedDisplay));
+    ranges.at(-1)!.fenceSource!.prefix = 'mutated copy';
+    assert.notEqual(displayed.at(-1)?.fenceSource?.prefix, 'mutated copy');
+    assert.equal(readFencedDisplayMathRanges(state, tree), displayed, 'a stable revision reuses its display-only projection');
+  }
+}
+{
+  const text = 'Inline $x$ and $y$.\n\n'.repeat(2_000) + '$$\na+b\n$$\n\n~~~math\nc+d\n~~~\n';
+  const state = EditorState.create({ doc: text }), tree = markdownLanguage.parser.parse(text);
+  const full = collectDocumentMathRanges(state, tree);
+  const display = readFencedDisplayMathRanges(state, tree);
+  assert.equal(display.length, 2);
+  for (const position of [0, 7, 12, text.length / 2 | 0, text.indexOf('a+b'), text.indexOf('c+d'), text.length]) {
+    for (const end of [position, Math.min(position + 39, text.length)]) {
+      assert.deepEqual(readMathRangesBetween(state, position, end, tree),
+        full.filter(range => range.from <= end && range.to >= position));
+    }
+  }
+  assert.equal(readMathRangesBetween(state, text.indexOf('a+b'), text.indexOf('a+b'), tree)[0], display[0],
+    'point lookups share accepted records, including a formula starting outside the viewport');
 }
 const many = samples.slice(2, 3).map(text => text + '\n\n').join('').repeat(256);
 const prepared = preparePreviewDocument({ markdownText: many, latexDelimiters: true, sourceDocumentPath: '', uiLanguage: 'en' }, true);

@@ -11,14 +11,17 @@ if (!build.success) throw new Error(build.logs.map(String).join('\n'));
 const browser = await launchTestBrowser();
 let primaryError: unknown;
 try {
-  for (const windowed of [false, true]) {
+  for (const variant of ['ordinary', 'retained', 'footnotes']) {
+    const windowed = variant !== 'ordinary';
     const page = await browser.newPage();
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.setViewport({ width: 1200, height: 760 });
     const padding = windowed ? ' More text with the same reading structure.'.repeat(6) : '';
-    const text = Array.from({ length: windowed ? 4_200 : 60 }, (_, i) =>
+    const paragraphs = Array.from({ length: windowed ? 4_200 : 60 }, (_, i) =>
       `${i % 100 === 0 ? `## Section ${i}\n\n` : ''}Paragraph ${i} with **bold** and a long reading line.${padding}\n`).join('\n');
+    // Footnotes require layout-specific placement. Plain windowed text can keep the same frame.
+    const text = variant === 'footnotes' ? paragraphs + '\nReference[^1]\n\n[^1]: Layout-specific note\n' : paragraphs;
     assert.equal(assessLargeDocument(text).windowedPreview, windowed);
     const documents = new Map<string, ReturnType<typeof createPreviewDocument>>();
     let sequence = 0;
@@ -107,35 +110,47 @@ try {
         frameVisible: getComputedStyle(frame).visibility !== 'hidden', loadingVisible: !loading.hidden,
         frameWidth: frame.getBoundingClientRect().width, surfaceWidth: document.querySelector('.editor-surface')!.getBoundingClientRect().width };
     });
-    const firstFrameLoading = await page.evaluate(async () => {
-      (window as any).__holdFullTransition = true;
-      document.querySelector<HTMLButtonElement>('button[data-mode="preview"]')!.click();
-      await new Promise(requestAnimationFrame);
-      return !document.querySelector<HTMLElement>('.preview-loading')!.hidden;
-    });
-    assert.equal(firstFrameLoading, true, 'the first destination frame must contain feedback rather than a blank surface');
-    await page.waitForFunction(() => !!(window as any).__releaseFullTransition);
-    await page.evaluate(async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); });
-    const pending = await snapshot();
-    if (process.env.MEO_TEST_SCREENSHOTS) {
-      await mkdir(process.env.MEO_TEST_SCREENSHOTS, { recursive: true });
-      await page.screenshot({ path: path.join(process.env.MEO_TEST_SCREENSHOTS, `split-to-full-${windowed ? 'windowed' : 'ordinary'}-pending.png`) });
+    const beforeRequests = renderInputs.length;
+    if (variant === 'retained') {
+      await page.evaluate(() => { (window as any).__sideDocument = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument; });
+    } else {
+      const firstFrameLoading = await page.evaluate(async () => {
+        (window as any).__holdFullTransition = true;
+        document.querySelector<HTMLButtonElement>('button[data-mode="preview"]')!.click();
+        await new Promise(requestAnimationFrame);
+        return !document.querySelector<HTMLElement>('.preview-loading')!.hidden;
+      });
+      assert.equal(firstFrameLoading, true, 'the first destination frame must contain feedback rather than a blank surface');
+      await page.waitForFunction(() => !!(window as any).__releaseFullTransition);
+      await page.evaluate(async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); });
+      const pending = await snapshot();
+      if (process.env.MEO_TEST_SCREENSHOTS) {
+        await mkdir(process.env.MEO_TEST_SCREENSHOTS, { recursive: true });
+        await page.screenshot({ path: path.join(process.env.MEO_TEST_SCREENSHOTS, `split-to-full-${windowed ? 'windowed' : 'ordinary'}-pending.png`) });
+      }
+      assert.equal(pending.editorVisible, false, `Source must leave with the split layout, without overlaying the full Preview: ${JSON.stringify(pending)}`);
+      assert.equal(pending.loadingVisible, true, 'an empty full Preview must show loading immediately, without a silent background interval');
+      assert.equal(pending.frameVisible, false, 'unfinished full-width iframe stays covered by loading feedback');
+      assert.ok(Math.abs(pending.frameWidth - pending.surfaceWidth) <= 1, 'destination prepares at full width');
+      await page.waitForFunction(() => !document.querySelector<HTMLElement>('.preview-loading')!.hidden);
+      assert.equal((await snapshot()).editorVisible, false, 'slow loading keeps Source hidden');
+      // Cancel the pending transition, then release its stale response.
+      await page.click('button[data-mode="source"]');
+      await ready('source');
+      await page.evaluate(() => { (window as any).__holdFullTransition = false; (window as any).__releaseFullTransition(); });
+      await page.evaluate(async () => { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame); });
+      await ready('source');
+      assert.equal((await snapshot()).frameVisible, true, 'cancellation reveals the retained side Preview');
     }
-    assert.equal(pending.editorVisible, false, `Source must leave with the split layout, without overlaying the full Preview: ${JSON.stringify(pending)}`);
-    assert.equal(pending.loadingVisible, true, 'an empty full Preview must show loading immediately, without a silent background interval');
-    assert.equal(pending.frameVisible, false, 'unfinished full-width iframe stays covered by loading feedback');
-    assert.ok(Math.abs(pending.frameWidth - pending.surfaceWidth) <= 1, 'destination prepares at full width');
-    await page.waitForFunction(() => !document.querySelector<HTMLElement>('.preview-loading')!.hidden);
-    assert.equal((await snapshot()).editorVisible, false, 'slow loading keeps Source hidden');
-    // Cancel the pending transition, then release its stale response.
-    await page.click('button[data-mode="source"]');
-    await ready('source');
-    await page.evaluate(() => { (window as any).__holdFullTransition = false; (window as any).__releaseFullTransition(); });
-    await page.evaluate(async () => { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame); });
-    await ready('source');
-    assert.equal((await snapshot()).frameVisible, true, 'cancellation reveals the retained side Preview');
     await page.click('button[data-mode="preview"]');
     await ready('preview');
+    if (variant === 'retained') {
+      assert.equal(renderInputs.length, beforeRequests, 'plain windowed text needs no new render');
+      assert.equal(await page.evaluate(() => {
+        const doc = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;
+        return doc === (window as any).__sideDocument && doc.documentElement.dataset.meoPreviewLayout === 'full';
+      }), true, 'the same visible document is reflowed at full width');
+    }
     assert.equal((await snapshot()).frameVisible, true, 'completed transition reveals the full Preview');
     await page.click('button[data-mode="source"]');
     await ready('source');
@@ -168,7 +183,7 @@ try {
       assert.equal(renderInputs.at(-1)?.revision, undefined);
     }
     assert.deepEqual(errors, []);
-    console.log(`Source split → full Preview transition (${windowed ? 'windowed' : 'ordinary'}): passed delayed rendering, cancellation and completion`);
+    console.log(`Source split → full Preview transition (${variant}): passed layout transition and editing`);
     await page.close();
     for (const parsed of documents.values()) parsed.dispose();
   }

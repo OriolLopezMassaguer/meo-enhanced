@@ -44,10 +44,27 @@ async function assertReadingMermaidLabels(browser: Awaited<ReturnType<typeof lau
     for (const layout of ['full', 'side'] as const) {
       const rendered = exportRuntime.renderPreviewDocument({ markdownText: text, layout,
         sourceDocumentPath: 'C:/tmp/mermaid-labels.md', styleEnvironment: { previewFontFamily: '' } });
-      await page.evaluate(({ text, rendered, layout }) => {
+      await page.evaluate(async ({ text, rendered, layout }) => {
         const testWindow = window as any;
         const controller = testWindow.__previewController;
         controller.setLayout(layout);
+        if (layout === 'full') {
+          document.documentElement.setAttribute('data-opening', '');
+          const pending = controller.preload(text);
+          const requests = () => testWindow.__previewMessages.filter((message: any) => message.type === 'requestPreviewRender');
+          const requestId = requests().at(-1).requestId;
+          controller.acceptRenderResponse({ type: 'previewRenderResult', requestId, result: { ok: true, value: rendered } });
+          await pending;
+          document.documentElement.removeAttribute('data-opening');
+          if (document.querySelector<HTMLIFrameElement>('.preview-frame')?.hasAttribute('srcdoc')) {
+            throw new Error('Hidden opening Preview mounted a competing diagram frame');
+          }
+          controller.host.style.height = '100vh';
+          controller.setVisible(true);
+          await controller.requestRender(text);
+          if (requests().length !== 1) throw new Error('Activation discarded the matching opening payload');
+          return;
+        }
         controller.setVisible(true);
         controller.host.style.height = '100vh';
         controller.requestRender(text, { force: true, restoreLine: 1 });
@@ -221,6 +238,14 @@ assert.equal(viewportRequests, 0, 'large Preview must not acquire the renderer f
 diagramTop = 100;
 await viewportRenderer.render(largeFrame, 'dark');
 assert.equal(viewportRequests, 1, 'a diagram entering the viewport must become eligible');
+const pendingCover = viewportRenderer.render(largeFrame, 'dark');
+viewportRenderer.setYieldingToLive(true);
+await pendingCover;
+await viewportRenderer.render(largeFrame, 'dark');
+assert.equal(viewportRequests, 1, 'a Preview cover releases pending demand and stops admitting batches while Live prepares');
+viewportRenderer.setYieldingToLive(false);
+await viewportRenderer.render(largeFrame, 'dark');
+assert.equal(viewportRequests, 2, 'a cancelled Live switch must allow the visible Preview to resume');
 viewportRenderer.dispose();
 
 let interacting = true, interactionRequests = 0;
@@ -254,12 +279,15 @@ async function assertPreviewRuntime() {
   if (!extensionSource.includes('data-meo-mermaid-src="${mermaidRuntimeUri}"')
     || !extensionSource.includes('data-meo-script-nonce="${nonce}"')
     || !extensionSource.includes('data-meo-mermaid-module-src="${mermaidModuleUri}"')
-    || !extensionSource.includes('webviewPreloadModules(preloadMermaid)')
+    || !extensionSource.includes('webviewPreloadModules(preloadMermaid, prepareFlowchart)')
+    || !extensionSource.includes("prepareFlowchart ? 'flowchart-preload.json' : 'preload.json'")
     || !extensionSource.includes('${modulePreloads.map(uri => `<link rel="modulepreload" href="${uri}" />`).join(\'\\n\')}')) {
     throw new Error('Mermaid must load diagram modules on demand and keep resource hints for existing diagrams');
   }
   assert.deepEqual(webviewPreloadModules(false), ['editor.js'], 'ordinary documents prepare the editor without diagram modules');
   assert.deepEqual(webviewPreloadModules(true), ['editor.js', 'mermaid/mermaidRuntime.js'], 'diagram documents retain both editor and Mermaid preloads');
+  assert.deepEqual(webviewPreloadModules(true, true), ['editor.js', 'mermaid/mermaidRuntime.js', 'mermaid/loader.js']);
+  assert.deepEqual(webviewPreloadModules(false, true), ['editor.js'], 'A disabled diagram hint must take precedence');
 
   const build = await Bun.build({
     entrypoints: [path.join(import.meta.dir, 'test-preview-mermaid-runtime-entry.ts')],

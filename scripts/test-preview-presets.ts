@@ -111,8 +111,8 @@ assert.equal(decodePreviewRenderRequest({ ...request, preset: 'unknown' }), null
 assert.equal(decodePreviewRenderRequest({ ...request, contentWidth: 'unknown' }), null);
 assert.ok(decodePreviewRenderResponse({ type: 'previewRenderResult', requestId: request.requestId, result: { ok: true, value: github } }));
 assert.equal(decodePreviewRenderResponse({ type: 'previewRenderResult', requestId: request.requestId, result: { ok: true, value: { ...github, preset: 'unknown' } } }), null);
-const state = { preset: 'github-readme', preferences: { default: { appearance: 'light', contentWidth: 'responsive' }, 'github-readme': { appearance: 'dark', contentWidth: 'reference' } } };
-assert.deepEqual(decodePreviewPresetState(state), { ...state, preferences: { ...state.preferences, 'github-readme': { appearance: 'dark', contentWidth: 'responsive' } } });
+const state = { preset: 'github-readme', preferences: { default: { contentWidth: 'responsive' }, 'github-readme': { contentWidth: 'reference' } } };
+assert.deepEqual(decodePreviewPresetState(state), { ...state, preferences: { ...state.preferences, 'github-readme': { contentWidth: 'responsive' } } });
 assert.equal(decodePreviewPresetState({ ...state, preset: 'unknown' }), null);
 assert.equal(decodePreviewPresetState({ ...state, preferences: { default: { appearance: 'invalid', contentWidth: 'responsive' } } }), null);
 const snapshot = { type: 'exportSnapshotResult', requestId: 'export', result: { ok: true, value: { snapshotId: 'export', text, appearance: 'dark', uiLanguage: 'en', environment, preset: 'github-readme' } } };
@@ -173,18 +173,20 @@ assert.equal(resolvePresetAppearance(whitey, 'auto', 'dark'), 'dark');
 assert.equal(resolvePresetAppearance(whitey, 'auto', 'light'), 'light');
 for (const appearance of ['auto', 'light', 'dark'] as const) {
   const whiteyState = { preset: 'whitey', preferences: { whitey: { appearance, contentWidth: 'responsive' } } };
-  assert.deepEqual(decodePreviewPresetState(whiteyState), whiteyState, 'Whitey remembers each supported appearance');
+  assert.equal(decodePreviewPresetState(whiteyState), null, 'Per-preset appearance cannot enter current state');
+  assert.equal(resolvePresetAppearance(whitey, appearance, 'light'), appearance === 'dark' ? 'dark' : 'light');
 }
-const fontState = { preset: 'newsprint', preferences: { newsprint: { appearance: 'light', contentWidth: 'responsive', fontFamily: 'Georgia' }, 'obsidian-minimal': { appearance: 'dark', contentWidth: 'responsive', fontFamily: 'Arial' } } };
+const fontState = { preset: 'newsprint', preferences: { newsprint: { contentWidth: 'responsive', fontFamily: 'Georgia' }, 'obsidian-minimal': { contentWidth: 'responsive', fontFamily: 'Arial' } } };
 assert.deepEqual(decodePreviewPresetState(fontState), fontState, 'Each preset keeps its own selected font');
 assert.equal(decodePreviewPresetState({ preset: 'newsprint', preferences: { newsprint: { ...fontState.preferences.newsprint, fontFamily: 'bad; font' } } }), null);
-assert.equal(decodePreviewPresetState({ preset: 'github-readme', preferences: { 'github-readme': { appearance: 'dark', contentWidth: 'responsive', fontFamily: 'Georgia' } } })?.preferences['github-readme']?.fontFamily, undefined, 'Fixed fonts cannot be restored through saved state');
+assert.equal(decodePreviewPresetState({ preset: 'github-readme', preferences: { 'github-readme': { contentWidth: 'responsive', fontFamily: 'Georgia' } } })?.preferences['github-readme']?.fontFamily, undefined, 'Fixed fonts cannot be restored through saved state');
 for (const presetFontFamily of ['', 'Arial', 'invalid;font', 42]) {
   const decoded = decodeExportSnapshotResponse({ ...snapshot, result: { ok: true, value: { ...snapshot.result.value, presetFontFamily } } });
   assert.equal(decoded?.result.ok === true, typeof presetFontFamily === 'string' && !presetFontFamily.includes(';'));
   if (decoded?.result.ok) assert.equal(decoded.result.value.presetFontFamily, presetFontFamily);
 }
-assert.ok(readFileSync('THIRD_PARTY_NOTICES.md', 'utf8').includes(readFileSync('src/preview/presets/github-readme/license', 'utf8').trim()));
+const licenseText = (file: string) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
+assert.ok(licenseText('THIRD_PARTY_NOTICES.md').includes(licenseText('src/preview/presets/github-readme/license').trim()));
 for (const preset of previewPresets) {
   const options = {
     readingSnapshot: { snapshotId: 'page-margins', text: readingText, appearance: 'light' as const, uiLanguage: 'en' as const, environment, preset: preset.id },

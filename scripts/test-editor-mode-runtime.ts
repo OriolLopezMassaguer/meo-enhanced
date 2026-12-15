@@ -64,9 +64,9 @@ const capabilities: EditorModeEffectCapabilities = {
     events.push(`restore:${owner}:${handle === viewportHandle ? 'captured' : 'unknown'}`);
   },
   focusEditor: () => events.push('focus'),
-  persistMode: (mode, lastEditableMode) => events.push(`persist:${mode}:${lastEditableMode}`),
-  postMode: (mode) => events.push(`post:${mode}`),
-  showNotice: (notice) => events.push(`notice:${notice}`),
+  persistMode: (mode, lastEditableMode) => { events.push(`persist:${mode}:${lastEditableMode}`); },
+  postMode: (mode) => { events.push(`post:${mode}`); },
+  showNotice: (notice) => { events.push(`notice:${notice}`); },
   reportError: (operation) => errors.push(operation),
   classifyError: (error) => (
     typeof error === 'object' && error !== null && 'failure' in error
@@ -178,7 +178,7 @@ await runtime.dispatch({ type: 'requestMode', mode: 'source', source: 'user' });
 assert.equal(errors.length, 0);
 
 const adoptedFallbackEvents: string[] = [];
-let releaseFallbackApply: (() => void) | null = null;
+const fallback: { release?: () => void } = {};
 let markFallbackApplyStarted: (() => void) | null = null;
 const fallbackApplyStarted = new Promise<void>((resolve) => { markFallbackApplyStarted = resolve; });
 const adoptedFallbackApplication = createEditorModeApplication();
@@ -189,13 +189,13 @@ const adoptedFallbackAdapter = createEditorModeEffectAdapter({
     adoptedFallbackEvents.push(`apply:${mode}`);
     if (mode === 'live') throw failure('live-incompatible');
     markFallbackApplyStarted?.();
-    await new Promise<void>((resolve) => { releaseFallbackApply = resolve; });
+    await new Promise<void>((resolve) => { fallback.release = resolve; });
   },
   persistMode: (mode, lastEditableMode) => {
     adoptedFallbackEvents.push(`persist:${mode}:${lastEditableMode}`);
   },
-  postMode: (mode) => adoptedFallbackEvents.push(`post:${mode}`),
-  showNotice: (notice) => adoptedFallbackEvents.push(`notice:${notice}`)
+  postMode: (mode) => { adoptedFallbackEvents.push(`post:${mode}`); },
+  showNotice: (notice) => { adoptedFallbackEvents.push(`notice:${notice}`); }
 });
 const adoptedFallbackRuntime = createEditorModeRuntime(
   adoptedFallbackApplication,
@@ -210,8 +210,8 @@ await fallbackApplyStarted;
 const manualFallbackAdoption = adoptedFallbackRuntime.dispatch({
   type: 'requestMode', mode: 'source', source: 'user'
 });
-assert.ok(releaseFallbackApply);
-releaseFallbackApply();
+assert.ok(fallback.release);
+fallback.release();
 await Promise.all([automaticFallback, manualFallbackAdoption]);
 await adoptedFallbackRuntime.whenIdle();
 assert.deepEqual(
@@ -228,17 +228,17 @@ assert.equal(adoptedFallbackEvents.at(-1), 'post:source');
 adoptedFallbackRuntime.dispose();
 
 const queuedAdoptionEvents: string[] = [];
-let persistedAdoption: { mode: EditorMode; lastEditableMode: 'live' | 'source' } | null = null;
+const adoption: { persisted?: { mode: EditorMode; lastEditableMode: 'live' | 'source' } } = {};
 const queuedAdoptionApplication = createEditorModeApplication();
 const queuedAdoptionAdapter = createEditorModeEffectAdapter({
   ...capabilities,
   mountEditor: () => undefined,
-  applyEditorMode: (mode) => queuedAdoptionEvents.push(`apply:${mode}`),
+  applyEditorMode: (mode) => { queuedAdoptionEvents.push(`apply:${mode}`); },
   persistMode: (mode, lastEditableMode) => {
-    persistedAdoption = { mode, lastEditableMode };
+    adoption.persisted = { mode, lastEditableMode };
     queuedAdoptionEvents.push(`persist:${mode}:${lastEditableMode}`);
   },
-  postMode: (mode) => queuedAdoptionEvents.push(`post:${mode}`)
+  postMode: (mode) => { queuedAdoptionEvents.push(`post:${mode}`); }
 });
 const queuedAdoptionRuntime = createEditorModeRuntime(
   queuedAdoptionApplication,
@@ -264,12 +264,12 @@ assert.ok(queuedManualIntentId);
 await queuedAdoptionRuntime.dispatch({ type: 'requestMode', mode: 'source', source: 'user' });
 assert.equal(queuedAdoptionRuntime.getState().manualIntent?.id, queuedManualIntentId);
 assert.deepEqual(queuedAdoptionEvents, ['apply:source', 'persist:source:source', 'post:source']);
-assert.ok(persistedAdoption);
+assert.ok(adoption.persisted);
 const restoredAdoption = createEditorModeApplication();
 restoredAdoption.dispatch({
   type: 'restoreLocal',
-  mode: persistedAdoption.mode,
-  lastEditableMode: persistedAdoption.lastEditableMode
+  mode: adoption.persisted.mode,
+  lastEditableMode: adoption.persisted.lastEditableMode
 });
 restoredAdoption.dispatch({ type: 'initialize', hostMode: 'live' });
 assert.equal(

@@ -85,11 +85,15 @@ try {
         page.setDefaultTimeout(5000);
         await frame.setContent('<!doctype html><style>html,body,#app{height:100%;margin:0}</style><div id="app"></div>');
         await frame.addStyleTag({ content: css });
+        // Match a Webview at fractional display scale. Its initial CSS box
+        // can be a fraction of a pixel taller than the integer innerHeight.
+        if (view === 'source') await frame.addStyleTag({ content: '#app:empty{height:calc(100% + .33px)}' });
         let readingObservationHeld!: () => void;
         const heldReadingObservation = new Promise<void>(resolve => { readingObservationHeld = resolve; });
         await page.exposeFunction('__readingObservationHeld', () => readingObservationHeld());
         await frame.addScriptTag({ content: `{
           const OriginalObserver = window.IntersectionObserver;
+          window.__readingObservations = 0;
           window.IntersectionObserver = class extends OriginalObserver {
             constructor(callback, options) {
               super((entries, observer) => {
@@ -99,6 +103,11 @@ try {
                   window.parent.__readingObservationHeld();
                 } else callback(entries, observer);
               }, options);
+              this.reading = options?.trackVisibility;
+            }
+            observe(target) {
+              if (this.reading) window.__readingObservations++;
+              super.observe(target);
             }
           };
         }` });
@@ -110,6 +119,8 @@ try {
         await frame.addScriptTag({ content: 'window.acquireVsCodeApi=()=>({getState(){},setState(){},postMessage(message){window.parent.__renderTabPreview(message).then(response=>{if(response)window.dispatchEvent(new MessageEvent("message",{data:response}));});}});' });
         await frame.addScriptTag({ content: `window.__captureTabSurfaces = ${captureSurfaces.toString()};` });
         await frame.addScriptTag({ content: bundle });
+        if (view === 'source') assert.ok(await frame.evaluate(() =>
+          parseFloat(document.getElementById('app')!.style.minHeight) > innerHeight));
         await frame.evaluate(({ text, outlineVisible, preset }) => window.dispatchEvent(new MessageEvent('message', {
           data: {
             type: 'init', documentId: 'file:///tab-reading.md', text, version: 1, savedRevision: { version: 1, text }, diagnostics: [], mode: 'live', uiLanguage: 'en',
@@ -145,6 +156,8 @@ try {
           await frame.waitForFunction(() => document.querySelector<HTMLElement>('.preview-status')?.hidden === true && document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument?.querySelector('p'));
         }
         await new Promise(resolve => setTimeout(resolve, 150));
+        assert.equal(await frame.evaluate(() => (window as any).__readingObservations), 0,
+          `${label}: opening at the retained size must not arm painted visibility tracking`);
         if (view === 'preview') {
           await frame.evaluate(() => {
             const previewDocument = document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!;

@@ -15,7 +15,8 @@ try {
     for (const mode of ['live', 'source', 'preview'] as const) {
       if (process.env.MEO_OUTLINE_TEST_MODE && process.env.MEO_OUTLINE_TEST_MODE !== mode) continue;
       const page = await browser.newPage();
-      const host = await open(page, text, false, mode);
+      let replacement: Promise<void> | undefined;
+      const host = await open(page, text, false, mode, { beforePreviewRender: async () => { await replacement; } });
       let stage = 'initial outline';
       try {
         await page.evaluate(() => {
@@ -55,10 +56,21 @@ try {
         const target = Math.min(4, full.headings!.length - 1);
         const key = outlineHeadingKeys(full.headings!)[target];
         const prefix = 'Inserted before the outline.\n\n'.repeat(10);
+        // Keep the old frame interactive until the click arrives. A jump in
+        // that frame alone must not count as navigation in the new document.
+        let release!: () => void;
+        if (mode === 'preview') replacement = new Promise(resolve => { release = resolve; });
         await host.replaceHostText(prefix + text);
         await page.evaluate(({ key, snapshot }) => window.dispatchEvent(new MessageEvent('message', {
           data: { type: 'revealOutlineHeading', key, snapshot }
         })), { key, snapshot: full.snapshot });
+        if (mode === 'preview') {
+          await frames(page, 4);
+          release();
+          const line = full.headings![target].line + prefix.split('\n').length - 1;
+          await page.waitForFunction(({ line, target }) => (window as any).__sidebarMessages.some(
+            (message: SidebarOutlineMessage) => message.headings?.[target]?.line === line), {}, { line, target });
+        }
         await page.waitForFunction(label => {
           const root = document.querySelector<HTMLIFrameElement>('.preview-frame')?.contentDocument;
           const candidates = document.querySelector('.editor-root')?.getAttribute('data-mode') === 'preview'
@@ -72,6 +84,34 @@ try {
             return element.textContent?.includes(label) && top >= -1 && top < 32;
           });
         }, {}, full.headings![target].text);
+
+        if (mode === 'preview' && count > 10) {
+          stage = 'wheel supersedes a pending preview jump';
+          replacement = new Promise(resolve => { release = resolve; });
+          const snapshot = await page.evaluate(() => (window as any).__sidebarMessages.at(-1).snapshot);
+          await host.replaceHostText(text);
+          await page.evaluate(({ key, snapshot }) => window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'revealOutlineHeading', key, snapshot }
+          })), { key: outlineHeadingKeys(full.headings!)[count - 2], snapshot });
+          await page.hover('.preview-frame');
+          const scrollTop = () => page.$eval('.preview-frame', frame =>
+            (frame as HTMLIFrameElement).contentDocument!.scrollingElement!.scrollTop);
+          const before = await scrollTop();
+          await page.mouse.wheel({ deltaY: 240 });
+          await frames(page, 8);
+          assert.ok(await scrollTop() > before, 'the wheel must move the retained preview');
+          release();
+          await page.waitForFunction(({ snapshot, line, target }) =>
+            (window as any).__sidebarMessages.some((message: SidebarOutlineMessage) =>
+              message.snapshot !== snapshot && message.headings?.[target]?.line === line
+              && message.snapshot === (window as any).__sidebarMessages.at(-1).snapshot),
+          {}, { snapshot, line: full.headings![target].line, target });
+          await frames(page, 12);
+          assert.ok(await page.$eval('.preview-frame', frame => {
+            const surface = (frame as HTMLIFrameElement).contentDocument!.scrollingElement!;
+            return surface.scrollTop < surface.scrollHeight / 2;
+          }), 'a canceled heading must not pull the reader to the end on replacement');
+        }
 
         stage = 'hide and resume';
         await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {

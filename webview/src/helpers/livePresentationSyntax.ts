@@ -1,6 +1,37 @@
-import { IterMode, type Tree } from '@lezer/common';
-import type { ChangeDesc } from '@codemirror/state';
+import { IterMode, type SyntaxNode, type Tree } from '@lezer/common';
+import type { ChangeDesc, EditorState, Text } from '@codemirror/state';
+import { isMathFenceLanguage } from '../../../src/shared/mathFence';
+import { isGraphBlockLanguage } from '../editor/documentBlocks';
+import { getFencedCodeInfo, isUnindentedTopLevelFence } from './markdownSyntax';
 import { markdownStructureIdentity } from '../editor/markdownStructure';
+
+// A leaf paragraph may still contain raw TeX, HTML, footnotes or table
+// delimiters. Cache this negative proof on immutable text chunks, so an edit
+// rechecks only the changed branches. Colors and raw URLs are line-local.
+const independentText = new WeakMap<Text, boolean>();
+function isLineLocalText(text: Text): boolean {
+  const known = independentText.get(text);
+  if (known !== undefined) return known;
+  const local = text.children ? text.children.every(isLineLocalText) : !/[$<>\[\]\\|]/.test(text.sliceString(0));
+  independentText.set(text, local);
+  return local;
+}
+
+/** A source-only fence decorates physical rows independently. Preview widgets,
+ * lists, quotes and indent-sensitive containers still own their whole block. */
+export function isLineLocalFence(state: EditorState, node: SyntaxNode): boolean {
+  if (!isUnindentedTopLevelFence(state, node)) return false;
+  const info = getFencedCodeInfo(state, node);
+  return !isMathFenceLanguage(info) && !isGraphBlockLanguage(state, info);
+}
+
+export function isLineLocalPresentation(state: EditorState, node: SyntaxNode): boolean {
+  const doc = state.doc;
+  if (node.name === 'FencedCode') return isLineLocalFence(state, node);
+  return node.name === 'Paragraph' && node.parent?.name === 'Document' && !node.firstChild
+    && doc.lineAt(node.from).number !== doc.lineAt(node.to).number
+    && isLineLocalText(doc.slice(node.from, node.to));
+}
 
 /** Compare trees for the same immutable Markdown text. Embedded language parsing
  * does not change Live's Markdown presentation. False also means inconclusive. */
@@ -27,7 +58,8 @@ export function hasSameLiveMarkdownSyntax(left: Tree, right: Tree): boolean {
 export function hasSameLiveMarkdownOutsideBlock(left: Tree, right: Tree, changes: ChangeDesc,
   before: { from: number; to: number }, after: { from: number; to: number }): boolean {
   if (changes.newLength !== right.length || changes.length !== left.length) return false;
-  const first = left.cursor(IterMode.IgnoreMounts), second = right.cursor(IterMode.IgnoreMounts);
+  const mode = IterMode.IgnoreMounts | IterMode.IncludeAnonymous;
+  const first = left.cursor(mode), second = right.cursor(mode);
   const advance = (cursor: typeof first, scope: { from: number; to: number }, enter: boolean) => {
     while (cursor.next(enter)) {
       if (cursor.from >= scope.from && cursor.to <= scope.to) { enter = false; continue; }
@@ -37,7 +69,15 @@ export function hasSameLiveMarkdownOutsideBlock(left: Tree, right: Tree, changes
   };
   let enter = true;
   for (let nodes = 0; nodes < 131_072; nodes++) {
-    const moreFirst = advance(first, before, enter), moreSecond = advance(second, after, enter);
+    let moreFirst = advance(first, before, enter), moreSecond = advance(second, after, enter);
+    // Shared balancing groups prove whole runs of unchanged blocks. When
+    // grouping differs, compare the original named nodes in document order.
+    while (moreFirst || moreSecond) {
+      const groupA = moreFirst && first.type.isAnonymous, groupB = moreSecond && second.type.isAnonymous;
+      if (!groupA && !groupB || groupA && groupB && first.tree && first.tree === second.tree) break;
+      if (groupA) moreFirst = advance(first, before, true);
+      if (groupB) moreSecond = advance(second, after, true);
+    }
     if (!moreFirst || !moreSecond) return moreFirst === moreSecond;
     // An enclosing list/quote owns text inserted at the paragraph's boundary.
     // Unrelated siblings instead keep their outside-edge association.

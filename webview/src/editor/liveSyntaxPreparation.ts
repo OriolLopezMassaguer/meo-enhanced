@@ -10,6 +10,10 @@ const PREPARATION_DEADLINE_MS = 10_000;
 /** Layout/mode changes must not force every embedded language to finish after
  * structural preparation has already made the document ready to edit. */
 export function refreshLiveSyntax(view: EditorView, bounded: boolean): void {
+  // A focus or layout recovery can immediately follow the first Live frame.
+  // Reopening a completed outer tree for remote fences here forces a second
+  // synchronous publication even when no visible Markdown has changed.
+  if (isCompleteMarkdownStructure(syntaxTree(view.state), view.state.doc.length)) return;
   if (!bounded) { forceParsing(view, view.state.doc.length, 500); return; }
   if (markdownStructureAvailable(view.state)) return;
   withMarkdownPreparationViewport(view.state, view.viewport, () => forceParsing(view, view.state.doc.length, PARSE_SLICE_MS));
@@ -34,11 +38,10 @@ export async function prepareLiveSyntax(view: EditorView, isCurrent: () => boole
     if (isCompleteMarkdownStructure(syntaxTree(state), state.doc.length)) return true;
     withMarkdownPreparationViewport(state, view.viewport, () => {
       ensureSyntaxTree(state, state.doc.length, PARSE_SLICE_MS);
-      // Avoid publishing every slice: Source subscribers would otherwise turn
-      // preparation into repeated presentation and embedded-parser work.
-      // Publishing must request the editing viewport. A second full-document
-      // request would invalidate every deliberately skipped code range again.
-      if (hasPreparedMarkdownStructure(state) || markdownStructureAvailable(state)) forceParsing(view, view.viewport.to, 0);
+      // Publish the completed outer structure without requesting another
+      // prefix. Even a zero-time request to viewport.to can reopen skipped
+      // hosts or truncate a large embedded parse on every preparation slice.
+      if (hasPreparedMarkdownStructure(state) || markdownStructureAvailable(state)) forceParsing(view, 0, 0);
     });
     if (!isCurrent()) return false;
     // The outer Markdown tree owns complete document semantics. Embedded code

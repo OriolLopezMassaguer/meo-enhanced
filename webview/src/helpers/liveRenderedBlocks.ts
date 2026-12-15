@@ -1,10 +1,11 @@
+import { readDocumentTextProjection } from '../application/documentTextProjection';
 import { documentLines } from './documentLines';
 import { language, type Language } from '@codemirror/language';
 import { EditorState, type ChangeDesc } from '@codemirror/state';
 import { IterMode, type SyntaxNodeRef, type Tree } from '@lezer/common';
 import { canRepairMarkdownTableDelimiter } from '../../../src/shared/markdownContentRules';
 import { parseBlockLinePrefix } from './blockIndent';
-import { getFencedCodeInfo, resolvedSyntaxTree, withMarkdownSyntaxSnapshot } from './markdownSyntax';
+import { getFencedCodeInfo, markdownBlockLeaf, resolvedSyntaxTree, withMarkdownSyntaxSnapshot, visitMarkdownBlocks } from './markdownSyntax';
 import { resolveFencedDisplayMathInnerLineRange } from './math';
 import { collectDocumentMathRanges } from './displayMathBlocks';
 import { getTableSourceBounds } from './tables';
@@ -154,8 +155,65 @@ function createRenderedBlock(
   };
 }
 
-function isTableContentLine(lineText: string): boolean {
-  return lineText.includes('|');
+type FallbackTable = { startLineNo: number; endLineNo: number };
+const fallbackTables = new WeakMap<EditorState['doc'], { tabSize: number; blocks: readonly FallbackTable[] }>();
+
+// A repair delimiter requires both a pipe and a dash. Use the existing
+// full-text projection to skip prose and body rows without allocating a
+// line object for every line. Scoped scans stay local to the text tree.
+function* tableDelimiterLines(state: EditorState, scope?: { fromLine: number; toLine: number }) {
+  if (scope) {
+    yield* documentLines(state.doc, scope.fromLine, scope.toLine);
+    return;
+  }
+  const source = readDocumentTextProjection(state.doc);
+  for (let pipe = source.indexOf('|'); pipe >= 0;) {
+    const from = source.lastIndexOf('\n', pipe) + 1;
+    const end = source.indexOf('\n', pipe);
+    const text = source.slice(from, end < 0 ? source.length : end);
+    if (text.includes('-')) yield { text, number: state.doc.lineAt(pipe).number };
+    if (end < 0) break;
+    pipe = source.indexOf('|', end + 1);
+  }
+}
+
+/** Block discovery and decoration share the same source candidates. Scoped
+ * rebuilds must never flatten the document or consult a partial table cache. */
+export function fallbackTableCandidates(
+  state: EditorState,
+  scope?: { fromLine: number; toLine: number }
+): readonly FallbackTable[] {
+  if (!scope) {
+    const cached = fallbackTables.get(state.doc);
+    if (cached?.tabSize === state.tabSize) return cached.blocks;
+  }
+  const blocks: FallbackTable[] = [];
+  let scannedThrough = 1;
+  for (const delimiterLine of tableDelimiterLines(state, scope)) {
+    const lineNo = delimiterLine.number;
+    if (lineNo <= scannedThrough) continue;
+    const delimiterText = delimiterLine.text;
+    if (!delimiterText.includes('|') || !canRepairMarkdownTableDelimiter(parseBlockLinePrefix(delimiterText).content)) continue;
+    const prefix = parseBlockLinePrefix(delimiterText, state.tabSize).prefix;
+
+    const headerLineNo = lineNo - 1;
+    const headerLine = state.doc.line(headerLineNo);
+    const headerText = headerLine.text;
+    if (!headerText.includes('|') || parseBlockLinePrefix(headerText, state.tabSize).prefix !== prefix) continue;
+
+    let endLineNo = lineNo;
+    for (let rowLineNo = lineNo + 1; rowLineNo <= state.doc.lines; rowLineNo += 1) {
+      const rowLine = state.doc.line(rowLineNo);
+      const rowText = rowLine.text;
+      if (!rowText.includes('|') || parseBlockLinePrefix(rowText, state.tabSize).prefix !== prefix) break;
+      endLineNo = rowLineNo;
+    }
+
+    blocks.push({ startLineNo: headerLineNo, endLineNo });
+    scannedThrough = endLineNo;
+  }
+  if (!scope) fallbackTables.set(state.doc, { tabSize: state.tabSize, blocks });
+  return blocks;
 }
 
 function detectFallbackTableBlocks(
@@ -168,48 +226,29 @@ function detectFallbackTableBlocks(
   // Candidates advance in source order. Reuse the existing discovery walk's
   // ranges instead of restarting a tree seek or scanning every earlier table.
   parsedTableRanges.sort((left, right) => left.from - right.from);
+  // Every repair needs a pipe in its header. If every pipe already belongs
+  // to a parsed table, every possible repair would fail the overlap test.
+  if (parsedTableRanges.length) {
+    const source = readDocumentTextProjection(state.doc);
+    let pipe = source.indexOf('|');
+    for (const table of parsedTableRanges) {
+      if (pipe < table.from) break;
+      if (pipe < table.to) pipe = source.indexOf('|', table.to);
+    }
+    if (pipe < 0) return blocks;
+  }
   codeRanges.sort((left, right) => left.from - right.from);
   let tableIndex = 0, codeIndex = 0;
-  let scannedThrough = 1;
-  for (const delimiterLine of documentLines(state.doc)) {
-    const lineNo = delimiterLine.number;
-    if (lineNo <= scannedThrough) continue;
-    const delimiterText = delimiterLine.text;
-    if (!canRepairMarkdownTableDelimiter(parseBlockLinePrefix(delimiterText).content)) continue;
-    const prefix = parseBlockLinePrefix(delimiterText, state.tabSize).prefix;
-
-    const headerLineNo = lineNo - 1;
-    const headerLine = state.doc.line(headerLineNo);
-    const headerText = headerLine.text;
-    if (!isTableContentLine(headerText) || parseBlockLinePrefix(headerText, state.tabSize).prefix !== prefix) continue;
-
-    let endLineNo = lineNo;
-    for (let rowLineNo = lineNo + 1; rowLineNo <= state.doc.lines; rowLineNo += 1) {
-      const rowLine = state.doc.line(rowLineNo);
-      const rowText = rowLine.text;
-      if (!isTableContentLine(rowText) || parseBlockLinePrefix(rowText, state.tabSize).prefix !== prefix) break;
-      endLineNo = rowLineNo;
-    }
-
+  for (const { startLineNo: headerLineNo, endLineNo } of fallbackTableCandidates(state)) {
     const from = state.doc.line(headerLineNo).from;
     const to = state.doc.line(endLineNo).to;
     while (tableIndex < parsedTableRanges.length && parsedTableRanges[tableIndex]!.to <= from) tableIndex++;
-    if (tableIndex < parsedTableRanges.length && parsedTableRanges[tableIndex]!.from < to) {
-      scannedThrough = endLineNo;
-      continue;
-    }
+    if (tableIndex < parsedTableRanges.length && parsedTableRanges[tableIndex]!.from < to) continue;
     while (codeIndex < codeRanges.length && codeRanges[codeIndex]!.to <= from) codeIndex++;
-    if (codeIndex < codeRanges.length && codeRanges[codeIndex]!.from <= from) {
-      scannedThrough = endLineNo;
-      continue;
-    }
-    const block = createRenderedBlock('table', headerLineNo, endLineNo, lineNo);
-    if (block) {
-      blocks.push(block);
-    }
-    scannedThrough = endLineNo;
+    if (codeIndex < codeRanges.length && codeRanges[codeIndex]!.from <= from) continue;
+    const block = createRenderedBlock('table', headerLineNo, endLineNo, headerLineNo + 1);
+    if (block) blocks.push(block);
   }
-
   return blocks;
 }
 
@@ -306,7 +345,7 @@ function discoverRenderedBlocks(state: EditorState, tree: Tree): DiscoveredBlock
   const parsedTableRanges: Array<{ from: number; to: number }> = [];
   const codeRanges: Array<{ from: number; to: number }> = [];
 
-  tree.iterate({
+  visitMarkdownBlocks(state, tree, 'blocks', {
     mode: IterMode.IgnoreMounts,
     enter(node: SyntaxNodeRef) {
       if (node.name === 'Table') {
@@ -321,16 +360,16 @@ function discoverRenderedBlocks(state: EditorState, tree: Tree): DiscoveredBlock
         if (block) {
           blocks.push(block);
         }
-        return;
+        return false;
       }
 
       if (node.name === 'FencedCode' || node.name === 'CodeBlock') codeRanges.push({ from: node.from, to: node.to });
       if (node.name !== 'FencedCode') {
-        return;
+        return markdownBlockLeaf(node.name) ? false : undefined;
       }
 
       if (getFencedCodeInfo(state, node) !== 'mermaid') {
-        return;
+        return false;
       }
 
       const startLine = state.doc.lineAt(node.from).number;
@@ -339,10 +378,16 @@ function discoverRenderedBlocks(state: EditorState, tree: Tree): DiscoveredBlock
       if (block) {
         blocks.push(block);
       }
+      return false;
     }
   });
 
-  const mathRanges = collectDocumentMathRanges(state, tree, parsedTableRanges);
+  // Table bounds cover complete lines. Inline code alone cannot introduce
+  // math when the rows have no delimiters, fence markers or HTML. Share the
+  // full scan with inline rendering in that case, even for code-heavy tables.
+  const source = readDocumentTextProjection(state.doc);
+  const mathTables = parsedTableRanges.some(({ from, to }) => /[$\\<]|`{3}|~{3}/.test(source.slice(from, to)));
+  const mathRanges = collectDocumentMathRanges(state, tree, mathTables ? parsedTableRanges : []);
   for (const mathRange of mathRanges) {
     if (mathRange.mode !== 'display' || mathRange.fencedDisplay !== true) {
       continue;
@@ -366,7 +411,10 @@ function discoverRenderedBlocks(state: EditorState, tree: Tree): DiscoveredBlock
     }
   }
 
-  for (const htmlBlock of collectRenderableHtmlBlocks(state, tree)) {
+  // HTML discovery otherwise revisits every paragraph and its inline nodes.
+  // All renderable HTML forms, including details, require a literal tag.
+  const htmlBlocks = source.includes('<') ? collectRenderableHtmlBlocks(state, tree) : [];
+  for (const htmlBlock of htmlBlocks) {
     if (!htmlBlock.visible) continue;
     const block = createRenderedBlock('html', htmlBlock.startLine, htmlBlock.endLine, null);
     if (!block) continue;

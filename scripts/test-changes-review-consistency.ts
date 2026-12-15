@@ -134,21 +134,37 @@ async function assertTypingPresentation(browser: Browser, mode: 'source' | 'live
     });
     await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
     const text = 'changed\nplain\n\n' + (large ? 'A formatted **paragraph**.\n\n'.repeat(4100) : 'Short paragraph.\n');
-    await page.evaluate(({ text, mode }) => window.dispatchEvent(new MessageEvent('message', { data: {
-      type: 'init', documentId: 'file:///typing-changes.md', text, version: 1,
-      savedRevision: { version: 1, text }, diagnostics: [], mode,
-      uiLanguage: mode === 'source' ? 'en' : 'zh-CN', sourceLineNumbers: 'on', previewAppearance: 'dark',
-      previewFontFamily: '', previewSourceColoring: true, editorAppearance: mode === 'source' ? 'light' : 'dark',
-      editorFontSizeMode: 'auto', editorFontSize: 14, gitChangesGutter: true,
-      gitDiffLineHighlights: false, gitDiffDetailsVisible: false, diffBaselineMode: 'current-edit',
-      fixedBaselinePinned: false, fixedBaselineActive: false, contentMaxWidthEnabled: false,
-      findOptions: { wholeWord: false, caseSensitive: false }, outlinePosition: 'right',
-      outlineVisible: false, outlineWidth: 260, vscodeTheme: null
-    }})), { text, mode });
+    await page.evaluate(({ text, mode }) => {
+      window.dispatchEvent(new MessageEvent('message', { data: {
+        type: 'init', documentId: 'file:///typing-changes.md', text, version: 1,
+        savedRevision: { version: 1, text }, diagnostics: [], mode,
+        uiLanguage: mode === 'source' ? 'en' : 'zh-CN', sourceLineNumbers: 'on', previewAppearance: 'dark',
+        previewFontFamily: '', previewSourceColoring: true, editorAppearance: mode === 'source' ? 'light' : 'dark',
+        editorFontSizeMode: 'auto', editorFontSize: 14, gitChangesGutter: true,
+        gitDiffLineHighlights: false, gitDiffDetailsVisible: false, diffBaselineMode: 'current-edit',
+        fixedBaselinePinned: false, fixedBaselineActive: false, contentMaxWidthEnabled: false,
+        findOptions: { wholeWord: false, caseSensitive: false }, outlinePosition: 'right',
+        outlineVisible: false, outlineWidth: 260, vscodeTheme: null
+      }}));
+      // A baseline can arrive before the first editor frame. A stale reply
+      // must not displace it, even when no editor is available to notify.
+      for (const generation of [1, 0]) window.dispatchEvent(new MessageEvent('message', { data: {
+        type: 'gitBaselineChanged', version: 1,
+        payload: { available: true, tracked: true, mode: 'current-edit', generation,
+          baseText: generation ? text.replace('changed', 'before') : text }
+      }}));
+    }, { text, mode });
     await page.waitForSelector('.editor-host > .cm-editor');
+    await page.waitForFunction(() => document.querySelector('.changes-review-trigger .changes-review-counts')?.textContent === '+1−1');
+    await assertCountsMatchMarkers(page, 'Baseline received before mount');
     await page.evaluate(baseText => window.dispatchEvent(new MessageEvent('message', { data: {
       type: 'gitBaselineChanged', version: 1,
-      payload: { available: true, tracked: true, mode: 'current-edit', generation: 1, baseText }
+      payload: { available: true, tracked: true, mode: 'current-edit', generation: 2, baseText }
+    }})), text);
+    await page.waitForFunction(() => !document.querySelector('.meo-git-gutter-marker.is-modified'));
+    await page.evaluate(baseText => window.dispatchEvent(new MessageEvent('message', { data: {
+      type: 'gitBaselineChanged', version: 1,
+      payload: { available: true, tracked: true, mode: 'current-edit', generation: 3, baseText }
     }})), text.replace('changed', 'before'));
     await page.waitForFunction(() => document.querySelector('.changes-review-trigger .changes-review-counts')?.textContent === '+1−1');
     assert.equal(await page.evaluate(() => (window as any).__viewportTestLargeBudget()), large,

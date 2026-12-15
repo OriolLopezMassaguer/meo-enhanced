@@ -257,7 +257,13 @@ async function startMonitor(
       if (focusedControl) {
         const active = document.activeElement;
         if (active instanceof HTMLTextAreaElement) {
-          lastTarget = { key: 'focused-control', top: active.getBoundingClientRect().top };
+          // The active-line projection positions the transparent control at the
+          // text origin. Compare that origin with the padded native text box.
+          const projected = active.parentElement?.matches('.is-editing-line:not(.is-cell-composing)')
+            ? active.parentElement.querySelector<HTMLElement>('.meo-md-table-source-text') : null;
+          const top = projected?.getBoundingClientRect().top ?? active.getBoundingClientRect().top
+            + active.clientTop + (Number.parseFloat(getComputedStyle(active).paddingTop) || 0);
+          lastTarget = { key: 'focused-control', top };
         }
         return lastTarget;
       }

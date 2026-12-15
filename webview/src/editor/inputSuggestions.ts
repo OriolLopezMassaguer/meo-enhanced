@@ -13,6 +13,8 @@ import type { InputSuggestionSetting } from '../../../src/foundation/editingPref
 import { inputAssistanceFacet } from './typingAssistance';
 import { isCodeInput } from './pasteAssistance';
 import { uiLanguageFacet } from './uiLanguage';
+import { customSlashCommands } from '../application/actionSearch';
+import type { CustomShortcut } from '../../../src/foundation/editingPreferences';
 import { readSlashQuery, slashCommandSuggestions, type SlashCommand } from '../application/slashCommands';
 import { beginHtmlCommentTemplate } from './htmlCommentEditing';
 import { nativeSymbolInput } from './nativeTypingAssistance';
@@ -47,7 +49,14 @@ function incompleteHtmlCompletion(state: EditorState, position: number, explicit
   return result ? { from: from + result.from, to: from + (result.to ?? source.length), options: result.options } : null;
 }
 
+export interface SlashActions {
+  list(): readonly CustomShortcut[];
+  replaceSnippet(template: string, from: number): boolean;
+  run(id: string): boolean;
+}
+
 export function createInputSuggestions(options: {
+  readonly slashActions?: SlashActions;
   readonly openSettings?: (setting: InputSuggestionSetting) => void;
   readonly inputContext: (state: EditorState, position: number) => MarkdownInputContext;
   readonly protectedBlockRange: MarkdownBlockGuard;
@@ -164,7 +173,6 @@ export function createInputSuggestions(options: {
     constructor(readonly view: EditorView) {
       this.popup.className = 'meo-input-suggestions'; this.popup.hidden = true; this.popup.setAttribute('role', 'group');
       this.popup.id = 'meo-input-suggestions-' + createRequestPrefix();
-      view.dom.ownerDocument.body.append(this.popup);
       for (const type of ['input', 'keydown', 'select', 'pointerup', 'click', 'compositionstart', 'compositionend', 'focusout']) view.dom.addEventListener(type, this.nativeEvent, type === 'keydown' || type.startsWith('composition'));
       view.dom.ownerDocument.addEventListener('scroll', this.reposition, true);
       view.dom.ownerDocument.defaultView?.addEventListener('resize', this.reposition);
@@ -318,8 +326,10 @@ export function createInputSuggestions(options: {
       else if (context.type === 'emoji') items = emojiSuggestions.filter(item => item.name.startsWith(context.query.toLowerCase())).map(item => ({ label: ':' + item.name + ':', insert: item.value, detail: item.value }));
       else if (context.type === 'slash') {
         const scope = this.cellFrom !== null ? 'inline' : this.slashScope();
-        items = scope === 'excluded' ? [] : slashCommandSuggestions(context.query, scope, () => this.slashBlockLocation() !== null)
-          .map(slash => ({ label: slash.label, insert: slash.insert, detail: language === 'zh-CN' ? slash.zh : slash.en, caret: slash.caret, slash }));
+        const commands = scope === 'excluded' ? [] : slashCommandSuggestions(context.query, scope, () => this.slashBlockLocation() !== null);
+        const custom = scope === 'excluded' || !options.slashActions || commands[0]?.disabled ? []
+          : customSlashCommands(options.slashActions.list(), language, context.query);
+        items = [...commands, ...custom].map(slash => ({ label: slash.label, insert: slash.insert, detail: language === 'zh-CN' ? slash.zh : slash.en, caret: slash.caret, slash }));
       } else if (context.type === 'headings' && !context.target) items = options.currentHeadings().filter(item => candidateMatchPositions(item.label, context.query).length || !context.query).slice(0, 50)
         .map(item => context.wiki ? { ...item, insert: item.anchor ?? item.insert } : item);
       else {
@@ -433,6 +443,11 @@ export function createInputSuggestions(options: {
         if (this.reverseOrder) list.prepend(row); else list.append(row);
       });
       this.renderGuidance();
+      // The editor root isolates its stacking context. Keep suggestions below an
+      // overlapping document-check drawer even when the editor was mounted detached.
+      if (!this.popup.isConnected) {
+        (this.view.dom.closest('.editor-root') ?? this.view.dom.ownerDocument.body).append(this.popup);
+      }
       this.popup.hidden = false; this.ariaInput = this.cellInput ?? this.view.contentDOM;
       this.ariaInput.setAttribute('aria-controls', list.id); this.ariaInput.setAttribute('aria-activedescendant', this.popup.id + '-' + this.index);
       this.position();
@@ -541,6 +556,13 @@ export function createInputSuggestions(options: {
           else right = Math.min(right, bounds.left - 8);
         }
       }
+      // In a narrow editor the check sidebar overlays the scroller. Suggestions
+      // live on document.body, outside that sidebar's stacking context.
+      const check = this.view.dom.closest('.has-document-check')?.querySelector('.meo-check:not([hidden])');
+      if (check) {
+        right = Math.min(right, check.getBoundingClientRect().left - 8);
+        if (right - left < 148) { close(); return; }
+      }
       let visibleTop = top, visibleBottom = bottom, visibleLeft = left - 8, visibleRight = right + 8;
       // A cell can be clipped by its own scroll or by a horizontally scrolling table.
       // The menu still uses the editor viewport, so it can extend beyond the small cell.
@@ -622,6 +644,29 @@ export function createInputSuggestions(options: {
           this.fieldInput = null; this.fields = plan.fields; this.fieldIndex = 0; this.templateEnd = plan.end;
         }
         this.view.focus(); return;
+      }
+      if (item.slash?.customId && context.type === 'slash') {
+        const id = item.slash.customId, actions = options.slashActions;
+        const rule = actions?.list().find(rule => rule.id === id);
+        if (!actions || !rule) { this.clear(); return; }
+        const input = this.cellInput, to = this.head, from = to - context.length;
+        this.clear(); this.resetFields(); this.slash = null; this.cellInput = null; this.cellFrom = null; this.dismissed = true;
+        // A single snippet can consume the trigger in the same transaction.
+        // Its selected-text variable still sees the original empty selection.
+        const single = rule.actions.length === 1 ? rule.actions[0] : undefined;
+        if (!input && single?.type === 'snippet' && actions.replaceSnippet(single.template, from)) return;
+        if (input) {
+          const original = input.value;
+          if (!options.replaceCell?.(input, original.slice(0, from) + original.slice(to), from)) return;
+          if (!actions.run(id)) options.replaceCell(input, original, to);
+        } else {
+          const original = this.view.state.sliceDoc(from, to);
+          this.view.dispatch({ changes: { from, to }, selection: EditorSelection.cursor(from),
+            annotations: [Transaction.userEvent.of('input.complete'), isolateHistory.of('before')] });
+          if (!actions.run(id)) this.view.dispatch({ changes: { from, insert: original }, selection: EditorSelection.cursor(to),
+            annotations: Transaction.userEvent.of('input.complete') });
+        }
+        return;
       }
       if (this.cellInput && this.cellFrom !== null && item.slash) {
         const input = this.cellInput, from = this.cellFrom, command = item.slash;

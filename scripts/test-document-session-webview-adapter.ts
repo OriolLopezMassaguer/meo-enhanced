@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { ChangeSet, Text } from '@codemirror/state';
 import { createPendingDraftRecovery } from '../src/application/pendingDraftRecovery';
 import { createDraftRecoveryReceiver } from '../src/host/draftRecoveryReceiver';
-import type { HostToWebviewMessage, WebviewToHostMessage } from '../src/protocol/messages';
+import type { WebviewToHostMessage } from '../src/protocol/messages';
 import type { InitMessage } from '../src/protocol/readyInit';
 import { createDocumentSessionWebviewAdapter } from '../webview/src/adapters/documentSessionWebviewAdapter';
 import { documentEdit, documentSnapshotFromString } from '../webview/src/adapters/documentSnapshot';
@@ -42,15 +42,15 @@ assert.equal(adapter.readCurrentText()?.toString(), 'one local', 'the immutable 
 assert.deepEqual(posted.slice(0, 2), [
   { type: 'draftChanged', pageId, text: 'one local', baseVersion: 1, receiptVersion: 1 },
   {
-    type: 'applyChanges',
+    type: 'applyChanges', requestId: `${pageId}:1`,
     baseVersion: 1,
     changes: [{ from: 3, to: 3, insert: ' local' }]
   }
 ]);
 
-assert.equal(adapter.accept({ type: 'applied', version: 2 }), true);
+assert.equal(adapter.accept({ type: 'applied', requestId: `${pageId}:1`, version: 2 }), true);
 assert.equal(adapter.accept({ type: 'docChanged', version: 3, text: 'remote' }), true);
-assert.equal(adapter.accept({ type: 'themeChanged' } as HostToWebviewMessage), false);
+assert.equal(adapter.accept({ type: 'toggleMode' }), false);
 await adapter.whenIdle();
 assert.deepEqual(presented.at(-1), { text: 'remote', source: 'revision' });
 assert.equal(adapter.readCurrentText()?.toString(), 'remote', 'accepted Host revisions replace the shared read surface');
@@ -76,6 +76,7 @@ assert.equal(adapter.readCurrentText()?.toString(), 'remote', 'accepted Host rev
   assert.equal(identityAdapter.accept({ type: 'requestDraftRecoverySnapshot', pageId }), true);
   await identityAdapter.whenIdle();
   assert.equal(identityMessages.at(-1)?.type, 'draftChanged', 'the active page may request its own full recovery snapshot');
+  identityAdapter.dispose();
 }
 
 adapter.requestReloadFromDisk({ topLine: 7, topLineOffset: 2 });
@@ -291,9 +292,9 @@ for (const input of ['init', 'docChanged', 'reload', 'revision-response'] as con
   await session.whenIdle();
   const baseVersion = input === 'init' ? 1 : 2;
   assert.deepEqual(messages.filter(message => message.type === 'applyChanges'), [{
-    type: 'applyChanges', baseVersion, changes: [{ from: logicalText.length, to: logicalText.length, insert: '!' }]
+    type: 'applyChanges', requestId: `${pageId}:1`, baseVersion, changes: [{ from: logicalText.length, to: logicalText.length, insert: '!' }]
   }], `${input}: a local edit must remain a local Change`);
-  session.accept({ type: 'applied', version: baseVersion + 1 });
+  session.accept({ type: 'applied', requestId: `${pageId}:1`, version: baseVersion + 1 });
   await session.whenIdle();
   session.requestSave();
   await session.whenIdle();
@@ -347,7 +348,7 @@ for (const microtasksBeforeClose of [0, 1, 2, 3, 4, 5, 6]) {
   const recovery = messages.filter(message => message.type === 'draftChanged');
   assert.ok(recovery.every(message => message.text === 'one final at a microtask boundary'),
     `close after ${microtasksBeforeClose} microtasks must preserve only the latest local recovery text`);
-  assert.equal(recovery.filter(message => message.terminal === true).length, 1,
+  assert.equal(recovery.filter(message => 'terminal' in message && message.terminal === true).length, 1,
     `close after ${microtasksBeforeClose} microtasks must emit exactly one terminal recovery snapshot`);
   await closing.whenIdle();
   assert.equal(messages.filter(message => message.type === 'draftChanged').length, recovery.length,
@@ -381,7 +382,7 @@ for (const closeImmediately of [false, true]) {
   });
   closing.start(init); await closing.whenIdle();
   closing.localDraftChanged('one earlier'); await closing.whenIdle();
-  closing.accept({ type: 'applied', version: 2 }); await closing.whenIdle();
+  closing.accept({ type: 'applied', requestId: `${pageId}:1`, version: 2 }); await closing.whenIdle();
   closing.requestSave();
   for (let i = 0; i < 12; i++) await Promise.resolve();
   const save = messages.find(message => message.type === 'saveDocumentRevision');
@@ -410,7 +411,7 @@ for (const order of ['local-then-host', 'host-then-local'] as const) {
   });
   closing.start(init); await closing.whenIdle();
   closing.localDraftChanged('one earlier'); await closing.whenIdle();
-  closing.accept({ type: 'applied', version: 2 }); await closing.whenIdle();
+  closing.accept({ type: 'applied', requestId: `${pageId}:1`, version: 2 }); await closing.whenIdle();
   closing.requestSave();
   for (let i = 0; i < 12; i++) await Promise.resolve();
   assert.ok(messages.some(message => message.type === 'saveDocumentRevision'),
@@ -467,6 +468,7 @@ for (const closeImmediately of [false, true]) {
   if (!closeImmediately) {
     assert.ok(messages.some(message => message.type === 'applyChanges'
       && message.baseVersion === 2 && message.changes[0]?.insert === '!'));
+    session.dispose();
   }
   assert.deepEqual(failures, []);
 }
@@ -519,6 +521,7 @@ for (const closeImmediately of [false, true]) {
   }, `overlap must preserve terminal conflict context in ${closeImmediately ? 'close' : 'normal'} queue`);
   assert.equal(await recovery.recover(), true);
   assert.equal(applied, false, 'conflict recovery must not write over Host ayc');
+  session.dispose();
   assert.match(copies.at(-1) ?? '', /axc/);
   assert.match(copies.at(-1) ?? '', /abc/);
   assert.match(copies.at(-1) ?? '', /ayc/);
@@ -559,7 +562,7 @@ for (const closeImmediately of [false, true]) {
   closing.start({ ...init, text: base, savedRevision: { version: 1, text: base } });
   await closing.whenIdle();
   closing.localDraftChanged(checkpoint); await closing.whenIdle();
-  closing.accept({ type: 'applied', version: 2 }); await closing.whenIdle();
+  closing.accept({ type: 'applied', requestId: `${pageId}:1`, version: 2 }); await closing.whenIdle();
   closing.requestSave();
   for (let i = 0; i < 12; i++) await Promise.resolve();
   const save = messages.find(message => message.type === 'saveDocumentRevision');
@@ -572,11 +575,11 @@ for (const closeImmediately of [false, true]) {
   const finalRecovery = messages.at(-1);
   assert.equal(finalRecovery?.type, 'draftChanged',
     'a large pending close edit must be independently recoverable after page replacement');
-  assert.equal(finalRecovery?.terminal, true);
+  assert.ok(finalRecovery && 'terminal' in finalRecovery && finalRecovery.terminal);
   assert.equal(finalRecovery?.text, finalText);
   assert.ok(typeof finalRecovery?.text === 'string' && finalRecovery.text.length > 262_144,
     'the one terminal close snapshot intentionally materializes the full pending document');
-  assert.equal(messages.filter(message => message.type === 'draftChanged' && message.terminal === true).length, 1,
+  assert.equal(messages.filter(message => message.type === 'draftChanged' && 'terminal' in message && message.terminal === true).length, 1,
     'beforeunload materializes one full terminal transfer, not one per queued/late action');
   const count = messages.length;
   closing.accept({ type: 'saveDocumentRevisionResult', requestId: save.requestId,
@@ -615,10 +618,10 @@ for (const closeImmediately of [false, true]) {
   closing.localDraftChanged('already posted local draft');
   await closing.whenIdle();
   const ordinary = messages.find(message => message.type === 'draftChanged' && message.text === 'already posted local draft');
-  assert.equal(ordinary?.terminal, undefined);
+  assert.ok(ordinary && !('terminal' in ordinary), 'a live recovery packet must precede the terminal retry');
   closing.dispose();
   closing.dispose();
-  const terminal = messages.filter(message => message.type === 'draftChanged' && message.terminal === true);
+  const terminal = messages.filter(message => message.type === 'draftChanged' && 'terminal' in message && message.terminal === true);
   assert.deepEqual(terminal, [{
     type: 'draftChanged', pageId, text: 'already posted local draft', baseVersion: 1, terminal: true, receiptVersion: 1
   }], 'teardown emits one full terminal retry and repeated dispose does not duplicate it');
@@ -645,7 +648,7 @@ for (const closeImmediately of [false, true]) {
   await native.whenIdle();
   native.dispose();
   assert.equal(messages.some(message => message.type === 'draftChanged'
-    && message.terminal === true && message.text === 'one native'), false,
+    && 'terminal' in message && message.terminal === true && message.text === 'one native'), false,
   'Dispose after a later Host revision must not resend the accepted native text');
 }
 
@@ -733,4 +736,97 @@ for (const closeImmediately of [false, true]) {
   }, 'terminal recovery must retain conflict metadata after native overlap');
 }
 
+// The transport may receive success, refusal or no receipt. Never infer
+// success from the order of unrelated messages or submit an edit twice.
+for (const base of ['one', '段落😀\n'.repeat(180_000)]) {
+  for (const scenario of ['rejected', 'contradictory-refusal', 'lost', 'read-failed', 'late', 'send-failed'] as const) {
+    const timers = new Set<() => void>();
+    const sent: WebviewToHostMessage[] = [], notices: string[] = [], errors: unknown[] = [];
+    let host = base, version = 1, saved = '', reads = 0;
+    const session = createDocumentSessionWebviewAdapter({
+      pageId,
+      requestOptions: {
+        scheduleTimeout: fn => { timers.add(fn); return fn; },
+        cancelTimeout: fn => { timers.delete(fn as () => void); }
+      },
+      postMessage(message) {
+        sent.push(message);
+        if (message.type === 'applyChanges') {
+          if (message.requestId === pageId + ':1') {
+            if (scenario === 'send-failed') throw new Error('not sent');
+            if (scenario === 'rejected' || scenario === 'contradictory-refusal') return;
+          }
+          assert.equal(message.baseVersion, version);
+          for (const change of message.changes.slice().reverse()) host = host.slice(0, change.from) + change.insert + host.slice(change.to);
+          version++;
+          if (message.requestId !== pageId + ':1') session.accept({ type: 'applied', requestId: message.requestId, version });
+        }
+        if (message.type === 'requestDocumentRevision') {
+          reads++;
+          if (scenario !== 'late') session.accept({ type: 'documentRevisionResult', requestId: message.requestId,
+            result: scenario === 'read-failed' && reads === 1 ? { ok: false, error: { code: 'operation-failed', message: 'busy' } }
+              : { ok: true, value: { revision: { version, text: host } } } });
+        }
+        if (message.type === 'saveDocumentRevision') {
+          assert.deepEqual(message.revision, { version, text: host });
+          saved = host;
+          session.accept({ type: 'saveDocumentRevisionResult', requestId: message.requestId,
+            result: { ok: true, value: { revision: message.revision } } });
+        }
+      },
+      presentText() {}, restoreReloadedView() {}, showNotice: n => notices.push(n),
+      reportUnexpectedError: (_, error) => errors.push(error)
+    });
+    const drain = async () => { await Promise.resolve(); await session.whenIdle(); await session.whenIdle(); };
+    session.start({ ...init, text: base, savedRevision: { version: 1, text: base } });
+    session.localDraftChanged(base + '!');
+    await drain();
+    if (scenario !== 'send-failed') {
+      session.localDraftChanged(base + '!!');
+      session.requestSave();
+      await drain();
+      session.accept({ type: 'applied', requestId: 'other_page:1', version: 12 });
+      session.accept({ type: 'docChanged', version: 1, text: base });
+      await drain();
+      assert.equal(saved, '');
+      assert.equal(timers.size, 1, 'a duplicate revision cannot retire an edit');
+      if (scenario === 'rejected' || scenario === 'contradictory-refusal') {
+        session.accept({ type: 'docChanged', version: 1, text: scenario === 'rejected' ? base : base + '?',
+          rejectedRequestId: pageId + ':1' });
+      } else {
+        const check = [...timers][0]!;
+        timers.delete(check);
+        check();
+        if (scenario === 'late') {
+          session.accept({ type: 'applied', version: 2, requestId: pageId + ':1' });
+          const read = sent.find(m => m.type === 'requestDocumentRevision')!;
+          session.accept({ type: 'documentRevisionResult', requestId: read.requestId,
+            result: { ok: true, value: { revision: { version: 1, text: base } } } });
+        }
+      }
+      await drain();
+    }
+    if (scenario === 'read-failed') {
+      session.localDraftChanged(base + '!!!');
+      await drain();
+      assert.equal(version, 2, 'an unconfirmed change must not be blindly replayed');
+      assert.deepEqual(notices, ['resync-failed']);
+    } else if (scenario === 'rejected' || scenario === 'contradictory-refusal' || scenario === 'send-failed') {
+      assert.equal(reads, scenario === 'rejected' ? 0 : 1);
+      assert.deepEqual(notices, ['change-rejected']);
+    } else assert.deepEqual(notices, []);
+    if (!saved) { session.requestSave(); await drain(); }
+    const expected = base + (scenario === 'read-failed' ? '!!!' : scenario === 'send-failed' ? '!' : '!!');
+    assert.equal(host, expected);
+    assert.equal(saved, expected);
+    session.accept({ type: 'applied', version: 99, requestId: pageId + ':1' });
+    session.accept({ type: 'docChanged', text: 'stale', version: 99, rejectedRequestId: pageId + ':1' });
+    await drain();
+    assert.equal(session.readCurrentText()!.toString(), expected);
+    assert.equal(sent.filter(m => m.type === 'applyChanges').length, 2);
+    assert.equal(timers.size, 0);
+    assert.deepEqual(errors, []);
+    session.dispose();
+  }
+}
 console.log('Document Session Webview Adapter checks passed');

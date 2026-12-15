@@ -19,6 +19,33 @@ Optimized project. New MEO Enhanced releases start from version 0.1.0.
 - Nested marks are reviewed with their parent: accepting all in `{++A {--B--} C++}` gives `A  C`, rejecting gives nothing; changes inside an open note's highlight are resolved while the note stays. The Accept / Reject buttons act on the innermost mark under the cursor, and the comments list includes comments nested inside other marks.
 - Live tables render CriticMarkup in cells (delimiters hidden, raw text while the setting is off), and Preview/export render a mark that spans blocks as one span per block, so the HTML stays valid and source lines keep their positions. A comment that spans blocks renders as styled text rather than a numbered note.
 
+## 0.4.12
+
+- Organize local attachments from the command palette. Review the destination, copy files and update relative links in one undoable edit. Choose separate or shared attachment folders and automatic image naming.
+- Review document issues, optional writing suggestions and markdownlint findings in the right sidebar. Configure rules, fix individual issues or review bulk fixes by rule. Markdownlint and automatic fixes on save are off by default.
+- Find settings in grouped sections, switch back to the full toolbar from the compact Insert menu, and use a smaller search bar. Search markers leave the scrollbar available for dragging.
+- Open large Markdown files and complex first screens faster. Live now skips intermediate rendering during fast scrollbar drags and returns keyboard navigation to the editor after dragging.
+- Share Preview appearance across presets and keep the table of contents and back-to-top controls aligned in exported HTML.
+
+## 0.4.11
+
+- Search commands and custom actions with **Alt+/**, choose a compact toolbar, and jump back to recent reading and editing positions.
+- Check the current draft for missing images, broken anchors and undefined footnotes. Review issues before export or save a ZIP with the Markdown and its local attachments.
+- Prevent ZIP export from overwriting a linked attachment when the destination uses a directory alias.
+- Use regular expressions and review replacements in Live and Source. Keep search results and distant line jumps in view across mode switches.
+- Keep very large documents readable near the end. Fix upward scroll jumps, gaps between code rows on high-density displays, and blank full or split Previews.
+- Keep outline jumps on the selected heading as Preview refreshes, and update diagrams promptly while editing large files.
+- Reduce repeated work when scrolling, switching modes and highlighting code, formulas and long paragraphs.
+- Improve draft recovery after save failures, protect table edits during input method changes, and avoid leaving partial exports when a file is locked.
+
+## 0.4.10
+
+- Improve automatic table widths in Live and the default Preview. Keep short fields compact, give long text more room, and update column widths when images finish loading.
+- Apply content-based table widths to HTML, PDF, and Word exports. HTML adapts to the browser width, PDF fits the printable page, and Word starts with editable column widths.
+- Keep table commands on the intended cell or table when switching between rendered and source editing.
+- Reveal and focus the edited cell when undoing or redoing a change in a tall Live table. Keep the reading position during Replace All near rendered blocks in Live.
+- Add editor context-menu actions for sending the selected file and line range to Codex, Claude Code, or VS Code Chat when available. VS Code 1.105 and later can add the selection to built-in Chat while keeping the MEO editor visible. (#60)
+
 ## 0.4.9
 - HTML exports with a table of contents now use a collapsible, resizable sidebar. The document stays centered on the page when the sidebar fits in the left gutter. Section and footnote links still work after the file is renamed or moved.
 - HTML exports use the browser's native scrollbars for the document. The back-to-top button follows the reading column, and the contents resize handle appears on hover.

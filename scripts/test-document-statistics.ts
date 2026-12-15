@@ -151,10 +151,13 @@ const singleBlock = Text.of(['x'.repeat(maximumStatisticsBlockLength + 1)]);
 assert.equal(createIndex(singleBlock, grammar.parse(new DocInput(singleBlock))), null, 'a giant block must yield');
 
 let sourceCopies = 0, workerLoads = 0;
-const oversized = {
+const oversized: DocumentTextSnapshot = {
   length: maximumStatisticsDocumentLength + 1,
+  sliceString() { throw new Error('Oversized statistics must not read text'); },
+  equals() { throw new Error('Oversized statistics must not compare text'); },
+  replace() { throw new Error('Oversized statistics must not edit text'); },
   toString() { sourceCopies++; throw new Error('Oversized statistics must not flatten the document'); }
-} as DocumentTextSnapshot;
+};
 let oversizedReads = 0;
 let oversizedReporter!: ReturnType<typeof createDocumentStatisticsReporter>;
 const priorFetch = globalThis.fetch;

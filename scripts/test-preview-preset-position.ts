@@ -332,10 +332,19 @@ try {
     }
     await page.evaluate(() => { document.querySelector<HTMLIFrameElement>('.preview-frame')!.contentDocument!.scrollingElement!.scrollTop = 0; });
     await settle();
-    for (const preset of ['default', 'github-readme', custom.id, 'default']) {
+    for (const preset of ['default', 'newsprint', 'github-readme', custom.id, 'default']) {
       await choose(preset);
       await waitPreset(preset);
       await settle();
+      const effective = preset === 'newsprint' ? 'light' : appearance;
+      assert.equal(await page.$eval('.preview-appearance-select', element => (element as HTMLSelectElement).value), effective,
+        `${surface}/${preset}: only the fixed preset may temporarily override the shared theme`);
+      if (preset === 'github-readme') {
+        assert.equal(await page.$eval('.preview-frame', element => {
+          const doc = (element as HTMLIFrameElement).contentDocument!;
+          return doc.defaultView!.getComputedStyle(doc.querySelector('.meo-export-doc')!).backgroundColor;
+        }), appearance === 'dark' ? 'rgb(13, 17, 23)' : 'rgb(255, 255, 255)');
+      }
       assert.equal(await page.$eval('.preview-frame', element => (element as HTMLIFrameElement).contentDocument!.scrollingElement!.scrollTop), 0, `${preset}: the document start stays at the start`);
     }
 

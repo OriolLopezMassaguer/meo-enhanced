@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { writeExportFile } from './exportFile';
 import { findPdfBrowserExecutablePath } from './browserDiscovery';
 import { DEFAULT_PDF_MARGIN_MM } from './pdfStyles';
 import type { ExportContentsEntry } from './renderMarkdown';
@@ -89,13 +90,12 @@ async function resolvePdfPageMargins(page: any): Promise<PdfPageMargins> {
 }
 
 export async function renderPdfFromHtmlExport(options: RenderPdfExportOptions): Promise<{ missingImages: number }> {
-  return withPreparedExportPage(options, async (page, margins) => {
+  const { bytes, missingImages } = await withPreparedExportPage(options, async (page, margins) => {
     const missingImages = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLImageElement>('.meo-export-doc img'))
       .filter(image => !image.naturalWidth && (image.currentSrc || image.getAttribute('src') || image.getAttribute('srcset'))
         && image.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })).length);
     const outline = options.pdfOutline;
     const pdf = await page.pdf({
-      path: outline?.length ? undefined : options.outputPdfPath,
       printBackground: true,
       format: 'A4',
       preferCSSPageSize: true,
@@ -108,10 +108,12 @@ export async function renderPdfFromHtmlExport(options: RenderPdfExportOptions): 
     });
     if (outline?.length) {
       const { addPdfOutline } = require('./pdfOutline') as typeof import('./pdfOutline');
-      await fs.writeFile(options.outputPdfPath, await addPdfOutline(pdf, outline));
+      return { bytes: await addPdfOutline(pdf, outline), missingImages };
     }
-    return { missingImages };
+    return { bytes: pdf as Uint8Array, missingImages };
   });
+  await writeExportFile(options.outputPdfPath, bytes);
+  return { missingImages };
 }
 
 export async function materializeDocxBodyFromHtmlExport(options: HeadlessExportOptions): Promise<string> {
@@ -429,6 +431,7 @@ async function withPreparedExportPage<T>(
     stage = 'preparing the final document';
     if (target === 'pdf') {
       await fitBlockMathForPdf(page, viewport);
+      await page.evaluate(() => (window as any).__MEO_EXPORT_FIT_TABLES__?.());
       await preparePdfPagination(page, viewport.height);
     }
 

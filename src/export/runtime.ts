@@ -4,6 +4,7 @@ import { materializeContributedBlocks } from './contributedBlocks';
 import { renderDocumentContent } from './documentContent';
 import { buildExportHtmlDocument as buildStandaloneExportHtmlDocument } from './exportHtmlTemplate';
 import { buildExportStyles, type ExportStyleEnvironment } from './exportStyles';
+import { writeMarkdownArchive } from './markdownArchive';
 import { writeHtmlExport } from './htmlExport';
 import { renderPdfFromHtmlExport } from './pdfRenderer';
 import { buildPdfExportStyles } from './pdfStyles';
@@ -16,7 +17,7 @@ import { getPreviewPreset, getPreviewPresetCodeTheme, resolvePresetAppearance, r
 import { buildPresetPreviewStyles } from '../preview/presetStyles';
 import type { ResolvedWikiResources } from '../foundation/wikiReference';
 import { githubPictureMedia } from '../shared/githubPicture';
-import { assessLargeDocument } from '../foundation/largeDocument';
+import { documentWorkLimits } from '../foundation/largeDocument';
 import { resolveExportHtmlStyles } from './htmlStyles';
 import { buildPortableMermaidPayload } from './portableMermaidRuntime';
 
@@ -123,6 +124,7 @@ async function renderExportHtmlDocument(
     katexStylesCss,
     uiLanguage: snapshot.uiLanguage,
     hasTableOfContents: rendered.hasTableOfContents,
+    fitTableColumns: options.target !== 'docx' && definition.renderer === 'meo' && !githubStyle && /<table[\s>]/i.test(bodyHtml),
     baseHref: options.baseHref
   });
 
@@ -166,7 +168,7 @@ export function preparePreviewDocument(options: PreviewDocumentOptions, windowed
     showComments: environment.previewShowComments === true,
     deferImages: true,
     deferStyles: true,
-    deferDisplayMath: assessLargeDocument(options.markdownText).boundedEditorWork,
+    deferDisplayMath: documentWorkLimits(options.markdownText).boundedEditorWork,
     windowedPresentation: windowed,
     deferCodeHighlight: true,
     deferLocalLinks: true,
@@ -261,6 +263,7 @@ const exportRuntime = {
   renderDocumentContent,
   renderExportHtmlDocument,
   renderPreviewDocument,
+  writeMarkdownArchive,
   writeHtmlExport,
   renderPdfFromHtmlExport,
   writeDocxExport

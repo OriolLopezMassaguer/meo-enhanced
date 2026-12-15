@@ -1,3 +1,4 @@
+import { Parser } from 'htmlparser2';
 import { decodeDocumentViewsChanged, type DocumentViewDescriptor } from './documentViews';
 import { decodeRequestResult, type RequestResult } from './requestResult';
 
@@ -28,6 +29,53 @@ export function isBlockExportArtifact(v: unknown): v is ExportBlockArtifact {
     && [v.width, v.height].every(n => typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 100_000)
     && (v.kind !== 'png' || /^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(v.data));
 }
+
+const activeElements = new Set(['script', 'iframe', 'object', 'embed', 'image', 'img', 'audio', 'video', 'link',
+  'animate', 'animatetransform', 'animatemotion', 'set', 'a', 'base', 'meta', 'feimage']);
+const localName = (name: string) => name.slice(name.lastIndexOf(':') + 1).toLowerCase();
+const externalStyle = (css: string) => /@import|url\s*\(/i.test(css.replace(/url\(\s*(['"]?)#[^\s'")]+\1\s*\)/gi, ''));
+
+/** Check the serialized diagram at both ends of the save command. The host
+ * has no DOMParser. Keep local marker references and static foreignObject labels. */
+export function isStaticDiagramSvg(data: string): boolean {
+  let valid = true, depth = 0, roots = 0;
+  let style: string | undefined;
+  const parser = new Parser({
+    onprocessinginstruction(name) { if (name !== '?xml' || roots) valid = false; },
+    onopentag(name) {
+      const tag = localName(name);
+      if (depth === 0) {
+        roots++;
+        if (name !== 'svg') valid = false;
+      }
+      depth++;
+      if (activeElements.has(tag) || style !== undefined) valid = false;
+      if (tag === 'style') style = '';
+    },
+    onattribute(name, value) {
+      const attr = localName(name);
+      if (attr.startsWith('on') || attr === 'base' || attr === 'srcset'
+        || (attr === 'href' || attr === 'src') && !value.startsWith('#')
+        || externalStyle(value)) valid = false;
+    },
+    ontext(text) {
+      if (!depth && text.trim()) valid = false;
+      if (style !== undefined) style += text;
+    },
+    onclosetag(name, implied) {
+      // htmlparser2 also emits implied closes for missing end tags.
+      if (implied && data.slice(parser.endIndex - 1, parser.endIndex + 1) !== '/>') valid = false;
+      depth--;
+      if (localName(name) === 'style') {
+        if (externalStyle(style ?? '')) valid = false;
+        style = undefined;
+      }
+    }
+  }, { xmlMode: true });
+  parser.end(data);
+  return valid && roots === 1 && depth === 0;
+}
+
 export function decodeBlockExportRequest(v: unknown): BlockExportRequest | null {
   if (!record(v) || !id(v.requestId)) return null;
   if (v.type === 'cancelBlockExport') return { type: v.type, requestId: v.requestId };

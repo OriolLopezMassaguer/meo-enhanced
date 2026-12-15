@@ -1,6 +1,6 @@
 import type { InlineContext, MarkdownConfig, MarkdownParser } from '@lezer/markdown';
 import { matchInlineHtmlCode } from '../../../src/shared/htmlPolicy';
-import { parseLatexMathAt } from './math';
+import { scanMathInInlineContext } from './math';
 
 /** Consume complete literal spans before their contents reach the delimiter stack.
  * Earlier Escape/InlineCode and the native link parser still own their scopes. */
@@ -26,6 +26,9 @@ export const htmlCodeLiteralSyntaxExtension: MarkdownConfig = {
 
 /** A harmless prose prefix keeps standalone cell/tag text in an inline scope. */
 export function collectInlineMathExcludedRanges(parser: MarkdownParser, text: string): { from: number; to: number }[] {
+  // Inline code, HTML, links and GFM autolinks all require at least one
+  // of these markers. Plain TeX need not run a second Markdown parser.
+  if (!/[`<\[\]@:]|www\./i.test(text)) return [];
   const ranges: { from: number; to: number }[] = [];
   parser.parse(`x ${text}`).iterate({ enter(node) {
     if (/^(?:InlineCode|InlineHTMLCode|HTMLTag|Comment|CommentBlock|Autolink|Link|URL|LinkTitle|LinkLabel)$/.test(node.name)) {
@@ -38,20 +41,31 @@ export function collectInlineMathExcludedRanges(parser: MarkdownParser, text: st
 
 export function createMathLiteralSyntaxExtension(parser: MarkdownParser, latexDelimiters = false): MarkdownConfig {
   const excludedByContext = new WeakMap<InlineContext, { from: number; to: number }[]>();
+  function matchAt(context: InlineContext, index: number) {
+    let excluded = excludedByContext.get(context);
+    if (!excluded) {
+      // A literal can hide a closer only if it starts after the opener.
+      // For a complete, simple dollar span this avoids a second parse of
+      // the whole paragraph. Code, links, GFM autolinks and HTML need it.
+      if (context.text[index] === '$' && context.text[index + 1] !== '$') {
+        const simple = scanMathInInlineContext(context.text, index, [], latexDelimiters);
+        if (simple && !/[`<\[\]@:'"()\r\n]|www\./i.test(simple.math.raw)) return simple;
+      }
+      excluded = collectInlineMathExcludedRanges(parser, context.text);
+      excludedByContext.set(context, excluded);
+    }
+    return scanMathInInlineContext(context.text, index, excluded, latexDelimiters);
+  }
   return { defineNodes: ['InlineMath', 'InlineMathExcluded'], parseInline: [{
     name: 'MathLiteral', before: 'Escape',
     parse(context, next, pos) {
-      if (next !== 36 && !(latexDelimiters && next === 92)) return -1;
-      let excluded = excludedByContext.get(context);
-      if (!excluded) {
-        excluded = collectInlineMathExcludedRanges(parser, context.text);
-        excludedByContext.set(context, excluded);
-      }
-      const from = pos - context.offset;
-      const math = parseLatexMathAt(context.text, from, { latexDelimiters, excludedRanges: excluded.filter(range => range.from > from) });
-      return math ? context.addElement(context.elt('InlineMath', pos, math.to + context.offset,
-        excluded.filter(range => range.from > from && range.to < math.to).map(range =>
-          context.elt('InlineMathExcluded', context.offset + range.from, context.offset + range.to)))) : -1;
+      const index = pos - context.offset;
+      if (next !== 36 && !(latexDelimiters && next === 92
+        && (context.text[index + 1] === '(' || context.text[index + 1] === '['))) return -1;
+      const match = matchAt(context, index);
+      if (!match) return -1;
+      return context.addElement(context.elt('InlineMath', pos, match.math.to + context.offset, match.children.map(range =>
+        context.elt('InlineMathExcluded', context.offset + range.from, context.offset + range.to))));
     }
   }] };
 }

@@ -1,4 +1,4 @@
-import { readDocumentTextProjection } from '../application/documentTextProjection';
+import { cachedDocumentTextProjection, readDocumentTextProjection } from '../application/documentTextProjection';
 import { documentLines } from './documentLines';
 import { RangeSetBuilder, StateField, EditorState, type Transaction } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType } from '@codemirror/view';
@@ -92,14 +92,28 @@ function reuseEmptyConflictAnalysis(tr: Transaction): void {
   if (!markerTouched) conflictCache.set(tr.newDoc, previous);
 }
 
+function* conflictCandidates(doc: EditorState['doc']) {
+  // On open the session already owns the exact LF string. A native search
+  // skips ordinary text before, between and after candidate conflicts.
+  // Never flatten a new editing revision just to perform this check.
+  const text = cachedDocumentTextProjection(doc);
+  if (text === undefined) {
+    yield* documentLines(doc);
+    return;
+  }
+  if (text.startsWith('<<<<<<<')) yield doc.line(1);
+  for (let pos = text.indexOf('\n<<<<<<<'); pos !== -1; pos = text.indexOf('\n<<<<<<<', pos + 8)) {
+    yield doc.lineAt(pos + 1);
+  }
+}
+
 export function parseMergeConflicts(state: EditorState): readonly MergeConflict[] {
   const cached = conflictCache.get(state.doc);
   if (cached) return cached;
   const conflicts: MergeConflict[] = [];
   const { doc } = state;
   let lineNo = 1;
-
-  for (const candidate of documentLines(doc)) {
+  for (const candidate of conflictCandidates(doc)) {
     if (candidate.number < lineNo) continue;
     lineNo = candidate.number;
     const startText = candidate.text;
@@ -130,10 +144,8 @@ export function parseMergeConflicts(state: EditorState): readonly MergeConflict[
       scanLineNo += 1;
     }
 
-    if (separatorLineNo === null) {
-      lineNo = startLineNo + 1;
-      continue;
-    }
+    // Any later opener would need the same missing separator or terminator.
+    if (separatorLineNo === null) break;
 
     while (scanLineNo <= doc.lines) {
       const text = lineText(state, scanLineNo);
@@ -144,10 +156,7 @@ export function parseMergeConflicts(state: EditorState): readonly MergeConflict[
       scanLineNo += 1;
     }
 
-    if (endLineNo === null) {
-      lineNo = startLineNo + 1;
-      continue;
-    }
+    if (endLineNo === null) break;
 
     const startLine = doc.line(startLineNo);
     const separatorLine = doc.line(separatorLineNo);

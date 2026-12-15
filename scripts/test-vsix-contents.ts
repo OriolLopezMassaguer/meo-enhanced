@@ -54,6 +54,7 @@ const requiredFiles = [
   'THIRD_PARTY_NOTICES.md',
   'media/outline.svg',
   'dist/extension.js',
+  'dist/markdownlintWorker.js',
   'dist/export-runtime.js',
   'dist/pdf-outline.js',
   'dist/preview-render-worker.js',
@@ -62,6 +63,8 @@ const requiredFiles = [
   'dist/docx-runtime.js',
   'dist/puppeteer-runtime.js',
   'webview/dist/index.js',
+  'webview/dist/bootstrap.js',
+  'webview/dist/preload.json',
   'webview/dist/editor.js',
   'webview/dist/git-diff-worker.js',
   'webview/dist/shiki-highlight-worker.js',
@@ -75,6 +78,7 @@ const requiredFiles = [
   'webview/dist/mermaid/core.js',
   'webview/dist/mermaid/loader.js',
   'webview/dist/mermaid/preload.json',
+  'webview/dist/mermaid/flowchart-preload.json',
   'webview/dist/mermaid/elk-worker-source.js',
   'webview/dist/mermaid/elk-LICENSE.md',
   'webview/dist/package.json',
@@ -88,10 +92,17 @@ if (included.has('logo.png') || !included.has(packagedManifest.icon)
   || !(await readIncludedFile(packagedManifest.icon)).equals(readFileSync(resolve(repoRoot, 'logo.png')))) {
   throw new Error('The package icon and Webview must share the unchanged logo asset');
 }
-const mermaidPreloads = JSON.parse((await readIncludedFile('webview/dist/mermaid/preload.json')).toString('utf8'));
-if (!Array.isArray(mermaidPreloads) || !mermaidPreloads.includes('core.js') || mermaidPreloads.some(name =>
-  typeof name !== 'string' || !/^[a-zA-Z0-9_-]+\.js$/.test(name) || !included.has(`webview/dist/mermaid/${name}`))) {
-  throw new Error('Mermaid preloads must reference existing local core modules');
+const sharedPreloads = JSON.parse((await readIncludedFile('webview/dist/preload.json')).toString('utf8'));
+if (!Array.isArray(sharedPreloads) || sharedPreloads.some(name =>
+  typeof name !== 'string' || !/^[a-zA-Z0-9_-]+\.js$/.test(name) || !included.has(`webview/dist/${name}`))) {
+  throw new Error('Shared preloads must reference packaged Webview modules');
+}
+for (const manifest of ['preload.json', 'flowchart-preload.json']) {
+  const mermaidPreloads = JSON.parse((await readIncludedFile(`webview/dist/mermaid/${manifest}`)).toString('utf8'));
+  if (!Array.isArray(mermaidPreloads) || !mermaidPreloads.includes('core.js') || mermaidPreloads.some(name =>
+    typeof name !== 'string' || !/^[a-zA-Z0-9_-]+\.js$/.test(name) || !included.has(`webview/dist/mermaid/${name}`))) {
+    throw new Error(`Mermaid ${manifest} must reference existing local modules`);
+  }
 }
 if ((await readIncludedFile('webview/dist/mermaid.min.js')).length > 16_384
   || included.has('webview/dist/mermaid/elk-layout-worker.js')) {

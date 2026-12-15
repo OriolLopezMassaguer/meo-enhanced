@@ -42,11 +42,11 @@ export async function respondToDocumentSessionRequest(
   try {
     const current = await adapter.readRevision();
     if (!sameRevision(current, request.revision)) {
-      return saveFailure(request.requestId, 'Document Revision changed before save');
+      return saveFailure(request.requestId, 'Document Revision changed before save', 'stale-revision');
     }
     const result = await adapter.saveRevision(request.revision);
     if (result.ok && !sameRevision(result.value.revision, request.revision)) {
-      return saveFailure(request.requestId, 'Host saved a different document Revision');
+      return saveFailure(request.requestId, 'Host saved a different document Revision', 'save-mismatch');
     }
     return { type: 'saveDocumentRevisionResult', requestId: request.requestId, result };
   } catch (error) {
@@ -61,10 +61,12 @@ function sameRevision(left: DocumentRevisionDto, right: DocumentRevisionDto): bo
   return left.version === right.version && left.text === right.text;
 }
 
-function saveFailure(requestId: string, message: string): SaveDocumentRevisionResponse {
+function saveFailure(
+  requestId: string, message: string, code: 'operation-failed' | 'stale-revision' | 'save-mismatch' = 'operation-failed'
+): SaveDocumentRevisionResponse {
   return {
     type: 'saveDocumentRevisionResult',
     requestId,
-    result: { ok: false, error: { code: 'operation-failed', message } }
+    result: { ok: false, error: { code, message } }
   };
 }

@@ -707,11 +707,13 @@ async function main(): Promise<void> {
       )!;
       const pressMainControl = (label: string) => {
         const button = mainControls.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+        if (button.closest('.meo-block-menu')) mainControls.querySelector<HTMLButtonElement>('.meo-block-more')!.click();
         const rect = button.getBoundingClientRect();
         button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0,
           clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }));
         button.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0,
           clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }));
+        button.click();
       };
       pressMainControl('Open with system app');
       const mainOpenPosted = postMessages.some((message: any) => message?.type === 'openImageExternally');
@@ -722,7 +724,7 @@ async function main(): Promise<void> {
       const lateStickyButton = document.querySelector<HTMLButtonElement>(
         '.meo-md-html-table-sticky-header .meo-md-image-controls button'
       );
-      lateStickyButton?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+      lateStickyButton?.click();
       const delayedImageContract = {
         stickyControls: document.querySelectorAll(
           '.meo-md-html-table-sticky-header .meo-md-image-controls button'

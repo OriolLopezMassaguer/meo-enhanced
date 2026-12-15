@@ -34,7 +34,9 @@ export function renderCustomShortcutList(options: {
   add.dataset.addCustomShortcut = '';
   add.prepend(icon(Plus, { width: 14, height: 14, 'aria-hidden': 'true' }));
   heading.append(element('h3', 'settings-section-title', t(...sectionTitles.customShortcuts)), add);
+  const card = element('div', 'settings-card');
   section.append(heading);
+  if (rules.length) section.append(card);
   for (const rule of rules) {
     const row = element('div', 'settings-item settings-custom-shortcut-row');
     row.dataset.customShortcut = rule.id;
@@ -51,7 +53,7 @@ export function renderCustomShortcutList(options: {
     edit.dataset.customShortcutEdit = rule.id;
     controls.append(edit, options.createRemovalButton(rule));
     row.append(title, keys, controls);
-    section.append(row);
+    card.append(row);
   }
   if (!rules.length && !query) section.append(element('p', 'settings-description settings-custom-shortcut-empty', t(
     '组合编辑器命令或插入片段，再给动作绑定按键。',

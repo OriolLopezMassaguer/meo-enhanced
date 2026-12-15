@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { EditorState } from '@codemirror/state';
 import { markdownLanguage } from '@codemirror/lang-markdown';
+import type { MarkdownParser } from '@lezer/markdown';
+import { getInlineMarkdownExtensions } from '../webview/src/helpers/inlineMarkdownParser';
 import { inlineStyleDelimiter } from '../src/shared/punctuationInlineStyles';
 import { editorMarkdownLanguage } from '../webview/src/liveMode';
 import { extractHeadings } from '../webview/src/helpers/markdownSyntax';
@@ -17,6 +19,36 @@ for (const marker of ['*', '**', '***', '~~', '==']) {
 }
 for (const text of ['===TARGET===', '====TARGET====']) {
   for (let index = 0; index < text.length; index += 1) assert.equal(inlineStyleDelimiter(text, index), null);
+}
+
+// Resolving each link in a long flat paragraph must not revisit all earlier
+// tokens. The existing parser remains authoritative for the actual elements.
+for (const latex of [false, true]) {
+  const parser = (markdownLanguage.parser as MarkdownParser).configure(getInlineMarkdownExtensions(latex));
+  const native = parser.configure({ remove: ['IsolatedLink'] });
+  const probe: MarkdownParser = Object.create(parser);
+  let isolated = 0;
+  probe.parseInline = function (text, offset) {
+    if (text === '[文字 42](path.md)') isolated++;
+    return parser.parseInline.call(this, text, offset);
+  };
+  const long = 'Text $x$ [文字 42](path.md) and `code`. '.repeat(300);
+  const shape = (grammar: MarkdownParser, text: string) => {
+    const tokens: (string | number)[] = [];
+    grammar.parse(text).iterate({
+      enter(node) { tokens.push(node.name, node.from, node.to); },
+      leave() { tokens.push('/'); }
+    });
+    return tokens;
+  };
+  assert.deepEqual(shape(probe, long), shape(native, long));
+  assert.equal(isolated, 300, 'flat inline links are resolved in independent contexts');
+  const padding = 'Plain text. '.repeat(400);
+  for (const front of ['[outer [link](a)](b)', '![alt [link](a)](b)', '[[wiki]]', '[ref][id]', '[^note]',
+    '[x](a(b))', '[x](<a> "title")', '[*em*](one)', '[unclosed', '\\[escaped', '**[link](url)**', '$[a](b)$']) {
+    const text = '> ' + padding + front + ' [文字 42](path.md) **end**';
+    assert.deepEqual(shape(probe, text), shape(native, text), front);
+  }
 }
 
 // Native asterisk resolution must keep split runs and ambiguous/unmatched syntax.

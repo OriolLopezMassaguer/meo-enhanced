@@ -18,7 +18,7 @@ try {
       const errors: string[] = [];
       let hostVersion = 1;
       let hostText = original;
-      let diskText = original;
+      let diskText = original, rejectSave = false, rejectChange = false;
       page.on('pageerror', error => errors.push(String(error)));
       await page.setViewport({ width: 1200, height: 760 });
       await page.setContent(`<!doctype html><style>html,body,#app{height:100%;margin:0}</style><body class="vscode-${theme}"><div id="app"></div></body>`);
@@ -26,15 +26,18 @@ try {
       await page.addStyleTag({ content: `:root{--vscode-font-family:Arial;--vscode-editor-font-family:monospace;--vscode-editor-font-size:14px;--vscode-editor-background:${theme === 'dark' ? '#202124' : '#ffffff'};--vscode-editor-foreground:${theme === 'dark' ? '#dddddd' : '#222222'};--vscode-foreground:${theme === 'dark' ? '#dddddd' : '#222222'};--vscode-editorWidget-background:${theme === 'dark' ? '#28292c' : '#f3f3f3'}}` });
       await page.exposeFunction('__toolbarHost', (message: any) => {
         if (message.type === 'applyChanges') {
+          if (rejectChange) return { type: 'docChanged', rejectedRequestId: message.requestId, version: hostVersion, text: hostText };
           for (const change of [...message.changes].reverse()) {
             hostText = hostText.slice(0, change.from) + change.insert + hostText.slice(change.to);
           }
           hostVersion += 1;
-          return [{ type: 'applied', version: hostVersion },
+          return [{ type: 'applied', requestId: message.requestId, version: hostVersion },
             { type: 'documentSaveStateChanged', isDirty: hostText !== diskText }];
         }
         if (message.type === 'saveDocumentRevision') {
           assert.equal(message.revision.text, hostText);
+          if (rejectSave) return { type: 'saveDocumentRevisionResult', requestId: message.requestId,
+            result: { ok: false, error: { code: 'save-rejected', message: 'simulated save refusal' } } };
           diskText = hostText;
           return [{ type: 'saveDocumentRevisionResult', requestId: message.requestId,
             result: { ok: true, value: { revision: { version: hostVersion, text: hostText } } } },
@@ -72,6 +75,38 @@ try {
       assert.equal(await page.$eval('[data-action="redo"]', button => (button as HTMLButtonElement).disabled), true);
       assert.equal(await page.$eval('[data-action="saveAs"]', button => button.getAttribute('aria-label')), language === 'en' ? 'Save as…' : '另存为…');
       assert.equal(await page.$eval('[data-action="saveAs"]', button => (button as HTMLElement).dataset.tooltipShortcut), 'Ctrl + Shift + S');
+      const strokes = await page.evaluate(() => [
+        '[data-action="undo"]', '[data-action="save"]', '[data-action="saveAs"]', '.source-preview-button'
+      ].map(selector => {
+        const path = document.querySelector<SVGPathElement>(selector + ' > svg path')!;
+        return parseFloat(getComputedStyle(path).strokeWidth) * path.getScreenCTM()!.a;
+      }));
+      assert.ok(strokes[0] > 0 && strokes.every(width => Math.abs(width - strokes[0]) < 0.01),
+        `toolbar SVGs should match Undo's rendered stroke: ${strokes}`);
+      const checkOutline = async (visible: boolean, position: 'left' | 'right') => {
+        const label = language === 'en' ? (visible ? 'Hide outline' : 'Show outline') : (visible ? '收起目录' : '展开目录');
+        assert.deepEqual(await page.$$eval('.mode-toolbar [data-action="outline"]', buttons => buttons.map(button => ({
+          first: button === document.querySelector('.mode-toolbar')!.firstElementChild,
+          active: button.classList.contains('is-active'), pressed: button.getAttribute('aria-pressed'),
+          tooltip: button.getAttribute('data-tooltip'), label: button.getAttribute('aria-label'),
+          position: document.querySelector('.editor-wrapper')!.getAttribute('data-outline-position'),
+          visible: document.querySelector('.editor-root')!.classList.contains('outline-visible')
+        }))), [{ first: true, active: visible, pressed: String(visible), tooltip: label, label, position, visible }]);
+      };
+      await checkOutline(false, 'right');
+      await page.click('[data-action="outline"]');
+      await checkOutline(true, 'right');
+      await page.click('.outline-header [data-action="toggle-position"]');
+      await checkOutline(true, 'left');
+      await page.click('[data-action="outline"]');
+      await checkOutline(false, 'left');
+      await page.click('[data-action="outline"]');
+      await checkOutline(true, 'left');
+      await page.click('.outline-close-button');
+      await checkOutline(false, 'left');
+      assert.deepEqual(await page.evaluate(() => (window as any).__toolbarMessages
+        .filter((message: any) => message.type === 'setOutlinePosition')), [{ type: 'setOutlinePosition', position: 'left' }],
+      'only the panel position button should change the stored side');
       const saveSelector = '[data-action="save"]';
       const waitUnsaved = (unsaved: boolean) => page.waitForFunction(unsaved =>
         document.querySelector('[data-action="save"]')?.classList.contains('has-unsaved-changes') === unsaved, {}, unsaved);
@@ -125,6 +160,21 @@ try {
       await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('[data-action="saveAs"]')!.disabled);
       await page.click('[data-mode="live"]');
       await page.waitForSelector('textarea[data-table-col="0"]');
+      const limited = await page.evaluate(() => {
+        const input = document.querySelector<HTMLTextAreaElement>('textarea[data-table-row="1"]')!;
+        input.focus();
+        const clipboard = new DataTransfer();
+        clipboard.setData('text/plain', 'a\tb\n'.repeat(5000));
+        const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: clipboard });
+        input.dispatchEvent(event);
+        return event.defaultPrevented && document.activeElement === input;
+      });
+      assert.equal(limited, true);
+      const limitNotice = await page.$eval('.editor-notice.is-visible .editor-notice-message', element => element.textContent);
+      assert.match(limitNotice ?? '', language === 'en' ? /10,000 cells.*paste as plain text/ : /10,000 个单元格.*粘贴为纯文本/);
+      assert.equal(await read(), original);
+      await page.screenshot({ path: `${directory}/table-limit-${theme}-${language}.png`, clip: { x: 0, y: 0, width: 1200, height: 185 } });
+      await page.click('.editor-notice-close');
       await page.evaluate(() => {
         const input = document.querySelector<HTMLTextAreaElement>('textarea[data-table-col="0"]')!;
         input.focus(); input.value = 'First pending cell'; input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -294,7 +344,9 @@ try {
       const beforeOverflowUndo = await read();
       await page.click('[data-action="undo"]');
       await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('[data-action="redo"]')!.disabled);
-      await page.setViewport({ width: 540, height: 760 });
+      // Use a narrow split where even the compact button sizes force Redo into More.
+      const overflowWidth = 320;
+      await page.setViewport({ width: overflowWidth, height: 760 });
       await page.waitForSelector('#toolbar-overflow-panel [data-action="redo"]');
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       await page.click('.toolbar-overflow-indicator');
@@ -303,10 +355,18 @@ try {
       await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('[data-action="undo"]')!.disabled);
       assert.equal(await read(), beforeOverflowUndo, 'the moved overflow button must replay the same document history');
       await page.keyboard.press('Escape');
-      await page.screenshot({ path: `${directory}/${theme}-${language}-narrow.png`, clip: { x: 0, y: 0, width: 540, height: 80 } });
+      await page.screenshot({ path: `${directory}/${theme}-${language}-narrow.png`, clip: { x: 0, y: 0, width: overflowWidth, height: 80 } });
       await page.setViewport({ width: 1200, height: 760 });
+      await page.waitForSelector('.format-group > [data-action="redo"]', { visible: true });
       await page.click('[data-mode="preview"]');
       await page.waitForFunction(() => document.querySelector<HTMLElement>('.editor-root')?.dataset.mode === 'preview');
+      await page.setViewport({ width: 320, height: 760 });
+      await page.waitForSelector('.toolbar-overflow-indicator', { visible: true });
+      await page.click('[data-action="outline"]');
+      await checkOutline(true, 'left');
+      await page.click('[data-action="outline"]');
+      await checkOutline(false, 'left');
+      await page.setViewport({ width: 1200, height: 760 });
       assert.equal(await page.$eval('[data-action="undo"]', button => (button as HTMLButtonElement).disabled), true);
       assert.equal(await page.$eval('[data-action="redo"]', button => (button as HTMLButtonElement).disabled), true);
       if (theme === 'dark' && language === 'zh-CN') {
@@ -337,6 +397,31 @@ try {
         await waitUnsaved(true);
         await page.click('[data-action="redo"]');
         await waitUnsaved(false);
+      }
+      await page.click('[data-mode="source"]');
+      await page.waitForSelector('.editor-host > .cm-editor .cm-content', { visible: true });
+      await page.hover(saveSelector);
+      await page.waitForSelector('.meo-tooltip.is-visible');
+      for (const failure of ['change', 'save']) {
+        rejectChange = failure === 'change'; rejectSave = failure === 'save';
+        const previous = diskText;
+        if (rejectChange) await edit('!');
+        else await page.click(saveSelector);
+        const retry = '.editor-notice-action[data-action="retry-save"]';
+        await page.waitForSelector(retry, { visible: true });
+        assert.equal(await page.$eval(retry, button => button.textContent), language === 'en' ? 'Retry save' : '重试保存');
+        assert.equal(diskText, previous);
+        if (failure === 'save') {
+          const message = await page.$eval('.editor-notice.is-visible', element => element.textContent);
+          assert.match(message ?? '', language === 'en' ? /VS Code declined the save/ : /VS Code 未接受本次保存/);
+        }
+        assert.ok(await page.$('.editor-notice-action[data-action="save-copy"]'));
+        assert.equal(await page.$('.meo-tooltip.is-visible'), null, 'the notice must dismiss the old hover');
+        await page.screenshot({ path: `${directory}/${failure}-refused-${theme}-${language}.png`, clip: { x: 0, y: 0, width: 1200, height: 155 } });
+        rejectChange = rejectSave = false;
+        await page.click(retry);
+        await page.waitForSelector('.editor-notice.is-visible', { hidden: true });
+        assert.equal(diskText, await read());
       }
       assert.deepEqual(errors, []);
       await page.close();

@@ -11,6 +11,14 @@ export function editorScrollIntoView(...args: Parameters<typeof EditorView.scrol
   return effect;
 }
 
+/** Pin the measured reading line during CodeMirror's reconfiguration pass.
+ * The viewport controller still owns the final semantic restoration. */
+export function editorScrollSnapshot(view: EditorView) {
+  const effect = view.scrollSnapshot();
+  navigationEffects.add(effect);
+  return effect;
+}
+
 export function isEditorScrollEffect(effect: StateEffect<unknown>): boolean {
   return navigationEffects.has(effect);
 }

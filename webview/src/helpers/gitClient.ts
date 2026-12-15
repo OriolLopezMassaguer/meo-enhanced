@@ -1,28 +1,13 @@
-import type { GitBaselineChangedEvent } from '../../../src/protocol/git';
+import type { GitBaselineChangedEvent, GitBaselinePayload } from '../../../src/protocol/git';
 
 interface GitClient {
-  applyBaselineToEditor: (editor: any) => void;
+  readonly baseline: GitBaselinePayload | undefined;
   handleMessage: (message: GitBaselineChangedEvent, options?: { editor?: any }) => boolean;
 }
 
 export function createGitClient(): GitClient {
-  let gitBaselineSnapshot: any = null;
-  let pendingGitBaselineBeforeEditorMount: any = null;
+  let baseline: GitBaselinePayload | undefined;
   let baselineGeneration = -1;
-
-  const applyBaselineToEditor = (editor: any) => {
-    if (!editor) {
-      return;
-    }
-    if (pendingGitBaselineBeforeEditorMount) {
-      editor.setGitBaseline(pendingGitBaselineBeforeEditorMount);
-      pendingGitBaselineBeforeEditorMount = null;
-      return;
-    }
-    if (gitBaselineSnapshot) {
-      editor.setGitBaseline(gitBaselineSnapshot);
-    }
-  };
 
   const handleMessage = (
     message: GitBaselineChangedEvent,
@@ -38,14 +23,10 @@ export function createGitClient(): GitClient {
       return true;
     }
     baselineGeneration = incomingGeneration;
-    gitBaselineSnapshot = message.payload ?? null;
-    if (editor) {
-      editor.setGitBaseline(gitBaselineSnapshot);
-    } else {
-      pendingGitBaselineBeforeEditorMount = gitBaselineSnapshot;
-    }
+    baseline = message.payload;
+    editor?.setGitBaseline(baseline);
     return true;
   };
 
-  return { applyBaselineToEditor, handleMessage };
+  return { get baseline() { return baseline; }, handleMessage };
 }

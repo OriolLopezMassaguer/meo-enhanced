@@ -2,7 +2,7 @@ import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { expandImageStorage, imageFileNameCandidates } from '../application/imageStorage';
-import type { ImageStoragePreferences } from '../foundation/imageStorage';
+import { defaultImageStorage, type ImageStoragePreferences } from '../foundation/imageStorage';
 
 export type ClipboardImageFileRequest = {
   readonly documentFsPath: string;
@@ -24,20 +24,25 @@ export type ClipboardImageDirectoryRequest = Pick<ClipboardImageFileRequest,
 // Only pending saves are retained. Disk contents remain authoritative between pastes.
 const pendingDirectorySaves = new Map<string, Promise<void>>();
 
-/** Used by both settings previews and clipboard writes; resolving never creates directories. */
+function effectiveStorage(request: ClipboardImageDirectoryRequest) {
+  return request.imageStorage ?? (request.configuredFolder?.trim() ? undefined : defaultImageStorage);
+}
+
+/** Settings previews, image writes and attachment reviews resolve the same location without creating it. */
 export function resolveClipboardImageDirectory(request: ClipboardImageDirectoryRequest) {
   const documentDirectory = path.dirname(path.resolve(request.documentFsPath));
-  if (request.imageStorage) {
+  const storage = effectiveStorage(request);
+  if (storage) {
     const fileBasename = path.basename(request.documentFsPath);
     const fileExtname = path.extname(fileBasename);
-    const expanded = expandImageStorage(request.imageStorage, {
+    const expanded = expandImageStorage(storage, {
       fileDirname: documentDirectory, fileBasename, fileExtname,
       fileBasenameNoExtension: fileBasename.slice(0, fileBasename.length - fileExtname.length)
     });
     if (expanded.includes('\0') || /^[a-z]:(?![\\/])/i.test(expanded)) {
       throw new Error('Enter a valid folder path.');
     }
-    const targetDirectory = request.imageStorage.mode === 'advanced'
+    const targetDirectory = storage.mode === 'advanced'
       ? path.resolve(documentDirectory, expanded)
       : resolveContainedPath(documentDirectory, expanded, 'Image folder');
     if (process.platform === 'win32') {
@@ -49,15 +54,15 @@ export function resolveClipboardImageDirectory(request: ClipboardImageDirectoryR
     }
     // An advanced rule explicitly authorizes its destination. Walk from the volume root
     // so a junction anywhere along that destination cannot silently redirect the write.
-    const baseDirectory = request.imageStorage.mode === 'advanced'
+    const baseDirectory = storage.mode === 'advanced'
       ? path.parse(targetDirectory).root : documentDirectory;
     return { documentDirectory, baseDirectory, targetDirectory };
   }
-  const configuredFolder = request.configuredFolder?.trim();
-  const baseDirectory = configuredFolder && request.workspaceFsPath
+  const configuredFolder = request.configuredFolder!.trim();
+  const baseDirectory = request.workspaceFsPath
     ? path.resolve(request.workspaceFsPath) : documentDirectory;
   return { documentDirectory, baseDirectory,
-    targetDirectory: resolveContainedPath(baseDirectory, configuredFolder || 'assets', 'Image folder') };
+    targetDirectory: resolveContainedPath(baseDirectory, configuredFolder, 'Image folder') };
 }
 
 export async function saveClipboardImageFile(
@@ -168,7 +173,8 @@ function sameImageFile(left: Stats, right: Stats): boolean {
 }
 
 function fileNameCandidates(request: ClipboardImageDirectoryRequest & { readonly extension: string }, existingNames: readonly string[]) {
-  return imageFileNameCandidates({ naming: request.imageStorage?.naming ?? 'documentSequence',
+  const storage = effectiveStorage(request);
+  return imageFileNameCandidates({ naming: storage?.naming ?? 'documentSequence', perDocument: storage?.mode === 'perDocument',
     documentName: path.parse(request.documentFsPath).name, extension: request.extension,
     timestamp: Date.now(), existingNames });
 }
@@ -183,7 +189,7 @@ export async function previewClipboardImagePath(request: ClipboardImageDirectory
   return path.join(targetDirectory, fileNameCandidates({ ...request, extension: 'png' }, names).next().value!);
 }
 
-async function ensureCanonicalDirectory(
+export async function ensureCanonicalDirectory(
   canonicalBaseDirectory: string,
   baseDirectory: string,
   targetDirectory: string
@@ -210,7 +216,7 @@ async function ensureCanonicalDirectory(
   }
 }
 
-function isUnsafeWindowsSegment(value: string): boolean {
+export function isUnsafeWindowsSegment(value: string): boolean {
   return /[<>:"|?*\x00-\x1f]/.test(value) || /[. ]$/.test(value)
     || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
 }

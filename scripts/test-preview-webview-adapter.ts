@@ -66,7 +66,7 @@ const surface = {
     scheduleTimeout(callback, milliseconds) { delay = milliseconds; pending.set(++id, callback); return id; },
     cancelTimeout(timer) { pending.delete(timer as number); }
   });
-  responsive.start({ text: 'visible', appearance: 'light', fontFamily: '', sourceColoring: true, active: true });
+  responsive.start({ text: 'visible', appearance: 'light', fontFamily: '', sourceColoring: true, showComments: false, active: true });
   for (const text of ['first edit', 'second edit', 'latest edit']) responsive.scheduleVisibleRefresh(text);
   assert.ok(delay <= 80, 'visible Preview must not add a 300ms pause before rendering accepted input');
   assert.equal(pending.size, 1, 'responsive Preview still batches consecutive input');
@@ -78,7 +78,7 @@ const surface = {
 
 const adapter = createPreviewWebviewAdapter(surface);
 adapter.start({ text: 'hidden', appearance: 'auto', fontFamily: 'MEO Synthetic Sans', sourceColoring: false, showComments: true, active: false });
-assert.deepEqual(calls, [
+assert.deepEqual([...calls], [
   { type: 'appearance', appearance: 'auto' },
   { type: 'sourceColoring', enabled: false },
   { type: 'showComments', enabled: true },
@@ -118,8 +118,11 @@ const response: PreviewRenderResponse = {
   }
 };
 assert.equal(adapter.accept(response), true);
-assert.equal(adapter.accept({ type: 'previewAppearanceChanged', appearance: 'dark' } as HostToWebviewMessage), false);
-assert.equal(adapter.accept({ type: 'previewSourceColoringChanged', enabled: true } as HostToWebviewMessage), false);
+// Simulate obsolete messages still in flight from an older host.
+for (const stale of [
+  { type: 'previewAppearanceChanged', appearance: 'dark' },
+  { type: 'previewSourceColoringChanged', enabled: true }
+]) assert.equal(adapter.accept(stale as unknown as HostToWebviewMessage), false);
 assert.equal(adapter.accept({ type: 'focusEditor' } as HostToWebviewMessage), false);
 assert.equal(adapter.getAppearance(), 'dark');
 
@@ -140,7 +143,7 @@ adapter.dispose();
 const beforeDisposedActions = calls.length;
 adapter.setActive({ active: true, text: 'ignored' });
 adapter.refreshVisible('ignored');
-adapter.start({ text: 'ignored', appearance: 'light', fontFamily: '', sourceColoring: true, active: false });
+adapter.start({ text: 'ignored', appearance: 'light', fontFamily: '', sourceColoring: true, showComments: false, active: false });
 assert.equal(adapter.accept(response), true);
 assert.equal(calls.length, beforeDisposedActions);
 assert.equal(calls.filter(call => call.type === 'dispose').length, 1);
@@ -148,17 +151,16 @@ assert.equal(calls.filter(call => call.type === 'dispose').length, 1);
 const scheduled = new Map<number, () => void>();
 let timerId = 0;
 const scheduledRenders: string[] = [];
-let finishRender: (() => void) | null = null;
-let finishPreload: (() => void) | null = null;
+const pending: { render?: () => void; preload?: () => void } = {};
 const scheduledAdapter = createPreviewWebviewAdapter({
   ...surface,
   preload() {
-    return new Promise<void>((resolve) => { finishPreload = resolve; });
+    return new Promise<void>((resolve) => { pending.preload = resolve; });
   },
   setVisible() {},
   requestRender(text: string) {
     scheduledRenders.push(text);
-    return new Promise<void>((resolve) => { finishRender = resolve; });
+    return new Promise<void>((resolve) => { pending.render = resolve; });
   },
   dispose() {}
 }, {
@@ -172,7 +174,7 @@ const scheduledAdapter = createPreviewWebviewAdapter({
     scheduled.delete(timeout as number);
   }
 });
-scheduledAdapter.start({ text: 'hidden', appearance: 'auto', fontFamily: '', sourceColoring: true, active: false });
+scheduledAdapter.start({ text: 'hidden', appearance: 'auto', fontFamily: '', sourceColoring: true, showComments: false, active: false });
 scheduledAdapter.scheduleVisibleRefresh('hidden edit');
 assert.deepEqual(scheduledRenders, [], 'Hidden Source must not schedule Preview work');
 assert.equal(scheduled.size, 0);
@@ -181,11 +183,13 @@ scheduledAdapter.setActive({ active: true, text: 'initial' });
 scheduledAdapter.scheduleVisibleRefresh('draft 1');
 scheduledAdapter.scheduleVisibleRefresh('draft 2');
 assert.deepEqual(scheduledRenders, [], 'Opening must not race the existing hidden preload');
-finishPreload?.();
+assert.ok(pending.preload, 'opening should preload the hidden surface');
+pending.preload();
 await Promise.resolve();
 await Promise.resolve();
 assert.deepEqual(scheduledRenders, ['draft 2'], 'Only the latest Draft should follow an in-flight preload');
-finishRender?.();
+assert.ok(pending.render, 'opening should request a render after preload');
+pending.render();
 await Promise.resolve();
 scheduledAdapter.scheduleVisibleRefresh('draft 3');
 scheduledAdapter.scheduleVisibleRefresh('draft 4');

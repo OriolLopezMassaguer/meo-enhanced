@@ -200,10 +200,23 @@ async function checkBlockEditingHandoffs(page: Page,
       assert.ok(gutter && !gutter.hidden, label + ': editable formula keeps its native source line number ' + JSON.stringify(gutter));
     }
     assert.ok(before.top !== undefined && before.top > 150 && before.top < 650, label + ': below-block target starts in mid-viewport');
-    let point = await page.evaluate(after => {
-      const caret = (window as any).nativeEditor.view.coordsAtPos(after)!;
-      return { x: caret.left + 2, y: (caret.top + caret.bottom) / 2 };
-    }, after);
+    let point = await page.evaluate(label => {
+      const view = (window as any).nativeEditor.view;
+      const line = Array.from((view.contentDOM as HTMLElement).querySelectorAll('.cm-line'))
+        .find(element => element.textContent === 'AFTER TARGET');
+      const text = line && document.createTreeWalker(line, NodeFilter.SHOW_TEXT).nextNode();
+      if (!line || !text) throw new Error(label + ': missing mounted prose for the pointer target');
+      const glyph = document.createRange();
+      glyph.setStart(text, 0);
+      glyph.setEnd(text, 1);
+      const bounds = glyph.getBoundingClientRect();
+      const x = Math.ceil(bounds.left + bounds.width / 4);
+      const y = (bounds.top + bounds.bottom) / 2;
+      if (!bounds.width || !line.contains(document.elementFromPoint(x, y))) {
+        throw new Error(label + ': the mounted prose is not a visible pointer target');
+      }
+      return { x, y };
+    }, label);
     const sideIdentity = fixture.side && await page.evaluate(() => {
       const w = window as any;
       w.handoffSidePanel = document.querySelector('.meo-mermaid-inline-preview');

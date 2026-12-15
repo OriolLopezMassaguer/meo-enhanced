@@ -40,10 +40,28 @@ mock.module('vscode', () => ({
   },
   window: {showOpenDialog: async (options: any) => {dialogOptions = options; return selected;}}
 }));
-const { createVscodeImageStorage, readVscodeImageStorage } = await import('../src/host/vscodeImageStorage');
+const { createVscodeImageStorage, readVscodeImageStorage, imageStorageDefaults } = await import('../src/host/vscodeImageStorage');
 const document = TestUri.file(path.join(process.cwd(), 'fixtures', 'draft.md'));
 const resource = document.toString();
 let number = 0;
+for (const upgraded of [false, true]) {
+  const values = new Map<string, unknown>();
+  if (upgraded) values.set('largeDocumentSourceOpeningDefaultOffMigration', true);
+  const state = { get: <T>(key: string) => values.get(key) as T, keys: () => [...values.keys()],
+    update: async (key: string, next: unknown) => { values.set(key, next); } };
+  const defaults = await imageStorageDefaults(state);
+  values.set('anotherPreference', true);
+  assert.deepEqual(await imageStorageDefaults(state), defaults);
+  const profile = createVscodeImageStorage(defaults);
+  const effective = profile.read(resource).imageStorage!;
+  assert.equal(effective.mode, upgraded ? 'default' : 'perDocument');
+  assert.equal(effective.naming, upgraded ? 'documentSequence' : 'auto');
+  value = { mode: 'perDocument', folder: 'custom', rule: 'assets' };
+  assert.equal(profile.read(resource).imageStorage!.naming, 'documentSequence');
+  assert.equal(profile.read(resource).imageStorage!.folder, 'custom');
+  value = null;
+}
+assert.equal(updates.length, 0);
 for (const [scope, target] of [['globalValue', 1], ['workspaceValue', 2], ['workspaceFolderValue', 3]] as const) {
   value = null; modern = {}; legacy = {[scope]: 'legacy-images'};
   workspace = {uri: TestUri.file(path.join(process.cwd(), 'selected-folder'))};
@@ -56,7 +74,7 @@ for (const [scope, target] of [['globalValue', 1], ['workspaceValue', 2], ['work
   assert.ok(saved.result.ok);
   assert.equal(updates.at(-1)!.target, target);
   assert.equal(updates.at(-1)!.key, 'imageStorage');
-  assert.equal(saved.result.value.state.targetDirectory, path.join(path.dirname(document.fsPath), 'assets'));
+  assert.equal(saved.result.value.state.targetDirectory, path.join(path.dirname(document.fsPath), 'assets', 'draft'));
 }
 value = null; legacy = {}; modern = {}; workspace = undefined;
 const owner = createVscodeImageStorage();
@@ -71,7 +89,7 @@ selected = undefined;
 const canceled = await owner.handle({type: 'imageLocation', action: 'selectFolder', requestId: String(number++)}, resource);
 assert.ok(canceled.result.ok); assert.equal(canceled.result.value.selectedFolder, null);
 assert.deepEqual([dialogOptions.canSelectFiles, dialogOptions.canSelectFolders, dialogOptions.canSelectMany], [false, true, false]);
-assert.equal(dialogOptions.defaultUri.fsPath, path.join(path.dirname(document.fsPath), 'assets'));
+assert.equal(dialogOptions.defaultUri.fsPath, path.join(path.dirname(document.fsPath), 'assets', 'draft'));
 selected = [TestUri.file(path.join(process.cwd(), 'chosen-images'))];
 const picked = await owner.handle({type: 'imageLocation', action: 'selectFolder', requestId: String(number++)}, resource);
 assert.ok(picked.result.ok); assert.equal(picked.result.value.selectedFolder, selected[0].fsPath);

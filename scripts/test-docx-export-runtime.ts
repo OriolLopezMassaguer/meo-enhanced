@@ -66,6 +66,14 @@ const markdown = [
   '| --- | --- |',
   '| answer | 42 |',
   '',
+  '| Check ID | Status | Review notes |',
+  '| --- | --- | --- |',
+  `| A01 | Ready | ${'This long explanation needs a wider editable Word column. '.repeat(9)} |`,
+  '',
+  '<table><thead><tr><th rowspan="2">Review group</th><th colspan="2">Merged review heading</th></tr>'
+    + '<tr><th>State</th><th>Details</th></tr></thead>'
+    + `<tbody><tr><td>G1</td><td>OK</td><td>${'A detailed written review. '.repeat(12)}</td></tr></tbody></table>`,
+  '',
   '<details open><summary><strong>Visible summary</strong></summary><p>Visible HTML body</p></details>',
   '',
   '<p><kbd>Ctrl</kbd> + <kbd>S</kbd> <small>Small note</small> <q>Quoted text</q> <abbr>HTML abbreviation</abbr> <ruby>Ruby text<rt>Ruby reading</rt></ruby></p>',
@@ -184,6 +192,20 @@ try {
   assert.match(coloredXml, /<w:pStyle w:val="Heading1"/);
   assert.equal((coloredXml.match(/<w:pStyle w:val="Heading1"/g) ?? []).length, 1, 'the TOC label must not become a document heading');
   assert.match(coloredXml, /<w:tbl>/, 'Markdown tables must remain editable Word tables');
+  const reviewTable = tableContaining(coloredXml, 'Review notes');
+  const wordGrid = (table: string) => Array.from(table.matchAll(/<w:gridCol\b[^>]*\bw:w="(\d+)"/g), entry => Number(entry[1]));
+  const reviewWidths = wordGrid(reviewTable);
+  assert.equal(reviewWidths.length, 3);
+  assert.ok(reviewWidths[2]! > Math.max(reviewWidths[0]!, reviewWidths[1]!) * 2);
+  assert.equal(reviewWidths.reduce((sum, width) => sum + width, 0),
+    Number(/<w:tblW\b[^>]*\bw:w="(\d+)"/.exec(reviewTable)?.[1]));
+  assert.match(reviewTable, /<w:tblLayout w:type="fixed"\/>/);
+  assert.match(reviewTable, /<w:t[^>]*>A01<\/w:t>/, 'Measured tables retain native editable text');
+  const mergedTable = tableContaining(coloredXml, 'Merged review heading');
+  const mergedWidths = wordGrid(mergedTable);
+  assert.equal(mergedWidths.length, 3);
+  assert.match(mergedTable, /<w:vMerge\b[^>]*w:val="restart"/);
+  assert.match(mergedTable, new RegExp(`<w:tcW w:w="${mergedWidths[1]! + mergedWidths[2]!}" w:type="dxa"/>\\s*<w:gridSpan w:val="2"`));
   assert.match(coloredXml, /<w:tcBorders>/, 'Word table cells must keep visible borders');
   assert.match(coloredXml, /<w:shd[^>]*w:fill="f6f8fa"/, 'Word table headers must keep the light header background');
   assert.match(coloredXml, /<w:drawing>/, 'embedded Markdown images must remain embedded in DOCX');

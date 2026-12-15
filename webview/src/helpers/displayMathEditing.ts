@@ -1,9 +1,11 @@
+import { addBlockMenu, copyMarkdown } from './blockActions';
 import { ChangeSet, EditorSelection, Facet, StateField, Transaction, type EditorState } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import { isolateHistory } from '@codemirror/commands';
 import { renderLatexMathToHtml } from './math';
-import { collectDocumentMathRanges, getDisplayMathCopySource, getDisplayMathSource, type DocumentMathRange } from './displayMathBlocks';
+import { readFencedDisplayMathRanges, getDisplayMathCopySource, getDisplayMathSource, type DocumentMathRange } from './displayMathBlocks';
 import { markdownStructureAvailable } from '../editor/markdownStructure';
+import { prepareBackgroundMarkdownPresentation } from '../editor/backgroundMarkdownStructure';
 import { createCopyCodeButton, createSelectAllCodeButton } from './codeBlockControls';
 import { createRenderedBlockImageButton } from './renderedBlockImage';
 import { uiLanguageFacet } from '../editor/uiLanguage';
@@ -26,8 +28,7 @@ export const displayMathPresentationRange = Facet.define<
 
 function currentDisplayMathRange(state: EditorState, position: number) {
   if (!markdownStructureAvailable(state)) return state.facet(displayMathPresentationRange)?.(state, position) ?? null;
-  return collectDocumentMathRanges(state).find(range => range.fencedDisplay
-    && position >= state.doc.lineAt(range.from).from && position <= range.to) ?? null;
+  return readFencedDisplayMathRanges(state).find(range => position >= state.doc.lineAt(range.from).from && position <= range.to) ?? null;
 }
 
 function activeMathSource(state: EditorState) {
@@ -75,15 +76,18 @@ export async function formatActiveDisplayMathSource(view: EditorView, isCurrent:
 
 /** Formula editing belongs to the document selection, including both delimiters. */
 export function isDisplayMathEditing(state: EditorState, startLine: number, endLine: number): boolean {
-  if (isBlockReading(state, state.doc.line(startLine).from, state.doc.line(endLine).to)) return false;
-  return sourcePresentationSelection(state).ranges.some(range => {
-    const first = state.doc.lineAt(range.from).number;
-    const last = state.doc.lineAt(range.empty ? range.to : range.to - 1).number;
-    return first <= endLine && last >= startLine;
-  });
+  return isDisplayMathEditingAt(state, state.doc.line(startLine).from, state.doc.line(endLine).to);
+}
+
+/** Bounds span complete source lines, including both fence lines. A nonempty
+ * selection ending exactly at the opening line belongs to the preceding line. */
+export function isDisplayMathEditingAt(state: EditorState, from: number, to: number): boolean {
+  return sourcePresentationSelection(state).ranges.some(range =>
+    range.from <= to && (range.empty ? range.to >= from : range.to > from)) && !isBlockReading(state, from, to);
 }
 
 type ValidResult = { from: number; to: number; html: string };
+const awaitingInitialMath: readonly ValidResult[] = [];
 
 function mapValidResults(previous: readonly ValidResult[], transaction: Transaction): ValidResult[] {
   return previous.filter(result => {
@@ -95,33 +99,47 @@ function mapValidResults(previous: readonly ValidResult[], transaction: Transact
   }).map(result => ({ ...result, from: transaction.changes.mapPos(result.from, 1), to: transaction.changes.mapPos(result.to, -1) }));
 }
 
-function collectValidResults(state: EditorState, previous: readonly ValidResult[], transaction?: Transaction): ValidResult[] {
+function collectValidResults(state: EditorState, previous: readonly ValidResult[], transaction?: Transaction): readonly ValidResult[] {
+  // A placeholder tree cannot distinguish formulas from literal code. The
+  // opening section owns its local math until the worker supplies this revision.
+  // Keep capturing valid intermediate edits to already-known formulas.
+  if (!previous.length && !prepareBackgroundMarkdownPresentation(state)) return awaitingInitialMath;
+  const ranges = readFencedDisplayMathRanges(state);
+  if (!ranges.length) return [];
   const mapped = transaction ? mapValidResults(previous, transaction) : previous;
-  const ranges = collectDocumentMathRanges(state);
   const band = getLivePresentationBand(state);
   const current = ranges.filter(range => !band || range.to >= band.from && range.from <= band.to
     || state.selection.ranges.some(selection => selection.head <= range.to && selection.head >= range.from));
-  const candidates = new Set(current.map(range => `${range.from}:${range.to}`));
-  const remaining = new Set(ranges.map(range => `${range.from}:${range.to}`));
-  const results: ValidResult[] = band ? mapped.filter(result => remaining.has(`${result.from}:${result.to}`)
-    && !candidates.has(`${result.from}:${result.to}`)) : [];
+  let results: ValidResult[] = [];
+  if (band && mapped.length) {
+    const candidates = new Set(current.map(range => `${range.from}:${range.to}`));
+    const remaining = new Set(ranges.map(range => `${range.from}:${range.to}`));
+    results = mapped.filter(result => remaining.has(`${result.from}:${result.to}`)
+      && !candidates.has(`${result.from}:${result.to}`));
+  }
   for (const range of current) {
-    if (!range.fencedDisplay || !range.content.trim()) continue;
+    if (!range.content.trim()) continue;
     const html = renderLatexMathToHtml(range.content, 'display');
     const valid = html && !html.includes('class="katex-error"') ? html : mapped.find(result => result.from === range.from && result.to === range.to)?.html;
     if (valid) results.push({ from: range.from, to: range.to, html: valid });
   }
   let bytes = results.reduce((sum, result) => sum + result.html.length * 2 + 64, 0);
-  while (bytes > 2 * 1024 * 1024 && results.length > 1) {
-    const oldest = results.shift()!; bytes -= oldest.html.length * 2 + 64;
+  let first = 0;
+  while (bytes > 2 * 1024 * 1024 && first < results.length - 1) {
+    bytes -= results[first++]!.html.length * 2 + 64;
   }
-  return results;
+  return first ? results.slice(first) : results;
 }
 
 // Retain a valid result across incomplete input, but never carry it to a replaced block.
 export const displayMathResultField = StateField.define<readonly ValidResult[]>({
   create: state => collectValidResults(state, []),
   update(value, transaction) {
+    if (value === awaitingInitialMath) return collectValidResults(transaction.state, value);
+    // Reconfiguration creates the field before updating it. With unchanged
+    // text and selection, the new result already covers this presentation.
+    if (transaction.reconfigured && !transaction.docChanged && !transaction.selection
+      && !transaction.startState.field(displayMathResultField, false)) return value;
     const largeDocument = usesLargeDocumentDerivedWorkBudget(transaction.state);
     if (largeDocument && !transaction.docChanged && shouldDeferLiveInputDerivedWork(transaction)) return value;
     if (largeDocument && isMappedLiveInputRefresh(transaction)) return value;
@@ -205,9 +223,6 @@ export function createDisplayMathActions(view: EditorView, anchor: () => number,
     view.dispatch({ selection: { anchor: source.from, head: source.to }, scrollIntoView: true });
     view.focus();
   }, language, ownerDocument);
-  const label = language === 'zh-CN' ? '全选公式源码' : 'Select formula source';
-  select.dataset.tooltip = label;
-  select.setAttribute('aria-label', label);
   const copy = createCopyCodeButton(() => {
     const source = body();
     if (!source) return '';
@@ -222,18 +237,24 @@ export function createDisplayMathActions(view: EditorView, anchor: () => number,
   for (const type of ['pointerdown', 'mousedown']) actions.addEventListener(type, event => {
     event.preventDefault(); event.stopPropagation();
   });
+  const items: HTMLElement[] = [image];
   if (sourceVisible) {
     const control = createSourceFormatButton(view, `math:${anchor()}`, () => view.state.doc, ownerDocument, () => {
       const strings = getUiStrings(view.state.facet(uiLanguageFacet));
-      return { idle: strings.formatMath, busy: strings.formattingMath, formatted: strings.formattedMath,
+      return { idle: strings.formatBlock, busy: strings.formattingMath, formatted: strings.formattedMath,
         'formatted-protected': strings.mathFormattedProtected, unchanged: strings.mathFormatUnchanged,
         boundary: strings.mathFormatBoundary, unsafe: strings.mathFormatUnsafe, unsupported: strings.mathFormatUnsupported,
         invalid: strings.mathFormatInvalid, changed: strings.htmlFormatChanged, unavailable: strings.mathFormatUnavailable };
     }, current => formatActiveDisplayMathSource(view, current));
     control.button.classList.add('meo-format-math-btn');
     actions.disposeMathActions = control.dispose;
-    actions.append(select, control.button);
+    items.push(select, control.button);
   }
-  actions.append(image, copy);
+  actions.append(copy);
+  addBlockMenu(actions, language, [...items,
+    copyMarkdown(ownerDocument, language, () => {
+      const range = currentDisplayMathRange(view.state, anchor());
+      return range ? view.state.doc.sliceString(range.from, range.to) : null;
+    })]);
   return actions;
 }

@@ -20,13 +20,13 @@ export type TableCommandTransactionPlan = {
   readonly restoreInteraction?: () => void;
   /** Explicit post-command focus; null transfers ownership to the document. */
   readonly historyFocusAfter?: { readonly row: number; readonly col: number; readonly caret?: number } | null;
+  /** Source line start of the same Live table in the document produced by the command. */
+  readonly replacementTableFrom?: number;
 };
 
 export type TableCommandEditorTarget = {
   readonly view: EditorView;
-  readonly identityKey: string;
-  readonly from: number;
-  isConnected(): boolean;
+  readonly tableFrom?: number;
   buildAtomicCommandTransaction(request: {
     readonly command: TableCommand;
     readonly target: TableCommandTarget;

@@ -56,7 +56,7 @@ async function main(): Promise<void> {
           window.__applyCount += 1;
           setTimeout(() => {
             window.__hostText = nextText;
-            window.dispatchEvent(new MessageEvent('message', { data: { type: 'applied', version: nextVersion } }));
+            window.dispatchEvent(new MessageEvent('message', { data: { type: 'applied', requestId: message.requestId, version: nextVersion } }));
             window.dispatchEvent(new MessageEvent('message', { data: { type: 'docChanged', text: nextText, version: nextVersion } }));
           }, 20);
         },

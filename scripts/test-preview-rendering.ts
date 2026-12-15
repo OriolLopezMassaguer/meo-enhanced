@@ -3,6 +3,7 @@ import { prepareMarkdownPresentation, renderMarkdownToHtml } from '../src/export
 import assert from 'node:assert/strict';
 import { createPreviewDocument } from '../src/export/previewDocument';
 import { previewBlockAtLine } from '../src/foundation/previewDocument';
+import { decodePreviewDocumentRequest } from '../src/protocol/previewDocument';
 import { createPreviewBlockLayout } from '../webview/src/application/previewBlockLayout';
 import { buildExportStyles, buildPreviewStyles } from '../src/export/exportStyles';
 import exportRuntime from '../src/export/runtime';
@@ -387,6 +388,21 @@ for (const preset of ['default', 'github-readme'] as const) {
 }
 
 {
+  const blocks = Array.from({ length: 5000 }, (_, index) => ({ index, sourceLine: index + 1,
+    sourceEndLine: index + 1, kind: 'paragraph_open', sourceCharacters: 20 }));
+  const layout = createPreviewBlockLayout(blocks, { width: 800, fontSize: 16, lineHeight: 24 });
+  const sibling = createPreviewBlockLayout(blocks, { width: 800, fontSize: 16, lineHeight: 24 });
+  const initial = layout.total();
+  assert.equal(sibling.total(), initial);
+  assert.notEqual(createPreviewBlockLayout(blocks, { width: 800, fontSize: 80, lineHeight: 24 }).total(), initial);
+  assert.notEqual(createPreviewBlockLayout(blocks, { width: 800, fontSize: 16, lineHeight: 32 }).total(), initial);
+  assert.notEqual(createPreviewBlockLayout(blocks, { width: 100, fontSize: 16, lineHeight: 24 }).total(), initial);
+  layout.measure(7, 55);
+  assert.equal(sibling.total(), initial, 'a viewport must not modify the estimates in a sibling');
+  assert.notEqual(layout.total(), initial);
+}
+
+{
   const blocks = Array.from({ length: 1000 }, (_, index) => ({ index, sourceLine: index + 1,
     sourceEndLine: index + 1, kind: 'paragraph_open', sourceCharacters: 20 }));
   const layout = createPreviewBlockLayout(blocks, { width: 800, fontSize: 16, lineHeight: 24 });
@@ -403,6 +419,21 @@ for (const preset of ['default', 'github-readme'] as const) {
     assert.ok(band.from <= position && layout.top(band.to) >= Math.min(layout.total(), top + 720),
       'a block-count prefetch budget must never omit currently visible content');
   }
+  const mounted = [4, 5, 6, 381, 382, 991];
+  for (const limit of [layout.total() + 1, 8_000, 3_200]) {
+    const projection = layout.project(mounted, limit);
+    assert.ok(Math.abs(projection.toDOM(layout.total()) - Math.min(limit, layout.total())) < 1e-6);
+    for (const index of mounted) {
+      const start = projection.toDOM(layout.top(index));
+      assert.ok(Math.abs(projection.toDOM(layout.top(index + 1)) - start - layout.height(index)) < 1e-6,
+        'disjoint mounted ranges must keep their measured pixel heights');
+    }
+    for (const block of blocks) {
+      const offset = layout.top(block.index) + layout.height(block.index) * 0.37;
+      assert.ok(Math.abs(projection.fromDOM(projection.toDOM(offset)) - offset) < 1e-6,
+        'scrolling into a gap must resolve the original logical position');
+    }
+  }
 }
 
 {
@@ -417,6 +448,31 @@ for (const preset of ['default', 'github-readme'] as const) {
   if (search.kind !== 'search') throw new Error('Search result was lost');
   assert.equal(search.total, 4);
   assert.equal(search.active?.index, 3);
+  const base = { kind: 'search', query: 'needle', caseSensitive: false, wholeWord: true } as const;
+  const next = await document.run({ ...base, selectIndex: 1 });
+  if (next.kind !== 'search') throw new Error('Missing repeated search');
+  assert.equal(next.blocks, search.blocks, 'navigating a completed query reuses its immutable block counts');
+  assert.equal(next.active?.occurrence, 1);
+  const active = await document.run({ ...base, anchor: { line: 3, occurrence: 1 }, includeBlockCounts: false });
+  assert.deepEqual(active, { kind: 'search', total: 4, blocks: [], active: next.active });
+  const nearby = await document.run({ ...base, anchor: { line: 4, occurrence: 5 } });
+  assert.ok(nearby.kind === 'search' && nearby.active?.index === 0, 'nearest line uses the first hit for a missing anchor');
+  const outside = await document.run({ ...base, selectIndex: 4, anchor: { line: 3, occurrence: 1 } });
+  assert.ok(outside.kind === 'search' && outside.active === null, 'index selection takes precedence over an anchor');
+  const request = { type: 'requestPreviewDocument', requestId: 'example', documentId: 'fixture' };
+  const operation = { ...base, selectIndex: 0, includeBlockCounts: false };
+  assert.deepEqual(decodePreviewDocumentRequest({ ...request, operation })?.operation, operation);
+  assert.equal(decodePreviewDocumentRequest({ ...request, operation: { ...operation, includeBlockCounts: 0 } }), null);
+  const sensitive = await document.run({ ...base, query: 'NEEDLE', caseSensitive: true });
+  assert.ok(sensitive.kind === 'search' && sensitive.total === 0);
+  for (const wholeWord of [true, false, true]) {
+    const partial = await document.run({ ...base, query: 'need', wholeWord });
+    assert.ok(partial.kind === 'search' && partial.total === (wholeWord ? 0 : 4));
+  }
+  const pending = document.run({ ...base, query: 'closed' });
+  const latest = document.run(base);
+  await assert.rejects(pending, /superseded/);
+  assert.deepEqual(await latest, { ...search, active: null }, 'a superseded scan cannot publish a partial index');
   const hidden = await document.run({ kind: 'search', query: 'hidden-target.md', caseSensitive: false, wholeWord: false });
   assert.equal(hidden.kind === 'search' && hidden.total, 0, 'Preview search must use rendered text, not Markdown destinations');
   const located = await document.run({ kind: 'locate', anchor: 'fn-1' });
@@ -428,6 +484,17 @@ for (const preset of ['default', 'github-readme'] as const) {
   assert.ok(copied.html.includes('<strong>needle</strong>'));
   document.dispose();
   await assert.rejects(document.run({ kind: 'blocks', indices: [0] }), /released/);
+}
+
+{
+  const document = createPreviewDocument('dense', { markdownText: 'x'.repeat(80_000),
+    sourceDocumentPath: '/fixture/dense.md', uiLanguage: 'en' });
+  for (const selectIndex of [0, 79_999]) {
+    const hit = await document.run({ kind: 'search', query: 'x', caseSensitive: true, wholeWord: false, selectIndex });
+    assert.ok(hit.kind === 'search' && hit.total === 80_000 && hit.active?.index === selectIndex,
+      'navigation beyond the retained index budget still returns exact results');
+  }
+  document.dispose();
 }
 
 for (const preset of ['default', 'github-readme'] as const) {
@@ -450,6 +517,29 @@ for (const preset of ['default', 'github-readme'] as const) {
   assert.equal(details.length, 1);
   assert.ok(details[0]!.includes('<strong>inside</strong>') && details[0]!.includes('</details>'),
     'HTML containers spanning Markdown roots must stay balanced in one presentation block');
+}
+{
+  const markdownText = [
+    'First paragraph with [an external link](https://example.org/path "Title").',
+    '<section data-note="x > y" id="demo"><time datetime="2026-03-11">Date</time></section>',
+    '<svg viewBox="0 0 4 4"><defs><linearGradient id="tint" gradientUnits="userSpaceOnUse">'
+      + '<stop offset="50%" stop-color="red"/></linearGradient></defs><rect width="4" height="4" fill="url(#tint)"/></svg>',
+    '<demo-card aria-label="Card" data-type="cover" onclick="bad()">Custom</demo-card>',
+    '<picture><source srcset="a.png 1x, b.png 2x"><img alt="pic" width="40" src="a.png"></picture>',
+    'Text <kbd>Ctrl</kbd> and <a href="javascript:bad()" onfocus="bad()">label</a>.'
+  ].join('\n\n');
+  const options = { markdownText, markdownFilePath: '/fixture/attributes.md', target: 'html' as const, deferImages: true };
+  const expected = renderMarkdownToHtml(options).html;
+  const prepared = prepareMarkdownPresentation({ ...options, windowedPresentation: true });
+  const chunks = prepared.blocks.map(block => prepared.renderBlock(block.index).html);
+  assert.equal(chunks.join(''), expected, 'Per-block policies must preserve the complete sanitized presentation');
+  assert.match(expected, /gradientUnits="userSpaceOnUse"/);
+  assert.match(expected, /<demo-card [^>]*data-type="cover"/);
+  assert.match(expected, /datetime="2026-03-11"/);
+  assert.doesNotMatch(expected, /\son(?:click|focus)=|href="javascript:/i);
+  for (const { index } of [...prepared.blocks].reverse()) {
+    assert.equal(prepared.renderBlock(index).html, chunks[index], 'A fragment cannot change the policy of a later block');
+  }
 }
 {
   let highlighted = 0;

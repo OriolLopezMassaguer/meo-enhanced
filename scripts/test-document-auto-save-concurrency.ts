@@ -40,7 +40,7 @@ for (const timing of ['idle', 'snapshot', 'transport'] as const) {
           document.text = document.text.slice(0, change.from) + change.insert + document.text.slice(change.to);
         }
         document.version++;
-        session.accept({ type: 'applied', version: document.version });
+        session.accept({ type: 'applied', requestId: message.requestId, version: document.version });
       },
       presentText() { errors.push('Unexpected external presentation'); },
       restoreReloadedView() {},

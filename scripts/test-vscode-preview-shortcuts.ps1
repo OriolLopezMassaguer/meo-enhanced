@@ -14,6 +14,33 @@ $profileUser=Join-Path $profileDirectory 'User'
 $workspace=Join-Path $output 'workspace'
 $extensions=Join-Path $output 'extensions'
 New-Item -ItemType Directory -Force $profileUser,$workspace,$extensions | Out-Null
+$selectionCommandDouble=@'
+const vscode = require('vscode');
+exports.activate = context => {
+  const attachments = [];
+  context.subscriptions.push(
+    vscode.commands.registerCommand('__SELECTION_COMMAND__', () => {
+      const { document, selection } = vscode.window.activeTextEditor;
+      const endLine = selection.end.line + Number(selection.end.character !== 0 || selection.start.line === selection.end.line);
+      attachments.push({ path: document.uri.fsPath, startLine: selection.start.line + 1, endLine, text: document.getText(selection) });
+    })
+  );
+  return attachments;
+};
+'@
+foreach ($target in @(
+  @{ publisher='openai'; name='chatgpt'; command='chatgpt.addToThread' },
+  @{ publisher='anthropic'; name='claude-code'; command='claude-vscode.insertAtMention' }
+)) {
+  $extensionDirectory=Join-Path $extensions "$($target.publisher).$($target.name)-0.0.0"
+  New-Item -ItemType Directory $extensionDirectory | Out-Null
+  @{
+    name=$target.name; publisher=$target.publisher; version='0.0.0'; engines=@{ vscode='^1.94.0' }
+    main='./index.cjs'; activationEvents=@("onCommand:$($target.command)")
+  } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $extensionDirectory 'package.json') -Encoding utf8
+  $selectionCommandDouble.Replace('__SELECTION_COMMAND__', $target.command) |
+    Set-Content -LiteralPath (Join-Path $extensionDirectory 'index.cjs') -Encoding utf8
+}
 @'
 [
   {"key":"ctrl+alt+p","command":"workbench.action.showCommands"},

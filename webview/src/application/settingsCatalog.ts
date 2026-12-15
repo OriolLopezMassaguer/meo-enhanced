@@ -1,7 +1,17 @@
 import { insertCurrentTimeExampleId, insertCurrentTimeExampleName, type CustomShortcut, type CustomShortcutAction, type EditorCommandId, type InputAssistance } from '../../../src/foundation/editingPreferences';
 import { DEFAULT_EDITOR_CONTENT_WIDTH } from '../../../src/foundation/editorContentWidth';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
-export type SettingsTab = 'general' | 'appearance' | 'typing' | 'presets' | 'shortcuts' | 'extensions' | 'about';
+export const settingsCategories = {
+  general: ['常规', 'General'],
+  appearance: ['外观', 'Appearance'],
+  typing: ['输入辅助', 'Input assistance'],
+  images: ['图片与附件', 'Images & files'],
+  presets: ['预览预设', 'Preview presets'],
+  shortcuts: ['快捷键', 'Shortcuts'],
+  extensions: ['扩展功能', 'Extensions'],
+  about: ['关于', 'About']
+} as const;
+export type SettingsTab = keyof typeof settingsCategories;
 
 export const aboutCatalog = [
   { id: 'project', section: 'aboutProject', title: ['项目主页', 'Project home'],
@@ -23,7 +33,7 @@ export const appearanceCatalog = [
   { id: 'mouseWheelZoom', title: ['滚轮调整字号', 'Mouse wheel font size'], description: ['调整后自动保存。自动模式下，从当前显示字号开始调整，并切换为自定义。', 'Changes save automatically. Auto switches to Custom, starting from the currently displayed font size.'], keywords: ['Ctrl + 滚轮调整字号 Cmd + 滚轮调整字号 鼠标 滚轮 滚动 缩放 放大 缩小 字号 字体大小 启用 禁用 开启 关闭', 'Ctrl + wheel font size Cmd + wheel font size mouse wheel scroll zoom enable disable on off'], advanced: false },
   { id: 'lineHeight', title: ['行间距', 'Line spacing'], description: ['默认 1.5 倍，每次调整 0.1。用于 Live、Source 和默认预览；独立预设保留自身排版。', 'Default: 1.5×, in steps of 0.1. Applies to Live, Source and Default preview; independent presets retain their typography.'], keywords: ['行距 行间距 行高 疏密 紧凑 宽松 排版 倍数', 'line height line-height spacing leading density compact loose typography multiplier'], advanced: false, beta: true },
   { id: 'mode', title: ['模式', 'Mode'], description: ['自动跟随 VS Code 主题，切换后立即保存。', 'Auto follows the VS Code theme. Mode changes save immediately.'], keywords: ['主题 深色 暗色 夜间 浅色 亮色 自动 跟随 外观', 'theme dark night light auto appearance'], advanced: false },
-  { id: 'surface', title: ['界面背景', 'UI background'], description: ['菜单栏、面板与弹出菜单的背景来源。', 'Base surface for toolbars, panels and menus.'], keywords: ['背景 底色 面板 菜单', 'background surface panel menu'], advanced: false },
+  { id: 'surface', title: ['界面背景', 'UI background'], description: ['工具栏、面板与弹出菜单的背景来源。', 'Base surface for toolbars, panels and menus.'], keywords: ['背景 底色 面板 菜单', 'background surface panel menu'], advanced: false },
   { id: 'documentBackground', title: ['文档背景', 'Document background'], description: ['Live、Source、目录及默认预览的背景颜色。', 'Background for Live, Source, outline and default preview.'], keywords: ['正文 文档 背景 底色 画布', 'document content background canvas live source'], advanced: false },
   { id: 'text', title: ['界面文字', 'UI text'], description: ['控件文字与图标共用的颜色。', 'Shared text and icon color for controls.'], keywords: ['前景 字体 图标 文字', 'foreground text font icon'], advanced: false },
   { id: 'caret', title: ['光标颜色', 'Cursor color'], description: ['实时和源码模式的文本光标颜色。', 'Text cursor color in Live and Source.'], keywords: ['光标 插入点 游标', 'cursor caret insertion point'], advanced: false },
@@ -39,6 +49,8 @@ export const previewPresetSearchKeywords = {
   import: ['预览 预设 导入 更新 文件夹 Preview presets import update folder'],
   guide: ['预览 预设 制作 指南 帮助 示例 GitHub Preview presets creation guide help authoring examples']
 } as const;
+export const checkCountLabel = (count: number, language: UiLanguage) => language === 'zh-CN'
+  ? count + ' 项结果' : count + (count === 1 ? ' finding' : ' findings');
 export const settingsText = (language: UiLanguage, chinese: string, english: string) => language === 'zh-CN' ? chinese : english;
 export function customShortcutTitle(shortcut: Pick<CustomShortcut, 'id' | 'name' | 'useDefaultName'>, language: UiLanguage): string {
   return shortcut.id === insertCurrentTimeExampleId && shortcut.useDefaultName
@@ -51,11 +63,13 @@ export function customShortcutActionTitle(action: CustomShortcutAction, language
   if (action.type === 'snippet') return settingsText(language, ...customShortcutActionTitles.snippet);
   return settingsText(language, '切换到 ', 'Switch to ') + shortcutTargetModeLabels[action.mode];
 }
-export const typingSections = ['symbols', 'structure', 'paste', 'candidates'] as const;
+export const generalSections = ['interface', 'display', 'opening', 'math', 'checks'] as const;
+export const typingSections = ['candidates', 'symbols', 'structure', 'paste'] as const;
 export type TypingSection = typeof typingSections[number];
 export const sectionTitles = {
   customShortcuts: ['自定义动作', 'Custom actions'],
   appearanceMode: ['界面模式', 'Interface mode'], appearanceTypography: ['文档排版', 'Document typography'], appearanceColors: ['基础颜色', 'Basic colors'], appearanceAdvanced: ['高级颜色', 'Advanced colors'],
+  checks: ['文档检查', 'Document check'],
   math: ['公式语法', 'Math syntax'],
   display: ['文档设置', 'Document settings'], opening: ['打开文档时', 'Opening documents'], interface: ['界面设置', 'Interface'],
   presetList: ['预设列表', 'Preset list'], presetFiles: ['导入与制作', 'Import and authoring'],
@@ -124,9 +138,12 @@ export const shortcutSections: Readonly<Record<string, readonly EditorCommandId[
   table: ['insertTable', 'tableNav', 'cellBreak', 'rowAbove', 'rowBelow', 'rowDelete', 'columnBefore', 'columnAfter', 'columnDelete', 'moveRowUp', 'moveRowDown', 'moveColumnLeft', 'moveColumnRight', 'alignLeft', 'alignCenter', 'alignRight', 'copyMarkdown', 'copyCsv', 'convert'],
   selection: ['selection', 'home', 'expandSelection', 'shrinkSelection', 'nextOccurrence', 'skipOccurrence', 'addCursor', 'splitCursors'],
   lines: ['lineComment', 'selectionComment', 'moveUp', 'moveDown', 'copyUp', 'copyDown', 'deleteLine', 'blankAbove', 'blankBelow'],
-  navigation: ['mode', 'preview', 'openFileTree', 'resetWindowZoom', 'enter', 'tab', 'escape', 'delete']
+  navigation: ['quickActions', 'navigateBack', 'navigateForward', 'lastEdit', 'checkDocument', 'mode', 'preview', 'openFileTree', 'resetWindowZoom', 'enter', 'tab', 'escape', 'delete']
 };
 export const commandTitles: Record<EditorCommandId, readonly [string, string]> = {
+  quickActions: ['快捷操作', 'Quick actions'],
+  navigateBack: ['文档内后退', 'Go back in document'], navigateForward: ['文档内前进', 'Go forward in document'],
+  lastEdit: ['返回最后编辑位置', 'Go to last edit'], checkDocument: ['检查文档', 'Check document'],
   openFileTree: ['打开文件树', 'Open file tree'],
   resetWindowZoom: ['恢复窗口实际大小', 'Reset window zoom'],
   formatHtml: ['格式化当前块', 'Format current block'],
@@ -143,7 +160,13 @@ export function commandTitle(command: EditorCommandId, language: UiLanguage): st
 type SearchKeywords = readonly [string, string];
 /** Search aliases belong to the setting, and are indexed in both languages. */
 export const generalSearchKeywords = {
+  markdownlint: ['Markdown 规范 语法 格式 校验 检查文档', 'markdownlint Markdown rules lint style check document'],
+  lintTrigger: ['检查时机 输入 保存 手动 自动', 'markdownlint trigger on type save manual auto'],
+  lintRules: ['全局规则 配置规则 markdownlint 忽略 推荐 官方默认 自定义', 'global configure rules markdownlint ignore recommended official defaults custom'],
+  lintOnSave: ['保存时修复 自动修复 格式化', 'markdownlint fix on save automatic fixes'],
+  writingSuggestions: ['写作建议 中英文 间距 标点 待办', 'writing suggestions spacing punctuation TODO'],
   latexDelimiters: ['公式 数学 LaTeX 定界符 分隔符 括号 反斜杠 ChatGPT', 'math formula LaTeX delimiters brackets backslash ChatGPT'],
+  toolbarLayout: ['工具栏 菜单栏 完整 精简 插入', 'toolbar full compact insert'],
   lineNumbers: ['行号 行数 行编号 边栏', 'line numbers numbering gutter'],
   foldCode: ['代码折叠 收起代码 展开代码 长代码', 'code folding collapse expand long code'],
   width: ['内容宽度 文档宽度 限制文档宽度 最大文档宽度 页面宽度 最大宽度 限宽 版心 阅读宽度', 'content width limit document width page width max width reading width wrap'],
@@ -181,10 +204,10 @@ export const imageLocationVariables = [
   ['fileExtname', '扩展名，含点号', 'Extension including the dot']
 ] as const;
 export const imageLocationSearchKeywords: SearchKeywords = [
-  '图片命名 自动重命名 文件名 日期时间 图片序号 文档名＋序号（默认） 文档名＋序号 文档名加序号 毫秒时间戳 保存示例 图片保存位置 图片存储 截图保存 自动保存图片 文档旁的文件夹（默认） 文档旁，按文档名分开 自定义路径（高级） 文件夹名称 图片目录或路径规则 选择文件夹… 图片目录 图片文件夹 自定义路径 高级路径 相对路径 绝对路径 文档旁 文档名 扩展名 路径变量 ${fileDirname} ${fileBasename} ${fileBasenameNoExtension} ${fileExtname} assets images '
+  '附件保存位置 附件目录或路径规则 附件整理 整理当前文档附件 整理文档附件 整理附件 资源 存储 拖入 替换图片 图片保存 自动（默认） 按文档名分开（默认） 同目录文档共用 图片命名 自动重命名 文件名 日期时间 图片序号 文档名＋序号 文档名加序号 毫秒时间戳 保存示例 图片保存位置 图片存储 截图保存 自动保存图片 文档旁的文件夹 文档旁，按文档名分开 自定义路径（高级） 文件夹名称 图片目录或路径规则 选择文件夹… 图片目录 图片文件夹 自定义路径 高级路径 相对路径 绝对路径 文档旁 文档名 扩展名 路径变量 ${fileDirname} ${fileBasename} ${fileBasenameNoExtension} ${fileExtname} assets images '
     + imageLocationVariables.map(([, zh]) => zh).join(' '),
-  'Image naming Date and time Image number Document name + number (default) Timestamp in milliseconds Save example rename filename sequence Image save location Beside document (default) Beside document, by name Custom path (advanced) Folder name Image folder or path rule Choose folder… storage pasted screenshot save folder directory custom advanced path relative absolute beside document file name extension variables assets images '
-    + imageLocationVariables.map(([, , en]) => en).join(' ')
+  'Attachment folder Attachment folder or path rule Organize attachments in this document resources drop drag replace image saving Separate by document (default) Shared folder Automatic (default) Image naming Date and time Image number Document name + number Timestamp in milliseconds Save example rename filename sequence Image save location Beside document (default) Beside document, by name Custom path (advanced) Folder name Image folder or path rule Choose folder… storage pasted screenshot save folder directory custom advanced path relative absolute beside document file name extension variables assets images '
+    + 'Images & attachments ' + imageLocationVariables.map(([, , en]) => en).join(' ')
 ];
 export const shortcutSearchKeywords: Readonly<Record<EditorCommandId, SearchKeywords>> = {
   formatHtml: ['整理代码 排版 缩进 换行 HTML片段 块状公式 数学 LaTeX 源码 美化', 'format HTML fragment formula math LaTeX source code pretty print indentation line breaks'],
@@ -265,6 +288,9 @@ export const shortcutSearchKeywords: Readonly<Record<EditorCommandId, SearchKeyw
   blankBelow: ['下面空行 后面空行', 'blank empty line after below'],
   mode: ['实时模式 源码模式 编辑模式', 'live source edit mode WYSIWYG'],
   preview: ['阅读模式 预览模式 查看渲染', 'reading preview rendered view mode'],
+  quickActions: ['命令面板 操作 搜索', 'command palette actions'],
+  navigateBack: ['上一个位置 后退', 'previous position history'], navigateForward: ['下一个位置 前进', 'next position history'],
+  lastEdit: ['上次修改', 'previous change'], checkDocument: ['文档健康 检查 诊断', 'health diagnostic issues'],
   openFileTree: ['文件树 资源管理器 工作区 侧栏', 'file tree explorer workspace sidebar'],
   resetWindowZoom: ['实际大小 窗口缩放 重置 缩放比例', 'actual size reset window zoom scale'],
   enter: ['回车 新行 继续列表', 'return enter new line continue list'],

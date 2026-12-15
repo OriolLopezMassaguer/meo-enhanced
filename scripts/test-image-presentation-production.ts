@@ -33,13 +33,14 @@ async function main(): Promise<void> {
   assert.equal(editorSource.includes('imagePresentationFactoryFacet.of(imagePresentationFactory)'), true);
   assert.equal(editorSource.includes('imagePresentationFactory.externalDocumentPresented()'), true);
   assert.equal(editorSource.includes('imagePresentationResourcePool.dispose()'), true);
-  const viewDisposeAt = editorSource.indexOf('view.destroy();');
-  const factoryDisposeAt = editorSource.indexOf('imagePresentationFactory.dispose();');
-  const poolDisposeAt = editorSource.indexOf('imagePresentationResourcePool.dispose();');
-  assert.ok(
-    viewDisposeAt >= 0 && viewDisposeAt < factoryDisposeAt && factoryDisposeAt < poolDisposeAt,
-    'Editor dispose must destroy Widgets, close the factory handles, then dispose the shared Pool'
-  );
+  const release = editorSource.match(/const releasePresentationResources = \(\) => \{([^{}]*)\};/)?.[1] ?? '';
+  assert.match(release, /imagePresentationFactory\.dispose\(\);\s*imagePresentationResourcePool\.dispose\(\);/,
+    'close the factory handles before disposing the shared Pool');
+  assert.match(editorSource, /yield \(\) => \{\s*releasePresentationResources\(\);/,
+    'discarding the unmounted editor must close its resources');
+  assert.match(editorSource, /view\.destroy\(\);\s*releasePresentationResources\(\);/,
+    'destroy mounted Widgets before closing their resources');
+  assert.equal(editorSource.split('releasePresentationResources();').length - 1, 2);
   assert.equal(
     tableSource.includes('disposeImagePresentations(previewEl)'),
     true,
@@ -155,7 +156,7 @@ async function main(): Promise<void> {
       isImageControl: document.activeElement?.classList.contains('meo-md-image-control-btn') ?? false
     }));
     assert.deepEqual(keyboardFocusedControl, {
-      label: 'Fullscreen image',
+      label: 'More actions',
       isImageControl: true
     }, 'Shift+Tab should reach the last image control through the browser focus order');
 
@@ -187,10 +188,11 @@ async function main(): Promise<void> {
       (image) => image.getAttribute('src') ?? ''
     );
     await page.$eval(
-      '.meo-md-image:first-of-type button[aria-label="Refresh image"]',
-      (button) => button.dispatchEvent(new PointerEvent('pointerdown', {
-        button: 0, bubbles: true, cancelable: true
-      }))
+      '.meo-md-image:first-of-type button[aria-label="Refresh"]',
+      button => {
+        button.closest('.meo-md-image-controls')!.querySelector<HTMLButtonElement>('.meo-block-more')!.click();
+        (button as HTMLButtonElement).click();
+      }
     );
     await page.waitForFunction(() => (
       (window as any).__imageRefresh.resolutions.get('first.png') === 2
@@ -220,19 +222,20 @@ async function main(): Promise<void> {
     assert.notEqual(refreshedSource, firstSourceBeforeRefresh);
 
     await page.$eval(
-      '.meo-md-image:first-of-type button[aria-label="Refresh image"]',
-      (button) => button.dispatchEvent(new PointerEvent('pointerdown', {
-        button: 0, bubbles: true, cancelable: true
-      }))
+      '.meo-md-image:first-of-type button[aria-label="Refresh"]',
+      button => {
+        button.closest('.meo-md-image-controls')!.querySelector<HTMLButtonElement>('.meo-block-more')!.click();
+        (button as HTMLButtonElement).click();
+      }
     );
     await page.waitForFunction(() => (
       (window as any).__imageRefresh.resolutions.get('first.png') === 3
     ));
     await page.evaluate(() => (window as any).__imageRefresh.pendingRefreshes.shift()?.(null));
     await page.waitForFunction(() => (
-      !document.querySelector<HTMLButtonElement>(
-        '.meo-md-image:first-of-type button[aria-label="Refresh image"]'
-      )?.disabled
+      document.querySelector<HTMLButtonElement>(
+        '.meo-md-image:first-of-type button[aria-label="Refresh"]'
+      )?.getAttribute('aria-disabled') === 'false'
     ));
     assert.equal(
       await page.$eval('.meo-md-image:first-of-type .meo-md-image-img', (image) => image.getAttribute('src') ?? ''),
@@ -240,6 +243,77 @@ async function main(): Promise<void> {
       'a failed refresh must keep the last successfully loaded image'
     );
 
+    await page.evaluate(() => {
+      const scope = window as any;
+      // This page uses about:blank. Provide the clipboard boundary while exercising real canvas encoding.
+      scope.ClipboardItem ??= class {
+        constructor(private readonly payload: Record<string, Promise<Blob>>) {}
+        getType(type: string) { return this.payload[type]; }
+      };
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        writeText(text: string) { scope.__imageAddress = text; },
+        async write(items: ClipboardItem[]) {
+          const blob = await items[0]!.getType('image/png');
+          const bitmap = await createImageBitmap(blob);
+          scope.__imageSize = [bitmap.width, bitmap.height];
+          bitmap.close();
+        }
+      } });
+    });
+    const second = '.meo-md-image:has(img[alt=second])';
+    await page.hover(second + ' img');
+    await page.click(second + ' .meo-block-more');
+    await page.click('.meo-block-menu:popover-open .meo-copy-image-address-btn');
+    assert.equal(await page.evaluate(() => (window as any).__imageAddress), 'second.png');
+    await page.hover(second + ' img');
+    await page.click(second + ' .meo-block-more');
+    await page.click('.meo-block-menu:popover-open .meo-copy-picture-btn');
+    await page.waitForFunction(() => (window as any).__imageSize, { timeout: 3000 });
+    assert.deepEqual(await page.evaluate(() => (window as any).__imageSize), [160, 80]);
+
+    // Use the real picker and save transport. Only the selected reference may change.
+    await page.evaluate(() => {
+      const harness = (window as any).TableStabilityHarness;
+      harness.initializeImageHandling({ postMessage(message: any) {
+        if (message.type !== 'saveImageFromClipboard') return;
+        (window as any).__replacementData = message.imageData;
+        harness.handleSavedImagePath({ type: 'savedImagePath', requestId: message.requestId,
+          result: { ok: true, value: { path: 'assets/new image.png', fileName: 'new image.png' } } });
+      } });
+    });
+    const selectedFile = path.join(tempDir, 'replacement.png');
+    fs.writeFileSync(selectedFile, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+    for (const [alt, original] of [
+      ['second', '![first](first.png) ![second](second.png)'],
+      ['linked', 'Before\n\n[![linked](second.png "title")](https://example.com/)'],
+      ['jump', 'Before\n\n[![jump](second.png)](#before)'],
+      ['embedded', 'Before\n\n<div><img alt="embedded" src="second.png" width="160"></div>'],
+      ['cell', 'Before\n\n| Image |\n| --- |\n| ![cell](second.png) |']
+    ] as const) {
+      if (alt !== 'second') await page.evaluate(text => (window as any).__imageHoverEditor.setText(text), original);
+      const selector = '.meo-md-image:has(img[alt="' + alt + '"])';
+      await page.waitForSelector(selector, { visible: true, timeout: 4000 });
+      await page.hover(selector + ' img');
+      if (alt === 'jump' || alt === 'linked') {
+        assert.equal(await page.$eval(selector + ' .meo-md-image-controls > [data-tooltip-link-href]',
+          button => button.getAttribute('aria-label')), alt === 'jump' ? 'Jump within document' : 'Open link');
+      }
+      await page.click(selector + ' .meo-block-more');
+      if (process.env.MEO_TEST_SCREENSHOTS && alt === 'second') {
+        await page.screenshot({ path: process.env.MEO_TEST_SCREENSHOTS + '/image-actions.png' });
+      }
+      await page.click('.meo-block-menu:popover-open .meo-copy-markdown-btn');
+      assert.equal(await page.evaluate(() => (window as any).__imageAddress),
+        alt === 'linked' || alt === 'jump' ? original.slice('Before\n\n'.length) : '![' + alt + '](second.png)');
+      await page.hover(selector + ' img');
+      await page.click(selector + ' .meo-block-more');
+      const chooser = page.waitForFileChooser({ timeout: 4000 });
+      await page.click('.meo-block-menu:popover-open [aria-label="Replace…"]');
+      await (await chooser).accept([selectedFile]);
+      await page.waitForFunction(() => (window as any).__imageHoverEditor.getText().includes('assets/'), { timeout: 3000 });
+      assert.equal(await page.evaluate(() => (window as any).__imageHoverEditor.getText()), original.replace('second.png', 'assets/new%20image.png'));
+      assert.match(await page.evaluate(() => (window as any).__replacementData), /^data:image\/png;base64,/);
+    }
     await page.evaluate(() => {
       (window as any).__imageHoverEditor.destroy();
       document.getElementById('app')!.replaceChildren();
@@ -283,6 +357,10 @@ async function main(): Promise<void> {
         if (compact) {
           await page.$eval('#app', async app => {
             (app as HTMLElement).style.width = '140px';
+            // Constrain the two-button toolbar independently of the editor's minimum reading width.
+            const narrow = document.createElement('style');
+            narrow.textContent = '#app[style*="140px"] .meo-md-image-controls { max-width: 42px !important }';
+            document.head.append(narrow);
             // Let the document and table settle their resize before measuring hover.
             for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame);
           });
@@ -302,7 +380,7 @@ async function main(): Promise<void> {
           const placement = actions.bottom <= picture.top + 1 ? 'above' : actions.top >= picture.bottom - 1 ? 'below'
             : actions.left >= picture.left && actions.right <= picture.right && actions.top >= picture.top && actions.bottom <= picture.bottom
               ? 'inside' : 'overlapping';
-          const buttons = Array.from(toolbar.querySelectorAll('button'), button => {
+          const buttons = Array.from(toolbar.querySelectorAll(':scope > button'), button => {
             const rect = button.getBoundingClientRect();
             const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
             return { x, y, reachable: button.contains(document.elementFromPoint(x, y)) };
@@ -316,7 +394,7 @@ async function main(): Promise<void> {
         assert.equal(geometry.opacity, '1', alt);
         assert.equal(geometry.placement, expected, alt);
         assert.deepEqual({ rect: geometry.rect, scrollHeight: geometry.scrollHeight }, before, 'hover preserves image and scroll geometry');
-        assert.equal(geometry.buttons.length, alt === 'Linked table image' ? 4 : 3);
+        assert.equal(geometry.buttons.length, alt === 'Linked table image' ? 3 : 2);
         assert.ok(geometry.buttons.every(button => button.reachable), `${alt} exposes all buttons`);
         if (expected === 'inside') {
           assert.ok(Math.abs(geometry.topInset - 5) < 0.5, 'the regular toolbar keeps its top inset');
@@ -329,7 +407,7 @@ async function main(): Promise<void> {
         }
         if (compact) assert.ok(new Set(geometry.buttons.map(button => button.y)).size > 1, 'the toolbar wraps when the editor is extremely narrow');
         if (expected !== 'inside') {
-          const fullscreen = geometry.buttons.at(-1)!;
+          const fullscreen = geometry.buttons.at(-2)!;
           await page.mouse.move(geometry.rect.left + geometry.rect.width / 2, fullscreen.y, { steps: 5 });
           await page.mouse.move(fullscreen.x, fullscreen.y, { steps: 5 });
           const toolbarOpacity = () => image.evaluate(image =>
@@ -338,6 +416,8 @@ async function main(): Promise<void> {
           await settleControlAnimations();
           assert.equal(await toolbarOpacity(), '1', `${alt} keeps the toolbar visible during pointer travel`);
           if (alt === 'Linked table image') {
+            assert.equal(await image.evaluate(node => node.closest('th, td')!.querySelectorAll('[data-tooltip-link-href="#target"]').length),
+              1, 'The image toolbar is the only jump button in this cell');
             if (process.env.MEO_TEST_SCREENSHOTS && !large) {
               await page.screenshot({ path: path.join(process.env.MEO_TEST_SCREENSHOTS, 'live-small-image-toolbar.png') });
             }
@@ -489,7 +569,7 @@ async function main(): Promise<void> {
     assert.equal(result.afterExternal.images.length, 2, 'external presentation should expose only the new images');
     assert.equal(result.afterExternal.images.some((src) => src.includes('late-old')), false);
     assert.deepEqual(result.afterExternal.fallbacks, ['![missing](missing.png)']);
-    assert.equal(result.afterExternal.controls, 2, 'each loaded image should retain its Widget-owned controls');
+    assert.equal(result.afterExternal.controls, 3, 'loaded images and the retryable fallback each own a toolbar');
     assert.equal(result.afterExternal.sharedResolutionCount, 1, 'same-source widgets should share resource resolution');
     assert.equal(result.sourceVisibleImages, 0, 'Source mode should not expose rendered image widgets');
     assert.deepEqual(result.afterModeRoundTrip, {

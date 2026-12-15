@@ -18,10 +18,11 @@ import { latexDelimitersFacet } from '../editor/mathSyntaxPreference';
 import { parseTableInlineSyntax } from './inlineMarkdownParser';
 import { wireNativeSymbolInput, nativeSymbolInput } from '../editor/nativeTypingAssistance';
 import { automaticSymbolPairs, symbolOriginEpoch, replaceAutomaticSymbolPairArea, inputAssistanceFacet, type AutomaticSymbolPair } from '../editor/typingAssistance';
-import { markdownTableFromCells, serializeDelimitedTable, parseMarkdownTable, externalTableCellToMarkdown } from '../application/delimitedTable';
+import { markdownTableFromCells, serializeDelimitedTable } from '../application/delimitedTable';
 import { defaultInputAssistance, type EditorCommandId } from '../../../src/foundation/editingPreferences';
 import { countColumn, findClusterBreak, ChangeSet, EditorState, Facet, RangeSet, RangeValue, StateEffect, StateField, Transaction, Text as CodeMirrorText, type ChangeDesc, type ChangeSpec, type Range } from '@codemirror/state';
-import { ensureSyntaxTree, indentUnit, syntaxTree } from '@codemirror/language';
+import { indentUnit, syntaxTree } from '@codemirror/language';
+import { ensureMarkdownStructureAt } from '../editor/backgroundMarkdownStructure';
 import { deleteMarkupBackward, markdownLanguage } from '@codemirror/lang-markdown';
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { formatSourceLineNumber, sourceLineNumberModeFacet } from '../editor/sourceLineNumbers';
@@ -37,11 +38,12 @@ import { AlertIconWidget } from './alerts';
 import { readMarkdownAlertDirective } from '../../../src/foundation/markdownAlert';
 import { normalizeFootnoteLabel, parseFootnotes } from './footnotes';
 import { createLatexMathElement, parseLatexMathAt } from './math';
-import { hrefFromMarkdownReference, isPrimaryModifierPointerClick, markdownReferenceTargetSignature } from './linkNavigation';
+import { hrefFromMarkdownReference, markdownReferenceTargetSignature } from './linkNavigation';
+import { isPrimaryModifierPointerClick } from '../editor/linkGesture';
 import { wikiLinkScheme } from './wikiLinks';
 import { isWikiImageTarget, parseWikiReference, wikiImageSrc } from '../../../src/foundation/wikiReference';
 import { normalizeExplicitSourceHref, normalizeSourceHref } from './rawUrls';
-import type { EditorDiagnostic } from './diagnostics';
+import { diagnosticMarks, diagnosticTooltipAttributes, type DiagnosticMark, type EditorDiagnostic } from './diagnostics';
 import {
   handleBackspaceAtListContentStart,
   handleEnterInList,
@@ -112,6 +114,7 @@ import {
   type TableCommandTransactionPlan
 } from '../editor/tableCommandAdapter';
 import { tableShortcutCommands, type TableCommand, type TableCommandTarget } from '../application/tableCommand';
+import { TableCellComposition } from '../editor/tableCellComposition';
 import {
   createTableCellCommitConfirmation,
   createTableCellInteraction,
@@ -129,12 +132,14 @@ import {
 } from '../editor/tableCellSelection';
 import {
   meoTableClipboardMime,
-  parseHtmlTableClipboard,
-  parseMeoTableClipboard,
-  parseTsvTableClipboard,
-  type TableClipboardMatrix
+  pasteTableCells,
+  planTablePaste,
+  readTableCellClipboard,
+  tablePasteLimitEvent,
+  type TablePastePlan
 } from '../editor/tableClipboard';
 import { estimateBlockWidgetHeight, estimateTableLayout } from '../editor/blockWidgetHeight';
+import { windowedTableColumnWidths } from '../editor/tableColumnMeasurements';
 import {
   AlignCenter,
   AlignLeft,
@@ -304,13 +309,12 @@ function isPendingTableCommitDetail(value: unknown): value is PendingTableCommit
   );
 }
 
-interface TableCellDiagnostics {
-  from: number;
-  to: number;
-  severity: 0 | 1 | 2 | 3;
-  message: string;
-  source?: string;
-  code?: string;
+type TableCellDiagnostics = DiagnosticMark;
+
+function setCellDiagnosticTooltip(element: HTMLElement, diagnostic: TableCellDiagnostics) {
+  const attributes = diagnosticTooltipAttributes(diagnostic);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  if (attributes['data-tooltip-zh']) element.dataset.tooltipKind = 'description';
 }
 
 interface TableCellRange {
@@ -319,6 +323,7 @@ interface TableCellRange {
 }
 
 interface TableSearchState {
+  regexRanges?: readonly TableSearchMatchRange[];
   text: string;
   wholeWord: boolean;
   caseSensitive: boolean;
@@ -909,14 +914,6 @@ function tableInlineHrefFromWikiTarget(target: string | null | undefined): strin
   return `${wikiLinkScheme}${encodeURIComponent(trimmed)}`;
 }
 
-function tableDiagnosticTitle(diagnostic: TableCellDiagnostics): string {
-  const parts = [];
-  if (diagnostic.source) parts.push(diagnostic.source);
-  if (diagnostic.code) parts.push(diagnostic.code);
-  const prefix = parts.length ? `${parts.join(' ')}: ` : '';
-  return `${prefix}${diagnostic.message}`;
-}
-
 function isTableSearchWordCharacter(value: string): boolean {
   return /[0-9A-Za-z_]/.test(value);
 }
@@ -927,7 +924,23 @@ function isWholeWordTableSearchRange(text: string, start: number, end: number): 
   return !isTableSearchWordCharacter(previous) && !isTableSearchWordCharacter(next);
 }
 
-function findTableSearchMatchRanges(text: string, searchState: TableSearchState | null): TableSearchMatchRange[] {
+function findTableSearchMatchRanges(text: string, searchState: TableSearchState | null, offset = 0): TableSearchMatchRange[] {
+  const ranges = searchState?.regexRanges;
+  if (ranges) {
+    // Use the document's accepted matches, including context outside the cell.
+    let low = 0, high = ranges.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (ranges[mid]!.end <= offset) low = mid + 1;
+      else high = mid;
+    }
+    const hits: TableSearchMatchRange[] = [];
+    for (let i = low; i < ranges.length && ranges[i]!.start < offset + text.length; i++) {
+      const start = Math.max(0, ranges[i]!.start - offset), end = Math.min(text.length, ranges[i]!.end - offset);
+      if (end > start) hits.push({ start, end });
+    }
+    return hits;
+  }
   const query = searchState?.text ?? '';
   if (!query) {
     return [];
@@ -1453,15 +1466,15 @@ function adjustTableCellListIndent(input: HTMLTextAreaElement, direction: 'inden
   return true;
 }
 
-function shouldExpandTableCellForSearch(text: string, searchState: TableSearchState | null): boolean {
-  return findTableSearchMatchRanges(text, searchState).length > 0;
+function shouldExpandTableCellForSearch(text: string, searchState: TableSearchState | null, range: TableCellRange | null): boolean {
+  return findTableSearchMatchRanges(text, searchState, range?.from).length > 0;
 }
 
 function hasSameTableSearchQuery(left: TableSearchState | null, right: TableSearchState | null): boolean {
   if (left === right) return true;
   if (!left || !right) return false;
   return (
-    left.text === right.text &&
+    left.regexRanges === right.regexRanges && left.text === right.text &&
     left.wholeWord === right.wholeWord &&
     left.caseSensitive === right.caseSensitive
   );
@@ -1488,7 +1501,7 @@ function appendSearchHighlightedText(
   searchState: TableSearchState | null,
   sourceRange: TableCellRange | null
 ) {
-  const matches = findTableSearchMatchRanges(text, searchState);
+  const matches = findTableSearchMatchRanges(text, searchState, (sourceRange?.from ?? 0) + offset);
   if (matches.length === 0) {
     appendInlineMappedText(parent, text, { from: offset, to: offset + text.length });
     return;
@@ -1585,7 +1598,7 @@ function appendDiagnosticText(
     const span = document.createElement('span');
     const severityClass = tableDiagnosticSeverityClasses[diagnostic.severity] ?? tableDiagnosticSeverityClasses[0];
     span.className = `meo-diagnostic ${severityClass}`;
-    span.dataset.tooltip = tableDiagnosticTitle(diagnostic);
+    setCellDiagnosticTooltip(span, diagnostic);
     appendSearchHighlightedText(
       span,
       text.slice(diagnosticFrom - from, diagnosticTo - from),
@@ -1642,6 +1655,8 @@ function parseTableInlineMarkdownLink(text: string, index: number, syntax: Retur
   return {
     label: text.slice(link.labelFrom - offset, link.labelTo - offset),
     labelFrom: link.labelFrom - offset,
+    urlOffset: 'referenceLabel' in link ? undefined : link.urlFrom - offset - index
+      + Math.max(0, text.slice(link.urlFrom - offset, link.urlTo - offset).indexOf(url)),
     url,
     nextIndex: link.to - offset
   };
@@ -1745,7 +1760,8 @@ function appendTableInlinePreviewLink(parent: HTMLElement, label: string, href: 
     wrapper.appendChild(createMissingLocalLinkIndicator(options.uiLanguage));
   }
   wrapper.appendChild(el);
-  if (href) wrapper.appendChild(createOpenLinkButton(href, options.uiLanguage));
+  // A linked image already exposes its destination in the image toolbar.
+  if (href && !el.querySelector('.meo-md-image-linked')) wrapper.appendChild(createOpenLinkButton(href, options.uiLanguage));
   parent.appendChild(wrapper);
 }
 
@@ -1828,6 +1844,8 @@ function appendTableInlinePreviewImage(
   altText: string,
   url: string,
   sourceRange: TableCellRange,
+  view: EditorView,
+  imageUrlOffset: number | undefined,
   presentationFactory: ImagePresentationFactory,
   uiLanguage: UiLanguage,
   dimensions: { width?: number; height?: number } = {},
@@ -1840,11 +1858,20 @@ function appendTableInlinePreviewImage(
   }
   // Table cells own pointer selection so image clicks enter the cell editor on
   // pointerup instead of being consumed by the standalone image interaction.
-  const key = JSON.stringify([url, altText, linkUrl, dimensions.width, dimensions.height, uiLanguage]);
-  const dom = reusableImages?.get(key)?.shift() ?? new ImageWidget(url, decodeTableInlineEscapes(altText), linkUrl, null, presentationFactory, {
-    pointerInteractionOwner: 'parent',
+  const key = JSON.stringify([url, altText, linkUrl, dimensions.width, dimensions.height, uiLanguage, imageUrlOffset]);
+  // Cells and images can both be reused after edits. Resolve their live positions only on activation.
+  const sourceFromResolver = (): number | null => {
+    const cell = dom.closest<HTMLElement>(tableCellSelector);
+    const shell = cell?.closest<HTMLElement>('.meo-md-html-table-shell');
+    const local = readInlineSourceRange(dom);
+    if (!cell || !shell || !local) return null;
+    const range = tableDomOwners.get(shell)?.cellSourceRange(Number(cell.dataset.tableRow), Number(cell.dataset.tableCol));
+    return range && range.from + local.to <= range.to ? range.from + local.from : null;
+  };
+  const dom: HTMLElement = reusableImages?.get(key)?.shift() ?? new ImageWidget(url, decodeTableInlineEscapes(altText), linkUrl, null, presentationFactory, {
+    pointerInteractionOwner: 'parent', sourceFromResolver, imageUrlOffset,
     uiLanguage, ...dimensions
-  }).toDOM();
+  }).toDOM(view);
   if (dom instanceof HTMLElement) {
     tablePreviewImageIdentity.set(dom, { key, factory: presentationFactory });
     dom.setAttribute('data-meo-link-href', linkUrl || url);
@@ -1920,7 +1947,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
         if (diagnostic) {
           const severityClass = tableDiagnosticSeverityClasses[diagnostic.severity] ?? tableDiagnosticSeverityClasses[0];
           mapped.classList.add('meo-diagnostic', severityClass);
-          mapped.dataset.tooltip = tableDiagnosticTitle(diagnostic);
+          setCellDiagnosticTooltip(mapped, diagnostic);
         }
       }
       i += 2;
@@ -2048,7 +2075,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
         if (!definition) return;
         const viewport = getViewportController(options.view);
         const reveal = viewport?.beginNavigationReveal();
-        options.view.dispatch({ selection: { anchor: definition.lineFrom } });
+        options.view.dispatch({ selection: { anchor: definition.lineFrom }, annotations: Transaction.userEvent.of('select.footnote') });
         if (viewport && reveal) viewport.revealPosition(definition.lineFrom, { y: 'center' }, reveal);
         else options.view.dispatch({ effects: editorScrollIntoView(definition.lineFrom, { y: 'center' }) });
         options.view.focus();
@@ -2062,7 +2089,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
     if (wikiImage?.embed && isWikiImageTarget(wikiImage.target)) {
       flushBuffer();
       appendTableInlinePreviewImage(parent, wikiImage.label, wikiImageSrc(wikiImage.target),
-        { from: baseOffset + i, to: baseOffset + wikiImage.to }, options.presentationFactory, options.uiLanguage,
+        { from: baseOffset + i, to: baseOffset + wikiImage.to }, options.view, 3, options.presentationFactory, options.uiLanguage,
         wikiImage, options.imageLinkHref, options.reusableImages);
       i = wikiImage.to;
       continue;
@@ -2076,6 +2103,7 @@ function appendTableInlinePreviewNodes(parent: HTMLElement, text: string, option
         image.label,
         decodeTableInlineEscapes(image.url),
         { from: baseOffset + i, to: baseOffset + image.nextIndex },
+        options.view, image.urlOffset,
         options.presentationFactory,
         options.uiLanguage,
         {},
@@ -2615,7 +2643,7 @@ function renderTableCellInlinePreview(
 ) {
   if (!(previewEl instanceof HTMLElement)) return;
   const text = value ?? '';
-  const isSearchExpanded = shouldExpandTableCellForSearch(text, searchState);
+  const isSearchExpanded = shouldExpandTableCellForSearch(text, searchState, sourceRange);
   previewEl.classList.toggle('is-search-expanded', isSearchExpanded);
   previewEl.parentElement?.classList.toggle('has-search-match', isSearchExpanded);
   if (isSearchExpanded) {
@@ -2791,7 +2819,7 @@ function parseTableLine(lineNo: number, from: number, to: number, text: string):
 /** Undefined leaves insertion in the document editor; null denotes an unsafe table target. */
 function sourceTableSnippetTarget(state: EditorState): { header: boolean } | null | undefined {
   const { main, ranges } = state.selection;
-  const tree = ensureSyntaxTree(state, state.doc.lineAt(ranges.at(-1)!.to).to, 8);
+  const tree = ensureMarkdownStructureAt(state, state.doc.lineAt(ranges.at(-1)!.to).to, 8);
   if (!tree) return null;
   const tableAt = (position: number, side: -1 | 1) => {
     let node: SyntaxNode | null = tree.resolveInner(position, side);
@@ -3399,7 +3427,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
   private wholeCellInput: HTMLTextAreaElement | null = null;
   pendingCellAutoCommitTimer: number | null;
   readonly cellSymbolSnapshots = new Map<number, readonly AutomaticSymbolPair[]>();
-  composingInput: HTMLTextAreaElement | null = null;
+  private readonly composition = new TableCellComposition();
   pendingCellSwitchCommit: boolean;
   activeTarget: TableActionTarget;
   searchState: TableSearchState | null;
@@ -3582,7 +3610,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
           // still contain the space separating it from the user's next word.
           const ownsEquivalentEdit = editingTarget?.row === row && editingTarget.col === col
             && tableCellEditorValueToSource(input.value).trim() === (values[row]?.[col] ?? '').trim();
-          if (input !== this.composingInput && !ownsPending && !ownsEquivalentEdit && input.value !== value) input.value = value;
+          if (input !== this.composition.active && !ownsPending && !ownsEquivalentEdit && input.value !== value) input.value = value;
           // A cell owns its preview; reference numbering remains a dependency
           // even when the cell's own source text has not changed.
           if (previousValues[row]?.[col] !== values[row]?.[col]
@@ -3652,7 +3680,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
   }
 
   discardPendingCellEdits() {
-    this.composingInput = null;
+    this.composition.clear();
     this.cellInteraction.accept({ type: 'invalidate', reason: 'replacement' });
     this.cancelPendingCellAutoCommit();
   }
@@ -3945,6 +3973,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
   }
 
   requestTableCommand(command: TableCommand, enabled = true, target = this.currentCommandTarget()) {
+    if (this.destroyed || !this.domRefs?.shell.isConnected) return Promise.resolve(null);
     this.clearDeleteTableConfirmation();
     this.pendingContextMenuRestore = Boolean(this.domRefs && !this.domRefs.contextMenu.hidden);
     return this.tableCommandEnvironment.dispatch({
@@ -4388,7 +4417,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
           const cell = this.domRefs?.cellGrid[effect.cell.row]?.[effect.cell.col];
           const input = this.cellInput(effect.cell.row, effect.cell.col);
           const projected = !!input && this.canProjectCellLine(input)
-            && !shouldExpandTableCellForSearch(tableCellEditorValueToSource(input.value), this.searchState);
+            && !shouldExpandTableCellForSearch(tableCellEditorValueToSource(input.value), this.searchState, this.searchState?.regexRanges ? this.cellSourceRange(effect.cell.row, effect.cell.col) : null);
           this.selectionDomAnchor = context.domCaret ? { ...context.domCaret, cell, projected } : null;
           if (effect.anchorCaret === effect.headCaret) return;
           const preview = input?.parentElement?.querySelector<HTMLElement>('.meo-md-html-table-cell-preview');
@@ -4578,50 +4607,18 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     return cells;
   }
 
-  clipboardPayload(event: ClipboardEvent): TableClipboardMatrix | null {
-    const clipboard = event.clipboardData;
-    if (!clipboard) return null;
-    return parseMeoTableClipboard(clipboard.getData(meoTableClipboardMime))
-      ?? parseHtmlTableClipboard(clipboard.getData('text/html'), this.view?.state.facet(inputAssistanceFacet).pasteHtml ?? defaultInputAssistance.pasteHtml)
-      ?? parseTsvTableClipboard(clipboard.getData('text/plain')) ?? (() => { const table = parseMarkdownTable(clipboard.getData('text/plain')); return table ? { cells: table.cells, source: 'meo' as const } : null; })();
-  }
-
-  buildPasteCellsTransaction(
-    payload: TableClipboardMatrix,
-    target: CellCoords
-  ): TableCommandTransactionPlan {
+  buildPasteCellsTransaction(paste: TablePastePlan, target: CellCoords): TableCommandTransactionPlan {
     const dom = this.domRefs?.wrap;
-    if (!dom || !payload.cells.length) return { transaction: null, outcome: 'no-op' };
+    if (!dom) return { transaction: null, outcome: 'no-op' };
     const matrix = this.readCellMatrix();
     if (!matrix.headerCells.length) return { transaction: null, outcome: 'no-op' };
-    const sourceWidth = Math.max(...payload.cells.map((row) => row.length));
-    const requiredColumns = target.col + sourceWidth;
-    const finalColumns = Math.max(matrix.headerCells.length, requiredColumns);
-    while (matrix.headerCells.length < finalColumns) matrix.headerCells.push('');
-    matrix.rows = matrix.rows.map((row) => normalizeRow(row, finalColumns, ''));
-    const alignments = normalizeRow(this.tableData.alignments, finalColumns, '').map((value) => value ?? null);
-    matrix.alignments = alignments;
-    const requiredTableRows = target.row + payload.cells.length;
-    while (matrix.rows.length + 1 < requiredTableRows) {
-      matrix.rows.push(new Array(finalColumns).fill(''));
-    }
-    const sourceValue = (value: string) => payload.source === 'meo'
-      ? value
-      : externalTableCellToMarkdown(value);
-    for (let rowOffset = 0; rowOffset < payload.cells.length; rowOffset += 1) {
-      const destinationRow = target.row + rowOffset;
-      const destination = destinationRow === 0
-        ? matrix.headerCells
-        : matrix.rows[destinationRow - 1];
-      if (!destination) continue;
-      for (let columnOffset = 0; columnOffset < payload.cells[rowOffset].length; columnOffset += 1) {
-        destination[target.col + columnOffset] = sourceValue(payload.cells[rowOffset][columnOffset]);
-      }
-    }
-    return this.buildMatrixTransaction(matrix, dom, target, { preserveScrollPosition: true });
+    const { cells: [headerCells, ...rows], alignments } = pasteTableCells(
+      paste, [matrix.headerCells, ...matrix.rows], this.tableData.alignments, ''
+    );
+    return this.buildMatrixTransaction({ headerCells, rows, alignments }, dom, target, { preserveScrollPosition: true });
   }
 
-  applyTablePaste(payload: TableClipboardMatrix, target: CellCoords) {
+  applyTablePaste(paste: TablePastePlan, target: CellCoords) {
     const view = this.view;
     if (!view) return;
     const commit = this.cellInteraction.accept({ type: 'commit', reason: 'command' }).commit;
@@ -4631,7 +4628,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     if (confirmation) this.cancelPendingCellAutoCommit();
     let plan: TableCommandTransactionPlan;
     try {
-      plan = this.buildPasteCellsTransaction(payload, target);
+      plan = this.buildPasteCellsTransaction(paste, target);
     } catch (error) {
       confirmation?.settle('failed');
       throw error;
@@ -4721,6 +4718,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
   }
 
   wireTableSelection(table: HTMLTableElement) {
+    const document = table.ownerDocument;
     const getWrap = () => this.domRefs?.wrap ?? table;
     const getContainer = () => this.domRefs?.container ?? getWrap();
     let pendingOutsidePointerId: number | null = null;
@@ -4939,7 +4937,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
 
     const onDoubleClick = (event: MouseEvent) => {
       const presentation = this.linePresentation;
-      if (!presentation || this.composingInput || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!presentation || this.composition.active || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
       const { input, line, valueFrom } = presentation;
       const hit = document.elementFromPoint(event.clientX, event.clientY);
       if (document.activeElement !== input || this.findCellElement(hit) !== input.closest(tableCellSelector)) return;
@@ -4960,17 +4958,18 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
 
     const onPaste = (event: ClipboardEvent) => {
       if (!(event.target instanceof Node) || !table.contains(event.target)) return;
-      const payload = this.clipboardPayload(event);
-      if (!payload) return;
       const targetCell = this.findCellElement(event.target);
       const target = targetCell ? this.coordsFromCell(targetCell) : this.cellSelection.snapshot().anchor;
-      if (!target) return;
+      if (!target || !event.clipboardData || !this.view) return;
+      const payload = readTableCellClipboard(event.clipboardData, this.view.state.facet(inputAssistanceFacet).pasteHtml);
+      if (!payload) return;
       event.preventDefault();
       event.stopPropagation();
-      const height = Math.max(this.tableData.rows.length + 1, target.row + payload.cells.length);
-      const width = Math.max(this.tableData.colCount, target.col + payload.cells[0].length);
-      if (height * width > 10_000) return;
-      this.applyTablePaste(payload, target);
+      const paste = payload === 'limit' ? null : planTablePaste({
+        row: target.row, column: target.col, height: this.tableData.rows.length + 1, width: this.tableData.colCount
+      }, payload);
+      if (paste) this.applyTablePaste(paste, target);
+      else this.view.dom.dispatchEvent(new Event(tablePasteLimitEvent));
     };
 
     const onDragStart = (event: DragEvent) => {
@@ -4980,7 +4979,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (this.composingInput || event.isComposing || event.keyCode === 229) return;
+      if (this.composition.handlesKey(event)) return;
       if (this.handleHistoryShortcut(event, table)) {
         return;
       }
@@ -5001,7 +5000,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     };
 
     const onDocumentKeyDown = (event: KeyboardEvent) => {
-      if (this.composingInput || event.isComposing || event.keyCode === 229) return;
+      if (this.composition.handlesKey(event)) return;
       if (event.key !== 'Escape') return;
       // A modal owns Escape while the cell selection is kept for focus return.
       if (event.target instanceof Element && event.target.closest('dialog[open]')) return;
@@ -5136,33 +5135,36 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
       }, 0);
     };
 
-    table.addEventListener('pointerdown', onPointerDown);
-    table.addEventListener('pointermove', onPointerMove);
-    table.addEventListener('pointerup', endPointerSelection);
-    table.addEventListener('dblclick', onDoubleClick);
-    table.addEventListener('pointercancel', endPointerSelection);
-    table.addEventListener('lostpointercapture', endPointerSelection);
-    document.addEventListener('copy', onCopy, true);
-    document.addEventListener('paste', onPaste, true);
-    table.addEventListener('dragstart', onDragStart);
-    table.addEventListener('keydown', onKeyDown, true);
-    document.addEventListener('keydown', onDocumentKeyDown, true);
-    table.addEventListener('focusout', onFocusOut);
+    const lifetime = new AbortController();
+    const { signal } = lifetime;
+    const capture = { capture: true, signal };
+    table.addEventListener('pointerdown', onPointerDown, { signal });
+    table.addEventListener('pointermove', onPointerMove, { signal });
+    table.addEventListener('pointerup', endPointerSelection, { signal });
+    table.addEventListener('dblclick', onDoubleClick, { signal });
+    table.addEventListener('pointercancel', endPointerSelection, { signal });
+    table.addEventListener('lostpointercapture', endPointerSelection, { signal });
+    document.addEventListener('copy', onCopy, capture);
+    document.addEventListener('paste', onPaste, capture);
+    table.addEventListener('dragstart', onDragStart, { signal });
+    table.addEventListener('keydown', onKeyDown, capture);
+    document.addEventListener('keydown', onDocumentKeyDown, capture);
+    table.addEventListener('focusout', onFocusOut, { signal });
     // Find and other explicit navigation can return to a cell before a prior
     // outside click's deferred commit runs. That old gesture must not end the
     // new native editing session or blur its selection on the following frame.
-    table.addEventListener('focusin', cancelOutsidePointerExit);
-    document.addEventListener('pointerdown', onDocumentPointerDown, true);
-    document.addEventListener('pointermove', onDocumentPointerMove, true);
-    document.addEventListener('pointerup', onDocumentPointerEnd, true);
-    document.addEventListener('pointercancel', onDocumentPointerEnd, true);
+    table.addEventListener('focusin', cancelOutsidePointerExit, { signal });
+    document.addEventListener('pointerdown', onDocumentPointerDown, capture);
+    document.addEventListener('pointermove', onDocumentPointerMove, capture);
+    document.addEventListener('pointerup', onDocumentPointerEnd, capture);
+    document.addEventListener('pointercancel', onDocumentPointerEnd, capture);
     const onExternalPresentation = (event: Event) => {
       if (!(event instanceof CustomEvent) || event.detail?.owner !== this.view?.dom) return;
       this.releaseCellPresentation();
       this.discardPendingCellEdits();
       this.exitTableInteraction(getWrap(), 'external');
     };
-    document.addEventListener('meo-table-selection-external-presentation', onExternalPresentation);
+    document.addEventListener('meo-table-selection-external-presentation', onExternalPresentation, { signal });
     const onCommitTableEdits = (event: Event) => {
       const hadPendingEdits = this.hasPendingCellEdits;
       const detail: unknown = event instanceof CustomEvent ? event.detail : null;
@@ -5175,34 +5177,12 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
         detail.committed = Boolean(detail.committed || hadPendingEdits);
       }
     };
-    document.addEventListener('meo-commit-table-edits', onCommitTableEdits);
+    document.addEventListener('meo-commit-table-edits', onCommitTableEdits, { signal });
     this.cleanupFns.push(() => {
-      table.removeEventListener('pointerdown', onPointerDown);
-      table.removeEventListener('pointermove', onPointerMove);
-      table.removeEventListener('pointerup', endPointerSelection);
-      table.removeEventListener('dblclick', onDoubleClick);
-      table.removeEventListener('pointercancel', endPointerSelection);
-      table.removeEventListener('lostpointercapture', endPointerSelection);
-      document.removeEventListener('copy', onCopy, true);
-      document.removeEventListener('paste', onPaste, true);
-      table.removeEventListener('dragstart', onDragStart);
-      table.removeEventListener('keydown', onKeyDown, true);
-      document.removeEventListener('keydown', onDocumentKeyDown, true);
-      table.removeEventListener('focusout', onFocusOut);
-      table.removeEventListener('focusin', cancelOutsidePointerExit);
-      document.removeEventListener('pointerdown', onDocumentPointerDown, true);
-      document.removeEventListener('pointermove', onDocumentPointerMove, true);
-      document.removeEventListener('pointerup', onDocumentPointerEnd, true);
-      document.removeEventListener('pointercancel', onDocumentPointerEnd, true);
-      document.removeEventListener('meo-table-selection-external-presentation', onExternalPresentation);
-      document.removeEventListener('meo-commit-table-edits', onCommitTableEdits);
-      pendingOutsidePointerId = null;
+      lifetime.abort();
+      cancelOutsidePointerExit();
       pendingTableSwitchPointerId = null;
       this.heldCellPresentation = null;
-      if (outsidePointerExitTimer !== null) {
-        window.clearTimeout(outsidePointerExitTimer);
-        outsidePointerExitTimer = null;
-      }
     });
   }
 
@@ -5335,12 +5315,14 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     target: TableCommandTarget
   ): TableCommandTransactionPlan {
     const view = this.view, dom = this.domRefs?.wrap;
-    const range = view && dom ? this.resolveCurrentTableRange(view, dom) : null;
+    if (!view || !dom?.isConnected) return { transaction: null, outcome: 'no-op' };
+    const range = this.resolveCurrentTableRange(view, dom);
+    if (!range) return { transaction: null, outcome: 'no-op' };
     const row = target.row ?? this.activeTarget.row, col = target.column ?? this.activeTarget.col;
     const input = this.domRefs?.allRowInputs?.[row]?.[col];
-    const beforeFocus: TableHistoryFocusTarget | null = range ? { tableFrom: range.from, row, col,
+    const beforeFocus: TableHistoryFocusTarget = { tableFrom: range.from, row, col,
       caret: input?.selectionStart ?? 0, selectionEnd: input?.selectionEnd ?? 0,
-      selectionDirection: input?.selectionDirection ?? 'none' } : null;
+      selectionDirection: input?.selectionDirection ?? 'none' };
     const commit = this.cellInteraction.accept({ type: 'commit', reason: 'command' }).commit;
     const confirmation = commit
       ? createTableCellCommitConfirmation(this.cellInteraction, commit.generation)
@@ -5348,7 +5330,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     if (confirmation) this.cancelPendingCellAutoCommit();
     try {
       let plan = this.buildTableCommandTransactionPlan(command, target);
-      if (view && range && plan.transaction?.changes) {
+      if (plan.transaction?.changes) {
         const changes = view.state.changes(plan.transaction.changes);
         if (!changes.empty) {
           if (plan.historyFocusAfter === undefined) throw new Error('Table command must declare its history focus');
@@ -5356,7 +5338,9 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
             : { tableFrom: changes.mapPos(range.from, -1), ...plan.historyFocusAfter, caret: plan.historyFocusAfter.caret ?? 0 };
           const effects = plan.transaction.effects;
           const previous: readonly StateEffect<unknown>[] = !effects ? [] : Array.isArray(effects) ? effects : [effects as StateEffect<unknown>];
-          plan = { ...plan, transaction: { ...plan.transaction,
+          const replacementTableFrom = afterFocus
+            ? changes.mapPos(view.state.doc.lineAt(range.from).from, -1) : undefined;
+          plan = { ...plan, replacementTableFrom, transaction: { ...plan.transaction,
             effects: [...previous, getTableHistoryFocus(view.state).effect(afterFocus, beforeFocus)] } };
         }
       }
@@ -6349,7 +6333,6 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
           to: tableCellSourceOffsetToEditorOffset(input.value, pair.to - range.from) }));
       }
     });
-    let compositionEndedAt = Number.NEGATIVE_INFINITY;
     let scrollTopBeforeInput: number | null = null;
     let revealCaretAfterInput = false;
     let breakSuffixBeforeInput: string | null = null;
@@ -6360,7 +6343,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     const notifySelectionChange = (event?: Event) => {
       if (input.ownerDocument.activeElement === input) {
         this.updateCellLinePresentation(input);
-        if (event instanceof KeyboardEvent && !event.isComposing && this.composingInput !== input
+        if (event instanceof KeyboardEvent && !event.isComposing && this.composition.active !== input
             && tableCellCaretNavigationKeys.has(event.key)) {
           this.revealTableCellCaretIfNeeded(input);
         }
@@ -6388,14 +6371,14 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
       const { value } = input;
       const newline = value.indexOf('\n', editEnd);
       breakSuffixBeforeInput =
-        !isComposing && this.composingInput !== input
+        !isComposing && this.composition.active !== input
         && tableCellEditorBreakStart(value, newline, editEnd) !== null
           ? value.slice(newline)
           : null;
     };
     input.addEventListener('beforeinput', event => captureBeforeInput(event.isComposing), { capture: true });
     input.addEventListener('cut', event => {
-      if (this.composingInput === input || !writeTableCellTextSelection(event, input)) return;
+      if (this.composition.active === input || !writeTableCellTextSelection(event, input)) return;
       captureBeforeInput(false);
       replaceTableCellEditorSelection(input, '');
     });
@@ -6411,13 +6394,13 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
       normalizeTableCellEditorInput(input, breakSuffix);
       // Preedit belongs to the native textarea until the IME confirms it.
       // Save-triggered commits must not consume an unfinished candidate.
-      if (this.composingInput !== input) {
+      if (this.composition.active !== input) {
         const autoCommitGeneration = this.recordPendingCellEdit(rowIndex, colIndex, input.value);
         this.schedulePendingCellAutoCommit(input, rowIndex, colIndex, autoCommitGeneration);
       }
       const hadSearchMatch = input.parentElement?.classList.contains('has-search-match') ?? false;
       const sourceValue = tableCellEditorValueToSource(input.value);
-      if (this.searchState && (hadSearchMatch || shouldExpandTableCellForSearch(sourceValue, this.searchState))) {
+      if (this.searchState && (hadSearchMatch || shouldExpandTableCellForSearch(sourceValue, this.searchState, this.searchState.regexRanges ? this.cellSourceRange(rowIndex, colIndex) : null))) {
         refreshPreview();
       }
       this.updateCellLinePresentation(input);
@@ -6458,19 +6441,17 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     input.addEventListener('pointerup', notifySelectionChange);
     input.addEventListener('scroll', () => {
       const presentation = this.linePresentation;
-      if (presentation?.input === input && this.composingInput !== input && input.scrollTop !== presentation.scrollTop) {
+      if (presentation?.input === input && this.composition.active !== input && input.scrollTop !== presentation.scrollTop) {
         input.scrollTop = presentation.scrollTop;
       }
     });
     input.addEventListener('compositionstart', () => {
-      this.composingInput = input;
-      input.parentElement?.classList.add('is-cell-composing');
+      if (this.destroyed) return;
+      this.composition.begin(input);
       this.cancelPendingCellAutoCommit();
     });
     input.addEventListener('compositionend', () => {
-      this.composingInput = null;
-      input.parentElement?.classList.remove('is-cell-composing');
-      compositionEndedAt = performance.now();
+      if (!this.composition.finish(input)) return;
       this.updateCellLinePresentation(input);
       this.schedulePendingCellAutoCommit(
         input,
@@ -6480,10 +6461,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
       );
     });
     input.addEventListener('keydown', (event) => {
-      const followsCompositionEnd = performance.now() - compositionEndedAt < 100;
-      if (this.composingInput === input || event.isComposing || event.keyCode === 229 || (
-        followsCompositionEnd && (event.key === 'Enter' || event.key === ' ')
-      )) return;
+      if (this.composition.handlesKey(event, input)) return;
       const vertical = event.key === 'ArrowUp' || event.key === 'ArrowDown';
       const projectedNavigation = !event.altKey && !event.ctrlKey && !event.metaKey;
       if (!vertical || !projectedNavigation) this.cellVerticalGoal = null;
@@ -6991,7 +6969,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
       input.style.setProperty('--meo-cell-source-align', style.textAlign);
       presentation.scrollTop = withTableCellVisualLineProbe(input, ({ lineTopAt }) => lineTopAt(valueFrom));
     }
-    if (this.composingInput !== input && input.scrollTop !== presentation.scrollTop) {
+    if (this.composition.active !== input && input.scrollTop !== presentation.scrollTop) {
       input.scrollTop = presentation.scrollTop;
     }
     if (presentation.highlight) this.textSelectionPaint.paint(content, presentation.highlight);
@@ -7028,7 +7006,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
   projectedCaretRect(input: HTMLTextAreaElement, position: number, wrapStart =
     this.cellWrapStart?.input === input && this.cellWrapStart.position === position): DOMRect | null {
     const presentation = this.linePresentation;
-    if (presentation?.input !== input || presentation.editorValue !== input.value || this.composingInput === input) return null;
+    if (presentation?.input !== input || presentation.editorValue !== input.value || this.composition.active === input) return null;
     const { sourceElement, textElement, prefixElement, bodyRuns, breakElement, line, valueFrom } = presentation;
     const offset = position - valueFrom;
     if (offset < 0 || offset > line.text.length + line.breakText.length) return null;
@@ -7192,7 +7170,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
 
   projectedSourceAtPoint(input: HTMLTextAreaElement, clientX: number, clientY: number): number | null | undefined {
     const presentation = this.linePresentation;
-    if (presentation?.input !== input || this.composingInput === input) return undefined;
+    if (presentation?.input !== input || this.composition.active === input) return undefined;
     const { bodyElement } = presentation;
     const previous = input.style.pointerEvents;
     let resolution: InlineCaretResolution;
@@ -7247,7 +7225,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     const current = this.linePresentation?.input === input ? this.linePresentation : null;
     if (!content?.classList.contains('is-editing')) return false;
     const phase = this.cellSelection.snapshot().phase;
-    if (this.composingInput === input || phase === 'text-candidate' || phase === 'dragging') return !!current;
+    if (this.composition.active === input || phase === 'text-candidate' || phase === 'dragging') return !!current;
     const projectLine = this.canProjectCellLine(input);
     if (!current && !projectLine) return false;
     const preview = content.querySelector<HTMLElement>('.meo-md-html-table-cell-preview');
@@ -7262,7 +7240,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     const coords = this.parseCellCoords(input.dataset.tableRow, input.dataset.tableCol);
     const diagnostics = coords ? this.cellDiagnostics(coords.row, coords.col) : [];
     const sourceRange = coords ? this.cellSourceRange(coords.row, coords.col) : null;
-    if (!projectLine || shouldExpandTableCellForSearch(source, this.searchState)) {
+    if (!projectLine || shouldExpandTableCellForSearch(source, this.searchState, sourceRange)) {
       if (current) {
         this.clearCellLinePresentation(input);
         this.renderCellPreview(preview, source, diagnostics, sourceRange);
@@ -8202,8 +8180,12 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
       table.dataset.meoTableWindowed = 'true';
       table.setAttribute('aria-rowcount', String(this.tableData.rows.length + 1));
       table.setAttribute('aria-colcount', String(this.tableData.colCount));
-      const estimateLayout = () => estimateTableLayout({ kind: 'table', headerCells: this.tableData.headerCells,
-        rows: this.tableData.rows, contentWidth: Math.max(352, view.scrollDOM.clientWidth - 24) }, view.contentDOM);
+      const estimateLayout = () => {
+        const layout = estimateTableLayout({ kind: 'table', headerCells: this.tableData.headerCells,
+          rows: this.tableData.rows, contentWidth: Math.max(352, view.scrollDOM.clientWidth - 24) }, view.contentDOM);
+        windowedTableColumnWidths.set(table, layout.measurements);
+        return layout;
+      };
       const layoutKey = () => {
         const style = getComputedStyle(view.contentDOM);
         return [view.scrollDOM.clientWidth, style.fontSize, style.fontFamily, style.fontWeight, style.lineHeight].join('|');
@@ -8307,9 +8289,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     mounted.add(this);
     const tableCommandTarget: TableCommandEditorTarget = {
       view,
-      identityKey: JSON.stringify({ indent: this.tableData.indent, header: this.tableData.headerCells }),
-      from: this.tableData.from ?? 0,
-      isConnected: () => Boolean(this.domRefs?.shell.isConnected),
+      tableFrom: this.tableData.from,
       buildAtomicCommandTransaction: ({ command, target }) => this.buildTableCommandTransaction(command, target),
       preserveViewport: (run) => this.preserveTableCommandViewport(run)
     };
@@ -8348,6 +8328,7 @@ class HtmlTableController extends UiLanguageSensitiveWidget {
     tableDomOwners.delete(dom);
     this.clearDeleteTableConfirmation();
     this.destroyed = true;
+    this.composition.clear();
     const selectionDisposal = this.cellSelection.accept({ type: 'dispose' });
     this.applyCellSelectionTransition(selectionDisposal);
     if (this.linePresentation) this.clearCellLinePresentation(this.linePresentation.input);
@@ -8486,7 +8467,7 @@ function collectCellDiagnostics(
   if (!segment || !Array.isArray(diagnostics) || diagnostics.length === 0) {
     return [];
   }
-  return diagnostics
+  return diagnosticMarks(diagnostics
     .filter((diagnostic) => diagnostic.from < segment.to && diagnostic.to > segment.from)
     .map((diagnostic) => ({
       from: Math.max(0, diagnostic.from - segment.from),
@@ -8494,9 +8475,10 @@ function collectCellDiagnostics(
       severity: diagnostic.severity,
       message: diagnostic.message,
       source: diagnostic.source,
-      code: diagnostic.code
+      code: diagnostic.code,
+      fixSide: diagnostic.fixSide
     }))
-    .filter((diagnostic) => diagnostic.to > diagnostic.from);
+    .filter((diagnostic) => diagnostic.to > diagnostic.from));
 }
 
 function collectTableDiagnostics(data: BuiltTableData, diagnostics: EditorDiagnostic[]): TableCellDiagnostics[][][] {
@@ -8697,7 +8679,7 @@ export function requestMountedTableShortcut(view: EditorView, command: EditorCom
   const active = view.dom.ownerDocument.activeElement;
   const shell = active instanceof Element ? active.closest<HTMLElement>('.meo-md-html-table-shell') : null;
   const owner = shell ? tableDomOwners.get(shell) : null;
-  if (!owner || !shell) return null;
+  if (!owner || owner.view !== view || !shell) return null;
   const mapped = tableShortcutCommands[command]; if (!mapped) return null;
   owner.updateContextMenuState();
   const control = shell.querySelector<HTMLButtonElement>(`[data-command='${mapped}']`);

@@ -10,6 +10,7 @@ export type PresetSettingItem = { readonly section: 'presetList' | 'presetFiles'
 /** Management changes availability only. Selection remains in the Preview toolbar. */
 export function createPreviewPresetSettings(options: {
   request(action: PreviewPresetAction): Promise<PreviewPresetResponse['result']>;
+  toast(message: string, kind: 'success', dialog: HTMLDialogElement | null): void;
   getDiagnostics(): readonly PreviewPresetDiagnostic[];
   changed(): void;
 }) {
@@ -34,7 +35,7 @@ export function createPreviewPresetSettings(options: {
     element.setAttribute('aria-label', label);
     element.prepend(createElement(icon, { width: 15, height: 15, 'aria-hidden': 'true' })); return element;
   };
-  const perform = async (action: PreviewPresetAction) => {
+  const perform = async (action: PreviewPresetAction, dialog: HTMLDialogElement | null = null) => {
     if (pending || disposed || action.action === 'setEnabled' && pendingVisibility.has(action.preset)) return;
     if (action.action === 'setEnabled') pendingVisibility.set(action.preset, action.enabled);
     else pending = true;
@@ -42,6 +43,10 @@ export function createPreviewPresetSettings(options: {
     try {
       const result = await options.request(action);
       if (!result.ok) error = result.error.message;
+      else if (!disposed && action.action === 'import' && result.value.importedName) {
+        const name = result.value.importedName;
+        options.toast(t(action.language, `已导入预设「${name}」`, `Imported preset “${name}”`), 'success', dialog);
+      }
     } catch (failure) { error = String(failure); }
     if (action.action === 'setEnabled') pendingVisibility.delete(action.preset);
     else pending = false;
@@ -180,7 +185,7 @@ export function createPreviewPresetSettings(options: {
         : t(language, '在 GitHub 查看制作步骤、配置说明和示例。', 'View authoring steps, configuration and examples on GitHub.')));
       const control = actionButton(action === 'import' ? t(language, '导入预设', 'Import preset') : t(language, '制作指南', 'Creation guide'), action === 'import' ? FolderInput : BookOpen);
       control.classList.remove('settings-subtle');
-      control.addEventListener('click', () => { void perform({ action, language }); }); row.append(text, control);
+      control.addEventListener('click', () => { void perform({ action, language }, control.closest('dialog')); }); row.append(text, control);
       return row;
     },
     description(language: UiLanguage) {

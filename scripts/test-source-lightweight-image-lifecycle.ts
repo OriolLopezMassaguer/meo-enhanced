@@ -308,6 +308,7 @@ async function main(): Promise<void> {
         return {
           image: image !== null,
           controls: controls !== null,
+          primaryAction: controls?.querySelector(':scope > .meo-md-image-control-btn')?.getAttribute('aria-label'),
           fallback: root.classList.contains('meo-md-image-fallback'),
           sameImage: image === state.projectedImage,
           sameControls: controls === state.projectedControls,
@@ -473,7 +474,9 @@ async function main(): Promise<void> {
       };
     });
     assert.equal(failedProjection.current.image, false);
-    assert.equal(failedProjection.current.controls, false);
+    assert.equal(failedProjection.current.sameControls, false);
+    assert.equal(failedProjection.current.controls, true);
+    assert.match(failedProjection.current.primaryAction ?? '', /^(Refresh|刷新)$/);
     assert.equal(failedProjection.current.fallback, true);
     assert.equal(failedProjection.current.scrollTop, projectionBaseline.scrollTop);
     assert.equal(failedProjection.current.selection, projectionBaseline.selection);
@@ -482,7 +485,9 @@ async function main(): Promise<void> {
     assert.ok(failedProjection.mutations.length >= 1);
     for (const observation of [...failedProjection.mutations, ...failedProjection.frames]) {
       assert.equal(observation.image, false);
-      assert.equal(observation.controls, false);
+      assert.equal(observation.sameControls, false, 'the previous fullscreen toolbar must not survive a failed projection');
+      assert.equal(observation.controls, true);
+      assert.equal(observation.primaryAction, failedProjection.current.primaryAction);
       assert.equal(observation.fallback, true);
       assert.ok(Math.abs(observation.height - failedProjection.current.height) < 0.5);
       assert.equal(observation.scrollTop, projectionBaseline.scrollTop);

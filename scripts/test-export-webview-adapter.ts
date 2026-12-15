@@ -229,4 +229,41 @@ for (const value of ['Arial', '']) {
   assert.equal(response.result.value.environment.previewFontFamily, 'Georgia', 'Word retains Default font settings');
 }
 fontAdapter.dispose();
+const reviewMessages: WebviewToHostMessage[] = [];
+const reviewBarrier = createDeferred();
+let draft = '# At check time';
+let reviews = 0;
+const reviewAdapter = createExportWebviewAdapter({
+  postMessage: message => { reviewMessages.push(message); },
+  getCurrentText: () => draft, whenDocumentIdle: async () => {},
+  getPreviewAppearance: () => 'light', getUiLanguage: () => 'en',
+  getStyleEnvironment: () => ({ previewFontFamily: 'Georgia' }),
+  getCodeTheme: () => ({ name: 'test', type: 'light', colors: {}, tokenColors: [] }),
+  reviewExport: async (text, format, waiting) => {
+    reviews++;
+    assert.equal(text, draft);
+    waiting();
+    await reviewBarrier.promise;
+    return format === 'pdf';
+  }
+});
+const reviewRequest = { type: 'requestExportSnapshot', requestId: 'review-1', format: 'pdf' } as const;
+reviewAdapter.accept(reviewRequest);
+reviewAdapter.accept(reviewRequest);
+await Promise.resolve();
+assert.deepEqual(reviewMessages.shift(), { type: 'exportSnapshotReview', requestId: 'review-1', state: 'pending' });
+draft = '# Later edit';
+reviewBarrier.resolve();
+await new Promise(resolve => setTimeout(resolve, 0));
+const verified = reviewMessages.shift();
+assert.ok(verified?.type === 'exportSnapshotResult' && verified.result.ok);
+assert.equal(verified.result.value.text, '# At check time', 'export exactly the checked document');
+assert.equal(reviews, 1);
+reviewAdapter.accept({ ...reviewRequest, format: 'zip', requestId: 'review-2' });
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(reviewMessages, [
+  { type: 'exportSnapshotReview', requestId: 'review-2', state: 'pending' },
+  { type: 'exportSnapshotReview', requestId: 'review-2', state: 'cancelled' }
+]);
+reviewAdapter.dispose();
 console.log('Export Webview Adapter checks passed');

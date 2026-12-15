@@ -1,6 +1,5 @@
 import { editorScrollIntoView, isEditorScrollEffect } from './editor/scrollEffects';
 import { insertedTableLineCount } from './editor/blockInsertion';
-import { canRepairMarkdownTableDelimiter } from '../../src/shared/markdownContentRules';
 import { isCodeMirrorSyntaxPublicationEffect } from './adapters/codeMirrorSyntaxPublication';
 import { viewportSyntaxHighlighting } from './editor/viewportSyntaxHighlighting';
 import { backgroundMarkdownParser, prepareBackgroundMarkdownPresentation } from './editor/backgroundMarkdownStructure';
@@ -13,21 +12,26 @@ import { liveViewportPresentationExtensions, restrictLiveWidgetPresentation, get
   isLiveViewportPresentationEffect, livePresentationBandChanged } from './helpers/liveViewportPresentation';
 import { undoDepth } from '@codemirror/commands';
 import { blockStickyHeaderExtension } from './helpers/blockStickyHeader';
+import { observeRenderedBlockImageAvailability } from './helpers/renderedBlockImage';
 import { livePointerSelectionActiveField, setLivePointerSelectionActiveEffect, sourcePresentationSelection } from './editor/livePointerSelection';
-import { blockReadingFocusAt, enterBlockSource, isBlockInteractionEffect } from './editor/blockInteraction';
+import { blockReadingFocusAt, enterBlockSource, initialBlockReading, isBlockInteractionEffect } from './editor/blockInteraction';
 import { bindWidgetClick, disposeWidgetClick } from './editor/widgetPointer';
-import { countColumn, RangeSetBuilder, StateEffect, StateField, EditorState, EditorSelection, type Transaction, type ChangeDesc, type ChangeSet, type ChangeSpec, type Range, type RangeSet, type Extension, type SelectionRange } from '@codemirror/state';
+import { countColumn, RangeSet, RangeSetBuilder, StateEffect, StateField, EditorState, EditorSelection, Transaction, type ChangeDesc, type ChangeSet, type ChangeSpec, type Range, type Extension, type SelectionRange } from '@codemirror/state';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { html } from '@codemirror/lang-html';
 import { Language, LanguageSupport, syntaxHighlighting } from '@codemirror/language';
 import type { MarkdownParser } from '@lezer/markdown';
 import { certifyMarkdownStructure, markdownInlineSourceNodeNames, markdownStructureAvailable, preparedMarkdownStructure } from './editor/markdownStructure';
-import { isGraphBlockLanguage } from './editor/documentBlocks';
+import { documentBlocksFacet, isGraphBlockLanguage } from './editor/documentBlocks';
+import { mermaidDiagramPresentationFactoryFacet } from './editor/mermaidDiagramPresentation';
+import { tableStickyHeaderAdapterFactoryFacet } from './editor/tableStickyHeaderAdapter';
+import { tableCommandEnvironmentFacet } from './editor/tableCommandAdapter';
 import {
   Decoration,
   Direction,
   EditorView,
   GutterMarker,
+  ViewPlugin,
   WidgetType,
   gutterLineClass,
   lineNumberWidgetMarker,
@@ -48,7 +52,8 @@ import {
   addCopyCodeButton
 } from './helpers/codeBlocks';
 import { ImageGroupWidget, ImageWidget, getImageData, isImageUrl, type ImageGroupItem } from './helpers/images';
-import { getImagePresentationFactory } from './editor/imagePresentation';
+import { getImagePresentationFactory, imagePresentationFactoryFacet } from './editor/imagePresentation';
+import { isOpeningImageLine } from '../../src/foundation/openingMarkdown';
 import { liveHighlightStyle, sourceMarkdownHighlightProps } from './theme';
 import { criticContentClass, criticContentRanges, criticMarkDecoration, criticTagDecorations, crossBlockCriticField } from './helpers/criticMarkupSyntax';
 import { criticReviewField } from './helpers/criticMarkupReview';
@@ -58,8 +63,8 @@ import { latexDelimitersFacet } from './editor/mathSyntaxPreference';
 import { mathDelimiterLength } from './helpers/math';
 import { collectKbdTagRangesFromText, hasKbdTagMarker } from './helpers/kbd';
 import { currentSyntaxTree, getFencedCodeInfo, headingContentRange, headingLevelFromName, resolvedSyntaxTree, syntaxTreeChanged, withMarkdownSyntaxSnapshot } from './helpers/markdownSyntax';
-import { hasSameLiveMarkdownSyntax, hasSameLiveMarkdownOutsideBlock } from './helpers/livePresentationSyntax';
-import { indexSourceRanges } from './helpers/sourceRangeIndex';
+import { hasSameLiveMarkdownSyntax, hasSameLiveMarkdownOutsideBlock, isLineLocalFence, isLineLocalPresentation } from './helpers/livePresentationSyntax';
+import { indexOrderedSourceRanges, indexSourceRanges } from './helpers/sourceRangeIndex';
 import { detailsBlockLiveExtensions, getDetailsBlocks, toggleDetailsBlock } from './helpers/detailsBlocks';
 import {
   addListMarkerDecoration,
@@ -103,7 +108,7 @@ import {
   type FootnoteReference,
   type ParsedFootnotes
 } from './helpers/footnotes';
-import { getLiveRenderedBlocks, projectUnchangedLiveRenderedBlocks, type LiveRenderedBlock } from './helpers/liveRenderedBlocks';
+import { fallbackTableCandidates, getLiveRenderedBlocks, projectUnchangedLiveRenderedBlocks, type LiveRenderedBlock } from './helpers/liveRenderedBlocks';
 import { findRawSourceUrlMatches, normalizeExplicitSourceHref, normalizeSourceHref } from './helpers/rawUrls';
 import { hrefFromSourceLinkNode } from './helpers/linkNavigation';
 import { trimDecoratedUrlRange } from './helpers/urlDecorationRange';
@@ -115,7 +120,7 @@ import {
   renderLatexMathToHtml,
   type LatexMathMode
 } from './helpers/math';
-import { boundedDisplayMathRange, collectDocumentMathRanges, getDisplayMathSource, type DocumentMathRange } from './helpers/displayMathBlocks';
+import { boundedDisplayMathRange, collectDocumentMathRanges, readFencedDisplayMathRanges, getDisplayMathSource, type DocumentMathRange } from './helpers/displayMathBlocks';
 import { isMathFenceLanguage } from '../../src/shared/mathFence';
 import { diagnosticDataField, type EditorDiagnostic } from './helpers/diagnostics';
 import { gitDiffLineFlagsField, isGitDiffPresentationEffect } from './helpers/gitDiffGutter';
@@ -131,7 +136,7 @@ import {
 import { collectMarkdownLiteralRanges } from './helpers/markdownLiteralRanges';
 import { mermaidSourceForAnchor } from './helpers/mermaidSource';
 import { collectHexColorRangesFromText } from '../../src/shared/hexColorSwatches';
-import { shikiRefreshEffect } from './helpers/shikiDecorations';
+import { openingHighlightSource, shikiRefreshEffect } from './helpers/shikiDecorations';
 import { addColorSwatchDecoration, hexColorAdjustmentExtension } from './helpers/colorSwatches';
 import { codeLineNumberSourceAt, isLongCodeBlockInteractionEffect, longCodeBlockSessionUiExtension } from './helpers/longCodeBlocks';
 import { attachLatexMathViewport, type LatexMathViewportController } from './helpers/latexMathViewport';
@@ -401,7 +406,6 @@ const renderedBlockLineNumberMarker = lineNumberWidgetMarker.of((view, widget, b
   }
   return null;
 });
-const isTableContentLine = (lineText: string): boolean => lineText.includes('|');
 
 type DecorationCollector = Array<Range<Decoration>>;
 type SourceRange = { from: number; to: number };
@@ -1258,11 +1262,12 @@ function addCodeContainerLines(
   builder: DecorationCollector,
   state: EditorState,
   node: SyntaxNode,
-  indent: LiveBlockIndentValue
+  indent: LiveBlockIndentValue,
+  rows?: LiveDecorationScope
 ): void {
   const cssIndent = liveBlockIndentCssValue(indent) ?? '0px';
   const quoted = typeof indent !== 'number' && Boolean(indent.quoteColumns?.length);
-  for (const line of getCodeBlockSourceLines(state, node)) {
+  for (const line of getCodeBlockSourceLines(state, node, rows)) {
     const visibleColumns = line.prefixColumns - line.quoteDepth;
     builder.push(Decoration.line({ attributes: {
       class: 'meo-md-code-container-line' + (quoted ? ' meo-md-quoted-code-block' : ''),
@@ -1396,7 +1401,7 @@ class FootnoteReferenceWidget extends UiLanguageSensitiveWidget {
       event.stopPropagation();
       const viewport = getViewportController(view);
       const isRevealCurrent = viewport?.beginNavigationReveal();
-      view.dispatch({ selection: { anchor: this.definitionFrom } });
+      view.dispatch({ selection: { anchor: this.definitionFrom }, annotations: Transaction.userEvent.of('select.footnote') });
       if (viewport && isRevealCurrent) viewport.revealPosition(this.definitionFrom, { y: 'center' }, isRevealCurrent);
       else view.dispatch({ effects: editorScrollIntoView(this.definitionFrom, { y: 'center' }) });
       view.focus();
@@ -1454,7 +1459,7 @@ class FootnoteBacklinkWidget extends UiLanguageSensitiveWidget {
       event.stopPropagation();
       const viewport = getViewportController(view);
       const isRevealCurrent = viewport?.beginNavigationReveal();
-      view.dispatch({ selection: { anchor: this.referenceFrom } });
+      view.dispatch({ selection: { anchor: this.referenceFrom }, annotations: Transaction.userEvent.of('select.footnote') });
       if (viewport && isRevealCurrent) viewport.revealPosition(this.referenceFrom, { y: 'center' }, isRevealCurrent);
       else view.dispatch({ effects: editorScrollIntoView(this.referenceFrom, { y: 'center' }) });
       view.focus();
@@ -2172,7 +2177,8 @@ function buildDecorationRanges(state: EditorState, previous?: DecorationSet, cha
     if (node.name === 'Table') { renderedTableRanges.push({ from: node.from, to: node.to }); return false; }
   } });
   else renderedTableRanges.push(...collectRenderedTableRanges(state, getLiveRenderedBlocks(state)));
-  if (scope) for (const block of detectTableBlocks(state, scope)) {
+  const fallbackTables = fallbackTableCandidates(state, scope);
+  if (scope) for (const block of fallbackTables) {
     const from = state.doc.line(block.startLineNo).from, to = state.doc.line(block.endLineNo).to;
     if (!isInsideCodeBlock(tree, from) && !overlapsParsedTableRange(from, to, renderedTableRanges)) renderedTableRanges.push({ from, to });
   }
@@ -2360,12 +2366,17 @@ function buildDecorationRanges(state: EditorState, previous?: DecorationSet, cha
         const sourceDecorationStart = ranges.length;
         const indentColumns = getLiveBlockIndent(state, node.from, node.node);
         const lastCodeLine = getCodeBlockLastLine(state, node.node);
-        addLineClass(ranges, state, node.from, lastCodeLine.to, lineStyleDecos.codeBlock);
-        addBlockIndentLines(ranges, state, node.from, lastCodeLine.to, indentColumns);
-        addCodeContainerLines(ranges, state, node.node, indentColumns);
-        ranges.push(lineStyleDecos.codeBlockStart.range(state.doc.lineAt(node.from).from));
-        ranges.push(lineStyleDecos.codeBlockEnd.range(lastCodeLine.from));
-        if (node.name === 'FencedCode') {
+        const rows = scope && isLineLocalFence(state, node.node) ? scope : undefined;
+        const from = Math.max(node.from, rows?.from ?? node.from);
+        // addLineClass takes an exclusive end. Include a blank final visible row.
+        const to = rows ? Math.min(lastCodeLine.to, rows.to + 1) : lastCodeLine.to;
+        addLineClass(ranges, state, from, to, lineStyleDecos.codeBlock);
+        addBlockIndentLines(ranges, state, from, to, indentColumns);
+        addCodeContainerLines(ranges, state, node.node, indentColumns, rows);
+        const openingVisible = !rows || node.from >= rows.from;
+        if (openingVisible) ranges.push(lineStyleDecos.codeBlockStart.range(state.doc.lineAt(node.from).from));
+        if (!rows || lastCodeLine.from <= rows.to) ranges.push(lineStyleDecos.codeBlockEnd.range(lastCodeLine.from));
+        if (openingVisible && node.name === 'FencedCode') {
           const codeInfo = getFencedCodeInfo(state, node);
           const mermaidEditing = isGraphBlockLanguage(state, codeInfo) && getMermaidBlockMode(
             state, state.doc.lineAt(node.from).from, state.doc.lineAt(Math.max(node.to - 1, node.from)).to
@@ -2388,13 +2399,13 @@ function buildDecorationRanges(state: EditorState, previous?: DecorationSet, cha
             return;
           }
         }
-        addCodeLanguageLabel(ranges, state, node, activeLines);
+        if (openingVisible) addCodeLanguageLabel(ranges, state, node, activeLines);
         if (node.name === 'CodeBlock') {
           ranges.push(lineStyleDecos.indentedCodeBlockStart.range(state.doc.lineAt(node.from).from));
           ranges.push(lineStyleDecos.indentedCodeBlockEnd.range(lastCodeLine.from));
         }
-        addCodeBlockLineNumbers(ranges, state, node);
-        addCopyCodeButton(ranges, state, node);
+        addCodeBlockLineNumbers(ranges, state, node, rows);
+        if (openingVisible) addCopyCodeButton(ranges, state, node);
       }
 
       if (node.name === 'Emphasis') {
@@ -2783,7 +2794,7 @@ function buildDecorationRanges(state: EditorState, previous?: DecorationSet, cha
     );
   }
 
-  addFallbackTableDecorations(ranges, state, tree, parsedTableRanges, diagnostics, scope);
+  addFallbackTableDecorations(ranges, state, tree, fallbackTables, parsedTableRanges, diagnostics, scope);
   addRawFileUrlDecorations(ranges, state, tree, inlineSource.intersects, frontmatter, scope);
   // Source prose and rendered blocks consume the same task-marker width delta.
   for (const line of scopedDocumentLines(state, scope)) {
@@ -3007,8 +3018,8 @@ function collectCodeBlockLines(state: EditorState, tree: Tree, scope?: LiveDecor
         return;
       }
 
-      const startLineNo = state.doc.lineAt(node.from).number;
-      const endLineNo = state.doc.lineAt(Math.max(node.to - 1, node.from)).number;
+      const startLineNo = Math.max(scope?.fromLine ?? 1, state.doc.lineAt(node.from).number);
+      const endLineNo = Math.min(scope?.toLine ?? state.doc.lines, state.doc.lineAt(Math.max(node.to - 1, node.from)).number);
       for (let lineNo = startLineNo; lineNo <= endLineNo; lineNo += 1) {
         lines.add(lineNo);
       }
@@ -3214,8 +3225,7 @@ class LatexMathWidget extends UiLanguageSensitiveWidget {
         const widget = wrapper.__meoLatexMathWidget!;
         if (!widget.editing) {
           const line = view.state.doc.line(Math.min(widget.startLine + 1, view.state.doc.lines));
-          const range = collectDocumentMathRanges(view.state).find(range => range.fencedDisplay
-            && view.state.doc.lineAt(range.from).from === widget.anchor);
+          const range = readFencedDisplayMathRanges(view.state).find(range => view.state.doc.lineAt(range.from).from === widget.anchor);
           const source = range && getDisplayMathSource(view.state, range);
           enterBlockSource(view, { kind: 'math', from: widget.anchor, to: widget.blockTo }, event.clientY - view.defaultLineHeight / 2, () => {
             view.dispatch({ selection: { anchor: source?.from ?? line.from } });
@@ -4035,7 +4045,10 @@ function projectInputCodeBlockLines(
       if (from === to && value.spec.attributes?.class?.split(/\s+/).includes('meo-md-code-container-line')) containerLine = value;
     });
     const additions: Range<Decoration>[] = [];
-    for (let lineNumber = nextFirstContentLine; lineNumber <= nextLastContentLine; lineNumber += 1) {
+    const band = node && isLineLocalFence(transaction.startState, node) ? getLivePresentationBand(transaction.state) : undefined;
+    const firstRow = band ? Math.max(nextFirstContentLine, nextDocument.lineAt(band.from).number) : nextFirstContentLine;
+    const lastRow = band ? Math.min(nextLastContentLine, nextDocument.lineAt(band.to).number) : nextLastContentLine;
+    for (let lineNumber = firstRow; lineNumber <= lastRow; lineNumber += 1) {
       const line = nextDocument.line(lineNumber);
       additions.push(codeBlockLineNumberDecoration(
         lineNumber - nextFirstContentLine + 1,
@@ -4055,8 +4068,8 @@ function projectInputCodeBlockLines(
     }
     const projectedClasses = new Set(['meo-md-code-line-numbered', lineStyleDecos.codeBlock.spec.class]);
     if (fenced) {
-      additions.push(lineStyleDecos.codeBlock.range(nextStartLine.from));
-      if (hasClosingFence) additions.push(lineStyleDecos.codeBlock.range(nextEndLine.from));
+      if (!band || nextStartLine.from >= band.from) additions.push(lineStyleDecos.codeBlock.range(nextStartLine.from));
+      if (hasClosingFence && (!band || nextEndLine.from <= band.to)) additions.push(lineStyleDecos.codeBlock.range(nextEndLine.from));
     }
     if (node?.name === 'CodeBlock') {
       for (const decoration of [lineStyleDecos.codeBlock, lineStyleDecos.codeBlockStart,
@@ -4150,6 +4163,21 @@ function rebuildLiveSelectionBlocks(decorations: DecorationSet, transaction: Tra
   return withMarkdownSyntaxSnapshot(state, tree, () => rebuildLiveSelectionWithSyntax(decorations, transaction, tree));
 }
 
+// Rendered blocks are ordered by line. A viewport jump can activate hundreds
+// of rows, so query the overlapping displays instead of scanning every formula
+// once for each entering row. Keep the index tied to the immutable block list.
+const displayLineIndexes = new WeakMap<readonly LiveRenderedBlock[], ReturnType<typeof indexOrderedSourceRanges<SourceRange>>>();
+function displayLineIndex(blocks: readonly LiveRenderedBlock[]) {
+  let index = displayLineIndexes.get(blocks);
+  if (!index) {
+    const lines: SourceRange[] = [];
+    for (const block of blocks) if (block.kind === 'math') lines.push({ from: block.startLine, to: block.endLine });
+    index = indexOrderedSourceRanges(lines);
+    displayLineIndexes.set(blocks, index);
+  }
+  return index;
+}
+
 function rebuildLiveSelectionWithSyntax(decorations: DecorationSet, transaction: Transaction, tree: Tree): DecorationSet | undefined {
   const before = transaction.startState, state = transaction.state;
   const bandChanged = livePresentationBandChanged(transaction);
@@ -4195,6 +4223,7 @@ function rebuildLiveSelectionWithSyntax(decorations: DecorationSet, transaction:
   includeChangedRange(previousMath?.searchReveal, nextMath?.searchReveal);
   includeChangedRange(getHtmlEditingRange(before), getHtmlEditingRange(state));
   includeChangedRange(blockReadingFocusAt(before), blockReadingFocusAt(state));
+  const scopes: SourceRange[] = [];
   if (bandChanged) {
     const entering: SourceRange[] = [];
     if (previousWindow && nextWindow) {
@@ -4211,28 +4240,36 @@ function rebuildLiveSelectionWithSyntax(decorations: DecorationSet, transaction:
     for (const range of entering) tree.iterate({ ...range, enter(node) {
       if (node.name === 'Document') return;
       if (node.to <= range.from || node.from >= range.to) return false;
+      if (isLineLocalPresentation(state, node.node)) {
+        // The band can move entirely within one paragraph or source fence.
+        // Rebuild every entering row, including code numbers, colors and links.
+        scopes.push({ from: state.doc.lineAt(Math.max(node.from, range.from)).from,
+          to: state.doc.lineAt(Math.min(node.to, range.to)).to });
+        return false;
+      }
       active.add(state.doc.lineAt(node.from).number);
       active.add(state.doc.lineAt(node.to).number);
       return false;
     } });
   }
-  const scopes: SourceRange[] = [];
   const frontmatter = parseFrontmatter(state);
   const details = getDetailsBlocks(state, tree);
   const definitions = parseFootnotes(state).definitions;
-  const displayMathBlocks = getLiveRenderedBlocks(state, { includeSelectedMath: true, tree })
-    .filter(block => block.kind === 'math');
+  const displays = displayLineIndex(getLiveRenderedBlocks(state, { includeSelectedMath: true, tree }));
   // Selection alone opens/closes native formula source. Its gutter must retire
   // the preview's zero-height anchor and hidden rows with the same transaction.
-  if (displayMathBlocks.some(block => [...active].some(line => line >= block.startLine && line <= block.endLine)
-    && isDisplayMathEditing(before, block.startLine, block.endLine)
-      !== isDisplayMathEditing(state, block.startLine, block.endLine))) changedBlockContext = true;
+  for (const line of active) {
+    if (changedBlockContext) break;
+    changedBlockContext = displays.between(line, line).some(({ from, to }) =>
+      isDisplayMathEditing(before, from, to) !== isDisplayMathEditing(state, from, to));
+  }
   const includeRoot = (range: SourceRange): SourceRange => {
     const expanded = { ...range };
     for (const position of [range.from, range.to]) {
       let node = tree.cursor(IterMode.IgnoreMounts).moveTo(position, position === range.from ? 1 : -1).node;
       while (node.parent && node.parent.name !== 'Document') node = node.parent;
-      if (node.name !== 'Document' && node.from <= range.to && node.to >= range.from) {
+      if (node.name !== 'Document' && node.from <= range.to && node.to >= range.from
+        && !(getLivePresentationBand(state) && isLineLocalPresentation(state, node))) {
         expanded.from = Math.min(expanded.from, state.doc.lineAt(node.from).from);
         expanded.to = Math.max(expanded.to, state.doc.lineAt(node.to).to);
         // Native HTML editing also owns the preview widget on the following
@@ -4248,11 +4285,8 @@ function rebuildLiveSelectionWithSyntax(decorations: DecorationSet, transaction:
     // outside its Markdown root. Include it for both $$ and fenced formulas,
     // including a formula at the end of a list/quote/footnote root.
     const firstLine = state.doc.lineAt(expanded.from).number, lastLine = state.doc.lineAt(expanded.to).number;
-    for (const block of displayMathBlocks) {
-      // Block membership is cached as line numbers. Reject distant formulas
-      // before looking up any of their physical lines on this caret operation.
-      if (block.startLine > lastLine || block.endLine < firstLine) continue;
-      const opening = state.doc.line(block.startLine), closing = state.doc.line(block.endLine);
+    for (const block of displays.between(firstLine, lastLine)) {
+      const opening = state.doc.line(block.from), closing = state.doc.line(block.to);
       if (expanded.from > closing.to || expanded.to < opening.from) continue;
       expanded.from = Math.min(expanded.from, opening.from);
       expanded.to = Math.max(expanded.to, closing.number < state.doc.lines
@@ -4321,7 +4355,12 @@ function rebuildLiveSelectionWithSyntax(decorations: DecorationSet, transaction:
         if (!refreshed) return;
         result = refreshed;
       }
-      const advanced = onlyWindow && previousWindow ? window.advance(result, previousWindow, decorations) : undefined;
+      let advanced = onlyWindow && previousWindow ? window.advance(result, previousWindow, decorations) : undefined;
+      if (!bandChanged && transaction.selection && !previousMermaid?.searchReveal && !nextMermaid?.searchReveal
+        && !previousMath?.searchReveal && !nextMath?.searchReveal) {
+        const prior = livePresentationWindow(before, tree);
+        if (prior) advanced = window.projectSelection(result, prior, decorations, merged);
+      }
       if (advanced) result = prepareLiveWidgetPositions(filterDecorationsOutsideMergeConflicts(state, advanced), true);
       else {
         const ranges: Range<Decoration>[] = [];
@@ -4852,11 +4891,117 @@ function restoreLiveDecorationCheckpoint(
     tree: transaction.docChanged ? undefined : previous?.tree });
 }
 
-const liveDecorationField = StateField.define<DecorationSet>({
+// A closed opening section can be rendered before the worker has indexed the
+// rest of a huge document. Keep the short parse in its own state so it can
+// never certify a full-document tree, footnotes, history or widget positions.
+const openingPresentation = StateEffect.define<DecorationSet>();
+const openingSets = new WeakMap<DecorationSet, { through: number; source?: EditorState }>();
+
+function openingDecorations(state: EditorState, through: number): DecorationSet | undefined {
+  const { doc } = state;
+  const selection = sourcePresentationSelection(state);
+  if (doc.length < 1_000_000 || through > 48_000 || selection.ranges.length !== 1) return;
+  const end = doc.line(Math.min(doc.lines, doc.lineAt(through).number + 96)).to;
+  const prefix = doc.sliceString(0, Math.min(64_000, end));
+  // Stop at a natural boundary with some scroll margin. An offscreen table
+  // past that boundary should not hold up a screen of ordinary paragraphs.
+  const images = state.facet(imagePresentationFactoryFacet);
+  let boundary = prefix.search(/\[\^|<(?!a\s+id="[^"\n]+"><\/a>|\/a>)|^<<<<<<</m);
+  for (let pos = prefix.indexOf('!['); pos >= 0 && (boundary < 0 || pos < boundary);) {
+    const endOfLine = prefix.indexOf('\n', pos);
+    if (!images || (pos && prefix[pos - 1] !== '\n') || endOfLine < 0
+      || !isOpeningImageLine(prefix.slice(pos, endOfLine))) {
+      boundary = pos;
+      break;
+    }
+    pos = prefix.indexOf('![', endOfLine);
+  }
+  const cut = prefix.lastIndexOf('\n\n', boundary < 0 ? prefix.length : boundary);
+  if (cut <= through || selection.main.to > cut) return;
+  const text = prefix.slice(0, cut);
+  // A blank line can be inside a multi-line expression or fence. Never
+  // present a truncated widget as a complete block.
+  const delimiters = state.facet(latexDelimitersFacet);
+  if (text.startsWith('---\n') || (text.match(/\$\$/g)?.length ?? 0) % 2
+    || delimiters && text.lastIndexOf('\\[') > text.lastIndexOf('\\]')) return;
+  const mermaid = state.facet(mermaidDiagramPresentationFactoryFacet);
+  const blocks = state.facet(documentBlocksFacet);
+  const sticky = state.facet(tableStickyHeaderAdapterFactoryFacet);
+  const commands = state.facet(tableCommandEnvironmentFacet);
+  const diagrams = state.field(mermaidEditingStateField, false);
+  const reading = blockReadingFocusAt(state);
+  const local = EditorState.create({ doc: text, selection,
+    extensions: [EditorState.tabSize.of(state.tabSize), uiLanguageFacet.of(state.facet(uiLanguageFacet)),
+      // The same caret must mean reading in both the prefix and the full tree.
+      reading && reading.to <= cut ? initialBlockReading(reading) : [],
+      latexDelimitersFacet.of(delimiters), mermaid ? mermaidDiagramPresentationFactoryFacet.of(mermaid) : [],
+      images ? imagePresentationFactoryFacet.of(images) : [],
+      blocks ? documentBlocksFacet.of(blocks) : [],
+      sticky ? tableStickyHeaderAdapterFactoryFacet.of(sticky) : [],
+      commands ? tableCommandEnvironmentFacet.of(commands) : [],
+      // The mounted SVG, camera and edit layout belong to the real editor.
+      // Reuse their identities when the full tree replaces this prefix.
+      diagrams ? mermaidEditingStateField.init(() => diagrams) : [],
+      ...liveModeExtensions({ language: getEditorMarkdownLanguage(delimiters) })] });
+  const tree = resolvedSyntaxTree(local);
+  if (!markdownStructureAvailable(local, tree)) return;
+  for (let node = tree.topNode.lastChild; node; node = node.lastChild) {
+    if (node.name === 'FencedCode' && (node.lastChild?.name !== 'CodeMark'
+      || node.lastChild.from <= local.doc.lineAt(node.from).to)) return;
+  }
+  const result = local.field(liveDecorationField);
+  if (isEmptyDecorationSet(result)) return;
+  openingSets.set(result, { through, source: local });
+  return result;
+}
+
+export function presentOpeningLiveSection(view: EditorView): boolean {
+  const { state, viewport } = view;
+  if (viewport.from !== 0 || state.field(liveDecorationField, false) === undefined
+    || prepareBackgroundMarkdownPresentation(state)) return false;
+  const decorations = openingDecorations(state, viewport.to);
+  if (!decorations) return false;
+  view.dispatch({ effects: [openingPresentation.of(decorations), shikiRefreshEffect.of(null)] });
+  return true;
+}
+
+const liveDecorationField: StateField<DecorationSet> = StateField.define<DecorationSet>({
   create(state: EditorState): DecorationSet {
     return safeBuildDecorations(state, Decoration.none, 'create');
   },
   update(decorations: DecorationSet, transaction: Transaction): DecorationSet {
+    const opening = transaction.effects.find(effect => effect.is(openingPresentation));
+    if (opening) return opening.value;
+    const section = openingSets.get(decorations);
+    if (section && !prepareBackgroundMarkdownPresentation(transaction.state)) {
+      const { through, source } = section;
+      if (!transaction.docChanged && !transaction.reconfigured) {
+        const state = transaction.state;
+        const selection = sourcePresentationSelection(state);
+        const diagramChanged = transaction.effects.some(isMermaidPresentationEffect);
+        if (!diagramChanged && !transaction.selection && !transaction.effects.some(effect =>
+          effect.is(setLivePointerSelectionActiveEffect) || isBlockInteractionEffect(effect))) return decorations;
+        // A held pointer keeps the same presentation until release. A caret
+        // move inside this prefix only needs a local selection transaction.
+        if (source && !diagramChanged && selection.ranges.length === 1 && selection.main.to <= source.doc.length
+          && blockReadingFocusAt(state) === blockReadingFocusAt(source)) {
+          if (source.selection.eq(selection)) return decorations;
+          const local = source.update({ selection }).state;
+          const updated = local.field(liveDecorationField);
+          if (!isEmptyDecorationSet(updated)) {
+            openingSets.set(updated, { through, source: local });
+            return updated;
+          }
+        }
+      }
+      const upto = transaction.changes.mapPos(through, 1);
+      const updated = openingDecorations(transaction.state, upto);
+      if (updated) return updated;
+      // Retain unaffected lines if a new marker needs global resolution.
+      const mapped = decorations.map(transaction.changes);
+      if (!isEmptyDecorationSet(mapped)) openingSets.set(mapped, { through: upto });
+      return mapped;
+    }
     if (!transaction.docChanged && !transaction.selection && !transaction.reconfigured
       && transaction.effects.some(effect => effect.is(refreshLiveInputEditingPreviewEffect))) {
       const metadata = liveDecorationMetadata.get(transaction.startState);
@@ -5167,50 +5312,15 @@ function buildLiveLineNumberMarkers(state: EditorState): RangeSet<GutterMarker> 
   return builder.finish();
 }
 
-const fallbackTableCache = new WeakMap<EditorState['doc'], Array<{ startLineNo: number; endLineNo: number }>>();
-function detectTableBlocks(state: EditorState, scope?: LiveDecorationScope): Array<{ startLineNo: number; endLineNo: number }> {
-  const cached = !scope && fallbackTableCache.get(state.doc);
-  if (cached) return cached;
-  const blocks: Array<{ startLineNo: number; endLineNo: number }> = [];
-  let scannedThrough = 1;
-  for (const delimiterLine of scopedDocumentLines(state, scope)) {
-    const lineNo = delimiterLine.number;
-    if (lineNo <= scannedThrough) continue;
-    const delimiterText = delimiterLine.text;
-    if (!canRepairMarkdownTableDelimiter(parseBlockLinePrefix(delimiterText).content)) continue;
-    const commonIndent = parseBlockLinePrefix(delimiterText, state.tabSize).prefix;
-
-    const headerLineNo = lineNo - 1;
-    const headerLine = state.doc.line(headerLineNo);
-    const headerText = headerLine.text;
-    if (parseBlockLinePrefix(headerText, state.tabSize).prefix !== commonIndent) continue;
-    if (!isTableContentLine(headerText)) continue;
-
-    let endLineNo = lineNo;
-    for (let rowLineNo = lineNo + 1; rowLineNo <= state.doc.lines; rowLineNo += 1) {
-      const rowLine = state.doc.line(rowLineNo);
-      const rowText = rowLine.text;
-      if (!isTableContentLine(rowText)) break;
-      if (parseBlockLinePrefix(rowText, state.tabSize).prefix !== commonIndent) break;
-      endLineNo = rowLineNo;
-    }
-
-    blocks.push({ startLineNo: headerLineNo, endLineNo });
-    scannedThrough = endLineNo;
-  }
-  if (!scope) fallbackTableCache.set(state.doc, blocks);
-  return blocks;
-}
-
 function addFallbackTableDecorations(
   builder: DecorationCollector,
   state: EditorState,
   tree: Tree,
+  tableBlocks: ReturnType<typeof fallbackTableCandidates>,
   parsedTableRanges: ReadonlyArray<SourceRange>,
   diagnostics: EditorDiagnostic[] = [],
   scope?: LiveDecorationScope
 ): void {
-  const tableBlocks = detectTableBlocks(state, scope);
   for (const block of tableBlocks) {
     if (scope && (block.endLineNo < scope.fromLine || block.startLineNo > scope.toLine)) continue;
     const from = state.doc.line(block.startLineNo).from;
@@ -5304,11 +5414,17 @@ function isInsideCodeBlock(tree: Tree, pos: number): boolean {
   return false;
 }
 
-const liveLineNumberMarkerField = StateField.define<RangeSet<GutterMarker>>({
+const liveLineNumberMarkerField: StateField<RangeSet<GutterMarker>> = StateField.define<RangeSet<GutterMarker>>({
   create(state: EditorState): RangeSet<GutterMarker> {
+    // The placeholder tree has no rendered rows. Discovering tables here
+    // would walk the full document before the opening band can be drawn.
+    if (!prepareBackgroundMarkdownPresentation(state)) return RangeSet.empty;
     return buildLiveLineNumberMarkers(state);
   },
   update(markers: RangeSet<GutterMarker>, transaction: Transaction): RangeSet<GutterMarker> {
+    const opening = openingSets.get(transaction.state.field(liveDecorationField));
+    if (opening) return opening.source?.field(liveLineNumberMarkerField)
+      ?? (transaction.docChanged ? markers.map(transaction.changes) : markers);
     if (localLiveSelectionUpdates.has(transaction.state) && !livePresentationBandChanged(transaction)) return markers;
     if (isMappedLiveInputRefresh(transaction) || shouldDeferLiveInputDerivedWork(transaction)) {
       return transaction.docChanged ? markers.map(transaction.changes) : markers;
@@ -5353,9 +5469,12 @@ function buildStyledLineNumberMarkers(state: EditorState): RangeSet<GutterMarker
   return builder.finish();
 }
 
-const styledLineNumberMarkerField = StateField.define<RangeSet<GutterMarker>>({
+const styledLineNumberMarkerField: StateField<RangeSet<GutterMarker>> = StateField.define<RangeSet<GutterMarker>>({
   create: buildStyledLineNumberMarkers,
   update(markers, transaction) {
+    const opening = openingSets.get(transaction.state.field(liveDecorationField));
+    if (opening) return opening.source?.field(styledLineNumberMarkerField)
+      ?? (transaction.docChanged ? markers.map(transaction.changes) : markers);
     if (isMappedLiveInputRefresh(transaction) || shouldDeferLiveInputDerivedWork(transaction)) return transaction.docChanged ? markers.map(transaction.changes) : markers;
     if (!transaction.docChanged && !isLiveInputDerivedWorkRefresh(transaction)
       && !livePresentationBandChanged(transaction) && !syntaxTreeChanged(transaction)) return markers;
@@ -5394,9 +5513,14 @@ const editorMarkdownLanguages = editorBaseMarkdownParsers.map(editorBaseMarkdown
 export const getEditorMarkdownLanguage = (latexDelimiters = false) => editorMarkdownLanguages[Number(latexDelimiters)]!;
 export const editorMarkdownLanguage = getEditorMarkdownLanguage();
 
-export function liveModeExtensions(options: { readonly largeDocument?: boolean; readonly language?: Extension } = {}): Extension[] {
+export function liveModeExtensions(options: {
+  readonly largeDocument?: boolean;
+  readonly language?: Extension;
+  readonly initialViewport?: SourceRange;
+} = {}): Extension[] {
   return [
     ...liveInputDerivedWorkExtensions(options),
+    openingHighlightSource.of(state => openingSets.get(state.field(liveDecorationField))?.source),
     // The side canvas already follows native source updates in its own measure
     // pass. Only in-flow editing widgets need an input checkpoint transaction.
     liveInputEditingPreview.of(state => hasLiveWidgetEditingPreview(state.field(liveDecorationField))),
@@ -5415,7 +5539,7 @@ export function liveModeExtensions(options: { readonly largeDocument?: boolean; 
       || !!preparedMarkdownStructure(state) || markdownStructureAvailable(state)),
     // Seed changed-line conflict proofs before any Live presentation reader.
     ...mergeConflictSourceExtensions(),
-    ...(options.largeDocument ? liveViewportPresentationExtensions() : []),
+    ...(options.largeDocument ? liveViewportPresentationExtensions(options.initialViewport) : []),
     options.language ?? editorMarkdownLanguage,
     options.largeDocument ? viewportSyntaxHighlighting(liveHighlightStyle, {
       // Accepted Live presentation already hides markers and styles link text.
@@ -5443,6 +5567,7 @@ export function liveModeExtensions(options: { readonly largeDocument?: boolean; 
     renderedBlockLineNumberMarker,
     ...longCodeBlockSessionUiExtension(),
     ...blockStickyHeaderExtension(),
+    ViewPlugin.define(view => ({ destroy: observeRenderedBlockImageAvailability(view.dom) })),
     liveLineNumberMarkerField,
     styledLineNumberMarkerField,
     ...detailsBlockLiveExtensions()

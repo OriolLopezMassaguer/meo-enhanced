@@ -1,4 +1,11 @@
-export type ProtocolErrorCode = 'operation-failed' | 'timeout' | 'stale-revision';
+const protocolErrorCodes = [
+  'operation-failed', 'timeout', 'stale-revision', 'save-rejected', 'save-read-failed', 'save-mismatch'
+] as const;
+export type ProtocolErrorCode = typeof protocolErrorCodes[number];
+
+function isProtocolErrorCode(code: unknown): code is ProtocolErrorCode {
+  return protocolErrorCodes.some(candidate => candidate === code);
+}
 
 export type ProtocolError = {
   readonly code: ProtocolErrorCode;
@@ -15,7 +22,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function decodeProtocolError(value: unknown): ProtocolError | null {
   if (!isRecord(value)
-    || (value.code !== 'operation-failed' && value.code !== 'timeout' && value.code !== 'stale-revision')
+    || !isProtocolErrorCode(value.code)
     || typeof value.message !== 'string'
     || value.message.length === 0) {
     return null;

@@ -110,7 +110,8 @@ const importPreset = () => {
   dialogs.push([source]);
   return owner.perform({ action: 'import', language: 'zh-CN' });
 };
-assert.deepEqual(await importPreset(), { changed: true });
+const imported = { changed: true, importedName: manifest.name };
+assert.deepEqual(await importPreset(), imported);
 assert.deepEqual(dialogOptions.at(-1), { canSelectFiles: false, canSelectFolders: true, canSelectMany: false, title: '选择预设文件夹' });
 const original = owner.get('user:native-test')!;
 assert.deepEqual(original.controls.htmlComments, { mode: 'fixed', value: true });
@@ -231,7 +232,7 @@ put(cssUri, css);
 confirmations.push(undefined);
 assert.deepEqual(await importPreset(), { changed: false });
 assert.deepEqual(snapshot(savedDirectory), beforeUpdate, 'Canceling a duplicate-ID update preserves files');
-assert.deepEqual(await importPreset(), { changed: true });
+assert.deepEqual(await importPreset(), imported);
 assert.deepEqual(owner.disabled(), [original.id], 'Updating keeps visibility instead of enabling hidden presets');
 await owner.perform({ action: 'setEnabled', preset: original.id, enabled: true, language: 'en' });
 assert.deepEqual(owner.disabled(), []);
@@ -243,13 +244,13 @@ const exportedManifest = [...entries.keys()].find(file => file.startsWith(export
 assert.equal(text(TestUri.file(path.join(path.dirname(exportedManifest), 'styles/light.css'))), css);
 assert.equal(JSON.parse(text(TestUri.file(exportedManifest))).themes.light.css, 'styles/light.css');
 dialogs.push([TestUri.file(path.dirname(exportedManifest))]);
-assert.deepEqual(await owner.perform({ action: 'import', language: 'en' }), { changed: true }, 'Exported folders can be imported directly without changing selection');
+assert.deepEqual(await owner.perform({ action: 'import', language: 'en' }), imported, 'Exported folders can be imported directly without changing selection');
 put(TestUri.joinPath(source, 'preset.json'), JSON.stringify(manifest));
 await assert.rejects(importPreset(), /exactly one/);
 entries.delete(TestUri.joinPath(source, 'preset.json').fsPath);
 entries.delete(manifestUri.fsPath);
 put(TestUri.joinPath(source, 'preset.json'), JSON.stringify(manifest));
-assert.deepEqual(await importPreset(), { changed: true }, 'Plain preset.json folders are accepted');
+assert.deepEqual(await importPreset(), imported, 'Plain preset.json folders are accepted');
 entries.delete(TestUri.joinPath(source, 'preset.json').fsPath);
 put(manifestUri, JSON.stringify(manifest));
 

@@ -42,7 +42,7 @@ const pageId = 'page_actions';
   assert.deepEqual(messages, [
     { type: 'draftChanged', pageId, text: 'local draft', baseVersion: 3, receiptVersion: 1 },
     {
-      type: 'applyChanges',
+      type: 'applyChanges', requestId: `${pageId}:1`,
       baseVersion: 3,
       changes: [{ from: 0, to: 8, insert: 'local draft' }]
     }
@@ -144,7 +144,7 @@ const pageId = 'page_actions';
     { type: 'draftChanged', pageId, text: 'XbCdeY', baseVersion: 2, receiptVersion: 2 },
     { type: 'draftChanged', pageId, text: 'XbCDeY', baseVersion: 3, receiptVersion: 3 },
     {
-      type: 'applyChanges', baseVersion: 3,
+      type: 'applyChanges', requestId: `${pageId}:1`, baseVersion: 3,
       changes: [{ from: 0, to: 1, insert: 'X' }, { from: 5, to: 6, insert: 'Y' }]
     },
     { type: 'draftChanged', pageId, text: 'XbCDeY', baseVersion: 3, terminal: true, receiptVersion: 3 }

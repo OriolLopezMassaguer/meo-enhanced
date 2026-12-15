@@ -55,6 +55,14 @@ async function main(): Promise<void> {
         parent, text: line.repeat(count), initialMode: 'source', onApplyChanges() {}
       });
       try {
+        let idleSearchEvents = 0;
+        const countIdleEvent = () => { idleSearchEvents++; };
+        editor.view.dom.addEventListener('meo-search-state-change', countIdleEvent);
+        editor.view.dispatch({ selection: { anchor: 1 } });
+        editor.view.dispatch({ selection: { anchor: 0 } });
+        for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame);
+        editor.view.dom.removeEventListener('meo-search-state-change', countIdleEvent);
+        if (idleSearchEvents) throw new Error('Idle selection changes notified table search consumers');
         const measure = (window as any).__countSearchDecorations;
         const queryWork = measure(() => editor.setSearchQuery('needle'));
         const selectionWork = measure(() => editor.findNext('needle', { focusEditor: false }));
@@ -63,6 +71,16 @@ async function main(): Promise<void> {
         editor.revealSelection(last, last + 6, { focusEditor: false, align: 'center' });
         for (let frame = 0; frame < 6; frame++) await new Promise(requestAnimationFrame);
         const lastMark = editor.view.dom.querySelector('.meo-search-match-active');
+        const doc = editor.view.state.doc;
+        const lineAt = doc.lineAt;
+        let anchorReads = 0;
+        doc.lineAt = function (position: number) { anchorReads++; return lineAt.call(this, position); };
+        try {
+          const anchor = editor.getSearchAnchor();
+          if (anchor?.line !== count || anchor.occurrence !== 0) throw new Error('Lost the last source hit');
+          editor.setSearchAnchor(anchor);
+          if (anchorReads > 2) throw new Error('Reading/restoring a hit visited ' + anchorReads + ' lines');
+        } finally { delete doc.lineAt; }
         return { queryWork, selectionWork, active, total: editor.countMatches('needle'),
           lastActive: lastMark?.textContent, lastPosition: lastMark ? editor.view.posAtDOM(lastMark) : null, last };
       } finally { editor.destroy(); }
@@ -74,6 +92,35 @@ async function main(): Promise<void> {
     assert.ok(searchWork.queryWork < 500 && searchWork.selectionWork < 500,
       `search decoration work must be bounded by the viewport: ${JSON.stringify(searchWork)}`);
     console.log(`Viewport search: ${searchWork.queryWork} marks on query, ${searchWork.selectionWork} on selection, ${searchWork.total} matches`);
+
+    await page.evaluate(() => {
+      const editor = (window as any).__createInputCursorEditor({
+        parent: document.getElementById('search')!, text: 'x x\nx\n\nx x', initialMode: 'source', onApplyChanges() {}
+      });
+      try {
+        const check = (line: number, occurrence: number) => {
+          const anchor = editor.getSearchAnchor();
+          if (anchor?.line !== line || anchor.occurrence !== occurrence) throw new Error('Unexpected hit ' + JSON.stringify(anchor));
+        };
+        editor.setSearchQuery('x');
+        editor.setSearchAnchor({ line: 4, occurrence: 8 });
+        check(4, 1);
+        for (const line of [0, 3, 1.5, 9]) editor.setSearchAnchor({ line, occurrence: 0 });
+        check(4, 1);
+        if (editor.findNext('x').current !== 1 || editor.findPrevious('x').current !== 5) throw new Error('Hit wrap');
+        const options = { regex: { key: editor.view.state.doc, matches: [
+          { start: 0, end: 0 }, { start: 3, end: 3 }, { start: 6, end: 6 }, { start: 10, end: 10 }
+        ] } };
+        editor.setSearchQuery('^|$', options);
+        editor.setSearchAnchor({ line: 1, occurrence: 1 });
+        check(1, 1);
+        if (editor.findNext('^|$', options).current !== 3) throw new Error('Empty hit did not advance');
+        check(3, 0);
+        editor.setSearchAnchor({ line: 4, occurrence: 0 });
+        check(4, 0);
+        if (editor.findNext('^|$', options).current !== 1) throw new Error('Empty hit did not wrap');
+      } finally { editor.destroy(); }
+    });
 
     const navigationText = Array.from({ length: 80 }, (_, index) => {
       if (index === 3 || index === 5 || index === 59) return `line ${index + 1} needle`;

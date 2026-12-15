@@ -7,17 +7,19 @@ import { decodeDocumentStatistics, type DocumentStatisticsMessage } from './docu
 import { decodeSidebarOutlineHostEvent, decodeSidebarOutlineMessage, type SidebarOutlineHostEvent, type SidebarOutlineMessage } from './sidebarOutline';
 import { decodePreviewFontsRequest, decodePreviewFontsResponse, type PreviewFontsRequest, type PreviewFontsResponse } from './previewFonts';
 import { decodeImageIntrinsicSizesEvent, type ImageIntrinsicSizesEvent } from './imageDimensions';
-import { decodeEditorServiceRequest, decodeEditorServiceResponse, type EditorServiceRequest, type EditorServiceResponse } from './editorServices';
+import { decodeEditorServiceRequest, decodeEditorServiceResponse, type EditorServiceMessage, type EditorServiceResponse } from './editorServices';
 import { decodeSaveDocumentCopyRequest, decodeDocumentCopyResponse, type SaveDocumentCopyRequest, type DocumentCopyResponse } from './documentCopy';
 import { decodeSaveDocumentAsRequest, decodeDocumentSaveAsResponse, type SaveDocumentAsRequest, type DocumentSaveAsResponse } from './documentSaveAs';
 import { decodeSaveImageFromClipboardRequest, decodeSavedImagePathResponse, type SaveImageFromClipboardRequest, type SavedImagePathResponse } from './clipboardImageSave';
+import { decodeMarkdownlintEvent, type MarkdownlintEvent } from './markdownlint';
 import { decodeDiagnosticsChangedEvent, type DiagnosticsChangedEvent } from './diagnostics';
 import { decodeDocumentSyncCommand, decodeDocumentSyncMessage, type DocumentSyncCommand, type DocumentSyncMessage } from './documentSync';
 import { decodeDocumentRevisionRequest, decodeDocumentRevisionResponse, decodeSaveDocumentRevisionRequest, decodeSaveDocumentRevisionResponse, type DocumentRevisionRequest, type DocumentRevisionResponse, type SaveDocumentRevisionRequest, type SaveDocumentRevisionResponse } from './documentSession';
 import { decodeFlushDocumentEditsRequest, decodeFlushDocumentEditsResponse, type FlushDocumentEditsRequest, type FlushDocumentEditsResponse } from './documentSaveFlush';
 import { decodeEditorCommand, type EditorCommand } from './editorCommands';
 import { decodeUpdateEditingPreferencesRequest, decodeUpdatedEditingPreferencesResponse, decodeEditingPreferencesChangedEvent, type UpdateEditingPreferencesRequest, type UpdatedEditingPreferencesResponse, type EditingPreferencesChangedEvent } from './editingPreferences';
-import { decodeExportSnapshotRequest, decodeExportSnapshotResponse, type ExportSnapshotRequest, type ExportSnapshotResponse } from './exportSnapshot';
+import { decodeExportSnapshotRequest, decodeExportSnapshotResponse, decodeExportSnapshotReview, type ExportSnapshotRequest, type ExportSnapshotResponse, type ExportSnapshotReview } from './exportSnapshot';
+import { decodeSourceSelectionRequest, decodeSourceSelectionResponse, type SourceSelectionRequest, type SourceSelectionResponse } from './sourceSelection';
 import { decodeGitBaselineChangedEvent, type GitBaselineChangedEvent } from './git';
 import { decodeHostConfigurationEvent, type HostConfigurationEvent } from './hostConfigurationEvents';
 import { decodeHostEditorEvent, type HostEditorEvent } from './hostEditorEvents';
@@ -47,7 +49,7 @@ export type WebviewToHostMessage =
   | UpdateUiColorsRequest
   | PreviewPresetRequest
   | ImageLocationRequest
-  | EditorServiceRequest
+  | EditorServiceMessage
   | ReadyMessage
   | DocumentSyncCommand
   | SaveDocumentRevisionRequest
@@ -65,6 +67,8 @@ export type WebviewToHostMessage =
   | PreviewRenderRequest
   | PreviewDocumentRequest
   | ExportSnapshotResponse
+  | ExportSnapshotReview
+  | SourceSelectionResponse
   | BlockExportResponse;
 
 export type HostToWebviewMessage =
@@ -94,6 +98,7 @@ export type HostToWebviewMessage =
   | HostConfigurationEvent
   | UpdatedEditingPreferencesResponse
   | EditingPreferencesChangedEvent
+  | MarkdownlintEvent
   | DiagnosticsChangedEvent
   | ResolvedImageSrcResponse
   | ResolvedWikiLinksResponse
@@ -104,6 +109,7 @@ export type HostToWebviewMessage =
   | PreviewRenderResponse
   | PreviewDocumentResponse
   | ExportSnapshotRequest
+  | SourceSelectionRequest
   | BlockExportRequest
   | GitBaselineChangedEvent;
 
@@ -138,6 +144,8 @@ export function decodeWebviewToHostMessage(value: unknown): WebviewToHostMessage
     ?? decodePreviewRenderRequest(value)
     ?? decodePreviewDocumentRequest(value)
     ?? decodeExportSnapshotResponse(value)
+    ?? decodeExportSnapshotReview(value)
+    ?? decodeSourceSelectionResponse(value)
     ?? decodeBlockExportResponse(value);
 }
 
@@ -145,7 +153,8 @@ export function decodeHostToWebviewMessage(value: unknown): HostToWebviewMessage
   const imageDimensions = decodeImageIntrinsicSizesEvent(value);
   if (imageDimensions) return imageDimensions;
   if (value && typeof value === 'object' && 'type' in value && value.type === 'openPreviewPresetSettings') return { type: 'openPreviewPresetSettings' };
-  return decodeHtmlStylesChanged(value)
+  return decodeSourceSelectionRequest(value)
+    ?? decodeHtmlStylesChanged(value)
     ?? decodeResolvedHtmlStylesResponse(value)
     ?? decodeWorkspaceDocumentsResponse(value)
     ?? decodeDocumentOperationRequest(value)
@@ -170,6 +179,7 @@ export function decodeHostToWebviewMessage(value: unknown): HostToWebviewMessage
     ?? decodeHostConfigurationEvent(value)
     ?? decodeUpdatedEditingPreferencesResponse(value)
     ?? decodeEditingPreferencesChangedEvent(value)
+    ?? decodeMarkdownlintEvent(value)
     ?? decodeDiagnosticsChangedEvent(value)
     ?? decodeResolvedImageSrcResponse(value)
     ?? decodeResolvedWikiLinksResponse(value)

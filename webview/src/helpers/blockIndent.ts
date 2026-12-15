@@ -79,18 +79,26 @@ export function getLiveListBlockIndentColumns(
 export function getLiveBlockIndent(
   state: EditorState,
   from: number,
-  syntaxNode: SyntaxNode | null = null
+  syntaxNode: SyntaxNode | null = null,
+  line = state.doc.lineAt(from)
 ): LiveBlockIndent {
-  const line = state.doc.lineAt(from);
-  const definition = parseFootnotes(state).definitions.find((candidate) => (
-    candidate.isPrimary &&
-    candidate.number !== null &&
-    line.from > candidate.lineFrom &&
-    line.from <= candidate.lineTo
-  ));
+  // Definitions are disjoint and collected in source order, including their
+  // continuation lines. A fence can belong only to its nearest predecessor.
+  const definitions = parseFootnotes(state).definitions;
+  let low = 0, high = definitions.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (definitions[mid]!.lineFrom < line.from) low = mid + 1;
+    else high = mid;
+  }
+  const preceding = definitions[low - 1];
+  const definition = preceding?.isPrimary && preceding.number !== null && line.from <= preceding.lineTo ? preceding : undefined;
   const isCode = syntaxNode?.name === 'CodeBlock' || syntaxNode?.name === 'FencedCode';
+  if (isCode && syntaxNode.from === line.from && syntaxNode.parent?.name === 'Document') {
+    return { columns: 0, footnoteNumber: definition?.number ?? null };
+  }
   const prefix = parseBlockLinePrefix(isCode ? line.text.slice(0, syntaxNode!.from - line.from) : line.text, state.tabSize);
-  const containerColumns = isCode ? getCodeContainerColumns(state, syntaxNode!) : prefix.columns;
+  const containerColumns = isCode ? getCodeContainerColumns(state, syntaxNode!, line) : prefix.columns;
   const baseline = definition ? 4 : 0;
   const quoteColumns = prefix.quoteColumns.map((column) => Math.max(0, column - baseline));
   const listColumns = isCode ? containerColumns : getLiveListBlockIndentColumns(state, from, syntaxNode);

@@ -166,7 +166,7 @@ try {
   });
   await check('Pointer source copy releases an earlier keyboard action highlight', async () => {
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } }));
-    await click('.meo-copy-code-btn'); await page.mouse.move(5, 10); await settle();
+    await click('.meo-export-mermaid .meo-block-more'); await click('.meo-copy-code-btn'); await page.mouse.move(5, 10); await settle();
     assert.equal(await frame().$eval('.meo-preview-code-actions', node => getComputedStyle(node).opacity), '0');
   });
   for (const group of ['.meo-export-math-display', '.meo-export-code-block-wrap']) {

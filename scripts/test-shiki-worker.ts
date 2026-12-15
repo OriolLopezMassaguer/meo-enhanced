@@ -6,7 +6,7 @@ import { sharedShikiWasmPlugin } from './shiki-wasm-plugin.mjs';
 
 const build = await Bun.build({
   entrypoints: ['scripts/test-shiki-worker-entry.ts'], target: 'browser', format: 'esm',
-  splitting: true, outdir: 'tmp/shiki-worker-fixture', plugins: [sharedShikiWasmPlugin('browser')]
+  splitting: true, metafile: true, outdir: 'tmp/shiki-worker-fixture', plugins: [sharedShikiWasmPlugin('browser')]
 });
 assert.ok(build.success, build.logs.map(String).join('\n'));
 const chunks = new Map(build.outputs.map(output => [path.basename(output.path), output]));
@@ -89,6 +89,41 @@ try {
     }
   }
   assert.equal(wasmRequests, 3, 'Each Webview shares one binary across worker surfaces; the foreground reference loads its own engine');
+  // Hold the Markdown response. The other Source grammars must already be
+  // requested, even when the first module has not finished downloading.
+  const cold = await browser.newPage();
+  let releaseMarkdown!: () => void;
+  const held = new Promise<void>(resolve => { releaseMarkdown = resolve; });
+  try {
+    const grammar = (id: string) => {
+      const match = Object.entries(build.metafile.outputs).find(([, value]) =>
+        value.entryPoint?.replaceAll('\\', '/').endsWith('/langs/dist/' + id + '.mjs'));
+      assert.ok(match, 'Missing grammar ' + id);
+      return new URL(path.basename(match[0]), server.url).href;
+    };
+    const markdown = grammar('markdown');
+    const pending = new Set(['markdown', 'yaml', 'html', 'html-derivative'].map(grammar));
+    await cold.setCacheEnabled(false);
+    await cold.goto(server.url.href);
+    await cold.setRequestInterception(true);
+    const requested = Promise.withResolvers<void>();
+    cold.on('request', async request => {
+      pending.delete(request.url());
+      if (!pending.size) requested.resolve();
+      if (request.url() === markdown) await held;
+      if (!request.isInterceptResolutionHandled()) await request.continue();
+    });
+    await cold.evaluate(theme => {
+      const harness = (window as any).shikiWorkerHarness;
+      harness.start(theme, 'source');
+      (window as any).coldSource = harness.request('markdown', '# Heading', 'source');
+    }, darkPlus);
+    const timeout = setTimeout(() => requested.reject(new Error('Missing parallel requests: ' + [...pending])), 5000);
+    try { await requested.promise; } finally { clearTimeout(timeout); }
+    releaseMarkdown();
+    assert.equal(await cold.evaluate(async () =>
+      (await (window as any).coldSource).flat().map((token: any) => token.content).join('')), '# Heading');
+  } finally { releaseMarkdown(); await cold.close(); }
   for (const surfacePage of [reference, foreground, inlineForeground]) {
     await surfacePage.evaluate(() => (window as any).shikiWorkerHarness.stop());
     await surfacePage.close();

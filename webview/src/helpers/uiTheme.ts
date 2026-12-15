@@ -1,3 +1,4 @@
+import { installEditorScrollbars, scrollbarColors } from '../scrollbarStyles';
 import { darkCssVariableOverrides } from '../themes/editorDarkTheme';
 import { lightCssVariableOverrides } from '../themes/editorLightTheme';
 import { defaultUiColors } from '../themes/defaultUiColors';
@@ -102,6 +103,20 @@ const shiftOklch = (value: Rgb, lightness: number, chroma: number): Rgb | null =
 };
 const opaqueRgbPattern = /^rgb\((\d+), (\d+), (\d+)\)$/;
 
+const footnoteTintPercent = 12;
+/** The link color is already opaque sRGB. Match the premultiplied 8-bit
+ * canvas round trip for its translucent tint without starting a canvas on
+ * every cold open. Native CSS colors still use the browser probe below. */
+export function footnoteLinkSurface(link: Rgb, background: Rgb): Rgb {
+  const alphaByte = Math.round(255 * footnoteTintPercent / 100);
+  const alpha = alphaByte / 255;
+  const channel = (index: 0 | 1 | 2) => {
+    const value = Math.round(Math.round(link[index] * alpha) / alpha);
+    return Math.round(value * alpha + background[index] * (1 - alpha));
+  };
+  return [channel(0), channel(1), channel(2)];
+}
+
 // The cache is only a projection of resolved inputs, never theme state. Theme
 // events invalidate it by changing the key; mode switches reuse the same roles.
 let paletteCache: { key: string; roles: Record<string, string>; documentRoles: Record<string, string> } | undefined;
@@ -154,6 +169,7 @@ function createColorTools(appearance: 'light' | 'dark') {
 }
 
 export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean, overrides: UiColorOverrides = {}): void {
+  installEditorScrollbars();
   const style = document.documentElement.style;
   const fallback = appearance === 'light' ? lightCssVariableOverrides : darkCssVariableOverrides;
   const defaults = defaultUiColors[appearance];
@@ -169,12 +185,7 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
 
   try {
     const documentSurface = custom.documentBackground ? sample(custom.documentBackground) : read('editor.background', defaults.documentBackground);
-    // Document and UI carriers are independent. Color previews update CSS only,
-    // leaving native Source tokens and document parsing untouched.
-    style.setProperty('--meo-background', rgb(documentSurface));
-    style.setProperty('--meo-caret-color', caret);
-    // Keep the theme's alpha in the editor and give the HEX picker an opaque swatch.
-    style.setProperty('--meo-ui-caret', rgb(sample(caret, documentSurface)));
+    const caretSwatch = sample(caret, documentSurface);
     const nativeSurface = custom.surface ? sample(custom.surface) : read('editorWidget.background', defaults.surface, documentSurface);
     // Large UI areas share the toolbar's low-chroma family. Native menu fills
     // can have an unrelated, strong tint and are not another default input.
@@ -184,7 +195,7 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
     const success = custom.success ? sample(custom.success) : read('testing.iconPassed', defaults.success, surface);
     const warning = custom.warning ? sample(custom.warning) : read('editorWarning.foreground', defaults.warning, surface);
     const danger = custom.danger ? sample(custom.danger) : read('errorForeground', defaults.danger, surface);
-    const contentSurface = sample(`var(--meo-background, ${rgb(documentSurface)})`, documentSurface);
+    const contentSurface = documentSurface;
     const documentInk = sample('var(--meo-token-foreground-color, var(--meo-content-editor-foreground))', contentSurface);
     const documentDark = luminance(contentSurface) < 0.18;
     const documentTint = documentDark ? white : black;
@@ -230,12 +241,9 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
         blockSurface = pairedCodeSurface ? codeCarrier : contentSurface;
       }
     }
-    document.documentElement.dataset.meoDocumentCodeSurface = pairedCodeSurface ? 'paired' : 'derived';
     // Legacy header/stripe fills were ~1.09/1.05 against the document. Derive
     // this separately so a code-token readability fallback cannot erase them.
     const tableSurface = documentLayer(0, documentDark ? 1.09 : 1.05);
-    document.documentElement.dataset.meoDocumentContrast = contrast(documentInk, contentSurface) < 4.5
-      || documentDark !== (appearance === 'dark') ? 'low' : 'normal';
     // Matches start from the final heading ink. Keep it unchanged when readable,
     // otherwise apply only the existing contrast correction for the menu carrier.
     const contentInput = (kind: 'heading' | 'link', fallbackColor: string): Rgb => highContrast
@@ -243,9 +251,9 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       : sample(`var(--meo-content-${kind}-input, ${color('textLink.foreground', fallbackColor)})`, contentSurface);
     const textEmphasis = custom.textEmphasis ? sample(custom.textEmphasis) : contentInput('heading', defaults.textEmphasis);
     const link = custom.link ? sample(custom.link) : contentInput('link', defaults.link);
-    const footnoteBackground = `color-mix(in srgb, ${rgb(link)} 12%, transparent)`;
+    const footnoteBackground = `color-mix(in srgb, ${rgb(link)} ${footnoteTintPercent}%, transparent)`;
     const contentSurfaces = [contentSurface, inlineSurface, tableSurface];
-    const linkSurfaces = [...contentSurfaces, sample(footnoteBackground, contentSurface)];
+    const linkSurfaces = [...contentSurfaces, footnoteLinkSurface(link, contentSurface)];
     const tint = endpoint([surface]);
     // All ordinary surfaces must admit one shared neutral foreground. Near
     // middle luminance, a fixed hover mix can otherwise cross that boundary.
@@ -267,7 +275,6 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       const selected = nativeSelection ?? compatibleSurface(mix(raised, tint, appearance === 'light' ? 0.10 : 0.17));
       const field = highContrast ? raised : compatibleSurface(mix(raised, appearance === 'light' ? white : black, appearance === 'light' ? 0.30 : 0.08));
       const track = highContrast ? surface : compatibleSurface(mix(surface, tint, appearance === 'light' ? 0.12 : 0.17));
-      const switchOff = mix(raised, tint, appearance === 'light' ? 0.28 : 0.32);
       const surfaces = [surface, raised, field, hover, pressed, track, ...(highContrast ? [] : [selected])];
       const text = fit(foreground, surfaces, 4.55);
       // Gray selection surfaces can lift both text levels to the same minimum.
@@ -277,7 +284,9 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
       const inputSurfaces = [surface, raised, field];
       const placeholderFloor = highContrast ? Math.min(7, minimumContrast(text, inputSurfaces)) : 4.55;
       const placeholder = fit(mix(text, neutral(field), 0.43), inputSurfaces, placeholderFloor);
-      const separator = nativeBorder ?? mix(raised, tint, appearance === 'light' ? 0.13 : 0.12);
+      // One-pixel dividers need more contrast on dark surfaces. Use the actual
+      // panel luminance, since a custom surface may differ from the host mode.
+      const separator = nativeBorder ?? fit(raised, [raised], tint === white ? 1.5 : 1.17);
       const floatBorder = nativeBorder ?? fit(mix(raised, tint, appearance === 'light' ? 0.20 : 0.19), [surface, raised], 1.3);
       const controlBorder = nativeBorder ?? fit(mix(raised, tint, appearance === 'light' ? 0.35 : 0.30), [surface, raised, field], 3.05);
       const accentHover = fit(mix(accent, endpoint([accent]), appearance === 'light' ? 0.08 : 0.06), [endpoint([accent])], 4.55);
@@ -326,15 +335,15 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
         'text-emphasis-selected': fit(contentEmphasis, [selected], 4.55),
         success: semanticColor(success, custom.success), warning: semanticColor(warning, custom.warning), danger: semanticColor(danger, custom.danger),
         'success-emphasis': semanticColor(success, custom.success, [surface, raised, hover]),
-        'danger-emphasis': semanticColor(danger, custom.danger, [surface, raised, hover]),
-        'switch-off': switchOff, 'on-switch-off': fit(mix(text, neutral(raised), 0.20), [switchOff], 3.05)
+        'danger-emphasis': semanticColor(danger, custom.danger, [surface, raised, hover])
       }).map(([role, value]) => [role, rgb(value)]));
       roles['link-background'] = footnoteBackground;
       roles.shadow = appearance === 'light' ? '0 4px 12px rgb(0 0 0 / 14%)' : '0 4px 14px rgb(0 0 0 / 38%)';
       roles.scrim = appearance === 'light' ? 'rgb(0 0 0 / 28%)' : 'rgb(0 0 0 / 45%)';
-      roles.scrollbar = `color-mix(in srgb, ${rgb(text)} 32%, transparent)`;
-      roles['scrollbar-hover'] = `color-mix(in srgb, ${rgb(text)} 48%, transparent)`;
-      roles['scrollbar-active'] = `color-mix(in srgb, ${rgb(text)} 62%, transparent)`;
+      const uiBar = scrollbarColors(neutral(surface)[0], highContrast);
+      roles.scrollbar = uiBar.rest;
+      roles['scrollbar-hover'] = uiBar.hover;
+      roles['scrollbar-active'] = uiBar.active;
       const documentSurfaces = [contentSurface, inlineSurface, blockSurface, tableSurface];
       const documentLine = nativeBorder ?? fit(mix(contentSurface, documentTint, 0.06), [contentSurface, blockSurface, tableSurface], 1.4);
       const blockBorder = nativeBorder ?? fit(documentLine, [blockSurface, contentSurface], documentDark ? 1.75 : 1.65);
@@ -358,8 +367,21 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
         'action-text': actionMuted, 'action-hover-text': actionHover,
         'active-line': highContrast ? contentSurface : mix(contentSurface, documentTint, documentDark ? 0.06 : 0.025)
       }).map(([role, value]) => [role, rgb(value)]));
+      // Source and Live can sit on a document background opposite to the UI.
+      const bar = scrollbarColors(neutral(contentSurface)[0], highContrast);
+      documentRoles['scrollbar-thumb'] = bar.rest;
+      documentRoles['scrollbar-thumb-hover'] = bar.hover;
+      documentRoles['scrollbar-thumb-active'] = bar.active;
       paletteCache = { key, roles, documentRoles };
     }
+    // Publish inherited colors together after the last computed-style probe.
+    // The editor preserves the theme's alpha, the HEX picker needs an opaque swatch.
+    style.setProperty('--meo-background', rgb(documentSurface));
+    style.setProperty('--meo-caret-color', caret);
+    style.setProperty('--meo-ui-caret', rgb(caretSwatch));
+    document.documentElement.dataset.meoDocumentCodeSurface = pairedCodeSurface ? 'paired' : 'derived';
+    document.documentElement.dataset.meoDocumentContrast = contrast(documentInk, contentSurface) < 4.5
+      || documentDark !== (appearance === 'dark') ? 'low' : 'normal';
     for (const [role, value] of Object.entries(paletteCache.roles)) style.setProperty('--meo-ui-' + role, value);
     for (const [role, value] of Object.entries(paletteCache.documentRoles)) style.setProperty('--meo-document-' + role, value);
     // Existing Live consumers share the resolved roles. Store final values so
@@ -403,6 +425,39 @@ export function applyUiTheme(appearance: 'light' | 'dark', matchesHost: boolean,
     ['line-number', 'editorLineNumber.foreground', fallback['--vscode-editorLineNumber-foreground']],
     ['active-line-number', 'editorLineNumber.activeForeground', fallback['--vscode-editor-foreground']]
   ] as const) style.setProperty('--meo-source-' + name, color(id, legacy));
+}
+
+/** Resolve the toast against its actual host, including previews with an independent theme. */
+export function applyToastPalette(card: HTMLElement, background: string, icon: 'success' | 'warning' | 'accent-text'): void {
+  const { sample, endpoint, fit, dispose } = createColorTools('dark');
+  try {
+    const dark = luminance(sample(background)) < 0.18;
+    const highContrast = document.documentElement.dataset.meoUiContrast === 'high';
+    const panel: Rgb = dark ? (highContrast ? black : [56, 58, 62]) : white;
+    const ink = highContrast ? endpoint([panel]) : mixSrgb(panel, endpoint([panel]), dark ? 0.975 : 0.86);
+    const border = highContrast ? ink : mixSrgb(panel, ink, 0.23);
+    const iconColor = fit(sample(`var(--meo-ui-${icon})`), [panel], highContrast ? 7 : 4.55);
+    card.style.setProperty('--meo-ui-toast-surface', rgb(panel));
+    card.style.setProperty('--meo-ui-toast-text', rgb(ink));
+    card.style.setProperty('--meo-ui-toast-icon', rgb(iconColor));
+    card.style.setProperty('--meo-ui-toast-border', rgb(border));
+    card.style.setProperty('--meo-ui-toast-shadow', `0 5px 16px rgb(0 0 0 / ${dark ? 50 : 16}%), 0 1px 3px rgb(0 0 0 / 8%)`);
+  } finally {
+    dispose();
+  }
+}
+
+export function previewScrollbarColors(background: string, highContrast: boolean) {
+  const opaque = opaqueRgbPattern.exec(background);
+  if (opaque) {
+    return scrollbarColors(neutral([Number(opaque[1]), Number(opaque[2]), Number(opaque[3])])[0], highContrast);
+  }
+  const { sample, dispose } = createColorTools('dark');
+  try {
+    return scrollbarColors(neutral(sample(background))[0], highContrast);
+  } finally {
+    dispose();
+  }
 }
 
 export interface DocumentSurfacePaletteInput {
@@ -453,9 +508,10 @@ function applyDocumentSurfacePalette(sidebar: HTMLElement, input: DocumentSurfac
       danger: fit(sample(inputs.danger || rgb(text), background), surfaces, 4.55)
     };
     for (const [role, value] of Object.entries(roles)) sidebar.style.setProperty(prefix + role, rgb(value));
-    for (const [role, amount] of [['scrollbar-thumb', 38], ['scrollbar-thumb-hover', 50], ['scrollbar-thumb-active', 62]] as const) {
-      sidebar.style.setProperty(prefix + role, `color-mix(in srgb, ${rgb(text)} ${amount}%, transparent)`);
-    }
+    const bar = scrollbarColors(neutral(background)[0], highContrast);
+    sidebar.style.setProperty(prefix + 'scrollbar-thumb', bar.rest);
+    sidebar.style.setProperty(prefix + 'scrollbar-thumb-hover', bar.hover);
+    sidebar.style.setProperty(prefix + 'scrollbar-thumb-active', bar.active);
     sidebar.style.setProperty(prefix + 'shadow', `0 8px 28px rgb(0 0 0 / ${dark ? 45 : 16}%)`);
     sidebar.style.colorScheme = dark ? 'dark' : 'light';
     outlinePaletteKeys.set(sidebar, key);

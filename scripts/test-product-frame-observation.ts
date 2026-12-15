@@ -156,7 +156,7 @@ if (process.argv.includes('--browser')) {
       await page.addScriptTag({ path: path.join(tempDir, 'bundle.js') });
 
       const result = await page.evaluate(async () => {
-        const observation = (window as any).ProductFrameObservation;
+        const observation: typeof import('./product-frame-observation') = (window as any).ProductFrameObservation;
         const viewport = document.querySelector<HTMLElement>('#viewport')!;
         const anchor = document.querySelector<HTMLElement>('#anchor')!;
         const trace = await observation.observeContinuousFrames(() => {
@@ -178,11 +178,15 @@ if (process.argv.includes('--browser')) {
           maxFrameCount: 12,
           tolerance: 0.01
         });
-        observation.assertNoDirectionReversal(trace, (sample: any) => sample.anchor.viewportOffset, 0.01);
-        observation.assertAtMostOneAdjustment(trace, (sample: any) => sample.anchor.viewportOffset, 0.01);
+        const anchorOffset = (sample: ProductFrameSample) => {
+          if (!sample.anchor) throw new Error('Missing paragraph anchor in frame trace');
+          return sample.anchor.viewportOffset;
+        };
+        observation.assertNoDirectionReversal(trace, anchorOffset, 0.01);
+        observation.assertAtMostOneAdjustment(trace, anchorOffset, 0.01);
         return {
-          offsets: trace.samples.map((sample: any) => sample.anchor.viewportOffset),
-          timestamps: trace.samples.map((sample: any) => sample.timestamp)
+          offsets: trace.samples.map(anchorOffset),
+          timestamps: trace.samples.map(sample => sample.timestamp)
         };
       });
 

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
+import sharp from 'sharp';
 import { closeTestBrowser, findBrowserExecutable, launchTestBrowser } from './browser-test-helpers';
 import exportRuntime from '../src/export/runtime';
 import { createPreviewDocument } from '../src/export/previewDocument';
@@ -125,6 +126,72 @@ try {
   });
   assert.deepEqual(retainedMedia, { pastMountBand: true, retained: true, released: true },
     'Measured heights can shrink the mount band without discarding nearby media. Distant media must still be released.');
+  stage = 'long paragraph inline source geometry';
+  const inline = exportRuntime.renderPreviewDocument({ sourceDocumentPath: '/fixture/lines.md', uiLanguage: 'en',
+    layout: 'side', markdownText: Array.from({ length: 2_000 }, (_, index) => index === 999
+      ? '中间 **bold** [link](file.md) ' + 'wrapped text '.repeat(20) : 'Reading line ' + (index + 1)).join('\n') });
+  const joined = exportRuntime.renderPreviewDocument({ sourceDocumentPath: '/fixture/joined.md', uiLanguage: 'en',
+    layout: 'side', preset: 'github-readme', markdownText: 'First line  \nnext\n**same row**' });
+  const gaps = exportRuntime.renderPreviewDocument({ sourceDocumentPath: '/fixture/gaps.md', uiLanguage: 'en',
+    layout: 'side', markdownText: Array.from({ length: 2_001 }, (_, i) => i >= 999 && i <= 1_002
+      ? '<span hidden>Hidden text</span>' : 'Visible row ' + (i + 1)).join('\n') });
+  const band = await page.evaluate(({ html, joined, gaps }) => {
+    const frame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;inset:0;width:420px;height:360px';
+    document.body.append(frame);
+    try {
+      const doc = frame.contentDocument!;
+      doc.open(); doc.write('<!doctype html><style>body,p{margin:0;font:16px/24px sans-serif}</style>'
+        + '<main class="meo-export-doc">' + html + '</main>'); doc.close();
+      const create = doc.createRange.bind(doc);
+      const selection = doc.getSelection()!, selected = create();
+      selected.selectNodeContents(doc.querySelector('strong')!);
+      selection.removeAllRanges(); selection.addRange(selected);
+      let ranges = 0, bounds = 0;
+      doc.createRange = () => {
+        ranges++;
+        const range = create(), rect = range.getBoundingClientRect.bind(range);
+        range.getBoundingClientRect = () => { bounds++; return rect(); };
+        return range;
+      };
+      const geometry = (window as any).__createPreviewSourceGeometry(doc);
+      const snapshots = [1, 1000, 1999].map(line => {
+        const entry = geometry.entries.find((row: any) => row.start === line && row.end === line);
+        const target = geometry.measure(entry);
+        doc.scrollingElement!.scrollTop = Math.max(0, target.top - 60);
+        const top = doc.scrollingElement!.scrollTop;
+        const rows = geometry.viewport(top, 360);
+        const found = rows.find((row: any) => row.element === entry.element);
+        return { line, exact: found?.top === target.top && found?.bottom === target.bottom,
+          top: target.top, wrapped: target.bottom - target.top > 30 };
+      });
+      const picked = selection.toString();
+      // A soft break may share a visual row with the next source range.
+      // Preserve all ties on the neighbouring row used for interpolation.
+      doc.querySelector('main')!.innerHTML = joined;
+      doc.scrollingElement!.scrollTop = 0;
+      const shared = (window as any).__createPreviewSourceGeometry(doc).viewport(0, 12)
+        .filter((row: any) => row.start === row.end).map((row: any) => row.start);
+      // A row containing only hidden HTML has no sortable text rectangle.
+      // Probe across the midpoint and immediately after a run of such rows.
+      doc.querySelector('main')!.innerHTML = gaps;
+      const sparse = (window as any).__createPreviewSourceGeometry(doc);
+      const neighbours = [2, 1004].map(line => {
+        const entry = sparse.entries.find((row: any) => row.start === line && row.end === line);
+        return sparse.viewport(sparse.measure(entry).top + 4, 7)
+          .filter((row: any) => row.start === row.end).map((row: any) => row.start);
+      });
+      return { snapshots, ranges, bounds, selection: picked, shared, neighbours };
+    } finally { frame.remove(); }
+  }, { html: inline.html, joined: joined.html, gaps: gaps.html });
+  assert.deepEqual(band.snapshots.map(row => [row.line, row.exact, row.wrapped]),
+    [[1, true, false], [1000, true, true], [1999, true, false]]);
+  assert.equal(band.snapshots[1]!.top, 999 * 24);
+  assert.equal(band.selection, 'bold');
+  assert.deepEqual(band.shared, [1, 2, 3]);
+  assert.deepEqual(band.neighbours, [[1, 2, 3], [999, 1004, 1005]]);
+  assert.ok(band.ranges <= 3 && band.bounds < 300,
+    'Source geometry must not retain a Range per line or measure a whole paragraph on scroll: ' + JSON.stringify(band));
   stage = 'collapsed source geometry';
   const disclosure = exportRuntime.renderPreviewDocument({ sourceDocumentPath: '/fixture/disclosure.md', uiLanguage: 'en',
     markdownText: '<details open>\n<summary>Outer</summary>\n<details>\n<summary>Inner</summary>\n\n'
@@ -278,6 +345,29 @@ try {
   });
   assert.ok(supersededNavigation, 'a late Ctrl+End result must not override a newer Ctrl+Home intent');
   assert.deepEqual(await page.evaluate(() => (window as any).__windowErrors), [], 'superseded block failures must not fail the current reading window');
+  stage = 'plain document boundary keys';
+  const nativeKeys = await page.evaluate(() => {
+    const doc = (window as any).__windowFrame.contentDocument as Document;
+    const input = doc.body.appendChild(doc.createElement('input'));
+    const press = (target: Element, shiftKey = false) =>
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', shiftKey, bubbles: true, cancelable: true }));
+    const result = [press(input), press(doc.body, true)];
+    input.remove();
+    return result;
+  });
+  assert.deepEqual(nativeKeys, [true, true], 'text controls and Shift+End must retain native selection behavior');
+  for (const key of ['End', 'Home']) {
+    await page.evaluate(key => {
+      const doc = (window as any).__windowFrame.contentDocument;
+      doc.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    }, key);
+    await page.waitForFunction(key => {
+      const doc = (window as any).__windowFrame.contentDocument;
+      const scroll = doc.scrollingElement;
+      const distance = key === 'Home' ? scroll.scrollTop : scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+      return distance < 2 && doc.querySelector(key === 'Home' ? 'h1' : '#complete-tail');
+    }, {}, key);
+  }
   for (const block of [750, 2500, 4999, 2]) {
     const result = await page.evaluate(async block => {
       const scope = window as any;
@@ -357,6 +447,7 @@ try {
   windowDocument.dispose();
   stage = 'production window transport, search and source navigation';
   const controllerDocuments = new Map<string, ReturnType<typeof createPreviewDocument>>();
+  const requestedCounts: boolean[] = [];
   await page.exposeFunction('__previewControllerHost', async (message: any) => {
     if (message.type === 'requestPreviewRender') {
       const options = { markdownText: message.text, sourceDocumentPath: '/fixture/controller.md', uiLanguage: 'en' as const,
@@ -371,6 +462,9 @@ try {
     }
     if (message.type === 'requestPreviewDocument') {
       const parsed = controllerDocuments.get(message.documentId);
+      if (message.operation.kind === 'search' && message.operation.query === 'needle-2500') {
+        requestedCounts.push(message.operation.includeBlockCounts !== false);
+      }
       return { type: 'previewDocumentResult', requestId: message.requestId, documentId: message.documentId,
         result: parsed ? { ok: true, value: await parsed.run(message.operation) }
           : { ok: false, error: { message: 'Preview document expired', code: 'failed' } } };
@@ -403,6 +497,87 @@ try {
   });
   assert.ok(await page.evaluate(() => (window as any).__previewMessages.some((message: any) => message.type === 'requestPreviewRender' && message.window)),
     'large production Preview must request a reading window');
+  stage = 'deep Preview windows keep their logical source across the browser height limit';
+  // Rectangles can be correct even when a full-height ancestor clips every
+  // child at a large scroll offset. Check actual painted text as well.
+  await page.exposeFunction('__deepPreviewInk', async () => {
+    const image = await page.screenshot({ clip: { x: 2, y: 2, width: 150, height: 200 } });
+    const { channels } = await sharp(image).stats();
+    return channels.every(channel => channel.min < 60 && channel.max > 195);
+  });
+  for (const bands of [20, 12_000]) {
+    const results = await page.evaluate(async bands => {
+      const frame = document.createElement('iframe');
+      frame.style.cssText = 'position:fixed;inset:0;width:800px;height:400px;border:0;z-index:30';
+      document.body.append(frame);
+      const doc = frame.contentDocument!;
+      const preview: Document = (window as any).__previewController.host.querySelector('iframe').contentDocument;
+      doc.open(); doc.write('<!doctype html><main></main>'); doc.close();
+      for (const style of preview.querySelectorAll('style')) doc.head.append(style.cloneNode(true));
+      doc.body.style.cssText = 'margin:0;padding:0;font:16px/24px sans-serif;color:black;background:white';
+      const root = doc.querySelector('main')!, scroll = doc.scrollingElement!;
+      // Realistic code bands exceed Chromium's layout range without allocating a million DOM rows.
+      const blocks = Array.from({ length: bands + 160 }, (_, index) => {
+        const code = index < bands, sourceLine = Math.min(index, bands) * 128 + Math.max(0, index - bands) + 1;
+        return { index, sourceLine, sourceEndLine: sourceLine + (code ? 127 : 0),
+          kind: code ? 'code_band' : 'paragraph_open', sourceCharacters: code ? 2_000 : 10 };
+      });
+      const chunk = (index: number) => ({ index, hasMermaid: false,
+        html: `<div style="height:${index < bands ? 3072 : 40}px;color:black;background:white">Block ${index}</div>` });
+      const target = bands + 68, anchorLine = blocks[target]!.sourceLine;
+      const requests: number[] = [];
+      const viewport = (window as any).__createPreviewViewport(root, {
+        id: 'deep', anchorLine, blocks, headings: [], chunks: Array.from({ length: 20 }, (_, i) => chunk(target + i))
+      }, {
+        request: async (_id: string, op: { indices: number[] }) => {
+          requests.push(op.indices.length);
+          return { kind: 'blocks', chunks: op.indices.map(chunk) };
+        },
+        mutate: (run: () => void) => run(), changed: () => {}, error: (error: unknown) => { throw error; },
+        reveal: (element: HTMLElement, block: ScrollLogicalPosition) => element.scrollIntoView({ block }), writeClipboard: async () => {}
+      });
+      const row = (index: number) => root.querySelector<HTMLElement>(`[data-meo-preview-block="${index}"]`);
+      const witness = (index: number) => {
+        const node = row(index), box = node?.getBoundingClientRect();
+        const anchor = box && viewport.readAnchor(box.top + 10);
+        return { index, visible: Boolean(box && box.bottom > 0 && box.top < frame.clientHeight),
+          mapped: Boolean(anchor?.rendered && anchor.sourceRange.startLine === blocks[index]!.sourceLine),
+          mounted: root.querySelectorAll('[data-meo-preview-block]').length };
+      };
+      try {
+        await viewport.whenReady();
+        const initial = witness(target), ink = await (window as any).__deepPreviewInk();
+        await viewport.ensure({ block: Math.floor(bands / 2) });
+        await viewport.whenReady();
+        const middle = witness(Math.floor(bands / 2));
+        await viewport.ensure({ line: anchorLine });
+        await viewport.whenReady();
+        const returned = witness(target);
+        const jumps = [];
+        for (const fraction of [0.2, 0.8, 0.5]) {
+          scroll.scrollTop = (scroll.scrollHeight - frame.clientHeight) * fraction;
+          await viewport.whenReady();
+          const y = frame.clientHeight / 2;
+          const hit = doc.elementFromPoint(60, y)?.closest<HTMLElement>('[data-meo-preview-block]');
+          const index = Number(hit?.dataset.meoPreviewBlock);
+          const anchor = viewport.readAnchor(y);
+          jumps.push({ fraction, index, visible: Boolean(hit), mapped: Boolean(hit && anchor?.rendered
+            && anchor.sourceRange.startLine === blocks[index]!.sourceLine
+            && Math.abs(viewport.position(index) - scroll.scrollTop - hit.getBoundingClientRect().top) < 2) });
+        }
+        scroll.scrollTop = scroll.scrollHeight;
+        await viewport.whenReady();
+        const end = witness(blocks.length - 1);
+        scroll.scrollTop = 0;
+        await viewport.whenReady();
+        return { ink, states: [initial, middle, returned, end, witness(0)], jumps, requests };
+      } finally { viewport.dispose(); frame.remove(); }
+    }, bands);
+    assert.ok(results.ink && results.states.every(state => state.visible && state.mapped && state.mounted < 100)
+      && results.jumps.every(jump => jump.visible && jump.mapped)
+      && results.requests.every(size => size <= 128),
+      `Preview must paint and resolve the requested rows with bounded work (${bands} bands): ${JSON.stringify(results)}`);
+  }
   stage = 'source alignment retains painted content until the destination is ready';
   const pendingProjection = await page.evaluate(async () => {
     const scope = window as any, controller = scope.__previewController;
@@ -527,12 +702,18 @@ try {
   });
   const productionWindow = await page.evaluate(() => {
     const scope = window as any, controller = scope.__previewController;
-    return { nodes: controller.host.querySelector('iframe').contentDocument.querySelectorAll('*').length,
+    const doc = controller.host.querySelector('iframe').contentDocument;
+    const ruler = doc.querySelector('.meo-preview-search-overview-ruler');
+    const active = ruler?.querySelector('.meo-preview-search-overview-ruler-marker.is-active')?.getBoundingClientRect();
+    return { nodes: doc.querySelectorAll('*').length, ruler: !!ruler?.querySelector('canvas')
+      && active?.height === 3 && active.top >= 0 && active.bottom <= doc.defaultView.innerHeight,
       anchor: controller.getSearchAdapter().getSearchAnchor(), errors: scope.__previewBridgeErrors };
   });
   assert.ok(productionWindow.nodes < 2000, `production window retained ${productionWindow.nodes} nodes`);
   assert.deepEqual(productionWindow.errors, []);
   assert.equal(productionWindow.anchor.line, 5003);
+  assert.ok(productionWindow.ruler, 'the current hit remains visible on the document-wide ruler after mounting its band');
+  assert.deepEqual(requestedCounts, [true, false], 'a search step retains the exact counts already delivered for the query');
   stage = 'expired document recovery retries after a failed replacement render';
   const expiredRecovery = await page.evaluate(async () => {
     const scope = window as any, controller = scope.__previewController;

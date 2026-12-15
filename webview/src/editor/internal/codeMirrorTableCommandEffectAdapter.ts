@@ -14,6 +14,7 @@ type RestoreInteractionEffect = Extract<TableCommandEffect, { readonly type: 're
 
 export type CodeMirrorTableCommandEffectAdapterOptions = {
   resolveTarget(tableId: string): TableCommandEditorTarget | null;
+  whileReplacing(tableId: string, tableFrom: number, run: () => void): void;
   reportError(error: unknown): void;
   dispose(): void;
 };
@@ -47,9 +48,14 @@ export function createCodeMirrorTableCommandEffectAdapter(
     const plan = target.buildAtomicCommandTransaction({ command: effect.command, target: effect.target });
     if (plan.restoreInteraction) pendingRestores.set(effect.commandId, plan.restoreInteraction);
     executeTableCellCommitBoundary(plan.confirmations ?? [], () => {
-      if (!plan.transaction) return;
+      const { transaction, replacementTableFrom } = plan;
+      if (!transaction) return;
       for (const confirmation of plan.confirmations ?? []) confirmation.applied = true;
-      const dispatch = () => target.view.dispatch({ userEvent: 'input.table-command', ...plan.transaction! });
+      const dispatch = () => {
+        const apply = () => target.view.dispatch({ userEvent: 'input.table-command', ...transaction });
+        if (replacementTableFrom === undefined) apply();
+        else options.whileReplacing(effect.target.tableId, replacementTableFrom, apply);
+      };
       if (plan.preserveViewport) target.preserveViewport(dispatch);
       else dispatch();
       plan.afterDispatch?.();

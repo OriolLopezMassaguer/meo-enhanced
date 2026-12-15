@@ -70,10 +70,10 @@ async function main() {
       }
       hostText = nextText;
       hostVersion += 1;
-      await page.evaluate(({ text, version }) => {
-        window.dispatchEvent(new MessageEvent('message', { data: { type: 'applied', version } }));
+      await page.evaluate(({ text, version, requestId }) => {
+        window.dispatchEvent(new MessageEvent('message', { data: { type: 'applied', requestId, version } }));
         window.dispatchEvent(new MessageEvent('message', { data: { type: 'docChanged', text, version } }));
-      }, { text: hostText, version: hostVersion });
+      }, { text: hostText, version: hostVersion, requestId: message.requestId });
       return hostText;
     };
 

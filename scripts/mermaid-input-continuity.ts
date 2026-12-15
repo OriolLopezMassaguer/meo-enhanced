@@ -55,6 +55,7 @@ export async function checkFencedMathPendingStructure(browser: Browser, bundle: 
     });
     await page.click('.meo-math-source-actions .meo-copy-code-btn');
     assert.deepEqual(await page.evaluate(() => (window as any).mathCopiedSource), ['x=42123'], 'Copy must read the same current source as the early preview');
+    await page.click('.meo-math-source-actions .meo-block-more');
     await page.click('.meo-math-source-actions .meo-select-all-code-btn');
     assert.equal(await page.evaluate(() => {
       const state = (window as any).mathPendingEditor.view.state;
@@ -472,15 +473,42 @@ export async function checkMermaidEditingControlStability(browser: Browser, bund
         assert.deepEqual(copiedWhilePending, [], label + ': pending source discovery must not overwrite the clipboard with empty text');
         await page.waitForFunction(() => document.querySelector('svg[data-control-source*="PendingAlpha1234"]')
           && !document.querySelector('[data-meo-mermaid-rendering="true"]'));
-        await page.click('.meo-mermaid-toolbar .meo-copy-code-btn');
+        // The inline toolbar may be outside the viewport while its floating
+        // counterpart is clickable. Hover the presented toolbar without scrolling.
+        const hover = await page.evaluate(() => {
+          const button = document.querySelector('.meo-block-sticky-header:not([hidden]) .meo-mermaid-toolbar .meo-block-more')
+            ?? document.querySelector('.meo-mermaid-toolbar .meo-block-more');
+          const bounds = button?.getBoundingClientRect();
+          return bounds && { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+        });
+        assert.ok(hover, label + ': Mermaid actions must be mounted');
+        await page.mouse.move(hover.x, hover.y);
+        await page.mouse.click(hover.x, hover.y);
+        const copyPoint = await page.waitForFunction(() => {
+          for (const button of document.querySelectorAll('.meo-mermaid-toolbar .meo-block-menu:popover-open .meo-copy-code-btn')) {
+            const bounds = button.getBoundingClientRect();
+            const x = bounds.left + bounds.width / 2;
+            const y = bounds.top + bounds.height / 2;
+            if (bounds.width && bounds.height && button.contains(document.elementFromPoint(x, y))) return { x, y };
+          }
+          return null;
+        }, { timeout: 5000 });
+        const hit = await copyPoint.jsonValue();
+        await copyPoint.dispose();
+        assert.ok(hit);
+        await page.mouse.click(hit.x, hit.y);
         assert.ok(await page.evaluate(() => (window as any).copiedSources.at(-1)?.includes('PendingAlpha1234')),
           label + ': settled copy uses the latest complete source');
       }
       await page.evaluate(() => { const view = (window as any).controlsEditor.view, from = view.state.doc.toString().indexOf('Alpha');
         view.dispatch({ changes: { from, to: from + 5, insert: 'INVALID' }, userEvent: 'input.type' }); });
       await page.waitForSelector('.meo-mermaid-error-badge');
-      await page.waitForFunction(() => [...document.querySelectorAll('.meo-mermaid-toolbar .meo-copy-image-btn')].every(button =>
-        button.getAttribute('aria-disabled') === 'true' && getComputedStyle(button).opacity === '0.4'));
+      await page.waitForFunction(() => {
+        const actions = document.querySelectorAll('.meo-mermaid-toolbar .meo-block-menu > .meo-copy-image-btn');
+        return actions.length > 0 && [...actions].every(button =>
+          button.getAttribute('aria-disabled') === 'true' && !button.hasAttribute('data-meo-transient-unavailable')
+          && getComputedStyle(button).opacity === '0.45');
+      });
     } finally { await page.evaluate(() => (window as any).controlsEditor?.destroy()); await page.close(); }
   }
   console.log('Mermaid editing controls stayed stable across ordinary/optimized input, both layouts and sticky headers');
@@ -541,7 +569,9 @@ export async function checkMermaidInputContinuity(browser: Browser, bundle: stri
       await page.evaluate(() => {
         const g = window as any;
         g.continuitySamples = []; g.continuityIds = new WeakMap(); let nextId = 0, frame = 0;
-        const probe = document.createElement('div'); probe.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none'; document.body.append(probe);
+        const probe = document.createElement('div');
+        probe.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;z-index:2147483647;pointer-events:none';
+        document.body.append(probe);
         g.continuityObserver = new ResizeObserver(() => setTimeout(() => {
           const svg = document.querySelector<SVGElement>('.meo-mermaid-editing-preview .meo-mermaid-block svg');
           if (!svg) { g.continuitySamples.push({ frame, missing: true }); return; }
@@ -550,7 +580,13 @@ export async function checkMermaidInputContinuity(browser: Browser, bundle: stri
           g.continuitySamples.push({ frame, id: g.continuityIds.get(svg), label: svg.querySelector('.nodeLabel')?.textContent, width: box.width, height: box.height });
         }, 0));
         g.continuityObserver.observe(probe);
-        function tick() { probe.style.width = `${1 + frame++ % 2}px`; g.continuityFrame = requestAnimationFrame(tick); }
+        function tick() {
+          const parity = frame++ % 2;
+          probe.style.width = `${1 + parity}px`;
+          // The geometry probe also requests a real paint outside the diagram.
+          probe.style.backgroundColor = parity ? '#000' : '#fff';
+          g.continuityFrame = requestAnimationFrame(tick);
+        }
         g.continuityFrame = requestAnimationFrame(tick);
       });
       await page.waitForFunction(() => { const samples = (window as any).continuitySamples; return samples.length >= 3 && samples.slice(-3).every((sample: any) => !sample.missing && sample.label === 'Alpha'); });
@@ -574,7 +610,7 @@ export async function checkMermaidInputContinuity(browser: Browser, bundle: stri
         assert.ok(Math.max(...group.map(sample => sample.width)) - Math.min(...group.map(sample => sample.width)) <= 0.5);
         assert.ok(Math.max(...group.map(sample => sample.height)) - Math.min(...group.map(sample => sample.height)) <= 0.5);
       }
-      assert.ok(painted.length >= 3);
+      assert.ok(painted.length >= 3, `${layout}/${large}: observed only ${painted.length} compositor frames`);
       for (const png of painted) {
         const { data, info } = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
         let pixels = 0;

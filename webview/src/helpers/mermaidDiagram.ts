@@ -1,7 +1,10 @@
 import { mountGraphCanvasPointer } from './graphCanvasPointer';
+import { hasOpeningFlowchart, isDefaultFlowchart as canPrepareMermaidWhileScrolling } from '../../../src/foundation/mermaidFlowchart';
+import { abandonMermaidRuntimeLoadAttempt, importMermaidRuntime, nextMermaidRuntimeLoadUrl, preloadElkSource } from '../adapters/mermaidOpening';
 import { createGraphBlockControls } from './graphBlockControls';
 import { WidgetType, type EditorView } from '@codemirror/view';
-import type { EditorState } from '@codemirror/state';
+import { EditorState } from '@codemirror/state';
+import { markdownLanguage } from '@codemirror/lang-markdown';
 import type { SyntaxNodeRef } from '@lezer/common';
 import type { MermaidConfig } from 'mermaid';
 import { getMermaidColorVariables, getMermaidPalette } from '../../../src/shared/mermaidPalette';
@@ -9,8 +12,8 @@ import { mermaidLabelThemeCss } from '../../../src/shared/mermaidLabelStyles';
 import { getViewportController } from './viewportController';
 import { observeReadingViewport, type ReadingViewportObserver } from '../editor/readingViewportObserver';
 import { applyLiveBlockIndent, getCodeBlockSourceLines } from './blockIndent';
-import { getFencedCodeBodyRange } from './markdownSyntax';
-import type { MermaidDiagramRenderRequest } from '../application/mermaidDiagramRenderResources';
+import { getFencedCodeBodyRange, getFencedCodeInfo } from './markdownSyntax';
+import type { MermaidDiagramRenderRequest, MermaidDiagramRenderResources } from '../application/mermaidDiagramRenderResources';
 import type {
   MermaidDiagramPresentationConsumer,
   MermaidDiagramPresentationHandle
@@ -76,11 +79,7 @@ type MermaidFullscreenSession = {
 };
 
 export const MERMAID_EDITOR_CONFIG_KEY = 'editor-v1';
-/** These use the pinned common DOM renderer and its off-thread default layout.
- * Explicit configuration and other engines keep their original gesture gate. */
-export function canPrepareMermaidWhileScrolling(source: string): boolean {
-  return source.length <= 32_768 && /^\s*(?:flowchart|graph)\b/i.test(source) && !/%%\{/.test(source);
-}
+export { canPrepareMermaidWhileScrolling };
 const MERMAID_MATH_CLASS = 'meoMath';
 const MERMAID_DIAGRAM_START_RE =
   /^(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|mindmap|timeline|gitGraph|quadrantChart|requirementDiagram|c4Context|xychart(?:-beta)?|sankey-beta|block-beta|packet-beta|radar-beta)\b/i;
@@ -128,7 +127,7 @@ export function getCachedMermaidPreviewHeight(
 ): number | null {
   const key = mermaidPreviewHeightKey(
     diagramText,
-    getMermaidThemeConfig().signature,
+    getMermaidThemeSignature(),
     startLine,
     mermaidLayoutSignature(view.contentDOM)
   );
@@ -258,6 +257,9 @@ function getThemeCssColor(
   if (!value) {
     return normalizeMermaidColor(fallback, '#ffffff');
   }
+  // The UI palette already writes resolved, opaque sRGB channels. Avoid
+  // inserting a probe into the document for every widget and cache lookup.
+  if (/^rgb\(\d{1,3} \d{1,3} \d{1,3}\)$/.test(value)) return normalizeMermaidColor(value, fallback);
   return normalizeMermaidColor(resolveCssColor(value, fallback, property), fallback);
 }
 
@@ -279,15 +281,20 @@ function isMermaidDarkTheme(background: string): boolean {
   return isProbablyDarkColor(background);
 }
 
-function getMermaidThemeConfig(): { signature: string; config: MermaidRuntimeConfig } {
+function readMermaidTheme() {
   const rootStyles = getComputedStyle(document.documentElement);
   const bodyStyles = getComputedStyle(document.body);
   const fontFamily = rootStyles.getPropertyValue('--meo-font-live').trim() || bodyStyles.fontFamily;
   const background = getThemeCssColor('--meo-code-background', bodyStyles.backgroundColor || '#ffffff');
   const darkMode = isMermaidDarkTheme(background);
+  return { fontFamily, background, darkMode };
+}
+
+function getMermaidThemeSignature(): string {
+  const { fontFamily, background, darkMode } = readMermaidTheme();
   const palette = getMermaidPalette(darkMode);
   const { nodeBackground, foreground, border } = palette;
-  const signature = [
+  return [
     background,
     nodeBackground,
     foreground,
@@ -301,46 +308,45 @@ function getMermaidThemeConfig(): { signature: string; config: MermaidRuntimeCon
     fontFamily,
     darkMode ? 'dark' : 'light'
   ].join('|');
+}
 
+function getMermaidThemeConfig(): MermaidRuntimeConfig {
+  const { fontFamily, background, darkMode } = readMermaidTheme();
+  const palette = getMermaidPalette(darkMode);
   return {
-    signature,
-    config: {
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: 'base',
-      look: 'classic',
+    startOnLoad: false,
+    securityLevel: 'strict',
+    theme: 'base',
+    look: 'classic',
+    fontFamily,
+    themeVariables: {
+      ...getMermaidColorVariables({ ...palette, background }),
+      sequenceNumberColor: darkMode ? palette.chartTextColor : '#ffffff',
+      ...Object.fromEntries(palette.chartColors.map((color, index) => [`pie${index + 1}`, color])),
+      pieOpacity: 1,
       fontFamily,
-      themeVariables: {
-        ...getMermaidColorVariables({ ...palette, background }),
-        sequenceNumberColor: darkMode ? palette.chartTextColor : '#ffffff',
-        ...Object.fromEntries(palette.chartColors.map((color, index) => [`pie${index + 1}`, color])),
-        pieOpacity: 1,
-        fontFamily,
-        darkMode
-      },
+      darkMode
+    },
+    htmlLabels: true,
+    markdownAutoWrap: true,
+    themeCSS: mermaidLabelThemeCss,
+    flowchart: {
       htmlLabels: true,
-      markdownAutoWrap: true,
-      themeCSS: mermaidLabelThemeCss,
-      flowchart: {
-        htmlLabels: true,
-        wrappingWidth: 200
-      },
-      // VS Code webviews can vary in MathML support, so force KaTeX-backed output.
-      legacyMathML: true,
-      forceLegacyMathML: true
-    }
+      wrappingWidth: 200
+    },
+    // VS Code webviews can vary in MathML support, so force KaTeX-backed output.
+    legacyMathML: true,
+    forceLegacyMathML: true
   };
 }
 
-function isCurrentMermaidLightTheme(): boolean {
-  const { config } = getMermaidThemeConfig();
-  return config?.themeVariables?.darkMode !== true;
+function setMermaidThemeClass(element: HTMLElement, lightTheme: boolean): void {
+  element.classList.toggle('meo-mermaid-light-theme', lightTheme);
+  element.classList.toggle('meo-mermaid-dark-theme', !lightTheme);
 }
 
 function applyMermaidThemeClass(element: HTMLElement): void {
-  const lightTheme = isCurrentMermaidLightTheme();
-  element.classList.toggle('meo-mermaid-light-theme', lightTheme);
-  element.classList.toggle('meo-mermaid-dark-theme', !lightTheme);
+  setMermaidThemeClass(element, !readMermaidTheme().darkMode);
 }
 
 function getMermaidRuntime() {
@@ -360,24 +366,8 @@ type MermaidRuntimeLoader = {
 type MermaidRuntimeScript = HTMLScriptElement & MermaidRuntimeLoader;
 type MermaidRuntimeModule = HTMLMetaElement & MermaidRuntimeLoader;
 
-const MERMAID_RUNTIME_LOAD_ATTEMPT_DATASET = 'meoMermaidRuntimeLoadAttempt';
-
 function abortError(signal?: AbortSignal): unknown {
   return signal?.reason ?? new Error('Mermaid runtime load was abandoned');
-}
-
-function nextMermaidRuntimeLoadUrl(source: string): string {
-  const rawAttempt = Number(document.documentElement.dataset[MERMAID_RUNTIME_LOAD_ATTEMPT_DATASET] ?? '0');
-  const attempt = Number.isSafeInteger(rawAttempt) && rawAttempt > 0 ? rawAttempt : 0;
-  if (attempt === 0) return source;
-  const separator = source.includes('?') ? '&' : '?';
-  return `${source}${separator}meoMermaidLoadAttempt=${attempt}`;
-}
-
-function abandonMermaidRuntimeLoadAttempt(): void {
-  const rawAttempt = Number(document.documentElement.dataset[MERMAID_RUNTIME_LOAD_ATTEMPT_DATASET] ?? '0');
-  const attempt = Number.isSafeInteger(rawAttempt) && rawAttempt >= 0 ? rawAttempt : 0;
-  document.documentElement.dataset[MERMAID_RUNTIME_LOAD_ATTEMPT_DATASET] = String(attempt + 1);
 }
 
 function awaitMermaidRuntimeLoad(
@@ -418,6 +408,31 @@ function awaitMermaidRuntimeLoad(
   });
 }
 
+/** A fence is only a download hint. The renderer still owns parsing, engine
+ * execution and the decision to start a worker for a selected ELK layout. */
+export function preloadOpeningFlowchart(text: string): void {
+  const moduleSrc = document.body.dataset.meoMermaidModuleSrc;
+  if (moduleSrc && !getMermaidRuntime() && hasOpeningFlowchart(text)) preloadElkSource(moduleSrc);
+}
+
+/** Only after accepting Live init and its theme. The first closed root
+ * fence can start layout before the editor loads. A widget joins by exact
+ * source/config/theme, never by the resource hint or document position. */
+export function prepareLeadingLiveDiagram(text: string, pool: MermaidDiagramRenderResources): Promise<unknown> | undefined {
+  if (!hasOpeningFlowchart(text, true)) return;
+  const prefix = text.slice(0, 2048);
+  const state = EditorState.create({ doc: text.length > prefix.length
+    ? prefix.slice(0, prefix.lastIndexOf('\n') + 1) : prefix });
+  const node = markdownLanguage.parser.parse(state.doc.toString()).topNode.firstChild;
+  if (node?.name !== 'FencedCode' || node.from !== 0 || node.lastChild?.name !== 'CodeMark'
+    || getFencedCodeInfo(state, node) !== 'mermaid') return;
+  const source = getFencedCodeContent(state, node);
+  if (!canPrepareMermaidWhileScrolling(source)) return;
+  const request = mermaidRenderRequest(source, getMermaidThemeSignature());
+  const group = pool.acquireGroup();
+  return group.createLeaf().render({ ...request, interactive: true }).finally(() => group.end());
+}
+
 export function loadMermaidRuntime(signal?: AbortSignal): Promise<MermaidRuntime> {
   const existing = getMermaidRuntime();
   if (existing) {
@@ -442,10 +457,10 @@ export function loadMermaidRuntime(signal?: AbortSignal): Promise<MermaidRuntime
       rejectAbandoned(new Error('Mermaid runtime load was abandoned'));
     };
     const promise: Promise<MermaidRuntime> = Promise.race([
-      import(nextMermaidRuntimeLoadUrl(moduleSrc)),
+      importMermaidRuntime(nextMermaidRuntimeLoadUrl(moduleSrc)),
       abandoned
     ]).then(module => {
-      const runtime: MermaidRuntime | undefined = module.default;
+      const runtime = module.default as MermaidRuntime | undefined;
       if (!runtime || typeof runtime.render !== 'function' || typeof runtime.initialize !== 'function') {
         throw new Error('Loaded Mermaid runtime unavailable');
       }
@@ -510,7 +525,7 @@ export function getMermaidEditorPresentationIdentity(): {
   readonly configKey: string;
 } {
   return {
-    themeKey: getMermaidThemeConfig().signature,
+    themeKey: getMermaidThemeSignature(),
     configKey: MERMAID_EDITOR_CONFIG_KEY
   };
 }
@@ -522,7 +537,7 @@ export async function initializeMermaidEditorRuntime(
 ): Promise<void> {
   const runtime = await loadMermaidRuntime(signal);
   signal?.throwIfAborted();
-  const { config } = getMermaidThemeConfig();
+  const config = getMermaidThemeConfig();
   if (configKey !== MERMAID_EDITOR_CONFIG_KEY) throw new Error('Unsupported Mermaid editor config');
   runtime.initialize(config);
 }
@@ -531,9 +546,8 @@ export async function renderMermaidRuntime(renderId: string, source: string, sig
   await document.fonts?.ready;
   signal?.throwIfAborted();
   const runtime = await loadMermaidRuntime();
-  // Opening/background work yields before layout. A visible graph update has
-  // already accepted input; another turn lets heavy document refreshes jump
-  // ahead of it and can turn a small text edit into a second-long wait.
+  // Give background work a task boundary. The confirmed leading graph and
+  // visible edits already block presentation and keep the engine's own yields.
   if (!interactive) await new Promise<void>(resolve => setTimeout(resolve, 0));
   // A superseded warm-up may have been waiting for fonts or the input turn.
   // Drop it before Mermaid's synchronous layout can delay the current edit.
@@ -554,7 +568,7 @@ export async function renderMermaidSvgInDocument(
   renderHost.setAttribute('aria-hidden', 'true');
   // Gantt and other width-dependent renderers measure this offscreen parent.
   // A stable layout width also keeps cached SVGs independent of the mounting pane.
-  renderHost.style.cssText = 'position:fixed;left:-100000px;top:0;width:1200px;visibility:hidden;pointer-events:none;';
+  renderHost.style.cssText = 'position:fixed;left:-100000px;top:0;width:1200px;contain:layout style;visibility:hidden;pointer-events:none;';
   renderDocument.body.appendChild(renderHost);
   try {
     const result = await runtime.render(renderId, source, renderHost);
@@ -570,7 +584,7 @@ export async function restoreMermaidEditorTheme(): Promise<void> {
   // An empty Preview never initialized Mermaid and has no theme to restore.
   const runtime = getMermaidRuntime();
   if (!runtime) return;
-  const { config } = getMermaidThemeConfig();
+  const config = getMermaidThemeConfig();
   runtime.initialize(config);
 }
 
@@ -681,7 +695,7 @@ export class MermaidDiagramWidget extends WidgetType {
   private readonly blockViewportState?: MermaidViewportState;
   fullscreenSession: MermaidFullscreenSession | null;
   themeSignature: string;
-  cachePreviewHeight: boolean;
+  private readonly editingPreview: boolean;
   previewResizeObserver: ResizeObserver | null;
   measuredHeight: number;
   measuredContentWidth: number;
@@ -705,7 +719,7 @@ export class MermaidDiagramWidget extends WidgetType {
     endLine: number = 0,
     options: {
       presentationFactory: MermaidDiagramPresentationConsumer;
-      cachePreviewHeight?: boolean;
+      editingPreview?: boolean;
       indentColumns?: number;
       uiLanguage?: UiLanguage;
       viewportState?: MermaidViewportState;
@@ -729,7 +743,7 @@ export class MermaidDiagramWidget extends WidgetType {
     this.embeddedInteractionCleanup = () => undefined;
     this.embeddedControlsCleanup = () => undefined;
     this.uiLanguage = options.uiLanguage ?? 'en';
-    this.cachePreviewHeight = options.cachePreviewHeight ?? true;
+    this.editingPreview = options.editingPreview ?? false;
     this.indentColumns = options.indentColumns ?? 0;
     this.previewResizeObserver = null;
     const request = mermaidRenderRequest(this.diagramText, this.themeSignature);
@@ -757,6 +771,14 @@ export class MermaidDiagramWidget extends WidgetType {
 
   get estimatedHeight(): number {
     const contentWidth = currentMermaidContentWidth();
+    if (!this.intrinsicSvg) {
+      const cached = this.presentationFactory.getCached(mermaidRenderRequest(this.diagramText, this.themeSignature));
+      if (cached?.ok) {
+        this.intrinsicSvg = cached.svg;
+        this.measuredHeight = estimateCachedMermaidHeight(cached.svg, contentWidth);
+        this.measuredContentWidth = contentWidth;
+      }
+    }
     const measuredHeight = Math.abs(contentWidth - this.measuredContentWidth) <= 1
       ? this.measuredHeight
       : estimateCachedMermaidHeight(this.intrinsicSvg ?? undefined, contentWidth);
@@ -849,7 +871,7 @@ export class MermaidDiagramWidget extends WidgetType {
     container.className = 'meo-mermaid-block';
     // Editing uses a content-box canvas with its own padding. A reading-mode
     // measurement includes toolbar padding and cannot be used as its min-height.
-    const sourceContentHeight = this.cachePreviewHeight ? -1
+    const sourceContentHeight = !this.editingPreview ? -1
       : estimateCachedMermaidContentHeight(this.intrinsicSvg ?? undefined, currentMermaidContentWidth());
     const initialHeight = sourceContentHeight > 0 ? sourceContentHeight : this.estimatedHeight;
     if (initialHeight > 0 && (!this.staleSvg || gated)) {
@@ -873,7 +895,7 @@ export class MermaidDiagramWidget extends WidgetType {
       container.classList.add('meo-mermaid-math-block');
     }
     if (this.staleSvg && !gated) this.renderSvg(container, this.staleSvg, view, false);
-    if (this.cachePreviewHeight && view && typeof ResizeObserver !== 'undefined') {
+    if (!this.editingPreview && view && typeof ResizeObserver !== 'undefined') {
       this.previewResizeObserver = new ResizeObserver(() => {
         const height = container.getBoundingClientRect().height;
         if (height > 0 && container.querySelector('.meo-mermaid-svg-wrapper')) {
@@ -1042,16 +1064,24 @@ export class MermaidDiagramWidget extends WidgetType {
           apply();
           if (!releaseBusyAfterLayout) return;
           releaseBusyAfterLayout = false;
-          releaseBusyWhenSettled(
-            presentationGeneration,
-            controller.whenPresentationSettled(MERMAID_VIEWPORT_SETTLE_TIMEOUT_MS)
-          );
+          const generation = presentationGeneration;
+          releaseBusyWhenSettled(generation, controller.whenWidgetLayoutSettled(
+            MERMAID_VIEWPORT_SETTLE_TIMEOUT_MS,
+            () => this.container === container && container.isConnected && presentationGeneration === generation
+          ));
         });
       }
     });
     let needsPresentation = true;
     this.requestCurrentPresentation = (refresh = false) => {
-      if (refresh) needsPresentation = true;
+      if (refresh && !needsPresentation) {
+        needsPresentation = true;
+        if (this.visibilityObserver && !this.fullscreenSession && !this.editingPreview) {
+          // Recheck a retained widget's position when its source or theme changes.
+          nearScreen = false;
+          this.visibilityObserver.observe(container);
+        }
+      }
       if (!needsPresentation || (!nearScreen && !this.fullscreenSession) || this.container !== container || !this.presentationHandle) return;
       const viewport = view && getViewportController(view);
       const present = () => {
@@ -1078,6 +1108,9 @@ export class MermaidDiagramWidget extends WidgetType {
           container.style.removeProperty('min-height');
         }
         needsPresentation = false;
+        // A live editing preview needs the current visibility on the next
+        // keystroke. Static diagrams can stop observing until invalidated.
+        if (!this.editingPreview) this.visibilityObserver?.disconnect();
         this.presentationHandle.present(this.diagramText, identity.themeKey, identity.configKey);
       };
       if (!refresh && gated && !this.fullscreenSession && viewport?.isUserScrolling()) {
@@ -1107,7 +1140,9 @@ export class MermaidDiagramWidget extends WidgetType {
     this.unsubscribeThemeRefresh = this.presentationFactory.subscribeThemeRefresh(() => {
       if (!container.isConnected || !this.presentationHandle) return;
       applyMermaidThemeClass(container);
-      for (const controls of container.querySelectorAll<HTMLElement>('.meo-mermaid-zoom-controls')) applyMermaidThemeClass(controls);
+      for (const controls of container.querySelectorAll<HTMLElement>('.meo-mermaid-zoom-controls')) {
+        setMermaidThemeClass(controls, container.classList.contains('meo-mermaid-light-theme'));
+      }
       if (this.fullscreenSession) {
         this.fullscreenSession.viewer.refreshTheme();
       }
@@ -1151,7 +1186,7 @@ export class MermaidDiagramWidget extends WidgetType {
     }
     this.applyTransform(svgWrapper);
 
-    const controls = this.createZoomControls(svgWrapper);
+    const controls = this.createZoomControls(svgWrapper, container);
     container.appendChild(controls);
     this.embeddedControlsCleanup = mountMermaidPreviewControls(container, controls, view);
     this.attachEmbeddedInteractions(container, svgWrapper);
@@ -1355,14 +1390,16 @@ export class MermaidDiagramWidget extends WidgetType {
     return Number.isFinite(parsed) ? parsed : null;
   }
 
-  createZoomControls(svgContainer: HTMLElement): HTMLElement {
+  createZoomControls(svgContainer: HTMLElement, container: HTMLElement): HTMLElement {
     const controls = createGraphBlockControls(document, this.uiLanguage, {
       zoomIn: () => this.setZoom(svgContainer, stepVisualZoom(this.zoom, 1)),
       zoomOut: () => this.setZoom(svgContainer, stepVisualZoom(this.zoom, -1)),
       fit: () => { this.zoom = 1; this.panX = 0; this.panY = 0; this.applyTransform(svgContainer); },
       fullscreen: pointer => this.toggleFullscreen(svgContainer, pointer)
     }).element;
-    applyMermaidThemeClass(controls);
+    // The host already owns the current appearance. Reading computed colors
+    // after inserting an SVG forces a style flush for each diagram in turn.
+    setMermaidThemeClass(controls, container.classList.contains('meo-mermaid-light-theme'));
     return controls;
   }
 

@@ -11,7 +11,7 @@ import { certifyMarkdownStructure, isCompleteMarkdownStructure, markdownStructur
 import { markdownMixedLanguages } from '../webview/src/editor/markdownMixedLanguages';
 import { liveInputDerivedWorkExtensions } from '../webview/src/editor/liveInputDerivedWork';
 import { resolvedSyntaxTree } from '../webview/src/helpers/markdownSyntax';
-import { encodeMarkdownLanguageHosts, validateMarkdownLanguageHosts } from '../webview/src/editor/markdownLanguageHosts';
+import { encodeMarkdownLanguageHosts, expandMarkdownLanguageViewport, validateMarkdownLanguageHosts } from '../webview/src/editor/markdownLanguageHosts';
 
 const text = '# Heading\n\n```javascript\nconst one = 1;\n```\n\n'
   + 'Paragraph with **formatting**.\n\n'.repeat(600)
@@ -86,6 +86,26 @@ for (const fixture of [text, '', '# Hosts\n\nInline <em>text</em>.\n\n<!-- comme
   assert.deepEqual([...packed], expected, 'packed worker hosts match complete outer syntax, including nested containers');
   assert.equal(packed.byteLength, expected.length * Float64Array.BYTES_PER_ELEMENT);
 }
+const hosts = [{ from: 1, to: 5 }, { from: 5, to: 8 }, { from: 12, to: 17 }];
+const packedHosts = Float64Array.from(hosts.flatMap(host => [host.from, host.to]));
+for (let from = 0; from <= 18; from++) for (let to = from; to <= 18; to++) {
+  const expanded = { from, to };
+  for (const host of hosts) if (host.from < to && host.to > from) {
+    expanded.from = Math.min(expanded.from, host.from);
+    expanded.to = Math.max(expanded.to, host.to);
+  }
+  assert.deepEqual(expandMarkdownLanguageViewport(hosts, { from, to }), expanded);
+  assert.deepEqual(expandMarkdownLanguageViewport(packedHosts, { from, to }), expanded);
+}
+let hostReads = 0;
+const manyHosts = new Proxy(Float64Array.from({ length: 100_000 }, (_, i) => i * 2), {
+  get(target, key) {
+    if (key !== 'length') hostReads++;
+    return Reflect.get(target, key);
+  }
+});
+assert.deepEqual(expandMarkdownLanguageViewport(manyHosts, { from: 1, to: 199_997 }), { from: 0, to: 199_998 });
+assert.ok(hostReads <= 64, 'even a wide viewport needs only two binary searches for its enclosing hosts');
 for (const malformed of [[], new Uint32Array([0, 1]), Float64Array.of(0), Float64Array.of(-1, 2),
   Float64Array.of(0, 0), Float64Array.of(0, 11), Float64Array.of(1.5, 2), Float64Array.of(0, NaN),
   Float64Array.of(0, 4, 3, 5), Float64Array.of(5, 7, 1, 2)]) {

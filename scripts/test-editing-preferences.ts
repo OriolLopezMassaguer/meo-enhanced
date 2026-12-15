@@ -13,7 +13,14 @@ import { createEditingPreferencesTransport } from '../webview/src/adapters/editi
 import type { EditingPreferences } from '../src/foundation/editingPreferences';
 import type { UpdateEditingPreferencesRequest } from '../src/protocol/editingPreferences';
 
-assert.deepEqual(Object.keys(generalSearchKeywords).sort(), ['latexDelimiters', 'lineNumbers', 'foldCode', 'width', 'widthValue', 'boldHeadings', 'criticMarkup', 'stickyHeader', 'restorePosition', 'largeDocument', 'language'].sort());
+assert.deepEqual(Object.keys(generalSearchKeywords).sort(), ['toolbarLayout', 'latexDelimiters', 'lineNumbers', 'foldCode', 'width', 'widthValue', 'boldHeadings', 'criticMarkup', 'stickyHeader', 'restorePosition', 'largeDocument', 'language', 'markdownlint', 'lintTrigger', 'lintOnSave', 'lintRules', 'writingSuggestions'].sort());
+assert.equal(isEditingPreferencesChange({ type: 'toolbarLayout', value: 'random' }), false);
+const display = normalizeEditingPreferences({ toolbarLayout: 'compact', writingStyle: 'technical' });
+assert.equal(display.toolbarLayout, 'compact');
+assert.equal('writingStyle' in display, false, 'Ignore the retired Live preset in previously saved preferences');
+assert.equal(isEditingPreferencesChange({ type: 'writingStyle', value: 'writing' }), false);
+assert.equal(changeEditingPreferences(display, { type: 'toolbarLayout', value: 'full' }, 'windows').toolbarLayout ?? 'full', 'full');
+assert.equal(normalizeEditingPreferences({ toolbarLayout: 'custom' }).toolbarLayout, undefined);
 assert.deepEqual(appearanceCatalog.map(item => item.id).sort(), ['mode', 'fontSize', 'mouseWheelZoom', 'lineHeight', 'surface', 'documentBackground', 'text', 'caret', 'accent', 'textEmphasis', 'link', 'success', 'warning', 'danger'].sort());
 const wheelSetting = appearanceCatalog.find(item => item.id === 'mouseWheelZoom')!;
 for (const title of ['Ctrl + 滚轮调整字号', 'Cmd + 滚轮调整字号', 'Ctrl + wheel font size', 'Cmd + wheel font size']) {

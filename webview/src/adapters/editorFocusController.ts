@@ -61,7 +61,7 @@ export function createEditorFocusController({
   let windowReturnPointerGeneration: number | null = 0;
   let windowReturnPointerId: number | null = null;
   let windowReturnGeneration = 0;
-  const inputs = new Map<NativeInput, InputSelection>();
+  const inputs = new Map<NativeInput, InputSelection | null>();
   let lastFocusedInput: NativeInput | null = null;
   let windowReturnInput: { target: NativeInput; selection: InputSelection } | null = null;
   let paintInput: NativeInput | null = null;
@@ -538,7 +538,10 @@ export function createEditorFocusController({
       syncFocusFeedback();
     },
     registerInput(input): () => void {
-      captureInput(input);
+      // Reading scroll offsets flushes layout while the shell is mounting.
+      // Focus-in captures the first restorable state of an inactive input.
+      if (document.activeElement === input) captureInput(input);
+      else inputs.set(input, null);
       return () => {
         inputs.delete(input);
         if (lastFocusedInput === input) lastFocusedInput = null;

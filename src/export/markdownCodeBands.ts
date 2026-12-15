@@ -16,7 +16,7 @@ export function splitMarkdownCodeBands(tokens: readonly SyntaxToken[], blocks: r
   for (const block of blocks) {
     const syntaxToken = tokens[block.from]!, lang = block.to === block.from + 1 && syntaxToken.type === 'fence' ? language(syntaxToken) : null;
     const rows = lang !== null ? syntaxToken.content.replace(/\n$/, '').split('\n') : [];
-    if (rows.length < 512) { result.push({ ...block, index: result.length }); continue; }
+    if (rows.length < 512) { result.push(block.index === result.length ? block : { ...block, index: result.length }); continue; }
     const source = rows.join('\n');
     const id = createHash('sha256').update(lang! + '\0' + source).digest('hex');
     sources.set(id, { id, language: lang!, source });

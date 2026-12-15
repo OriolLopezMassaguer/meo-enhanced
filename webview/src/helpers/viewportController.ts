@@ -207,6 +207,7 @@ interface NavigationRevealState {
 }
 
 interface NavigationRevealOptions {
+  readonly destination?: { position: number; y: 'nearest' | 'center' | 'start'; yMargin: number };
   readonly schedule?: 'immediate' | 'next-frame';
   readonly settle?: boolean;
   readonly measuredLayout?: boolean;
@@ -395,6 +396,9 @@ const REQUIRED_STABLE_FRAMES = 2;
 // variants cannot make the viewport oscillate by one pixel on every toggle.
 const POSITION_EPSILON = 1;
 const WHEEL_GESTURE_IDLE_MS = 250;
+// A jump of a screen per scroll event leaves no overlap to read. Allow a
+// short pause to present the destination even with the mouse still down.
+const FAST_THUMB_PAUSE_MS = 48;
 const controllerByDom = new WeakMap<HTMLElement, ViewportController>();
 
 export function getViewportController(view: Pick<EditorView, 'dom'>): ViewportController | null {
@@ -429,7 +433,7 @@ export class ViewportController {
   private anchorStabilizationGeneration: number | null = null;
   private lastTouchY: number | null = null;
   private scrollbarDragActive = false;
-  private scrollbarDragStartY: number | null = null;
+  private verticalDrag: { startY: number; top: number; fastUntil: number; bodyFocused: boolean } | null = null;
   private nativeScrollbarBoundary: 'top' | 'bottom' | null = null;
   private pendingHistoryShortcutViewport: ViewportHistorySnapshot | null = null;
   private linkedPreviewEnabled = false;
@@ -470,7 +474,15 @@ export class ViewportController {
   private documentChangeDepth = 0;
   private pendingAsyncAnchorTransactions = 0;
   private readonly onWheel = (event: WheelEvent) => this.handleWheel(event);
-  private readonly onScroll = () => {
+  private readonly onScroll = (event: Event) => {
+    const drag = this.verticalDrag;
+    if (drag && event.target === this.view.scrollDOM && this.getMode() === 'live') {
+      const scroll = this.view.scrollDOM, top = scroll.scrollTop;
+      if (Math.abs(top - drag.top) >= scroll.clientHeight) {
+        drag.fastUntil = this.readClock() + FAST_THUMB_PAUSE_MS;
+      }
+      drag.top = top;
+    }
     for (const state of this.activeNavigationReveals) {
       if (state.phase === 'idle' && state.settledScrollTop !== undefined &&
         Math.abs(this.view.scrollDOM.scrollTop - state.settledScrollTop) > POSITION_EPSILON) {
@@ -1824,7 +1836,7 @@ export class ViewportController {
         }
       }
       if (
-        viewportOffset !== null && this.getMode() === 'live'
+        viewportOffset !== null && !anchor.preciseTextPosition && this.getMode() === 'live'
         && typeof this.view.contentDOM?.querySelectorAll === 'function'
       ) {
         const lineNumber = this.view.state.doc.lineAt(position).number;
@@ -2315,12 +2327,32 @@ export class ViewportController {
   }
 
   /** Waits for the post-reconfiguration height map, anchor projection, and visible block geometry. */
-  async whenPresentationSettled(timeoutMs: number, isCurrent: () => boolean = () => true): Promise<void> {
+  whenPresentationSettled(timeoutMs: number, isCurrent: () => boolean = () => true, joinInitialMeasure = false): Promise<void> {
+    return this.waitForStableViewport(timeoutMs, isCurrent, true, joinInitialMeasure);
+  }
+
+  // A widget owns its busy flag until layout settles. Waiting for all busy
+  // flags here would make it wait for itself and other widgets doing the same.
+  whenWidgetLayoutSettled(timeoutMs: number, isCurrent: () => boolean): Promise<void> {
+    return this.waitForStableViewport(timeoutMs, isCurrent, false);
+  }
+
+  private async waitForStableViewport(timeoutMs: number, isCurrent: () => boolean, waitForResources: boolean,
+    joinInitialMeasure = false): Promise<void> {
     if (this.destroyed || timeoutMs <= 0 && !this.hasActiveDocumentAnchorStabilization()) return;
     const deadline = performance.now() + timeoutMs;
     let previousSignature: string | null = null;
     let stableFrames = 0;
     await new Promise<void>((resolve) => {
+      // CodeMirror schedules its own RAF. Reserve that pass alongside the
+      // frame checkpoint so the sample can join it, instead of spending two
+      // frames per reading. Leave the current measure/write cycle first.
+      const schedule = () => {
+        requestAnimationFrame(sample);
+        queueMicrotask(() => {
+          if (!this.destroyed && isCurrent()) this.view.requestMeasure();
+        });
+      };
       const sample = () => {
         if (this.destroyed || !isCurrent() || performance.now() >= deadline && !this.hasActiveDocumentAnchorStabilization()) {
           resolve();
@@ -2350,7 +2382,7 @@ export class ViewportController {
               const rect = line.getBoundingClientRect();
               return rect.height > 0 && rect.bottom >= scrollerRect.top && rect.top <= scrollerRect.bottom;
             });
-            const hasPendingPresentation = Array.from(
+            const hasPendingPresentation = waitForResources && Array.from(
               this.view.contentDOM.querySelectorAll<HTMLElement>('[aria-busy="true"]')
             ).some((element) => {
               const rect = element.getBoundingClientRect();
@@ -2391,11 +2423,14 @@ export class ViewportController {
               resolve();
               return;
             }
-            requestAnimationFrame(sample);
+            schedule();
           }
         });
       };
-      requestAnimationFrame(sample);
+      // A new view already has a pending measure. Sample that pass once,
+      // then keep the regular frame boundaries between all further readings.
+      if (joinInitialMeasure) sample();
+      else schedule();
     });
   }
 
@@ -2574,6 +2609,14 @@ export class ViewportController {
       state.ownerGeneration === this.generation &&
       state.isCurrent()
     );
+    const adopt = (): void => {
+      this.markNavigationScrollStart();
+      state.ownerGeneration = ++this.generation;
+      this.activeScrollTarget = null;
+      this.activeLayoutAnchor = null;
+      this.anchorStabilizationGeneration = null;
+      state.phase = 'adopted';
+    };
     const finish = (retain = false): void => {
       if (retain && state.remeasureAfterLayout && isRevealCurrent()) {
         state.phase = 'idle';
@@ -2644,6 +2687,21 @@ export class ViewportController {
               finish();
               return;
             }
+            const destination = options.destination;
+            if (destination && state.phase === 'measured'
+              && (destination.position < this.view.viewport.from || destination.position > this.view.viewport.to)) {
+              // A distant selection can have a cursor tile without its surrounding
+              // lines. Mount them before adopting a pixel target: a compressed gap
+              // changes coordinates as soon as the destination is measured.
+              adopt();
+              const { position, y, yMargin } = destination;
+              this.view.dispatch({ effects: editorScrollIntoView(position, { y, yMargin }) });
+              this.view.coordsAtPos(position);
+              if (!isRevealCurrent()) {
+                finish();
+                return;
+              }
+            }
             let measurement: NavigationRevealMeasurement;
             try {
               measurement = readMeasurement();
@@ -2680,8 +2738,9 @@ export class ViewportController {
                 finish();
                 return;
               }
-              this.markNavigationScrollStart();
-              state.ownerGeneration = ++this.generation;
+              adopt();
+            }
+            if (state.phase === 'adopted') {
               this.activeScrollTarget = {
                 changedSinceFrame: false,
                 frameScheduled: false,
@@ -2691,9 +2750,6 @@ export class ViewportController {
                 remainingFrames: MAX_SETTLE_FRAMES,
                 stableFrames: 0
               };
-              this.activeLayoutAnchor = null;
-              this.anchorStabilizationGeneration = null;
-              state.phase = 'adopted';
             }
             if (!isRevealCurrent()) {
               finish();
@@ -2878,8 +2934,11 @@ export class ViewportController {
       this.userScrollGeneration += 1;
       this.scrollbarDragActive = true;
       const scroll = this.view.scrollDOM, rect = scroll.getBoundingClientRect();
-      this.scrollbarDragStartY = event.clientX >= rect.left + scroll.clientLeft + scroll.clientWidth
-        && event.clientX < rect.right && Number.isFinite(event.clientY) ? event.clientY : null;
+      this.verticalDrag = event.clientX >= rect.left + scroll.clientLeft + scroll.clientWidth
+        && event.clientX < rect.right && Number.isFinite(event.clientY) ? {
+          startY: event.clientY, top: scroll.scrollTop, fastUntil: 0,
+          bodyFocused: this.getMode() === 'live' && scroll.ownerDocument.activeElement === this.view.contentDOM
+        } : null;
       return;
     }
     if (this.getMode() !== 'live' || event.button !== 0) return;
@@ -3190,6 +3249,14 @@ export class ViewportController {
       const blockHeight = block.height / this.view.scaleY;
       const blockBottom = blockTop + blockHeight;
       const viewportHeight = this.view.scrollDOM.clientHeight;
+      if (blockHeight > viewportHeight) {
+        // A replacement block can span many screens. Keep the nearest
+        // viewport inside it while the exact rendered target is resolved.
+        const top = Math.max(blockTop, Math.min(evaluationTop, blockBottom - viewportHeight));
+        return Math.abs(current.top - top) <= POSITION_EPSILON
+          ? { kind: 'stable' }
+          : { kind: 'target', target: { top } };
+      }
       const margin = Math.min(
         Math.max(0, yMargin),
         Math.max(0, (viewportHeight - blockHeight) / 2)
@@ -3204,7 +3271,10 @@ export class ViewportController {
       return Math.abs(current.top - evaluationTop) <= POSITION_EPSILON
         ? { kind: 'stable' }
         : { kind: 'target', target: { top: evaluationTop } };
-    }, { schedule, settle, retainOnLayout }, isCurrent);
+    }, {
+      schedule, settle, retainOnLayout,
+      destination: { position: targetPosition, y: y === 'center-if-outside' ? 'center' : y, yMargin }
+    }, isCurrent);
   }
 
   /** Capture background document presentation without superseding native reading. */
@@ -3670,12 +3740,13 @@ export class ViewportController {
 
   private finishScrollbarDrag(event?: PointerEvent): void {
     if (!this.scrollbarDragActive) return;
-    const startY = this.scrollbarDragStartY;
-    this.scrollbarDragStartY = null;
+    const drag = this.verticalDrag;
+    this.verticalDrag = null;
     this.scrollbarDragActive = false;
     this.markInteraction();
     this.scheduleScrollIdleCallbacks();
-    if (startY === null || !event) return;
+    if (!drag || !event) return;
+    const { startY } = drag;
     const scroll = this.view.scrollDOM, rect = scroll.getBoundingClientRect();
     const top = rect.top + scroll.clientTop;
     const inset = Math.max(3, scroll.offsetWidth - scroll.clientWidth);
@@ -3684,6 +3755,10 @@ export class ViewportController {
     // yet published the range Chromium used during the pointer gesture.
     this.nativeScrollbarBoundary = event.clientY < startY - 4 && event.clientY <= top + inset ? 'top'
       : event.clientY > startY + 4 && event.clientY >= top + scroll.clientHeight - inset ? 'bottom' : null;
+    // Chromium can leave the scroller handling Home/End instead of CodeMirror.
+    // Return only the body's borrowed focus, without scrolling to the caret.
+    if (drag.bodyFocused && Math.abs(event.clientY - startY) > 4 && this.getMode() === 'live'
+      && scroll.ownerDocument.activeElement === scroll) this.view.focus();
     this.restoreNativeScrollbarBoundary();
   }
 
@@ -3845,6 +3920,9 @@ export class ViewportController {
     return {
       position,
       lineOffset: 0,
+      // Retain the measured text coordinate through a document change, even
+      // when a Live block's presentation also spans this source line.
+      preciseTextPosition: true,
       viewportOffset: Math.max(0, coords.top - scrollerRect.top)
     };
   }
@@ -4113,6 +4191,10 @@ export class ViewportController {
 
   isScrollbarDragging(): boolean {
     return this.scrollbarDragActive;
+  }
+
+  fastThumbPauseRemaining(): number {
+    return this.verticalDrag ? Math.max(0, this.verticalDrag.fastUntil - this.readClock()) : 0;
   }
 
   /** Distinguishes user scrolling from scroll writes that settle an edit or layout. */

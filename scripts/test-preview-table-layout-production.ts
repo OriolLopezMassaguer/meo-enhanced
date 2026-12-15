@@ -85,7 +85,9 @@ try {
     }
     const description = '这段说明包含需要换行的正文，应该使用短列以外的剩余宽度。'.repeat(8);
     const labels = Array.from({ length: 12 }, (_, index) => String(index + 1));
-    const narrowMarkdown = `| ${labels.join(' | ')} |\n| ${labels.map(() => '---').join(' | ')} |\n| ${labels.map(() => '内容 abc').join(' | ')} |`;
+    const denseRow = labels.map((_, index) => index === labels.length - 1
+      ? '较长的说明需要比其他列多分到一些宽度。'.repeat(3) : '内容 abc');
+    const narrowMarkdown = `| ${labels.join(' | ')} |\n| ${labels.map(() => '---').join(' | ')} |\n| ${denseRow.join(' | ')} |`;
     const narrowHtml = `<table><tr>${labels.map(label => `<th>${label}</th>`).join('')}</tr><tr>${labels.map(() => '<td>内容 abc</td>').join('')}</tr></table>`;
     const fixture = [
       '| ID | 状态 | 说明 |', '| --- | --- | --- |', `| 1 | 完成 | **说明** ${description} |`, '',
@@ -135,6 +137,9 @@ try {
           assert.ok(table.widths[2] > table.widths[0] * 2 && table.widths[2] > table.widths[1] * 2,
             JSON.stringify({ surface, width, theme, geometry }));
         }
+        const dense = geometry[3]!;
+        assert.ok(dense.widths.at(-1)! >= dense.widths[0] * 1.8,
+          `A narrow twelve-column table must retain width for wrapping content: ${JSON.stringify({ surface, width, theme, dense })}`);
         if (width === 720 && theme === 'dark') {
           fs.mkdirSync(path.resolve('tmp'), { recursive: true });
           await page.screenshot({ path: path.resolve(`tmp/table-width-layout-${surface}.png`) });

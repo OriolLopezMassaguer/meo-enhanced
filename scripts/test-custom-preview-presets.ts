@@ -51,6 +51,12 @@ assert.ok(decodePreviewPresetRequest({ type: 'previewPresetRequest', requestId: 
 assert.equal(decodePreviewPresetRequest({ type: 'previewPresetRequest', requestId: 'test', action: 'guide', language: 'auto' }), null, 'Guide routing requires the resolved panel language');
 assert.equal(decodePreviewPresetRequest({ type: 'previewPresetRequest', requestId: '', action: 'import', language: 'en' }), null);
 assert.equal(decodePreviewPresetResponse({ type: 'previewPresetResult', requestId: 'test', result: { ok: true, value: { changed: 'true' } } }), null);
+const importResponse = (importedName: unknown, changed = true) => ({
+  type: 'previewPresetResult', requestId: 'import', result: { ok: true, value: { changed, importedName } }
+});
+assert.deepEqual(decodePreviewPresetResponse(importResponse('测试预设')), importResponse('测试预设'));
+for (const name of [false, '', ' ', 'name\nother', 'a'.repeat(81)]) assert.equal(decodePreviewPresetResponse(importResponse(name)), null);
+assert.equal(decodePreviewPresetResponse(importResponse('Canceled', false)), null);
 assert.ok(decodePreviewPresetResponse({ type: 'previewPresetResult', requestId: 'test', result: { ok: false, error: { code: 'operation-failed', message: 'Failed' } } }));
 assert.equal(await readFile('preview-presets/preset.schema.json', 'utf8'), await readFile('schemas/custom-preview-preset.schema.json', 'utf8'), 'The online authoring schema stays synchronized with the offline runtime schema');
 for (const [filename, alternate] of [['README.md', 'README.zh-CN.md'], ['README.zh-CN.md', 'README.md']]) {
@@ -67,7 +73,7 @@ replaceCustomPreviewPresets(library.list(), ['default', ...hideableBuiltIns]);
 assert.equal(isPreviewPresetEnabled('default'), true, 'Default remains available even if a caller passes it as disabled');
 for (const id of hideableBuiltIns) {
   assert.equal(isPreviewPresetEnabled(id), false);
-  const preferences = { [id]: { appearance: 'dark', contentWidth: 'responsive' } };
+  const preferences = { [id]: { contentWidth: 'responsive' } };
   const state = decodePreviewPresetState({ preset: id, preferences });
   assert.equal(state?.preset, 'default', 'A hidden built-in restores to Default');
   assert.ok(state?.preferences[id], 'Hiding retains the preset preferences');
@@ -75,8 +81,9 @@ for (const id of hideableBuiltIns) {
 replaceCustomPreviewPresets(library.list());
 for (const id of hideableBuiltIns) assert.equal(isPreviewPresetEnabled(id), true);
 assert.equal(getPreviewPreset('default').custom, undefined);
-const preference = { preset: single.id, preferences: { [single.id]: { appearance: 'dark', contentWidth: 'reference' } } };
-assert.equal(decodePreviewPresetState(preference)?.preferences[single.id]?.appearance, 'light');
+const preference = { preset: single.id, preferences: { [single.id]: { contentWidth: 'reference' } } };
+assert.deepEqual(decodePreviewPresetState(preference)?.preferences[single.id], { contentWidth: 'responsive' });
+assert.equal(resolvePresetAppearance(single, 'dark', 'dark'), 'light');
 assert.ok(decodePreviewRenderRequest({ type: 'requestPreviewRender', requestId: 'custom', text: '# Test', uiLanguage: 'en', environment: { previewFontFamily: '' }, preset: dual.id, presetRevision: dual.custom!.revision }));
 assert.equal(decodePreviewRenderRequest({ type: 'requestPreviewRender', requestId: 'custom', text: '# Test', uiLanguage: 'en', environment: { previewFontFamily: '' }, preset: dual.id, presetRevision: 'invalid' }), null);
 
@@ -177,7 +184,7 @@ assert.ok(validatePresetCss('@media print { @page { margin: var(--legacy-page-ma
 const marginCss = ':root { --legacy-page-margin: 12mm; } @media print { @page { margin: 0; margin-left: var(--legacy-page-margin); } }';
 const marginPreset = await library.import(JSON.stringify({ ...basic, id: 'page-margins' }), async () => marginCss);
 const marginExport = await exportRuntime.renderExportHtmlDocument({
-  readingSnapshot: { snapshotId: 'margins', text: '# Page margins', appearance: 'light', uiLanguage: 'en', environment: { previewSourceColoring: false }, preset: marginPreset.id },
+  readingSnapshot: { snapshotId: 'margins', text: '# Page margins', appearance: 'light', uiLanguage: 'en', environment: { previewFontFamily: '', previewSourceColoring: false }, preset: marginPreset.id },
   presetDefinition: marginPreset, sourceDocumentPath: 'C:/tmp/test.md', outputFilePath: 'C:/tmp/test.pdf', target: 'pdf',
   mermaidRuntimeSrc: '', baseHref: '', title: 'Page margins', shikiLanguageAssetsRoot: ''
 });

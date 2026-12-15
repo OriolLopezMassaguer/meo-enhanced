@@ -32,4 +32,37 @@ assert.equal(Math.round(narrowCompact.widths[0]), 40,
 assert.equal(Math.round(narrowCompact.totalWidth), 180);
 assert.equal(narrowCompact.overflows, false);
 
+const narrowDense = planPreviewTableWidths([...Array(11).fill(110), 900], 486);
+assert.ok(narrowDense.widths[11] >= 80 && narrowDense.widths.slice(0, 11).every(width => width >= 30),
+  `the shared space in a dense table must preserve content differences: ${JSON.stringify(narrowDense.widths)}`);
+
+const dateAndDescription = planPreviewTableWidths([40, 85, 53, 1500], 240);
+assert.ok(dateAndDescription.widths[3] >= 90,
+  `fitting a short date must leave a usable width for wrapping text: ${JSON.stringify(dateAndDescription.widths)}`);
+
+const unusuallyLongValue = planPreviewTableWidths([40, 2000, 500], 460, 90, [40, 60, 500]);
+assert.ok(unusuallyLongValue.widths[0] >= 39 && unusuallyLongValue.widths[1] >= 90 && unusuallyLongValue.widths[2] >= 275,
+  `a lone wide cell needs room to wrap without dominating ordinary content: ${JSON.stringify(unusuallyLongValue.widths)}`);
+const roomForLongValue = planPreviewTableWidths([40, 2000, 500], 800, 90, [40, 60, 500]);
+assert.deepEqual(roomForLongValue.widths.map(Math.round), [40, 260, 500],
+  'once typical content fits, give useful space to the exceptionally wide cell');
+
+for (const { preferred, typical } of [
+  { preferred: [40, 150, 900] },
+  { preferred: [85, 120, 800, 65] },
+  { preferred: [...Array(11).fill(110), 900] },
+  { preferred: [40, 2000, 500], typical: [40, 60, 500] },
+  { preferred: Array(24).fill(80) },
+  { preferred: [30, 30] }
+]) {
+  let previous = planPreviewTableWidths(preferred, 0, 90, typical).widths;
+  for (let available = 1; available <= 1_200; available += 1) {
+    const { widths } = planPreviewTableWidths(preferred, available, 90, typical);
+    assert.ok(Math.abs(widths.reduce((sum, width) => sum + width, 0) - available) < 1e-6);
+    assert.ok(widths.every((width, column) => width >= previous[column] - 1e-6 && width > 0),
+      `A wider container must not shrink a column: ${JSON.stringify({ preferred, available, previous, widths })}`);
+    previous = widths;
+  }
+}
+
 console.log('Preview table width planning checks passed');

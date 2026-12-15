@@ -302,4 +302,95 @@ try {
   assert.ok(unavailablePublications.some(selection => selection.kind === 'saved'), 'a later readable file recovers comparison');
 } finally { unavailableController.dispose(); }
 
+// Speculative rendering is optional. Init must stay independent of its
+// completion and must never attach content from an obsolete revision.
+for (const outcome of ['ready', 'stale', 'pending', 'failure', 'wiki', 'style'] as const) {
+  const first = 'Paragraph\n\n'.repeat(48);
+  const book = createPanelSessionTestDocument(document.uri, first + '# Next\n' + 'tail '.repeat(200_000), 7, false);
+  if (outcome === 'wiki') book.text += '\n[[unresolved]]';
+  const sent: Record<string, unknown>[] = [];
+  const sources: string[] = [];
+  const indexed: string[] = [];
+  const test = createPanelSessionController(createPanelSessionControllerParams({
+    panel: { ...panel, webview: { ...panel.webview,
+      postMessage: async (message: Record<string, unknown>) => { sent.push(message); return true; } } },
+    document: book,
+    pendingDraftRecovery: createPendingDraftRecovery({
+      readCurrentRevision: () => ({ version: book.version, text: book.text }),
+      applyDraft: async () => true, preserveConflict: async () => false
+    }),
+    readDiskText: () => book.text,
+    overrides: {
+      context: { globalState: { get: (name: string, fallback: unknown) => name === 'editorMode' ? 'preview' : fallback,
+        update: async () => undefined } },
+      previewHint: { options: { uiLanguage: 'en', environment: { previewFontFamily: '' },
+        latexDelimiters: outcome === 'style' ? !latexSetting : latexSetting,
+        layout: 'full', preset: 'default', contentWidth: 'responsive' } },
+      preparePreviewWindow: async (text: string) => { indexed.push(text); },
+      renderPreview: async ({ markdownText }: { markdownText: string }) => {
+        sources.push(markdownText);
+        if (outcome === 'pending') return new Promise(() => {});
+        if (outcome === 'failure') throw new Error('preview busy');
+        await new Promise(resolve => setTimeout(resolve, 0));
+        return { html: '<p>First</p>', hasMermaid: false, styles: { light: '', dark: '' } };
+      }
+    }
+  }) as never, { version: book.version, text: book.text });
+  try {
+    if (outcome === 'stale') { book.version++; book.text = 'Edited\n' + book.text; }
+    if (outcome === 'ready') {
+      for (let attempt = 0; attempt < 50 && !indexed.length; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
+      assert.equal(indexed.length, 1, 'The idle worker can prepare the full index before the page handshake');
+      assert.ok(!sent.some(message => message.type === 'init'));
+    }
+    await test.handleMessage({ type: 'ready', pageId });
+    assert.deepEqual(sources, [first.slice(0, -1)]);
+    const init = decodeInitMessage(sent.find(message => message.type === 'init'));
+    assert.equal(init?.mode, 'preview');
+    assert.equal(init?.text === book.text, true);
+    assert.equal(!!init?.openingPreview?.result.ok, ['ready', 'wiki', 'style'].includes(outcome), outcome);
+    assert.equal(indexed.length, outcome === 'ready' ? 1 : 0, outcome);
+    if (indexed.length) assert.ok(indexed[0] === book.text);
+    await test.handleMessage({ type: 'ready', pageId: 'page_reloaded' });
+    const pages = sent.filter(message => message.type === 'init');
+    assert.equal(pages.length, 2);
+    assert.equal(decodeInitMessage(pages[1])?.openingPreview, undefined);
+    assert.equal(indexed.length, outcome === 'ready' ? 1 : 0, 'reload must not reuse the earlier page');
+  } finally { test.dispose(); }
+}
+
+// Production prepares only the first page. An equally long replacement
+// between preparation and ready must invalidate the earlier text and bytes.
+for (const variant of ['wide', 'ascii', 'stale'] as const) {
+  const body = (variant === 'ascii' ? 'line' : '中文📚').repeat(1_050_000);
+  const book = createPanelSessionTestDocument(document.uri, '# A\r\n' + body, 7, false);
+  const pages: Record<string, unknown>[] = [];
+  const test = createPanelSessionController(createPanelSessionControllerParams({
+    panel: { ...panel, webview: { ...panel.webview,
+      postMessage: async (message: Record<string, unknown>) => {
+        if (message.type === 'init') pages.push(message);
+        return true;
+      } } },
+    document: book,
+    pendingDraftRecovery: createPendingDraftRecovery({
+      readCurrentRevision: () => ({ version: book.version, text: book.text }),
+      applyDraft: async () => true, preserveConflict: async () => false
+    }),
+    readDiskText: () => book.text
+  }) as never, { version: book.version, text: book.text });
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (variant === 'stale') { book.version++; book.text = '# B\r\n' + body; }
+    await test.handleMessage({ type: 'ready', pageId });
+    const first = pages[0]!;
+    assert.equal(first.utf16le instanceof ArrayBuffer, variant === 'wide', variant);
+    assert.equal(first.utf8 instanceof ArrayBuffer, variant !== 'wide', variant);
+    assert.equal(decodeInitMessage(first)?.text === book.text.replace('\r\n', '\n'), true);
+    book.version++;
+    book.text = '# C\n' + body;
+    await test.handleMessage({ type: 'ready', pageId: 'page_reloaded' });
+    assert.equal(decodeInitMessage(pages[1])?.text === book.text, true, 'reload must use the current revision');
+  } finally { test.dispose(); }
+}
+
 console.log('Panel Session ready/init single-flight checks passed');

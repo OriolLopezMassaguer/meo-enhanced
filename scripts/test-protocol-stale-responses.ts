@@ -22,7 +22,10 @@ const flushPromises = async (): Promise<void> => {
 };
 
 const wikiMessages: Array<{ type: string; requestId: string; targets: string[] }> = [];
-initializeWikiLinkHandling({ postMessage: (message: typeof wikiMessages[number]) => wikiMessages.push(message) });
+initializeWikiLinkHandling({ postMessage(message) {
+  assert.equal(message.type, 'resolveWikiLinks');
+  wikiMessages.push(message);
+} });
 requestWikiLinkStatuses('[[Old]]');
 const clearedWikiRequest = wikiMessages.at(-1)!;
 requestWikiLinkStatuses('no wiki links');
@@ -58,7 +61,10 @@ assert.equal(getWikiLinkStatus('Latest'), true);
 assert.equal(getWikiLinkStatus('Older'), null, 'An out-of-order Wiki Link response must not replace the latest result');
 
 const localMessages: Array<{ type: string; requestId: string; targets: string[] }> = [];
-initializeLocalLinkHandling({ postMessage: (message: typeof localMessages[number]) => localMessages.push(message) });
+initializeLocalLinkHandling({ postMessage(message) {
+  assert.equal(message.type, 'resolveLocalLinks');
+  localMessages.push(message);
+} });
 requestLocalLinkStatuses('[Old](old.md)');
 const clearedLocalRequest = localMessages.at(-1)!;
 requestLocalLinkStatuses('no local links');
@@ -94,7 +100,14 @@ assert.equal(getLocalLinkStatus('latest.md'), true);
 assert.equal(getLocalLinkStatus('older.md'), null, 'An out-of-order local-link response must not replace the latest result');
 
 const angleTarget = 'folder/文档 file.md';
+assert.deepEqual(collectLocalLinkTargets(
+  '[one](#part(a) "[nested](ignore.md)") [two](   #heading) [three](<#fragment>) [four](file.md#anchor "title")'
+), ['file.md#anchor'], 'fragment-only links consume their whole title and retain links to other documents');
 assert.deepEqual(collectLocalLinkTargets(`[label](<${angleTarget}>)`), [angleTarget]);
+assert.deepEqual(collectLocalLinkTargets(
+  'plain'.repeat(100_000) + '[nested [label](one.md) [escaped\\]close](two.md) ![image](skip.md) '
+  + '[bad](broken\n[valid](one.md) [third](three.md)' + '['.repeat(40_000)
+), ['one.md', 'two.md', 'three.md']);
 assert.deepEqual(collectLocalLinkTargets(`<${angleTarget}>`), [], 'a relative path in standalone angle brackets is not an autolink');
 replaceLocalLinkStatuses([{ target: angleTarget, exists: false }]);
 assert.equal(isMissingLocalLinkTarget(angleTarget), true);

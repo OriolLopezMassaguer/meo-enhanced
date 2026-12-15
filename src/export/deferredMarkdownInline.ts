@@ -4,12 +4,55 @@ import { tableRowRanges } from './markdownTableBands';
 type CoreState = Parameters<MarkdownIt['core']['process']>[0];
 type CoreRule = (state: CoreState) => void;
 
+// A rectangular pipe table ending at a blank line has no definitions, HTML
+// context or continuation outside its rows. Keep only its bounds until the
+// reader requests it. Ambiguous or large tables use the usual parser/bands.
+function deferSmallTables(md: MarkdownIt, root: CoreState, blockRules: CoreRule[]) {
+  md.block.ruler.before('table', 'meo-windowed-table', (state, first, end, silent) => {
+    if (silent || state.tokens !== root.tokens || state.level || first + 2 >= end
+      || state.src.charCodeAt(state.bMarks[first]!) !== 124) return false;
+    const start = state.bMarks[first]!;
+    const delimiter = state.src.slice(state.bMarks[first + 1], state.eMarks[first + 1]);
+    if (delimiter.length > 2048 || !/^\|(?:[ \t]*:?-+:?[ \t]*\|)+$/.test(delimiter)) return false;
+    const columns = delimiter.split('|').length - 2;
+    if (columns > 64) return false;
+    let line = first, characters = 0;
+    for (; line < end && !state.isEmpty(line); line++) {
+      if (line === first + 1) continue;
+      if (line - first >= 128 || state.eMarks[line]! - start > 32_768) return false;
+      const row = state.src.slice(state.bMarks[line], state.eMarks[line]);
+      if (!row.startsWith('|') || !row.endsWith('|') || /[\\<]|!\[/.test(row)) return false;
+      const cells = row.split('|');
+      if (cells.length !== columns + 2) return false;
+      for (let i = 1; i <= columns; i++) characters += cells[i]!.trim().length;
+    }
+    if (line < first + 3) return false;
+    const node = state.push('meo_deferred_table', 'table', 0);
+    node.map = [first, line];
+    node.meta = { start, end: state.eMarks[line - 1], characters };
+    state.line = line;
+    return true;
+  });
+  return (node: CoreState['tokens'][number]) => {
+    // Replay the same block and cell rules on the bounded source. References
+    // belong to the full document, and source positions use its line numbers.
+    const local = new md.core.State(root.src.slice(node.meta.start, node.meta.end), md, root.env);
+    for (const rule of blockRules) rule(local);
+    const offset = node.map![0];
+    for (const token of local.tokens) if (token.map) {
+      token.map[0] += offset;
+      token.map[1] += offset;
+    }
+    return local.tokens;
+  };
+}
+
 /** Keep the document's block/reference context, while preparing inline content
  * only for requested roots. Each root retains the original inline rule order.
  * Headings need global IDs; contextual HTML roots need early children so
  * containers spanning roots can be partitioned without changing semantics. */
 export function prepareDeferredMarkdownInline(md: MarkdownIt, source: string, environment: object,
-  documentAnchors: CoreRule, generatedFootnoteTags: ReadonlySet<string>
+  anchors: { all: CoreRule; positions: CoreRule; headings: CoreRule }, generatedFootnoteTags: ReadonlySet<string>
 ) {
   const marker: CoreRule = () => {};
   md.core.ruler.before('inline', 'meo-windowed-inline-boundary', marker);
@@ -17,52 +60,51 @@ export function prepareDeferredMarkdownInline(md: MarkdownIt, source: string, en
   const boundary = rules.indexOf(marker);
   if (boundary < 0) throw new Error('Markdown inline preparation boundary missing');
   const state = new md.core.State(source, md, environment);
-  for (const rule of rules.slice(0, boundary)) rule(state);
+  const blockRules = rules.slice(0, boundary);
+  const expand = source.length >= 64_000 ? deferSmallTables(md, state, blockRules) : undefined;
+  for (const rule of blockRules) rule(state);
   const tokens = state.tokens;
-  const inlineRules = rules.slice(boundary + 1).filter(rule => rule !== documentAnchors);
-  const groups: Array<{ from: number; to: number; ready: boolean }> = [];
-  const groupAt = new Int32Array(tokens.length);
+  const inlineRules = rules.slice(boundary + 1).filter(rule => rule !== anchors.all);
+  // Groups partition the token stream. Store each boundary once, without
+  // an object per paragraph or an additional reverse index for every token.
+  const boundaries = [0];
   let from = 0, depth = 0;
   for (let index = 0; index < tokens.length; index++) {
     depth += tokens[index]!.nesting;
     if (depth !== 0 && index + 1 !== tokens.length) continue;
-    const add = (start: number, end: number) => {
-      if (start >= end) return;
-      groupAt.fill(groups.length, start, end);
-      groups.push({ from: start, to: end, ready: false });
-    };
     const table = tableRowRanges(tokens, from, index + 1);
     if (table) {
-      add(from, table.bodyOpen + 1);
-      for (const row of table.rows) add(row.from, row.to);
-      add(table.bodyClose, index + 1);
-    } else add(from, index + 1);
+      boundaries.push(table.bodyOpen + 1);
+      for (const row of table.rows) boundaries.push(row.to);
+    }
+    boundaries.push(index + 1);
     from = index + 1;
   }
-  let anchorsApplied = false;
+  const ready = new Uint8Array(boundaries.length - 1);
   const prepare = (index: number) => {
-    const group = groups[index]!;
-    if (group.ready) return;
+    if (ready[index]) return;
+    const start = boundaries[index]!, end = boundaries[index + 1]!;
     const local = new md.core.State(state.src, md, environment);
-    local.tokens = tokens.slice(group.from, group.to);
-    // Global anchors are known before lazy task/list attributes. Reapply their
-    // owned attributes afterwards to preserve the eager renderer's output order.
-    const anchors = anchorsApplied ? local.tokens.map(node => {
-      const values = node.attrs?.filter(([name]) => ['data-source-line', 'data-source-end-line', 'id'].includes(name));
-      if (values?.length) node.attrs = node.attrs!.filter(attribute => !values.includes(attribute));
-      return { node, values };
-    }) : [];
+    const first = tokens[start]!;
+    const table = expand && first.type === 'meo_deferred_table' ? expand(first) : undefined;
+    local.tokens = table ? table.slice() : tokens.slice(start, end);
     for (const rule of inlineRules) rule(local);
-    for (const { node, values } of anchors) for (const [name, value] of values ?? []) node.attrSet(name, value);
+    // Source attributes belong to rendered groups. Keep them after task/list
+    // attributes, as in the eager renderer, without allocating them offscreen.
+    anchors.positions(local);
     // These rules transform children/attributes, retaining the parsed roots.
     // A future root-rewriting plugin must join the global block phase instead.
-    if (local.tokens.length !== group.to - group.from
-      || local.tokens.some((node, offset) => node !== tokens[group.from + offset])) {
+    if (local.tokens.length !== (table?.length ?? end - start)
+      || local.tokens.some((node, offset) => node !== (table ? table[offset] : tokens[start + offset]))) {
       throw new Error('Inline Markdown rules changed document roots');
     }
-    group.ready = true;
+    if (table) first.meta.tokens = table;
+    ready[index] = 1;
   };
+  if (expand) md.renderer.rules.meo_deferred_table = (nodes, index, options, env, renderer) =>
+    renderer.render(nodes[index]!.meta.tokens, options, env);
   const contextualHtml = (content: string) => {
+    if (!content.includes('<')) return false;
     // Generated references are balanced within one inline source. The block
     // partitioner still requests these children when continuing an existing
     // HTML context. Leave all other HTML conservative.
@@ -72,21 +114,29 @@ export function prepareDeferredMarkdownInline(md: MarkdownIt, source: string, en
     );
     return /<(?!br[ \t]*\/?>)/i.test(independent);
   };
-  for (let index = 0; index < groups.length; index++) {
-    const group = groups[index]!;
-    if (tokens.slice(group.from, group.to).some(node => node.type === 'heading_open'
-      // A bare void break neither owns a container nor implicitly closes one.
-      // Keep other HTML (including attributes/closing tags) conservative.
-      || node.type === 'inline' && contextualHtml(node.content))) prepare(index);
+  for (let index = 0; index < ready.length; index++) {
+    for (let cursor = boundaries[index]!; cursor < boundaries[index + 1]!; cursor++) {
+      const node = tokens[cursor]!;
+      if (node.type === 'heading_open' || node.type === 'inline' && contextualHtml(node.content)) {
+        prepare(index);
+        break;
+      }
+    }
   }
-  documentAnchors(state);
-  anchorsApplied = true;
+  anchors.headings(state);
   return {
     tokens,
     prepareRange(start: number, end: number) {
       if (start >= end) return;
-      for (let index = groupAt[start]!; index <= groupAt[end - 1]!; index++) prepare(index);
+      // A requested band may start or finish inside a containing group.
+      let low = 0, high = ready.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (boundaries[middle + 1]! <= start) low = middle + 1;
+        else high = middle;
+      }
+      for (let index = low; index < ready.length && boundaries[index]! < end; index++) prepare(index);
     },
-    prepareAll() { for (let index = 0; index < groups.length; index++) prepare(index); }
+    prepareAll() { for (let index = 0; index < ready.length; index++) prepare(index); }
   };
 }

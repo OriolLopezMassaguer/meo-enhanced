@@ -135,7 +135,7 @@ const panel = {
             receiptVersion: 1
           });
           receiveMessage?.({
-            type: 'applyChanges',
+            type: 'applyChanges', requestId: `${pageId}:${document.version}`,
             baseVersion: document.version,
             changes: [{ from: 0, to: document.text.length, insert: nextText }]
           });
@@ -265,7 +265,7 @@ assert.deepEqual(participantResponse, {
   requestId: 'manual-save-with-prior-participant',
   result: {
     ok: false,
-    error: { code: 'operation-failed', message: 'Saved text differs from the requested Revision' }
+    error: { code: 'save-mismatch', message: 'Saved text differs from the requested Revision' }
   }
 });
 

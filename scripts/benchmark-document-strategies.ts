@@ -132,7 +132,7 @@ try {
         if (message.type === 'applyChanges') {
           assert.equal(message.baseVersion, version);
           for (const change of [...message.changes].sort((a: any, b: any) => b.from - a.from)) currentText = currentText.slice(0, change.from) + change.insert + currentText.slice(change.to);
-          return { type: 'applied', version: ++version };
+          return { type: 'applied', requestId: message.requestId, version: ++version };
         }
         if (message.type === 'requestPreviewRender') {
           const started = performance.now(), options = { markdownText: message.text, sourceDocumentPath: 'C:/strategy.md',
@@ -213,7 +213,7 @@ try {
             await page.waitForFunction(() => (document.querySelector('.editor-host .cm-content') as any).cmTile.root.view.state.doc.toString().includes('BENCH_EDIT_TARGET8'));
           } else {
             const scrollStarted = performance.now();
-            const geometry = await page.$eval('.preview-frame', (frame: HTMLIFrameElement) => {
+            const geometry = await page.$eval('iframe.preview-frame', frame => {
               const rect = frame.getBoundingClientRect(), scroller = frame.contentDocument!.scrollingElement!;
               return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2,
                 top: scroller.scrollTop, scrollable: scroller.scrollHeight > scroller.clientHeight + 4 };

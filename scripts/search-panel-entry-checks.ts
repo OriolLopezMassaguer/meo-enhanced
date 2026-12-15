@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import type { Page } from 'puppeteer-core';
+import type { KeyInput, Page } from 'puppeteer-core';
 import fs from 'node:fs';
 import path from 'node:path';
 import { assessLargeDocument } from '../src/foundation/largeDocument';
 
 /** Search entry uses the real Webview shortcuts, selection owners and panel. */
 export async function checkSearchPanelEntry(page: Page) {
-  const find = '.find-panel .find-input';
+  const find = '.find-panel input.find-input';
   const firstCell = 'tbody tr:first-child td:first-child';
+  const cellInput = `${firstCell} textarea` as const;
   const close = async () => {
     if (await page.$('.find-panel.is-visible')) await page.click('.find-close-button');
   };
@@ -16,14 +17,14 @@ export async function checkSearchPanelEntry(page: Page) {
     await page.waitForSelector('.find-panel.is-visible');
   };
   const query = () => page.$eval(find, input => (input as HTMLInputElement).value);
-  const chord = async (key: string) => {
+  const chord = async (key: KeyInput) => {
     await page.keyboard.down('Control');
     try { await page.keyboard.press(key); } finally { await page.keyboard.up('Control'); }
   };
   const body = async (selected = true) => {
     const handle = await page.evaluateHandle(() => [...document.querySelectorAll<HTMLElement>('.editor-host .cm-line')]
       .find(line => line.textContent === 'body-selected')!);
-    await (handle.asElement()!).click(); await handle.dispose();
+    try { await handle.click(); } finally { await handle.dispose(); }
     await page.keyboard.press('Home');
     if (selected) { await page.keyboard.down('Shift'); await page.keyboard.press('End'); await page.keyboard.up('Shift'); }
   };
@@ -45,14 +46,14 @@ export async function checkSearchPanelEntry(page: Page) {
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 } });
     }, text);
     await page.waitForFunction(large => (window as any).__viewportTestLargeBudget() === large, {}, large);
-    await page.waitForSelector(firstCell + ' textarea');
+    await page.waitForSelector(cellInput);
     const label = large ? 'optimized' : 'ordinary';
     // Leave a native range in the cell, then establish a newer body selection.
     await page.click(firstCell + ' .meo-md-html-table-cell-preview');
     await page.waitForFunction(selector => document.activeElement === document.querySelector(selector),
-      {}, firstCell + ' textarea');
+      {}, cellInput);
     await chord('KeyA');
-    assert.deepEqual(await page.$eval(firstCell + ' textarea', (input: HTMLTextAreaElement) => ({
+    assert.deepEqual(await page.$eval(cellInput, (input: HTMLTextAreaElement) => ({
       active: document.activeElement === input, start: input.selectionStart, end: input.selectionEnd, length: input.value.length
     })), { active: true, start: 0, end: 'table-selected'.length, length: 'table-selected'.length },
     `${label}/Select All belongs to the active native cell`);
@@ -69,16 +70,16 @@ export async function checkSearchPanelEntry(page: Page) {
     await chord('KeyY'); await exact(replaced);
     await chord('KeyZ'); await exact(text);
     await page.waitForFunction(selector => document.activeElement === document.querySelector(selector)
-      && (document.activeElement as HTMLTextAreaElement).value === 'table-selected', {}, firstCell + ' textarea');
+      && (document.activeElement as HTMLTextAreaElement).value === 'table-selected', {}, cellInput);
     await chord('KeyA');
     await body();
-    const stale = await page.$eval(firstCell + ' textarea', (input: HTMLTextAreaElement) => input.selectionEnd > input.selectionStart);
+    const stale = await page.$eval(cellInput, (input: HTMLTextAreaElement) => input.selectionEnd > input.selectionStart);
     assert(stale, `${label}/fixture must contain an unfocused native range`);
     await page.evaluate(() => {
       const query = Element.prototype.querySelectorAll;
       (window as any).__searchCellScans = 0;
       (window as any).__searchQuerySelectorAll = query;
-      Element.prototype.querySelectorAll = function(selector: string) {
+      Element.prototype.querySelectorAll = function(this: Element, selector: string) {
         if (selector === '.meo-md-html-table textarea') (window as any).__searchCellScans++;
         return query.call(this, selector);
       } as typeof query;
@@ -113,22 +114,22 @@ export async function checkSearchPanelEntry(page: Page) {
     await open();
     assert.equal(await query(), 'body-selected', `${label}/explicit search while visible accepts a new body selection`);
     await page.click(firstCell + ' .meo-md-html-table-cell-preview');
-    await page.$eval(firstCell + ' textarea', (input: HTMLTextAreaElement) => input.setSelectionRange(6, input.value.length));
+    await page.$eval(cellInput, (input: HTMLTextAreaElement) => input.setSelectionRange(6, input.value.length));
     await open(); assert.equal(await query(), 'selected', `${label}/visible panel accepts current cell selection`);
     await close();
     // Borrowing focus through the toolbar must still use the accepted cell.
-    await page.click(firstCell + ' textarea');
-    await page.$eval(firstCell + ' textarea', (input: HTMLTextAreaElement) => input.setSelectionRange(0, 5));
+    await page.click(cellInput);
+    await page.$eval(cellInput, (input: HTMLTextAreaElement) => input.setSelectionRange(0, 5));
     await page.click('[data-action="find"]');
     assert.equal(await query(), 'table', `${label}/toolbar retains the active native selection`);
     await close(); await body(false); await open(); await fill('selected');
     await close();
-    await page.click(firstCell + ' textarea');
-    await page.$eval(firstCell + ' textarea', (input: HTMLTextAreaElement) => input.setSelectionRange(0, 0));
+    await page.click(cellInput);
+    await page.$eval(cellInput, (input: HTMLTextAreaElement) => input.setSelectionRange(0, 0));
     await open();
     assert.equal(await query(), 'selected', `${label}/empty cell selection cannot reuse a suspended body range`);
 
-    await page.$eval('.find-replace-row .find-input', (input: HTMLInputElement) => { input.value = 'replacement'; });
+    await page.$eval('.find-replace-row input.find-input', (input: HTMLInputElement) => { input.value = 'replacement'; });
     await close(); await body(false); await open();
     assert.equal(await query(), 'selected', `${label}/close retains query`);
     assert.equal(await page.$eval('.find-replace-row .find-input', input => (input as HTMLInputElement).value), 'replacement', `${label}/close retains replacement`);

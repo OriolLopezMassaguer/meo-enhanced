@@ -1,3 +1,5 @@
+import { createTableColumnWidthSamples, stripTableWidthHtml } from '../../../src/foundation/tableColumnWidthSamples';
+
 export type BlockWidgetHeightRequest =
   | { kind: 'long-code-control'; measuredHeight?: number }
   | {
@@ -114,13 +116,11 @@ function renderedBlockEditorHeight(
 }
 
 function visualText(source: string): string {
-  return source
+  return stripTableWidthHtml(source
     .replace(/(^|[^\\])<br\s*\/?>/gi, '$1\n')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/(?:\*\*|__|~~|==|`)/g, '')
-    .replace(/<[^>]+>/g, '')
-    .trim();
+    .replace(/(?:\*\*|__|~~|==|`)/g, '')).trim();
 }
 
 function visualLineWidths(source: string, measure: (text: string) => number): readonly number[] {
@@ -190,12 +190,14 @@ function projectTableLayout(
   };
   const matrix = [request.headerCells, ...request.rows];
   const columnCount = Math.max(1, request.headerCells.length, ...request.rows.map((row) => row.length));
-  const desiredColumnWidths = Array.from({ length: columnCount }, (_, column) => {
-    const desired = Math.max(...matrix.map((row) => (
-      Math.max(...visualLineWidths(row[column] ?? '', measure)) + metrics.fontSize
-    )));
-    return Math.max(64, Math.min(metrics.contentWidth, desired));
+  const widthsByColumn = Array.from({ length: columnCount }, (_, column) => {
+    const heading = Math.max(...visualLineWidths(request.headerCells[column] ?? '', measure));
+    const samples = createTableColumnWidthSamples();
+    for (const row of request.rows) samples.add(Math.max(...visualLineWidths(row[column] ?? '', measure)));
+    return { natural: Math.max(heading, samples.widest) + metrics.fontSize,
+      typical: Math.max(heading, samples.typical) + metrics.fontSize };
   });
+  const desiredColumnWidths = widthsByColumn.map(({ natural }) => Math.max(64, Math.min(metrics.contentWidth, natural)));
   const desiredTotal = desiredColumnWidths.reduce((sum, width) => sum + width, 0);
   const tableWidth = Math.max(352, Math.min(Math.max(352, metrics.contentWidth - 24), desiredTotal));
   const widthScale = tableWidth / desiredTotal;
@@ -215,7 +217,8 @@ function projectTableLayout(
     return metrics.lineHeight * wrappedLines + cellVerticalInset;
   });
   const columnWidths = desiredColumnWidths.map(width => width * widthScale);
-  return { columnWidths, rowHeights };
+  return { columnWidths, rowHeights,
+    measurements: { widths: widthsByColumn.map(column => column.natural), typical: widthsByColumn.map(column => column.typical) } };
 }
 
 function estimateHtmlBlockHeight(

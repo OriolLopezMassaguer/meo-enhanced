@@ -53,6 +53,7 @@ type LongCodeBlockRecord = LongCodeBlockDescriptor & {
 
 type LongCodeBlockState = {
   blocks: LongCodeBlockRecord[];
+  hasFoldHistory: boolean;
   decorations: DecorationSet;
   descriptorDocument?: EditorState['doc'];
   descriptorTree?: ReturnType<typeof syntaxTree>;
@@ -349,11 +350,12 @@ function buildLongCodeState(
     };
   });
 
-  const reduced = reduceLongCodeInteractions(blocks, transaction);
+  const hasFoldHistory = blocks.some(block => block.wasLong);
+  const reduced = hasFoldHistory && transaction ? reduceLongCodeInteractions(blocks, transaction) : blocks;
 
   return {
-    blocks: reduced.blocks,
-    decorations: buildLongCodeDecorations(reduced.blocks, state.facet(longCodeBlockEnabledFacet)),
+    blocks: reduced, hasFoldHistory,
+    decorations: hasFoldHistory ? buildLongCodeDecorations(reduced, state.facet(longCodeBlockEnabledFacet)) : Decoration.none,
     descriptorDocument: state.doc,
     descriptorTree: markdownStructureIdentity(syntaxTree(state)),
     descriptorTabSize: state.tabSize
@@ -365,61 +367,48 @@ function hasLongCodeImmediateEffect(transaction: Transaction): boolean {
     || effect.is(setLivePointerSelectionActiveEffect) && !effect.value.active);
 }
 
-function applyTemporaryTarget(
-  blocks: LongCodeBlockRecord[],
-  target: LongCodeBlockRecord | null,
-  kind: NonNullable<LongCodeBlockRecord['temporaryTargetKind']>
-): boolean {
-  let changed = false;
-  for (const block of blocks) {
-    const temporaryTarget = block === target && block.manualCollapsed;
-    const temporaryTargetKind = temporaryTarget ? kind : null;
-    if (
-      block.temporaryTarget === temporaryTarget
-      && block.temporaryTargetKind === temporaryTargetKind
-    ) continue;
-    block.temporaryTarget = temporaryTarget;
-    block.temporaryTargetKind = temporaryTargetKind;
-    block.collapsed = block.isLong && block.manualCollapsed && !temporaryTarget;
-    changed = true;
-  }
-  return changed;
-}
-
-/** One-shot effects and selection intent have one reducer regardless of descriptor source. */
+/** Copy a record only on a real fold transition. Positions before an edit and
+ * selection-only transactions can then reuse immutable session records. */
 function reduceLongCodeInteractions(
   sourceBlocks: LongCodeBlockRecord[],
-  transaction: Transaction | null
-): { blocks: LongCodeBlockRecord[]; presentationChanged: boolean } {
-  if (!transaction) {
-    return { blocks: sourceBlocks, presentationChanged: false };
-  }
-  let presentationChanged = false;
-  const blocks = sourceBlocks;
+  transaction: Transaction
+): LongCodeBlockRecord[] {
+  let blocks = sourceBlocks;
+  const patch = (index: number, changes: Partial<LongCodeBlockRecord>) => {
+    if (blocks === sourceBlocks) blocks = blocks.slice();
+    blocks[index] = { ...blocks[index]!, ...changes };
+  };
+  const applyTemporaryTarget = (
+    target: LongCodeBlockRecord | null,
+    kind: NonNullable<LongCodeBlockRecord['temporaryTargetKind']>
+  ) => {
+    for (let index = 0; index < blocks.length; index++) {
+      const block = blocks[index]!;
+      const temporaryTarget = block === target && block.manualCollapsed;
+      const temporaryTargetKind = temporaryTarget ? kind : null;
+      if (block.temporaryTarget !== temporaryTarget || block.temporaryTargetKind !== temporaryTargetKind) {
+        patch(index, { temporaryTarget, temporaryTargetKind, collapsed: block.isLong && block.manualCollapsed && !temporaryTarget });
+      }
+    }
+  };
 
   const searchClear = transaction.isUserEvent('select.search.clear');
   const searchReveal = !searchClear && transaction.isUserEvent('select.search');
   if (searchReveal || searchClear) {
     const selection = transaction.state.selection.main;
-    const target = searchReveal
-      ? findBlockIntersectingHiddenRange(blocks, selection.from, selection.to)
-      : null;
-    if (applyTemporaryTarget(blocks, target, 'search')) presentationChanged = true;
+    applyTemporaryTarget(searchReveal ? findBlockIntersectingHiddenRange(blocks, selection.from, selection.to) : null, 'search');
   }
 
   for (const effect of transaction.effects) {
     if (effect.is(toggleLongCodeBlockEffect)) {
-      const target = blocks.find((block) => block.anchor === effect.value.anchor);
-      if (target?.isLong) {
-        target.manualCollapsed = effect.value.collapsed;
-        target.temporaryTarget = false;
-        target.temporaryTargetKind = null;
-        target.collapsed = effect.value.collapsed;
-        presentationChanged = true;
+      const index = blocks.findIndex(block => block.anchor === effect.value.anchor);
+      if (blocks[index]?.isLong) {
+        patch(index, { manualCollapsed: effect.value.collapsed, collapsed: effect.value.collapsed,
+          temporaryTarget: false, temporaryTargetKind: null });
       }
     } else if (effect.is(revealLongCodeReadingTargetEffect)) {
       const target = blocks.find(block => block.anchor === effect.value);
-      if (target && applyTemporaryTarget(blocks, target, 'reading')) presentationChanged = true;
+      if (target) applyTemporaryTarget(target, 'reading');
     }
   }
 
@@ -427,51 +416,55 @@ function reduceLongCodeInteractions(
     const selection = transaction.state.selection.main;
     const target = findBlockContainingPosition(blocks, selection.from, selection.to);
     if (target?.temporaryTargetKind === 'selection') {
-      target.manualCollapsed = false;
-      target.temporaryTarget = false;
-      target.temporaryTargetKind = null;
-      target.collapsed = false;
-      presentationChanged = true;
+      patch(blocks.indexOf(target), { manualCollapsed: false, temporaryTarget: false, temporaryTargetKind: null, collapsed: false });
     }
   }
 
-  const explicitFoldEffect = transaction.effects.some(isLongCodeBlockInteractionEffect);
-  const pointerReleased = transaction.effects.some(effect => effect.is(setLivePointerSelectionActiveEffect) && !effect.value.active);
-  if ((transaction.selection || pointerReleased) && !searchReveal && !searchClear && !explicitFoldEffect) {
+  if ((transaction.selection || hasLongCodeImmediateEffect(transaction)) && !searchReveal && !searchClear
+    && !transaction.effects.some(isLongCodeBlockInteractionEffect)) {
     const selection = sourcePresentationSelection(transaction.state).main;
-    const target = findBlockIntersectingHiddenRange(blocks, selection.from, selection.to);
-    if (applyTemporaryTarget(blocks, target, 'selection')) presentationChanged = true;
+    applyTemporaryTarget(findBlockIntersectingHiddenRange(blocks, selection.from, selection.to), 'selection');
   }
-  return { blocks, presentationChanged };
+  return blocks;
+}
+
+/** Fences are source-ordered. Both endpoint associations are monotone, but
+ * opposite edges can invert when a replacement swallows a whole fence. */
+function mapDeferredBlocks(blocks: LongCodeBlockRecord[], transaction: Transaction): LongCodeBlockRecord[] {
+  if (!transaction.docChanged || !blocks.length) return blocks;
+  const { changes } = transaction;
+  let first = changes.length, last = 0;
+  changes.iterChangedRanges((from, to) => { first = Math.min(first, from); last = to; });
+  const delta = changes.newLength - changes.length;
+  let next = blocks;
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    const block = blocks[index]!;
+    if (Math.max(block.end, block.endLineFrom, block.contentFrom, block.collapsedFrom, block.anchor) < first) break;
+    const after = Math.min(block.start, block.contentTo, block.end) > last;
+    if (after && !delta) continue;
+    if (next === blocks) next = blocks.slice();
+    const map = (position: number, assoc: -1 | 1 = 1) => after ? position + delta : changes.mapPos(position, assoc);
+    next[index] = {
+      ...block, anchor: map(block.anchor), start: map(block.start), end: map(block.end, -1),
+      endLineFrom: map(block.endLineFrom), contentFrom: map(block.contentFrom),
+      contentTo: map(block.contentTo, -1), collapsedFrom: map(block.collapsedFrom)
+    };
+  }
+  return next;
 }
 
 function updateDeferredLongCodeState(
   value: LongCodeBlockState,
   transaction: Transaction
 ): LongCodeBlockState {
-  const map = (position: number, assoc: -1 | 1 = 1) => transaction.changes.mapPos(position, assoc);
-  const blocks = value.blocks.map((block) => transaction.docChanged
-    ? {
-        ...block,
-        anchor: map(block.anchor),
-        start: map(block.start),
-        end: map(block.end, -1),
-        endLineFrom: map(block.endLineFrom),
-        contentFrom: map(block.contentFrom),
-        contentTo: map(block.contentTo, -1),
-        collapsedFrom: map(block.collapsedFrom)
-      }
-    : { ...block });
-
-  const reduced = reduceLongCodeInteractions(blocks, transaction);
-
+  const mapped = mapDeferredBlocks(value.blocks, transaction);
+  const blocks = value.hasFoldHistory ? reduceLongCodeInteractions(mapped, transaction) : mapped;
   return {
-    blocks: reduced.blocks,
-    decorations: hasLongCodeImmediateEffect(transaction)
-      || reduced.presentationChanged
-      || !transaction.docChanged
-      ? buildLongCodeDecorations(reduced.blocks, transaction.state.facet(longCodeBlockEnabledFacet))
-      : mapLiveInputDerivedDecorations(value.decorations, transaction)
+    blocks, hasFoldHistory: value.hasFoldHistory,
+    decorations: !value.hasFoldHistory ? Decoration.none
+      : hasLongCodeImmediateEffect(transaction) || blocks !== mapped || !transaction.docChanged
+        ? buildLongCodeDecorations(blocks, transaction.state.facet(longCodeBlockEnabledFacet))
+        : mapLiveInputDerivedDecorations(value.decorations, transaction)
   };
 }
 
@@ -494,15 +487,16 @@ const longCodeBlockStateField = StateField.define<LongCodeBlockState>({
     // effects. Reuse the current owner's descriptors, but still reduce search,
     // selection and manual folding intent. Deferred edits deliberately carry
     // no proof, so their settlement reparses the changed source as before.
-    if (!transaction.docChanged && !transaction.reconfigured
+    if (!transaction.docChanged
+      && (!transaction.reconfigured || !transaction.startState.field(longCodeBlockStateField, false))
       && value.descriptorDocument === transaction.state.doc
       && value.descriptorTree === markdownStructureIdentity(syntaxTree(transaction.state))
       && value.descriptorTabSize === transaction.state.tabSize) {
-      if (!transaction.selection && !hasLongCodeImmediateEffect(transaction)
+      if (!value.hasFoldHistory || !transaction.selection && !hasLongCodeImmediateEffect(transaction)
         && !transaction.isUserEvent('select.search')) return value;
-      const reduced = reduceLongCodeInteractions(value.blocks.map(block => ({ ...block })), transaction);
-      return reduced.presentationChanged ? { ...value, blocks: reduced.blocks,
-        decorations: buildLongCodeDecorations(reduced.blocks, transaction.state.facet(longCodeBlockEnabledFacet)) } : value;
+      const blocks = reduceLongCodeInteractions(value.blocks, transaction);
+      return blocks === value.blocks ? value : { ...value, blocks,
+        decorations: buildLongCodeDecorations(blocks, transaction.state.facet(longCodeBlockEnabledFacet)) };
     }
     return buildLongCodeState(transaction.state, value, transaction);
   },
@@ -518,8 +512,21 @@ export function revealFoldedCodeLine(view: EditorView, position: number): void {
   if (folded) view.dispatch({ effects: revealLongCodeReadingTargetEffect.of(folded.anchor) });
 }
 
+function codeBlockAt(state: EditorState, position: number): LongCodeBlockRecord | undefined {
+  const blocks = state.field(longCodeBlockStateField, false)?.blocks;
+  if (!blocks) return;
+  let low = 0, high = blocks.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (blocks[middle]!.end < position) low = middle + 1;
+    else high = middle;
+  }
+  const block = blocks[low];
+  return block && position >= block.start ? block : undefined;
+}
+
 export function codeEditingBlockAt(state: EditorState, position: number) {
-  const block = state.field(longCodeBlockStateField, false)?.blocks.find(block => position >= block.start && position <= block.end);
+  const block = codeBlockAt(state, position);
   return block ? { kind: 'code' as const, from: block.start, to: block.end,
     startLine: state.doc.lineAt(block.start).number, endLine: state.doc.lineAt(block.end).number,
     hiddenFrom: block.collapsed ? block.collapsedFrom : null } : null;
@@ -528,8 +535,7 @@ export function codeEditingBlockAt(state: EditorState, position: number) {
 /** Physical source rows from the current session, including while parsing is
  * pending. Consumers must treat these as provisional, never as new syntax. */
 export function codeLineNumberSourceAt(state: EditorState, position: number) {
-  const block = state.field(longCodeBlockStateField, false)?.blocks
-    .find(block => position >= block.start && position <= block.end);
+  const block = codeBlockAt(state, position);
   if (!block) return null;
   const first = state.doc.lineAt(block.start).number + 1;
   const closed = block.contentTo < block.endLineFrom;
@@ -607,6 +613,10 @@ class LongCodeFloatingButtonPlugin {
 
   private refresh(): void {
     if (this.destroyed) return;
+    if (!this.view.state.field(longCodeBlockStateField, false)?.hasFoldHistory) {
+      if (!this.button.hidden) this.button.hidden = true;
+      return;
+    }
     this.view.requestMeasure({
       key: this,
       read: (view) => {

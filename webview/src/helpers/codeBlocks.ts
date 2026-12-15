@@ -1,9 +1,11 @@
+import { addBlockMenu, copyMarkdown } from './blockActions';
 import { documentBlocksFacet } from '../editor/documentBlocks';
+import { sourcePaintTree } from '../editor/viewportSyntaxHighlighting';
 import { createGraphDiagramWidget, type GraphDiagramWidget, type GraphRenderer } from './graphDiagramWidget';
 import { StateField, EditorState, type ChangeDesc } from '@codemirror/state';
 import { mapLiveWidgetPositions } from '../editor/liveWidgetPositions';
 import { Decoration, EditorView, WidgetType, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
-import { IterMode, type SyntaxNodeRef } from '@lezer/common';
+import { IterMode, type SyntaxNode, type SyntaxNodeRef } from '@lezer/common';
 import { StreamLanguage } from '@codemirror/language';
 import { javascript } from '@codemirror/lang-javascript';
 import { python } from '@codemirror/lang-python';
@@ -31,7 +33,7 @@ import {
 import { getCodeBlockLastLine, getCodeBlockSourceLines, getLiveBlockIndent, liveBlockIndentKey, parseBlockLinePrefix, type LiveBlockIndentValue } from './blockIndent';
 import { getViewportController } from './viewportController';
 import { getMermaidDiagramPresentationFactory } from '../editor/mermaidDiagramPresentation';
-import { currentSyntaxTree, getFencedCodeBodyRange, getFencedCodeInfo, resolvedSyntaxTreeAt, syntaxTreeChanged } from './markdownSyntax';
+import { currentSyntaxTree, getFencedCodeBodyRange, getFencedCodeInfo, isUnindentedTopLevelFence, resolvedSyntaxTreeAt, syntaxTreeChanged } from './markdownSyntax';
 import {
   createRenderedBlockPreviewShell,
   RenderedBlockPreviewHeight,
@@ -563,7 +565,8 @@ export function codeBlockLineNumberDecoration(codeLineNumber: number, numberWidt
 function computeSourceCodeBlockLines(view: EditorView): DecorationSet {
   const { state } = view;
   const positions = new Set<number>();
-  for (const visible of view.visibleRanges) currentSyntaxTree(state).iterate({
+  const tree = sourcePaintTree(view);
+  for (const visible of view.visibleRanges) tree.iterate({
     from: visible.from, to: visible.to, mode: IterMode.IgnoreMounts,
     enter(node) {
       if (node.name !== 'FencedCode' && node.name !== 'CodeBlock') return;
@@ -598,7 +601,8 @@ export function isFenceMarker(state: EditorState, from: number, to: number): boo
   return /^`{3,}$/.test(text) || /^~{3,}$/.test(text);
 }
 
-export function addCodeBlockLineNumbers(builder: any[], state: EditorState, node: any): void {
+export function addCodeBlockLineNumbers(builder: any[], state: EditorState, node: SyntaxNodeRef,
+  rows?: { fromLine: number; toLine: number }): void {
   const body = node.name === 'FencedCode' ? getFencedCodeBodyRange(state, node.node) : { from: node.from, to: node.to };
   if (!body) return;
   const firstContentLine = state.doc.lineAt(body.from).number;
@@ -606,69 +610,101 @@ export function addCodeBlockLineNumbers(builder: any[], state: EditorState, node
   const lineCount = Math.max(0, lastContentLine - firstContentLine + 1);
   const numberWidth = Math.max(2, String(lineCount).length);
 
-  for (let lineNo = firstContentLine; lineNo <= lastContentLine; lineNo += 1) {
+  const start = Math.max(firstContentLine, rows?.fromLine ?? firstContentLine);
+  const end = Math.min(lastContentLine, rows?.toLine ?? lastContentLine);
+  for (let lineNo = start; lineNo <= end; lineNo += 1) {
     const line = state.doc.line(lineNo);
     const codeLineNumber = lineNo - firstContentLine + 1;
     builder.push(codeBlockLineNumberDecoration(codeLineNumber, numberWidth).range(line.from));
   }
 }
 
-class CodeBlockActionsWidget extends UiLanguageSensitiveWidget {
-  [mapLiveWidgetPositions](changes: ChangeDesc): WidgetType {
-    const from = changes.mapPos(this.contentFrom, 1), to = changes.mapPos(this.contentTo, -1);
-    const blockFrom = changes.mapPos(this.blockFrom, 1), blockTo = changes.mapPos(this.blockTo, -1);
-    return from === this.contentFrom && to === this.contentTo && blockFrom === this.blockFrom && blockTo === this.blockTo ? this
-      : new CodeBlockActionsWidget(this.codeContent, from, to, blockFrom, blockTo);
-  }
-  codeContent: string;
-  contentFrom: number;
-  contentTo: number;
-  blockFrom: number;
-  blockTo: number;
+// A mounted toolbar can survive edits before its block. Associate the latest
+// coordinates with the DOM, never mutate an older history snapshot.
+const codeActionOwners = new WeakMap<HTMLElement, CodeBlockActionsWidget>();
 
+class CodeBlockActionsWidget extends UiLanguageSensitiveWidget {
   constructor(
-    codeContent: string,
-    contentFrom: number,
-    contentTo: number,
-    blockFrom: number,
-    blockTo: number
-  ) {
-    super();
-    this.codeContent = codeContent;
-    this.contentFrom = contentFrom;
-    this.contentTo = contentTo;
-    this.blockFrom = blockFrom;
-    this.blockTo = blockTo;
+    // Unindented top-level fences copy directly from the current document.
+    // Only container prefixes require a normalized payload.
+    readonly codeContent: string | null,
+    readonly contentFrom: number,
+    readonly contentTo: number,
+    readonly blockFrom: number,
+    readonly blockTo: number,
+    readonly needsSource = false
+  ) { super(); }
+
+  [mapLiveWidgetPositions](changes: ChangeDesc): WidgetType {
+    const from = changes.mapPos(this.contentFrom, -1), to = changes.mapPos(this.contentTo, 1);
+    const blockFrom = changes.mapPos(this.blockFrom, 1);
+    const blockTo = changes.mapPos(this.blockTo, this.contentTo === this.blockTo ? 1 : -1);
+    const needsSource = this.needsSource || (this.codeContent !== null && !!changes.touchesRange(this.blockFrom, this.blockTo));
+    return from === this.contentFrom && to === this.contentTo && blockFrom === this.blockFrom && blockTo === this.blockTo
+      && needsSource === this.needsSource ? this
+      : new CodeBlockActionsWidget(this.codeContent, from, to, blockFrom, blockTo, needsSource);
+  }
+
+  private copySource(state: EditorState): string | null {
+    if (!this.needsSource) return this.codeContent ?? state.doc.sliceString(this.contentFrom, this.contentTo);
+    // A mapped container can outlive its Markdown revision. Never write the
+    // previous, prefix-stripped payload while the edited block is unresolved.
+    const tree = resolvedSyntaxTreeAt(state, this.blockTo, 2);
+    const opening = state.doc.lineAt(this.blockFrom);
+    for (let node: SyntaxNode | null = tree.cursor(IterMode.IgnoreMounts).moveTo(opening.to, -1).node; node; node = node.parent) {
+      if (node.name !== 'FencedCode' && node.name !== 'CodeBlock') continue;
+      const current = createCodeBlockActionsWidget(state, node);
+      return current && current.blockFrom === this.blockFrom && current.blockTo === this.blockTo
+        ? current.copySource(state) : null;
+    }
+    return null;
   }
 
   eq(other: WidgetType): boolean {
     return other instanceof CodeBlockActionsWidget &&
       this.hasSameUiLanguageEpoch(other) &&
-      other.codeContent === this.codeContent &&
+      other.codeContent === this.codeContent && other.needsSource === this.needsSource &&
       other.contentFrom === this.contentFrom &&
       other.contentTo === this.contentTo &&
       other.blockFrom === this.blockFrom &&
       other.blockTo === this.blockTo;
   }
 
+  private bindPositions(actions: HTMLElement): void {
+    codeActionOwners.set(actions, this);
+    actions.dataset.meoBlockFrom = String(this.blockFrom);
+    actions.dataset.meoBlockTo = String(this.blockTo);
+  }
+
+  updateDOM(actions: HTMLElement, _view: EditorView, previous: this): boolean {
+    if (!(previous instanceof CodeBlockActionsWidget) || !this.hasSameUiLanguageEpoch(previous)
+      || this.codeContent !== previous.codeContent) return false;
+    this.bindPositions(actions);
+    return true;
+  }
+
   toDOM(view: EditorView): HTMLElement {
     const language = view.state.facet(uiLanguageFacet);
     const actions = document.createElement('span');
     actions.className = 'meo-code-block-actions';
-    actions.dataset.meoBlockFrom = String(this.blockFrom);
-    actions.dataset.meoBlockTo = String(this.blockTo);
-    actions.append(
+    this.bindPositions(actions);
+    actions.append(createCopyCodeButton(() => codeActionOwners.get(actions)!.copySource(view.state), language));
+    addBlockMenu(actions, language, [
       createSelectAllCodeButton(() => {
+        const { contentFrom, contentTo } = codeActionOwners.get(actions)!;
         const focusSelection = () => {
-          view.dispatch({
-            selection: { anchor: this.contentTo, head: this.contentFrom }
-          });
+          view.dispatch({ selection: { anchor: contentTo, head: contentFrom } });
           view.focus();
         };
-        getViewportController(view)?.preserveScrollPosition(focusSelection) ?? focusSelection();
+        const controller = getViewportController(view);
+        if (controller) controller.preserveScrollPosition(focusSelection);
+        else focusSelection();
       }, language),
-      createCopyCodeButton(this.codeContent, language)
-    );
+      copyMarkdown(actions.ownerDocument, language, () => {
+        const owner = codeActionOwners.get(actions)!;
+        return owner.copySource(view.state) === null ? null : view.state.doc.sliceString(owner.blockFrom, owner.blockTo);
+      })
+    ]);
     return actions;
   }
 
@@ -714,6 +750,11 @@ class CodeHeaderCaretAnchor extends WidgetType {
     const mapped = (this.inner as WidgetType & { [mapLiveWidgetPositions]?: (changes: ChangeDesc, state: EditorState) => WidgetType })
       [mapLiveWidgetPositions]?.(changes, state) ?? this.inner;
     return mapped === this.inner ? this : new CodeHeaderCaretAnchor(mapped);
+  }
+  updateDOM(anchor: HTMLElement, view: EditorView, previous: this): boolean {
+    const child = anchor.firstElementChild;
+    return previous instanceof CodeHeaderCaretAnchor && child instanceof HTMLElement
+      && previous.inner.constructor === this.inner.constructor && this.inner.updateDOM(child, view, previous.inner);
   }
   toDOM(view: EditorView): HTMLElement {
     const anchor = document.createElement('span');
@@ -1040,7 +1081,13 @@ export function addCopyCodeButton(builder: any[], state: EditorState, node: Synt
   if (widget) addTopLineWidget(builder, state.doc.lineAt(node.from).to, widget, -1, true);
 }
 
-export function createCodeBlockActionsWidget(state: EditorState, node: SyntaxNodeRef): WidgetType | null {
+export function createCodeBlockActionsWidget(state: EditorState, node: SyntaxNodeRef): CodeBlockActionsWidget | null {
+  if (isUnindentedTopLevelFence(state, node.node)) {
+    const body = getFencedCodeBodyRange(state, node.node);
+    return body && body.to > body.from
+      ? new CodeBlockActionsWidget(null, body.from, body.to, node.from, state.doc.lineAt(Math.max(node.from, node.to - 1)).to)
+      : null;
+  }
   const sourceLines = getCodeBlockSourceLines(state, node.node);
   const contentLines = sourceLines.filter(line => !line.isFence);
   if (!contentLines.length) return null;

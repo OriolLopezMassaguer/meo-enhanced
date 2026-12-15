@@ -1,0 +1,562 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index a75cdaf6caef51a98adee80a57536a9ca12a1e85..b15887269bc16d6db535bcfcd6befb9ac742722c 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -3185,7 +3185,7 @@
+             this.posFromDOM(sel.focusNode, sel.focusOffset) == cursor.head;
+     }
+     enforceCursorAssoc() {
+-        if (this.hasComposition)
++        if (this.hasComposition || !this.view.hasFocus)
+             return;
+         let { view } = this, cursor = view.state.selection.main;
+         let sel = getSelection(view.root);
+@@ -3398,7 +3398,10 @@
+         return getComputedStyle(tile.dom).direction == "rtl" ? exports.Direction.RTL : exports.Direction.LTR;
+     }
+     measureTextSize() {
+-        let lineMeasure = this.tile.blockTiles(tile => {
++        // At scaled scroll offsets, subpixel rounding of mounted rows can
++        // invalidate the full height map. Measure at a stable origin instead.
++        let scaled = this.view.viewState.scaler != IdScaler;
++        let lineMeasure = !scaled && this.tile.blockTiles(tile => {
+             if (tile.isLine() && tile.children.length && tile.length <= 20) {
+                 let totalWidth = 0, textHeight;
+                 for (let child of tile.children) {
+@@ -3424,7 +3427,9 @@
+         let dummy = document.createElement("div"), lineHeight, charWidth, textHeight;
+         dummy.className = "cm-line";
+         dummy.style.width = "99999px";
+-        dummy.style.position = "absolute";
++        dummy.style.position = scaled ? "fixed" : "absolute";
++        if (scaled)
++            dummy.style.top = dummy.style.left = "0";
+         dummy.textContent = "abc def ghi jkl mno pqr stu";
+         this.view.observer.ignore(() => {
+             this.tile.dom.appendChild(dummy);
+@@ -5614,6 +5619,27 @@
+         let me = this, doc = oracle.doc;
+         for (let i = changes.length - 1; i >= 0; i--) {
+             let { fromA, toA, fromB, toB } = changes[i];
++            // Batch bulk decoration publication only inside a single unmeasured
++            // gap. Nothing in the intervening lines has measured geometry to
++            // retain. Preserve the normal path for edits and measured blocks.
++            if (oldDoc === doc && i >= 63) {
++                let node = me, startPos = 0;
++                while (node instanceof HeightMapBranch) {
++                    let rightPos = startPos + node.left.length + node.break;
++                    if (toA < rightPos)
++                        node = node.left;
++                    else {
++                        startPos = rightPos;
++                        node = node.right;
++                    }
++                }
++                if (node instanceof HeightMapGap && changes[i - 63].fromA >= startPos) {
++                    while (i > 0 && changes[i - 1].fromA >= startPos)
++                        i--;
++                    fromA = changes[i].fromA;
++                    fromB = changes[i].fromB;
++                }
++            }
+             let start = me.lineAt(fromA, QueryType.ByPosNoHeight, oracle.setDoc(oldDoc), 0, 0);
+             let end = start.to >= toA ? start : me.lineAt(toA, QueryType.ByPosNoHeight, oracle, 0, 0);
+             toB += end.to - toA;
+@@ -5789,8 +5815,9 @@
+         if (oracle.lineWrapping) {
+             let totalPerLine = Math.min(this.height, oracle.lineHeight * lines);
+             perLine = totalPerLine / lines;
+-            if (this.length > lines + 1)
+-                perChar = (this.height - totalPerLine) / (this.length - lines - 1);
++            // A gap of N lines contains N - 1 line breaks.
++            if (this.length > lines - 1)
++                perChar = (this.height - totalPerLine) / (this.length - lines + 1);
+         }
+         else {
+             perLine = this.height / lines;
+@@ -5799,18 +5826,23 @@
+     }
+     blockAt(height, oracle, top, offset) {
+         let { firstLine, lastLine, perLine, perChar } = this.heightMetrics(oracle, offset);
+-        if (oracle.lineWrapping) {
+-            let guess = offset + (height < oracle.lineHeight ? 0
+-                : Math.round(Math.max(0, Math.min(1, (height - top) / this.height)) * this.length));
+-            let line = oracle.doc.lineAt(guess), lineHeight = perLine + line.length * perChar;
+-            let lineTop = Math.max(top, height - lineHeight / 2);
+-            return new BlockInfo(line.from, line.length, lineTop, lineHeight, 0);
+-        }
+-        else {
+-            let line = Math.max(0, Math.min(lastLine - firstLine, Math.floor((height - top) / perLine)));
+-            let { from, length } = oracle.doc.line(firstLine + line);
+-            return new BlockInfo(from, length, top + perLine * line, perLine, 0);
+-        }
++        // Invert the same line/character weights used by lineAt(ByPos).
++        // A character fraction can skip the target in a sparse or uneven gap.
++        if (perChar > 0) {
++            let low = firstLine, high = lastLine;
++            while (low < high) {
++                let mid = Math.floor((low + high + 1) / 2);
++                let above = mid - firstLine, chars = oracle.doc.line(mid).from - offset - above;
++                if (top + above * perLine + chars * perChar <= height)
++                    low = mid;
++                else
++                    high = mid - 1;
++            }
++            return this.lineAt(oracle.doc.line(low).from, QueryType.ByPos, oracle, top, offset);
++        }
++        let line = perLine ? Math.max(0, Math.min(lastLine - firstLine, Math.floor((height - top) / perLine))) : 0;
++        let { from, length } = oracle.doc.line(firstLine + line);
++        return new BlockInfo(from, length, top + perLine * line, perLine, 0);
+     }
+     lineAt(value, type, oracle, top, offset) {
+         if (type == QueryType.ByHeight)
+@@ -6332,10 +6364,15 @@
+         this.viewports = viewports.sort((a, b) => a.from - b.from);
+         return this.updateScaler();
+     }
++    get maxDOMHeight() {
++        // Above 2^24 physical pixels adjacent row backgrounds can round apart.
++        return Math.min(7000000 /* VP.MaxDOMHeight */, 16000000 / Math.max(1, this.view.win.devicePixelRatio || 1));
++    }
+     updateScaler() {
+         let scaler = this.scaler;
+-        this.scaler = this.heightMap.height <= 7000000 /* VP.MaxDOMHeight */ ? IdScaler :
+-            BigScaler.get(this.heightOracle, this.heightMap, this.viewports);
++        this.domHeightLimit = this.maxDOMHeight;
++        this.scaler = this.heightMap.height <= this.domHeightLimit ? IdScaler :
++            BigScaler.get(this.heightOracle, this.heightMap, this.viewports, this.domHeightLimit);
+         return scaler.eq(this.scaler) ? 0 : 2 /* UpdateFlag.Height */;
+     }
+     updateViewportLines() {
+@@ -6383,7 +6420,7 @@
+             !update.state.facet(nativeSelectionHidden))
+             this.mustEnforceCursorAssoc = true;
+     }
+-    measure() {
++    measure(repeated) {
+         let { view } = this, dom = view.contentDOM, style = window.getComputedStyle(dom);
+         let oracle = this.heightOracle;
+         let whiteSpace = style.whiteSpace;
+@@ -6467,17 +6504,31 @@
+             clearHeightChangeFlag();
+             for (let vp of this.viewports) {
+                 let heights = vp.from == this.viewport.from ? lineHeights : view.docView.measureVisibleLineHeights(vp);
++                // Offscreen selection endpoints may be millions of pixels away.
++                // Repositioning the gap can toggle their measured height by one
++                // device pixel, which would trigger another remap on every pass.
++                if (!refresh && vp.from != this.viewport.from && heights.length == 1 && this.scaler != IdScaler) {
++                    let previous = this.heightMap.lineAt(vp.from, QueryType.ByPos, oracle, 0, 0).height;
++                    if (Math.abs(previous - heights[0]) <= 1 / view.win.devicePixelRatio + Epsilon)
++                        heights[0] = previous;
++                }
+                 this.heightMap = (refresh ? HeightMap.empty().applyChanges(this.stateDeco, state.Text.empty, this.heightOracle, [new ChangedRange(0, 0, 0, view.state.doc.length)]) : this.heightMap).updateHeight(oracle, 0, refresh, new MeasuredHeights(vp.from, heights));
+             }
+             if (heightChangeFlag)
+                 result |= 2 /* UpdateFlag.Height */;
+         }
++        // Within this synchronous loop the remap itself moves the scroller.
++        // Treating that correction as user input alternates the overscan direction.
++        if (repeated && this.scaler != IdScaler)
++            bias = 0;
+         let viewportChange = !this.viewportIsAppropriate(this.viewport, bias) ||
+             this.scrollTarget && (this.scrollTarget.range.head < this.viewport.from ||
+                 this.scrollTarget.range.head > this.viewport.to);
++        // Remap measured blocks even if the same lines stay mounted. Otherwise
++        // a later transaction abruptly applies the accumulated height error.
++        if (result & 2 /* UpdateFlag.Height */ || this.domHeightLimit != this.maxDOMHeight)
++            result |= this.updateScaler();
+         if (viewportChange) {
+-            if (result & 2 /* UpdateFlag.Height */)
+-                result |= this.updateScaler();
+             this.viewport = this.getViewport(bias, this.scrollTarget);
+             result |= this.updateForViewport();
+         }
+@@ -6505,6 +6556,23 @@
+         let marginTop = 0.5 - Math.max(-0.5, Math.min(0.5, bias / 1000 /* VP.Margin */ / 2));
+         let map = this.heightMap, oracle = this.heightOracle;
+         let { visibleTop, visibleBottom } = this;
++        // A covered editor already has a fixed viewport before its first measure.
++        // Include its visible rows in the initial draw, counting the existing
++        // half-margin once. Normal measurement still corrects wrapping and widgets.
++        if (!this.viewport && this.view.dom.parentElement?.inert) {
++            let height = Math.min(window.innerHeight, this.view.dom.parentElement.clientHeight);
++            visibleBottom = Math.max(0, height + 10 /* VP.MinCoverMargin */ - 500 /* VP.Margin / 2 */);
++        }
++        // A viewport crossing a compressed gap will be unscaled when mounted.
++        // Projecting both edges independently overestimates the needed rows
++        // and alternately grows and shrinks the window after a long jump.
++        if (this.scaler != IdScaler) {
++            let height = this.pixelViewport.bottom - this.pixelViewport.top;
++            if (this.scrolledToBottom)
++                visibleTop = visibleBottom - height;
++            else
++                visibleBottom = visibleTop + height;
++        }
+         let viewport = new Viewport(map.lineAt(visibleTop - marginTop * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).from, map.lineAt(visibleBottom + (1 - marginTop) * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).to);
+         // If scrollTarget is given, make sure the viewport includes that position
+         if (scrollTarget) {
+@@ -6801,7 +6869,7 @@
+         this.scale = scale;
+         this.viewports = viewports;
+     }
+-    static get(oracle, heightMap, viewports) {
++    static get(oracle, heightMap, viewports, maxHeight) {
+         let vpHeight = 0, base = 0, domBase = 0;
+         let vps = viewports.map(({ from, to }) => {
+             let top = heightMap.lineAt(from, QueryType.ByPos, oracle, 0, 0).top;
+@@ -6811,7 +6879,7 @@
+         });
+         if (heightMap.height - vpHeight < 10)
+             return IdScaler;
+-        let scale = (7000000 /* VP.MaxDOMHeight */ - vpHeight) / (heightMap.height - vpHeight);
++        let scale = (maxHeight - vpHeight) / (heightMap.height - vpHeight);
+         for (let obj of vps) {
+             obj.domTop = domBase + (obj.top - base) * scale;
+             domBase = obj.domBottom = obj.domTop + (obj.bottom - obj.top);
+@@ -8239,7 +8307,7 @@
+                     scrollScale = this.viewState.scaleY;
+                 }
+                 this.updateState = 1 /* UpdateState.Measuring */;
+-                let changed = this.viewState.measure();
++                let changed = this.viewState.measure(i > 0);
+                 if (!changed && !this.measureRequests.length && this.viewState.scrollTarget == null)
+                     break;
+                 if (i > 5) {
+@@ -8289,10 +8357,17 @@
+                     }
+                 if (redrawn)
+                     this.docView.updateSelection(true);
+-                if (!update.viewportChanged && this.measureRequests.length == 0) {
++                let stable = !update.viewportChanged && this.measureRequests.length == 0;
++                // Moving an unscaled window changes the coordinate system for
++                // the next measure. Apply the current anchor before that read,
++                // or the same scroll offset will point into a different gap.
++                if (stable || this.viewState.scaler != IdScaler &&
++                    (this.viewState.scrollTarget ? !update.viewportChanged : scrollAnchorPos >= 0)) {
+                     if (this.viewState.editorHeight) {
+                         if (this.viewState.scrollTarget) {
+                             this.docView.scrollIntoView(this.viewState.scrollTarget);
++                            if (this.viewState.scaler != IdScaler)
++                                scrollOffset = this.viewState.getScrollOffset();
+                             this.viewState.scrollTarget = null;
+                             scrollAnchorHeight = -1;
+                             continue;
+@@ -8305,19 +8380,29 @@
+                                 !(browser.ios && this.inputState.lastIOSMomentumScroll > Date.now() - 100) &&
+                                 (scroll == this.scrollDOM || this.hasFocus ||
+                                     Math.max(this.inputState.lastWheelEvent, this.inputState.lastTouchTime) > Date.now() - 100)) {
+-                                scrollOffset = scrollOffset + diff;
+-                                if (!scroll)
+-                                    this.win.scrollBy(0, diff);
+-                                else if (scrollAnchorPos < 0)
+-                                    scroll.scrollTop = scroll.scrollHeight;
+-                                else
+-                                    scroll.scrollTop += diff;
++                                // Shrinking a large gap (for example on display zoom)
++                                // may already have clamped scrollTop during redraw.
++                                // Apply the correction to the original read only once.
++                                if (scroll == this.scrollDOM && this.viewState.scaler != IdScaler && scrollAnchorPos >= 0) {
++                                    scroll.scrollTop = scrollOffset / scrollScale + diff;
++                                    scrollOffset = this.viewState.getScrollOffset();
++                                }
++                                else {
++                                    scrollOffset = scrollOffset + diff;
++                                    if (!scroll)
++                                        this.win.scrollBy(0, diff);
++                                    else if (scrollAnchorPos < 0)
++                                        scroll.scrollTop = scroll.scrollHeight;
++                                    else
++                                        scroll.scrollTop += diff;
++                                }
+                                 scrollAnchorHeight = -1;
+                                 continue;
+                             }
+                         }
+                     }
+-                    break;
++                    if (stable)
++                        break;
+                 }
+             }
+         }
+diff --git a/dist/index.js b/dist/index.js
+index bda68ef32c8741c3c3f85bcf877953496ccf6e20..fc14a5ff6a059d0bcb55ce69bc93b6a68502b1e4 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -3181,7 +3181,7 @@
+             this.posFromDOM(sel.focusNode, sel.focusOffset) == cursor.head;
+     }
+     enforceCursorAssoc() {
+-        if (this.hasComposition)
++        if (this.hasComposition || !this.view.hasFocus)
+             return;
+         let { view } = this, cursor = view.state.selection.main;
+         let sel = getSelection(view.root);
+@@ -3394,7 +3394,10 @@
+         return getComputedStyle(tile.dom).direction == "rtl" ? Direction.RTL : Direction.LTR;
+     }
+     measureTextSize() {
+-        let lineMeasure = this.tile.blockTiles(tile => {
++        // At scaled scroll offsets, subpixel rounding of mounted rows can
++        // invalidate the full height map. Measure at a stable origin instead.
++        let scaled = this.view.viewState.scaler != IdScaler;
++        let lineMeasure = !scaled && this.tile.blockTiles(tile => {
+             if (tile.isLine() && tile.children.length && tile.length <= 20) {
+                 let totalWidth = 0, textHeight;
+                 for (let child of tile.children) {
+@@ -3420,7 +3423,9 @@
+         let dummy = document.createElement("div"), lineHeight, charWidth, textHeight;
+         dummy.className = "cm-line";
+         dummy.style.width = "99999px";
+-        dummy.style.position = "absolute";
++        dummy.style.position = scaled ? "fixed" : "absolute";
++        if (scaled)
++            dummy.style.top = dummy.style.left = "0";
+         dummy.textContent = "abc def ghi jkl mno pqr stu";
+         this.view.observer.ignore(() => {
+             this.tile.dom.appendChild(dummy);
+@@ -5609,6 +5614,27 @@
+         let me = this, doc = oracle.doc;
+         for (let i = changes.length - 1; i >= 0; i--) {
+             let { fromA, toA, fromB, toB } = changes[i];
++            // Batch bulk decoration publication only inside a single unmeasured
++            // gap. Nothing in the intervening lines has measured geometry to
++            // retain. Preserve the normal path for edits and measured blocks.
++            if (oldDoc === doc && i >= 63) {
++                let node = me, startPos = 0;
++                while (node instanceof HeightMapBranch) {
++                    let rightPos = startPos + node.left.length + node.break;
++                    if (toA < rightPos)
++                        node = node.left;
++                    else {
++                        startPos = rightPos;
++                        node = node.right;
++                    }
++                }
++                if (node instanceof HeightMapGap && changes[i - 63].fromA >= startPos) {
++                    while (i > 0 && changes[i - 1].fromA >= startPos)
++                        i--;
++                    fromA = changes[i].fromA;
++                    fromB = changes[i].fromB;
++                }
++            }
+             let start = me.lineAt(fromA, QueryType.ByPosNoHeight, oracle.setDoc(oldDoc), 0, 0);
+             let end = start.to >= toA ? start : me.lineAt(toA, QueryType.ByPosNoHeight, oracle, 0, 0);
+             toB += end.to - toA;
+@@ -5784,8 +5810,9 @@
+         if (oracle.lineWrapping) {
+             let totalPerLine = Math.min(this.height, oracle.lineHeight * lines);
+             perLine = totalPerLine / lines;
+-            if (this.length > lines + 1)
+-                perChar = (this.height - totalPerLine) / (this.length - lines - 1);
++            // A gap of N lines contains N - 1 line breaks.
++            if (this.length > lines - 1)
++                perChar = (this.height - totalPerLine) / (this.length - lines + 1);
+         }
+         else {
+             perLine = this.height / lines;
+@@ -5794,18 +5821,23 @@
+     }
+     blockAt(height, oracle, top, offset) {
+         let { firstLine, lastLine, perLine, perChar } = this.heightMetrics(oracle, offset);
+-        if (oracle.lineWrapping) {
+-            let guess = offset + (height < oracle.lineHeight ? 0
+-                : Math.round(Math.max(0, Math.min(1, (height - top) / this.height)) * this.length));
+-            let line = oracle.doc.lineAt(guess), lineHeight = perLine + line.length * perChar;
+-            let lineTop = Math.max(top, height - lineHeight / 2);
+-            return new BlockInfo(line.from, line.length, lineTop, lineHeight, 0);
+-        }
+-        else {
+-            let line = Math.max(0, Math.min(lastLine - firstLine, Math.floor((height - top) / perLine)));
+-            let { from, length } = oracle.doc.line(firstLine + line);
+-            return new BlockInfo(from, length, top + perLine * line, perLine, 0);
+-        }
++        // Invert the same line/character weights used by lineAt(ByPos).
++        // A character fraction can skip the target in a sparse or uneven gap.
++        if (perChar > 0) {
++            let low = firstLine, high = lastLine;
++            while (low < high) {
++                let mid = Math.floor((low + high + 1) / 2);
++                let above = mid - firstLine, chars = oracle.doc.line(mid).from - offset - above;
++                if (top + above * perLine + chars * perChar <= height)
++                    low = mid;
++                else
++                    high = mid - 1;
++            }
++            return this.lineAt(oracle.doc.line(low).from, QueryType.ByPos, oracle, top, offset);
++        }
++        let line = perLine ? Math.max(0, Math.min(lastLine - firstLine, Math.floor((height - top) / perLine))) : 0;
++        let { from, length } = oracle.doc.line(firstLine + line);
++        return new BlockInfo(from, length, top + perLine * line, perLine, 0);
+     }
+     lineAt(value, type, oracle, top, offset) {
+         if (type == QueryType.ByHeight)
+@@ -6327,10 +6359,15 @@
+         this.viewports = viewports.sort((a, b) => a.from - b.from);
+         return this.updateScaler();
+     }
++    get maxDOMHeight() {
++        // Above 2^24 physical pixels adjacent row backgrounds can round apart.
++        return Math.min(7000000 /* VP.MaxDOMHeight */, 16000000 / Math.max(1, this.view.win.devicePixelRatio || 1));
++    }
+     updateScaler() {
+         let scaler = this.scaler;
+-        this.scaler = this.heightMap.height <= 7000000 /* VP.MaxDOMHeight */ ? IdScaler :
+-            BigScaler.get(this.heightOracle, this.heightMap, this.viewports);
++        this.domHeightLimit = this.maxDOMHeight;
++        this.scaler = this.heightMap.height <= this.domHeightLimit ? IdScaler :
++            BigScaler.get(this.heightOracle, this.heightMap, this.viewports, this.domHeightLimit);
+         return scaler.eq(this.scaler) ? 0 : 2 /* UpdateFlag.Height */;
+     }
+     updateViewportLines() {
+@@ -6378,7 +6415,7 @@
+             !update.state.facet(nativeSelectionHidden))
+             this.mustEnforceCursorAssoc = true;
+     }
+-    measure() {
++    measure(repeated) {
+         let { view } = this, dom = view.contentDOM, style = window.getComputedStyle(dom);
+         let oracle = this.heightOracle;
+         let whiteSpace = style.whiteSpace;
+@@ -6462,17 +6499,31 @@
+             clearHeightChangeFlag();
+             for (let vp of this.viewports) {
+                 let heights = vp.from == this.viewport.from ? lineHeights : view.docView.measureVisibleLineHeights(vp);
++                // Offscreen selection endpoints may be millions of pixels away.
++                // Repositioning the gap can toggle their measured height by one
++                // device pixel, which would trigger another remap on every pass.
++                if (!refresh && vp.from != this.viewport.from && heights.length == 1 && this.scaler != IdScaler) {
++                    let previous = this.heightMap.lineAt(vp.from, QueryType.ByPos, oracle, 0, 0).height;
++                    if (Math.abs(previous - heights[0]) <= 1 / view.win.devicePixelRatio + Epsilon)
++                        heights[0] = previous;
++                }
+                 this.heightMap = (refresh ? HeightMap.empty().applyChanges(this.stateDeco, Text.empty, this.heightOracle, [new ChangedRange(0, 0, 0, view.state.doc.length)]) : this.heightMap).updateHeight(oracle, 0, refresh, new MeasuredHeights(vp.from, heights));
+             }
+             if (heightChangeFlag)
+                 result |= 2 /* UpdateFlag.Height */;
+         }
++        // Within this synchronous loop the remap itself moves the scroller.
++        // Treating that correction as user input alternates the overscan direction.
++        if (repeated && this.scaler != IdScaler)
++            bias = 0;
+         let viewportChange = !this.viewportIsAppropriate(this.viewport, bias) ||
+             this.scrollTarget && (this.scrollTarget.range.head < this.viewport.from ||
+                 this.scrollTarget.range.head > this.viewport.to);
++        // Remap measured blocks even if the same lines stay mounted. Otherwise
++        // a later transaction abruptly applies the accumulated height error.
++        if (result & 2 /* UpdateFlag.Height */ || this.domHeightLimit != this.maxDOMHeight)
++            result |= this.updateScaler();
+         if (viewportChange) {
+-            if (result & 2 /* UpdateFlag.Height */)
+-                result |= this.updateScaler();
+             this.viewport = this.getViewport(bias, this.scrollTarget);
+             result |= this.updateForViewport();
+         }
+@@ -6500,6 +6551,23 @@
+         let marginTop = 0.5 - Math.max(-0.5, Math.min(0.5, bias / 1000 /* VP.Margin */ / 2));
+         let map = this.heightMap, oracle = this.heightOracle;
+         let { visibleTop, visibleBottom } = this;
++        // A covered editor already has a fixed viewport before its first measure.
++        // Include its visible rows in the initial draw, counting the existing
++        // half-margin once. Normal measurement still corrects wrapping and widgets.
++        if (!this.viewport && this.view.dom.parentElement?.inert) {
++            let height = Math.min(window.innerHeight, this.view.dom.parentElement.clientHeight);
++            visibleBottom = Math.max(0, height + 10 /* VP.MinCoverMargin */ - 500 /* VP.Margin / 2 */);
++        }
++        // A viewport crossing a compressed gap will be unscaled when mounted.
++        // Projecting both edges independently overestimates the needed rows
++        // and alternately grows and shrinks the window after a long jump.
++        if (this.scaler != IdScaler) {
++            let height = this.pixelViewport.bottom - this.pixelViewport.top;
++            if (this.scrolledToBottom)
++                visibleTop = visibleBottom - height;
++            else
++                visibleBottom = visibleTop + height;
++        }
+         let viewport = new Viewport(map.lineAt(visibleTop - marginTop * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).from, map.lineAt(visibleBottom + (1 - marginTop) * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).to);
+         // If scrollTarget is given, make sure the viewport includes that position
+         if (scrollTarget) {
+@@ -6796,7 +6864,7 @@
+         this.scale = scale;
+         this.viewports = viewports;
+     }
+-    static get(oracle, heightMap, viewports) {
++    static get(oracle, heightMap, viewports, maxHeight) {
+         let vpHeight = 0, base = 0, domBase = 0;
+         let vps = viewports.map(({ from, to }) => {
+             let top = heightMap.lineAt(from, QueryType.ByPos, oracle, 0, 0).top;
+@@ -6806,7 +6874,7 @@
+         });
+         if (heightMap.height - vpHeight < 10)
+             return IdScaler;
+-        let scale = (7000000 /* VP.MaxDOMHeight */ - vpHeight) / (heightMap.height - vpHeight);
++        let scale = (maxHeight - vpHeight) / (heightMap.height - vpHeight);
+         for (let obj of vps) {
+             obj.domTop = domBase + (obj.top - base) * scale;
+             domBase = obj.domBottom = obj.domTop + (obj.bottom - obj.top);
+@@ -8234,7 +8302,7 @@
+                     scrollScale = this.viewState.scaleY;
+                 }
+                 this.updateState = 1 /* UpdateState.Measuring */;
+-                let changed = this.viewState.measure();
++                let changed = this.viewState.measure(i > 0);
+                 if (!changed && !this.measureRequests.length && this.viewState.scrollTarget == null)
+                     break;
+                 if (i > 5) {
+@@ -8284,10 +8352,17 @@
+                     }
+                 if (redrawn)
+                     this.docView.updateSelection(true);
+-                if (!update.viewportChanged && this.measureRequests.length == 0) {
++                let stable = !update.viewportChanged && this.measureRequests.length == 0;
++                // Moving an unscaled window changes the coordinate system for
++                // the next measure. Apply the current anchor before that read,
++                // or the same scroll offset will point into a different gap.
++                if (stable || this.viewState.scaler != IdScaler &&
++                    (this.viewState.scrollTarget ? !update.viewportChanged : scrollAnchorPos >= 0)) {
+                     if (this.viewState.editorHeight) {
+                         if (this.viewState.scrollTarget) {
+                             this.docView.scrollIntoView(this.viewState.scrollTarget);
++                            if (this.viewState.scaler != IdScaler)
++                                scrollOffset = this.viewState.getScrollOffset();
+                             this.viewState.scrollTarget = null;
+                             scrollAnchorHeight = -1;
+                             continue;
+@@ -8300,19 +8375,29 @@
+                                 !(browser.ios && this.inputState.lastIOSMomentumScroll > Date.now() - 100) &&
+                                 (scroll == this.scrollDOM || this.hasFocus ||
+                                     Math.max(this.inputState.lastWheelEvent, this.inputState.lastTouchTime) > Date.now() - 100)) {
+-                                scrollOffset = scrollOffset + diff;
+-                                if (!scroll)
+-                                    this.win.scrollBy(0, diff);
+-                                else if (scrollAnchorPos < 0)
+-                                    scroll.scrollTop = scroll.scrollHeight;
+-                                else
+-                                    scroll.scrollTop += diff;
++                                // Shrinking a large gap (for example on display zoom)
++                                // may already have clamped scrollTop during redraw.
++                                // Apply the correction to the original read only once.
++                                if (scroll == this.scrollDOM && this.viewState.scaler != IdScaler && scrollAnchorPos >= 0) {
++                                    scroll.scrollTop = scrollOffset / scrollScale + diff;
++                                    scrollOffset = this.viewState.getScrollOffset();
++                                }
++                                else {
++                                    scrollOffset = scrollOffset + diff;
++                                    if (!scroll)
++                                        this.win.scrollBy(0, diff);
++                                    else if (scrollAnchorPos < 0)
++                                        scroll.scrollTop = scroll.scrollHeight;
++                                    else
++                                        scroll.scrollTop += diff;
++                                }
+                                 scrollAnchorHeight = -1;
+                                 continue;
+                             }
+                         }
+                     }
+-                    break;
++                    if (stable)
++                        break;
+                 }
+             }
+         }

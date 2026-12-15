@@ -185,6 +185,28 @@ try {
     assert.deepEqual(host.errors, []);
     reports.push({ replacement: 'retired preparation cancelled' });
   } finally { releaseHeldImage(); host.dispose(); await page.close(); }
+  // Keep the Host response pending until the layout asset is requested.
+  // Preloading the Mermaid entry alone cannot satisfy this assertion.
+  const graphPage = await browser.newPage();
+  try {
+    const workerRequest = graphPage.waitForRequest(request =>
+      new URL(request.url()).pathname.endsWith('/mermaid/elk-worker-source.js'), { timeout: 8000 });
+    let prepared = false;
+    const preparation = workerRequest.then(() => { prepared = true; }, () => {});
+    const graphHost = await open(graphPage, '# Opening\n\n~~~mermaid\nflowchart LR; A-->B\n~~~', false, 'preview', {
+      productionResourceLoading: true,
+      beforePreviewRender: async () => {
+        await preparation;
+        if (await graphPage.evaluate(() => !!(window as any).mermaid)) prepared = false;
+      }
+    });
+    try {
+      assert.equal(prepared, true, 'Preview can fetch the ELK asset before the first Host response without executing Mermaid');
+      await graphPage.waitForFunction(() => !!document.querySelector<HTMLIFrameElement>('.preview-frame')
+        ?.contentDocument?.querySelector('.meo-export-mermaid svg'));
+      assert.deepEqual(graphHost.errors, []);
+    } finally { graphHost.dispose(); }
+  } finally { await graphPage.close(); }
   fs.writeFileSync('.local/probes/preview-resource-preparation-production.json', JSON.stringify(reports, null, 2));
   console.log('Preview resource preparation: cold native scroll, code/image/math/HTML, retained requests and ordinary/windowed documents passed');
 } catch (error) { primaryError = error; throw error; }
