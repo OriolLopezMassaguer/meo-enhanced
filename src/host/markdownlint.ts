@@ -45,7 +45,8 @@ let ruleWrite = Promise.resolve();
 function saveRules(base: GlobalRules, value: GlobalRules) {
   const task = ruleWrite.then(async () => {
     const config = vscode.workspace.getConfiguration(section);
-    const current = config.inspect('rules')?.globalValue ?? {};
+    const raw = config.inspect('rules')?.globalValue;
+    const current = validGlobalRules(raw) ? raw : {};
     if (JSON.stringify(current) !== JSON.stringify(base)) throw Error('Rules changed');
     await config.update('rules', Object.keys(value).length ? value : undefined, vscode.ConfigurationTarget.Global);
   });

@@ -8811,6 +8811,7 @@ html[data-meo-ui-contrast='high'] .appearance-color-field:not(:focus-within):not
 .settings-shortcut-icon:focus-visible { outline: 1px solid var(--meo-ui-focus); outline-offset: 1px; }
 .settings-shortcut-icon:disabled { opacity: .45; cursor: default; background: transparent; }
 .settings-window[data-page='shortcut-editor'] > .settings-layout { display: none; }
+.settings-window[data-page='rules'] .settings-main > :not(.meo-rules) { display: none; }
 .settings-shortcut-page:not([hidden]), .settings-custom-shortcut-form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .settings-shortcut-page-header {
   display: flex; align-items: center; gap: 10px; flex: 0 0 auto;
@@ -10255,17 +10256,34 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 .meo-rule-menu button:disabled { color: var(--meo-ui-text-muted-on-raised); cursor: default; }
 .meo-rule-menu button:enabled:hover { background: var(--meo-ui-surface-hover); }
 .meo-rule-menu button:focus-visible { outline: 2px solid var(--meo-ui-focus); outline-offset: -2px; }
-.meo-rules {
-  width: min(clamp(690px, 72vw, 800px), calc(100vw - 24px));
-  height: min(clamp(570px, 85dvh, 720px), calc(100dvh - 24px));
+.meo-rules { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.meo-rules .settings-titlebar { padding-inline-start: 14px; gap: 8px; }
+.meo-rules svg { flex: none; }
+.meo-rules small, .meo-rules-body p { color: var(--meo-ui-text-muted); font-size: 12px; }
+.meo-rules :is(button, input):focus-visible { outline: 2px solid var(--meo-ui-focus); outline-offset: 2px; }
+.meo-rules :where(button:not(.preview-toolbar-dropdown, .preview-dropdown-option)) {
+  background: transparent; color: inherit; font: inherit; border: 0; border-radius: 6px; cursor: pointer;
 }
-.meo-rules .meo-rules-body {
-  display: flex; flex-direction: column; padding: 0; flex: 1; min-height: 0; overflow: hidden;
+.meo-rules button:enabled:hover { background: var(--meo-ui-surface-hover); }
+.meo-rules button:disabled { opacity: .5; cursor: default; }
+.meo-rules-back { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; }
+.meo-rules-body {
+  display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden;
+  container: rules-pane / inline-size; padding: 2px 24px 20px; gap: 12px;
 }
-.meo-rules .settings-searchbox { margin: 0 18px 14px; width: auto; }
+.meo-rules-tools { display: grid; grid-template-columns: minmax(0, 1fr) 136px 196px 30px; align-items: center; gap: 10px; }
+.meo-rules-tools:lang(en) { grid-template-columns: minmax(0, 1fr) 158px 202px 30px; }
+.meo-rules-tools .preview-select-label { color: inherit; font: inherit; }
+.meo-rule-category-control .preview-select-label, .meo-rule-mode-control:lang(en) .preview-select-label { display: none; }
+.meo-rules-tools .preview-select-shell { flex: 1; }
+.meo-rules-tools .preview-toolbar-dropdown { width: 100%; min-width: 0; height: 30px; border-color: var(--meo-ui-border-control); }
+.meo-rules .meo-rules-reset { display: grid; place-items: center; height: 30px; padding: 0; }
+.meo-rules .meo-rules-status:empty { display: none; }
+.meo-rules .meo-rules-status { color: var(--meo-ui-danger); }
+.meo-rules .settings-searchbox { margin: 0; width: auto; }
 .meo-rules .settings-search:focus-visible { outline: none; }
 .meo-rules .settings-search-clear { min-height: 24px; padding: 0; border: 0; color: var(--meo-ui-text-muted); }
-.meo-rules :is(.meo-rule-heading, .meo-rule-name, .meo-rule-field, .meo-rule-help, .meo-rule-source, .meo-rules-nav button) {
+.meo-rules :is(.meo-rule-heading, .meo-rule-name, .meo-rule-field, .meo-rule-help, .meo-rule-source) {
   display: flex; align-items: center; gap: 8px;
 }
 .meo-rules .meo-rules-body [hidden], .meo-rule-menu [hidden] { display: none; }
@@ -10273,39 +10291,40 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
   padding: 5px 16px; flex-wrap: wrap; background: var(--meo-ui-surface-hover); font-size: 12px;
   justify-content: space-between; max-height: 20%; overflow: auto;
 }
-.meo-rules-layout {
-  flex: 1; min-height: 0; display: grid; grid-template-columns: 161px minmax(0, 1fr);
-  border-top: 1px solid var(--meo-ui-separator);
-}
-.meo-rules :is(.meo-rules-nav, .meo-rules-list) { overflow: auto; overscroll-behavior: contain; padding: 8px; }
-.meo-rules-nav { border-right: 1px solid var(--meo-ui-separator); }
-.meo-rules .meo-rule-category-control { display: none; }
-.meo-rules .meo-rules-nav button {
-  width: 100%; padding: 5px 9px; border: 0; justify-content: space-between; text-align: start; margin-block: 1px;
-}
-.meo-rules .meo-rules-nav [aria-pressed=true] { background: var(--meo-ui-surface-selected); font-weight: 600; }
-.meo-rules .meo-rules-nav [data-category=headings] { margin-top: 12px; }
-.meo-rules .meo-rules-list { padding: 3px 14px 12px; }
+.meo-rules-list { min-height: 0; overflow: auto; overscroll-behavior: contain; padding-inline: 10px; }
 .meo-rule:not([hidden]) ~ .meo-rule { border-top: 1px solid var(--meo-ui-separator); }
-.meo-rule-heading { min-height: 44px; padding: 0 5px 0 0; }
+.meo-rules .meo-rule-heading { min-height: 44px; gap: 4px; border-radius: 6px; }
+.meo-rule-heading:hover { background: var(--meo-ui-surface-hover); }
+.meo-rules .meo-rule-name:enabled:hover { background: transparent; }
 .meo-rules .meo-rule-name {
-  flex: 1; min-width: 0; padding: 6px 5px; border: 0; text-align: start; gap: 7px; overflow-wrap: anywhere;
+  flex: 1; min-width: 0; padding: 8px 5px; border: 0; text-align: start; gap: 4px 14px; overflow-wrap: anywhere;
+  display: grid; grid-template-columns: minmax(0, 36%) minmax(0, 1fr) auto; line-height: 1.5;
 }
+.meo-rule-hint { color: var(--meo-ui-text-muted-on-raised); font-size: 12px; }
 .meo-rule-name svg { color: var(--meo-ui-text-muted); }
 .meo-rule-name[aria-expanded=true] svg { transform: rotate(90deg); }
-.meo-rule-name[aria-expanded=true] span { font-weight: 600; }
+.meo-rule-name[aria-expanded=true] .meo-rule-title { font-weight: 600; }
 .meo-rule-name small { display: inline-block; margin-left: 3px; font-size: 11px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .meo-rules .meo-rule-reset, .meo-rules .settings-switch, .meo-rules .meo-rule-help, .meo-rules .meo-rule-source button {
   padding: 3px 5px; min-height: 24px; border: 0; font-size: 12px;
 }
 .meo-rules .meo-rule-reset { display: inline-flex; color: var(--meo-ui-text-muted-on-raised); }
 .meo-rule-details {
-  margin: 0 6px 12px 27px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  margin: 0 6px 10px 42px; display: flex; flex-direction: column; align-items: start; gap: 4px;
   color: var(--meo-ui-text-muted-on-raised); font-size: 12px;
 }
-.meo-rule-fields { width: 100%; color: var(--meo-ui-text); }
+.meo-rule-fields {
+  width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  column-gap: 12px; color: var(--meo-ui-text);
+}
+.meo-rule-fields:empty { display: none; }
 .meo-rule-fields[inert] { opacity: .55; }
-.meo-rules .meo-rule-field { min-height: 32px; justify-content: space-between; flex-wrap: wrap; }
+.meo-rules .meo-rule-field { min-height: 34px; width: fit-content; max-width: 100%; gap: 6px; flex-wrap: wrap; }
+.meo-rule-flag { cursor: pointer; }
+.meo-rules label.meo-rule-field:not(.meo-rule-flag), .meo-rules .meo-rule-field.preview-select-control {
+  grid-column: 1 / -1; padding-left: 5px; gap: 12px; box-sizing: border-box;
+}
+.meo-rule-field:is(:hover, :focus-within) { background: var(--meo-ui-surface-hover); border-radius: 5px; }
 .meo-rules .meo-rule-field .preview-select-label { color: inherit; font: inherit; }
 .meo-rules .meo-rule-field input {
   width: 74px; height: 26px; box-sizing: border-box; padding-inline: 6px;
@@ -10313,22 +10332,30 @@ html[data-meo-ui-contrast='high'] .meo-input-suggestion[aria-selected='true'] .m
 }
 .meo-rules .meo-rule-field input:invalid { border-color: var(--meo-ui-danger); }
 .meo-rules .meo-rule-empty { text-align: center; padding-top: 28px; }
-.meo-rules footer { padding: 11px 18px; }
-.meo-rules footer .meo-rules-reset { margin-right: auto; padding-inline: 6px; border-color: transparent; }
-.meo-rules footer [role=alert] { color: var(--meo-ui-danger); }
+@container rules-pane (max-width: 635px) {
+  .meo-rules-tools, .meo-rules-tools:lang(en) { grid-template-columns: 1fr 1.25fr 28px; gap: 8px; }
+  .meo-rules-tools .settings-searchbox { grid-column: 1 / -1; }
+  .meo-rule-mode-control .preview-select-label { display: none; }
+  .meo-rules .meo-rule-name { grid-template-columns: minmax(0, 1fr) auto; column-gap: 6px; }
+  .meo-rule-name svg { grid-area: 1 / 2; }
+  .meo-rule-hint { grid-column: 1 / -1; }
+  .meo-rule-name[aria-expanded=false] .meo-rule-hint { display: none; }
+}
+@container rules-pane (max-width: 385px) {
+  .meo-rules-tools, .meo-rules-tools:lang(en) { grid-template-columns: 2fr 2.5fr 28px; gap: 6px; }
+  .meo-rules-tools .settings-searchbox { grid-column: 1 / 3; }
+  .meo-rules-tools .meo-rules-reset { grid-area: 1 / 3; }
+  .meo-rule-mode-control { grid-column: 2 / 4; }
+}
+@media (max-width: 660px) {
+  .meo-rules-body { padding: 6px 10px 10px; gap: 8px; }
+}
 @media (max-width: 540px) {
-  .meo-rules-layout { display: flex; flex-direction: column; }
-  .meo-rules .meo-rules-nav { display: none; }
-  .meo-rules .meo-rule-category-control {
-    display: flex; flex: none; padding: 6px 14px; justify-content: space-between;
-    border-bottom: 1px solid var(--meo-ui-separator);
-  }
-  .meo-rule-category-control .preview-select-label { font: inherit; color: inherit; }
-  .meo-rule-category-control .preview-toolbar-dropdown { min-width: 110px; }
+  .meo-rules-tools .preview-toolbar-dropdown { padding-inline: 5px; gap: 4px; }
   .meo-rules .meo-rules-list { padding-inline: 7px; }
   .meo-rules .meo-rule-details { margin-left: 8px; }
-  .meo-rules footer { gap: 4px; padding: 8px; }
-  .meo-rules footer button { padding-inline: 7px; }
+  .meo-rules .settings-titlebar { padding: 10px 8px; gap: 4px; }
+  .meo-rules .settings-page-title { font-size: 14px; }
 }
 .meo-lint-review-body label {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center;

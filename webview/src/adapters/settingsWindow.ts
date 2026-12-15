@@ -1,4 +1,5 @@
 import type { createExtensionFeatureSettings } from './extensionFeatureSettings';
+import type { createRuleSettings } from './markdownlintSettings';
 import { createElement, ImageDown, Info, Keyboard, LayoutTemplate, Palette, Puzzle, Search, SlidersHorizontal, TextCursorInput, X } from 'lucide';
 import { createAboutSettings } from './aboutSettings';
 import { createCustomShortcutSettings } from './customShortcutSettings';
@@ -50,6 +51,7 @@ export function createSettingsWindow(options: {
   readonly imageLocation?: { element: HTMLDivElement; present(language: UiLanguage): void; refresh(): Promise<void>; flush(): void };
   readonly previewPresets?: ReturnType<typeof createPreviewPresetSettings>;
   readonly extensionFeatures?: ReturnType<typeof createExtensionFeatureSettings>;
+  readonly rules: ReturnType<typeof createRuleSettings>;
 }) {
   let language = options.initialLanguage;
   let tab: SettingsTab = 'general';
@@ -422,6 +424,7 @@ export function createSettingsWindow(options: {
     if (activeRecorder && recording) content.querySelector<HTMLInputElement>('[data-command] .settings-recorder')?.focus();
   }
   function selectTab(next: SettingsTab) {
+    leaveRules();
     if (tab === 'images' && next !== tab) options.imageLocation?.flush();
     if (next !== 'shortcuts') customShortcuts.close();
     if (next !== 'typing') clearRevealedSetting();
@@ -442,11 +445,37 @@ export function createSettingsWindow(options: {
     resetDescription.textContent = t('内置快捷键恢复默认，自定义动作的按键会清空。动作名称和内容会保留。', 'Built-in shortcuts return to their defaults. Custom keybindings are cleared. Action names and definitions are kept.');
     cancelReset.textContent = t('取消', 'Cancel'); confirmReset.textContent = t('恢复默认', 'Reset'); renderContent();
   }
-  function closeWindow() { clearRevealedSetting(); appearance.close(); about.close(); options.imageLocation?.flush(); customShortcuts.close(); recording = null; dismissReset(); if (dialog.open) dialog.close(); options.returnFocus()?.focus(); }
+  let rulePage: { dispose(): void; direct: boolean; scroll: number } | undefined;
+  function leaveRules(back = false) {
+    if (!rulePage) return;
+    const { scroll, direct } = rulePage;
+    rulePage.dispose();
+    rulePage = undefined;
+    delete dialog.dataset.page;
+    dialog.setAttribute('aria-labelledby', title.id);
+    if (back) renderContent();
+    content.scrollTop = scroll;
+    if (back) {
+      const trigger = content.querySelector<HTMLButtonElement>('[data-setting=lintRules] button');
+      if (direct) trigger?.scrollIntoView({ block: 'nearest' });
+      (trigger ?? search).focus({ preventScroll: true });
+    }
+  }
+  function openRules(target?: string) {
+    if (disposed || rulePage) return;
+    const direct = !dialog.open;
+    if (direct) openWindow('general');
+    const scroll = content.scrollTop;
+    dialog.dataset.page = 'rules';
+    dialog.setAttribute('aria-labelledby', 'meo-rules-title');
+    const dispose = options.rules.mount(main, () => leaveRules(true), closeWindow, target);
+    rulePage = { dispose, direct, scroll };
+  }
+  function closeWindow() { leaveRules(); clearRevealedSetting(); appearance.close(); about.close(); options.imageLocation?.flush(); customShortcuts.close(); recording = null; dismissReset(); if (dialog.open) dialog.close(); options.returnFocus()?.focus(); }
   close.addEventListener('click', closeWindow);
-  dialog.addEventListener('cancel', event => { event.preventDefault(); if (resetOpen) { dismissReset(); reset.focus(); } else if (recording) finishRecording(); else if (!customShortcuts.dismiss()) closeWindow(); });
+  dialog.addEventListener('cancel', event => { event.preventDefault(); if (rulePage && !rulePage.direct) leaveRules(true); else if (resetOpen) { dismissReset(); reset.focus(); } else if (recording) finishRecording(); else if (!customShortcuts.dismiss()) closeWindow(); });
   dialog.addEventListener('click', event => { if (event.target === dialog && !dialog.dataset.page) { const bounds = dialog.getBoundingClientRect(); if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeWindow(); } });
-  search.addEventListener('input', () => { clearRevealedSetting(); recording = null; dismissReset(); renderContent(); content.scrollTop = 0; });
+  search.addEventListener('input', () => { leaveRules(); clearRevealedSetting(); recording = null; dismissReset(); renderContent(); content.scrollTop = 0; });
   clear.addEventListener('click', () => { search.value = ''; search.dispatchEvent(new Event('input')); search.focus(); });
   reset.addEventListener('click', () => { recording = null; renderContent(); resetOpen = true; resetPopover.hidden = false; reset.setAttribute('aria-expanded', 'true'); cancelReset.focus(); });
   cancelReset.addEventListener('click', () => { dismissReset(); reset.focus(); });
@@ -456,7 +485,7 @@ export function createSettingsWindow(options: {
   window.addEventListener('blur', dismissReset, { signal: abort.signal });
   present();
   function openWindow(next?: SettingsTab) { if (disposed) return; if (next) { search.value = ''; selectTab(next); } if (dialog.open) return; appearance.open(); present(); void options.imageLocation?.refresh(); options.extensionFeatures?.refresh(); dialog.showModal(); if (tab === 'about') about.open(); search.focus(); }
-  return { open: openWindow, close: closeWindow,
+  return { open: openWindow, openRules, close: closeWindow,
     checkPreferenceSaved(ok: boolean) {
       if (disposed || !dialog.open) return;
       status.hidden = ok;
@@ -474,5 +503,5 @@ export function createSettingsWindow(options: {
       revealTimer = setTimeout(clearRevealedSetting, 2000);
     },
     isOpen: () => dialog.open, present, setLanguage(next: UiLanguage) { language = next; present(); },
-    dispose() { disposed = true; clearRevealedSetting(); for (const dispose of controlDisposers) dispose(); appearance.dispose(); about.dispose(); customShortcuts.close(); abort.abort(); disposeSearchFocus?.(); options.previewPresets?.clear(); if (dialog.open) dialog.close(); dialog.remove(); } };
+    dispose() { disposed = true; leaveRules(); clearRevealedSetting(); for (const dispose of controlDisposers) dispose(); appearance.dispose(); about.dispose(); customShortcuts.close(); abort.abort(); disposeSearchFocus?.(); options.previewPresets?.clear(); if (dialog.open) dialog.close(); dialog.remove(); } };
 }

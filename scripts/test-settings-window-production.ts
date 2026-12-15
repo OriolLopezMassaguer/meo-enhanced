@@ -209,11 +209,17 @@ try {
           }
           if (message.action==='configureDocumentCheck') {
             const prefs=window.__checkPrefs??={run:'off',fixOnSave:false,writing:false};
-            prefs[message.change.key]=message.change.value;
-            queueMicrotask(()=>{
+            const commit=()=>{
+              if (message.change.key==='rules' && (window.__rejectRules || JSON.stringify(message.change.base)!==JSON.stringify(prefs.rules??{}))) {
+                window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:false,error:{code:'operation-failed',message:'fixture write failure'}}}}));
+                return;
+              }
+              prefs[message.change.key]=message.change.value;
               window.dispatchEvent(new MessageEvent('message',{data:{type:'markdownlintChanged',reason:'settings',...prefs}}));
               window.dispatchEvent(new MessageEvent('message',{data:{type:'editorServiceResult',requestId:message.requestId,result:{ok:true,value:{text:''}}}}));
-            });
+            };
+            if (message.change.key==='rules' && window.__holdRules) window.__heldWrites.push(commit);
+            else queueMicrotask(commit);
             return;
           }
           if (message.action==='markdownlint') {
@@ -410,7 +416,7 @@ try {
       if (!process.argv.includes('--capture-writing-ui')) return;
       await fs.mkdir('.local/writing-ui', { recursive: true });
       await page.screenshot({ path: '.local/writing-ui/' + name + '.png' });
-      const dialog = await page.$('dialog.meo-review[open]');
+      const dialog = await page.$('dialog.meo-review[open], dialog.settings-window[open][data-page=rules]');
       const box = await dialog?.boundingBox();
       if (box) await page.screenshot({ path: '.local/writing-ui/' + name + '-detail.png',
         clip: { x: box.x - 24, y: box.y - 24, width: box.width + 48, height: box.height + 48 } });
@@ -807,33 +813,104 @@ try {
           await page.waitForSelector('#meo-settings-checks [value=onType]:checked');
           assert.ok(await page.$('[data-setting=markdownlint] [aria-checked=true]'));
           await capture('checks-settings');
+          const windowBefore = await page.$eval('.settings-window[open]', el => {
+            (window as any).__settingsOwner = el;
+            return [el.clientWidth, el.clientHeight, el.querySelector('.settings-content')!.scrollTop,
+              el.querySelector('.settings-main')!.getBoundingClientRect().left];
+          });
           await page.click('[data-setting=lintRules] button');
-          await page.waitForSelector('.meo-rules[open] .settings-search:focus');
+          await page.waitForSelector('.settings-window[open] .meo-rules .settings-search:focus');
+          assert.equal(await page.$$eval('dialog[open]', nodes => nodes.length), 1);
+          assert.deepEqual(await page.$eval('.settings-window[open]', el => [el === (window as any).__settingsOwner, el.clientWidth, el.clientHeight]),
+            [true, ...windowBefore.slice(0, 2)]);
+          assert.equal(await page.$('.meo-rules .meo-review-primary'), null);
+          assert.ok(await page.$eval('.settings-main > .meo-rules', rules => {
+            const nav = rules.closest('dialog')!.querySelector('.settings-navigation')!;
+            const rect = rules.getBoundingClientRect();
+            return nav.clientWidth > 0 && nav.getBoundingClientRect().right === rect.left &&
+              !!nav.querySelector('[data-tab=general][aria-selected=true]') &&
+              rect.width === rules.parentElement!.clientWidth && rules.scrollWidth <= rules.clientWidth;
+          }), 'keep the original sidebar and replace only the right pane');
+          assert.equal(await page.$eval('.meo-rules', el => el.getBoundingClientRect().left), windowBefore[3]);
           assert.equal(await page.$$eval('.meo-rule', rows => rows.length), 53);
+          await capture('rules-overview');
+          const selectProfile = async (value: string) => {
+            await page.click('.meo-rule-mode-control [role=combobox]');
+            await page.click('.meo-rule-mode-dropdown-panel [data-value=' + value + ']');
+          };
+          const disabledRules = () => page.$$eval('.meo-rule:has(.meo-rule-heading [aria-checked=false])', rows => rows.map(row => row.dataset.rule));
+          assert.equal(await page.$eval('.meo-rule-mode-control option:checked', o => o.textContent), '推荐（默认）');
+          assert.deepEqual(await disabledRules(), ['MD013','MD026','MD033','MD034','MD036','MD040','MD041']);
+          const hintFor = (code: string) => page.$eval('[data-rule=' + code + '] .meo-rule-hint', el => el.textContent);
+          assert.equal(await hintFor('MD013'), '不检查行长。');
+          assert.equal(await hintFor('MD024'), '只检查同一父标题下的同级标题。');
+          await page.click('[data-rule=MD024] .meo-rule-name');
+          assert.ok(await page.$('[data-rule=MD024] .meo-rule-fields [aria-checked=true]'));
+          await page.click('[data-rule=MD024] .meo-rule-name');
           await page.click('[data-rule=MD013] .meo-rule-name');
+          assert.ok(await page.$$eval('.meo-rule-heading', rows => rows.length === 53 && rows.every(row => {
+            const toggle = row.querySelector('[role=switch]')!.getBoundingClientRect();
+            const title = row.querySelector('.meo-rule-title')!.getBoundingClientRect();
+            return toggle.width > 0 && title.left >= toggle.right && title.left - toggle.right <= 16;
+          })), 'keep each switch immediately beside its rule title');
+          assert.ok(await page.$eval('[data-rule=MD013] .meo-rule-hint', el => el.clientWidth > 0));
+          assert.ok(await page.$$eval('[data-rule=MD013] .meo-rule-field', fields => fields.length === 5 &&
+            fields.every(el => el.clientWidth < 260)), 'keep each parameter next to its control');
           await capture('rules-settings');
+          await selectProfile('official');
+          assert.deepEqual(await disabledRules(), []);
+          assert.equal(await hintFor('MD013'), '每行最多 80 个字符。');
+          assert.equal(await hintFor('MD024'), '检查全文中的重复标题。');
+          assert.ok(await page.$('[data-rule=MD024] .meo-rule-fields [aria-checked=false]'));
           const number = '[data-rule=MD013] input';
           assert.equal(await page.$eval(number, el => (el as HTMLInputElement).value), '80');
           await page.click(number, { clickCount: 3 });
           await page.keyboard.type('0');
-          await page.click('.meo-rules .meo-review-primary');
-          assert.ok(await page.$('.meo-rules[open] input:invalid:focus'));
+          assert.ok(await page.$('.meo-rules input:invalid:focus'));
+          assert.equal(await page.evaluate(() => (window as any).__checkPrefs.rules.mode), 'official');
+          await page.evaluate(() => { (window as any).__heldWrites = []; (window as any).__holdRules = true; });
           await page.click(number, { clickCount: 3 });
           await page.keyboard.type('120');
-          await page.click('[data-rule=MD013] .meo-rule-fields button');
+          await page.waitForFunction(() => (window as any).__heldWrites.length === 1);
+          assert.ok(await page.$(number + ':focus'), 'a valid number saves while still focused');
+          assert.equal(await hintFor('MD013'), '每行最多 120 个字符。');
+          await page.click('[data-rule=MD013] .meo-rule-flag > span');
           await page.click('[data-rule=MD033] .meo-rule-heading [role=switch]');
-          await page.click('.meo-rules-nav [data-category=changed]');
+          await page.click('.meo-rule-category-control [role=combobox]');
+          assert.equal(await page.$eval('.meo-rule-category-dropdown-panel [data-value=changed]', el => el.textContent), '已修改 (2)');
+          await page.click('.meo-rule-category-dropdown-panel [data-value=changed]');
           assert.deepEqual(await page.$$eval('.meo-rule:not([hidden])', rows => rows.map(row => row.dataset.rule)), ['MD013', 'MD033']);
           await capture('rules-modified');
-          await page.click('.meo-rules .meo-review-primary');
+          assert.equal(await page.evaluate(() => (window as any).__heldWrites.length), 1);
+          await page.click('.meo-rules-back');
           await page.waitForSelector('.meo-rules', { hidden: true });
+          assert.ok(await page.$('[data-setting=lintRules] button:focus'));
+          assert.equal(await page.$eval('.settings-content', el => el.scrollTop), windowBefore[2]);
+          await page.evaluate(() => { (window as any).__holdRules = false; (window as any).__heldWrites[0](); });
+          await page.waitForFunction(() => (window as any).__checkPrefs.rules.overrides.MD033 === false);
           assert.deepEqual(await page.evaluate(() => (window as any).__checkPrefs.rules),
-            { MD013: { line_length: 120, code_blocks: false }, MD033: false });
+            { mode: 'custom', base: 'official', overrides: { MD013: { line_length: 120, code_blocks: false }, MD033: false } });
           assert.ok(await page.$('.settings-window[open]'));
+          await page.click('[data-setting=lintRules] button');
+          await page.click('.settings-tab[data-tab=typing]');
+          assert.equal(await page.$('.meo-rules'), null);
+          assert.ok(await page.$('.settings-tab[data-tab=typing][aria-selected=true]'));
+          await page.click('.settings-tab[data-tab=general]');
+          assert.equal(await page.$eval('.settings-content', el => el.scrollTop), windowBefore[2]);
+          await page.click('[data-setting=lintRules] button');
+          await page.type('.settings-navigation .settings-search', 'markdownlint');
+          assert.equal(await page.$('.meo-rules'), null);
+          assert.ok(await page.$('[data-setting=markdownlint]'));
+          await page.click('.settings-navigation .settings-search-clear');
           await page.click('.settings-close');
           await page.click('.meo-check-settings');
           await page.click('.meo-check-rule-link');
-          await page.waitForSelector('.meo-rules[open] .settings-search:focus');
+          await page.waitForSelector('.meo-rules .settings-search:focus');
+          await selectProfile('recommended');
+          assert.ok(await page.$('[data-rule=MD013] [aria-checked=false]'));
+          await selectProfile('custom');
+          assert.ok(await page.$('[data-rule=MD013] [aria-checked=true]'));
+          await page.click('.meo-rules .settings-search');
           await page.keyboard.type('MD033');
           await page.click('.meo-rules .settings-search-clear');
           assert.equal(await page.$$eval('.meo-rule:not([hidden])', rows => rows.length), 53);
@@ -847,17 +924,24 @@ try {
           assert.equal(await page.$eval('.meo-rules [data-rule=MD003] select', el => (el as HTMLSelectElement).value), 'atx');
           await page.keyboard.press('Escape');
           assert.equal(await page.$('.meo-rules'), null);
-          assert.equal(await page.evaluate(() => (window as any).__checkPrefs.rules.MD003), undefined);
+          assert.equal(await page.evaluate(() => (window as any).__checkPrefs.rules.overrides.MD003.style), 'atx');
           await page.click('.meo-check-settings');
           await page.click('.meo-check-rule-link');
-          await page.click('.meo-rules-nav [data-category=disabled]');
+          await page.click('.meo-rule-category-control [role=combobox]');
+          await page.click('.meo-rule-category-dropdown-panel [data-value=disabled]');
           assert.ok(await page.$('[data-rule=MD033]:not([hidden]) [aria-checked=false]'));
           await page.click('[data-rule=MD033] .meo-rule-reset');
           assert.ok(await page.$('[data-rule=MD033][hidden]'));
           await page.click('.meo-rules-reset');
-          await page.click('.meo-rules .meo-review-primary');
-          await page.waitForSelector('.meo-rules', { hidden: true });
+          await selectProfile('recommended');
           assert.deepEqual(await page.evaluate(() => (window as any).__checkPrefs.rules), {});
+          await page.evaluate(() => { (window as any).__rejectRules = true; });
+          await page.click('[data-rule=MD013] .meo-rule-heading [role=switch]');
+          await page.waitForSelector('.meo-rules-status:not(:empty)');
+          assert.ok(await page.$('[data-rule=MD013] [aria-checked=false]'));
+          await page.evaluate(() => { (window as any).__rejectRules = false; });
+          await page.click('.meo-rules .settings-close');
+          await page.waitForSelector('.settings-window[open]', { hidden: true });
         } else {
           await page.keyboard.press('Escape');
           assert.ok(await page.$('.meo-check-quick[hidden]'));
@@ -1594,8 +1678,14 @@ try {
         await assertQuickLayout();
         await capture('checks-quick-' + language + (large ? '-dark' : '-light'));
         await page.click('.meo-check-rule-link');
+        assert.ok(await page.$eval('.meo-rules-body', body =>
+          body.clientWidth === body.closest('dialog')!.clientWidth && body.scrollWidth <= body.clientWidth &&
+          body.querySelector('.meo-rules-reset')!.getBoundingClientRect().top <
+            body.querySelector('.meo-rule-mode-control')!.getBoundingClientRect().bottom));
         await page.click('.meo-rule-category-control [role=combobox]');
         await page.click('.meo-rule-category-dropdown-panel [data-value=spaces]');
+        assert.ok(await page.$$eval('.meo-rules-tools .preview-toolbar-dropdown-value', nodes =>
+          nodes.length === 2 && nodes.every(el => el.scrollWidth <= el.clientWidth)), 'show both selected values at 320px');
         assert.ok(await page.$('[data-rule=MD003][hidden]'));
         await page.click('[data-rule=MD013] .meo-rule-name');
         await page.$eval('[data-rule=MD013]', el => el.scrollIntoView({ block: 'center' }));
@@ -1756,7 +1846,7 @@ try {
       const unchanged = (await editor()).text;
       await page.click('.meo-lint-row:has(.meo-lint-fix) .meo-lint-help');
       await page.click('.meo-rule-menu button:nth-child(2):enabled');
-      await page.waitForFunction(() => (window as any).__checkPrefs.rules?.MD009 === false);
+      await page.waitForFunction(() => (window as any).__checkPrefs.rules?.overrides.MD009 === false);
       await page.waitForFunction(() => document.querySelectorAll('.meo-lint-row').length === 1 &&
         !document.querySelector('.meo-lint-fix'));
       assert.equal((await editor()).text, unchanged, 'global disable updates the actual engine without writing the draft');

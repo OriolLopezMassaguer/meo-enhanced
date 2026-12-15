@@ -426,7 +426,7 @@ try {
   }
   try {
     await fs.writeFile(filename, 'Unrelated disk version');
-    const global = { MD019: false, MD013: { line_length: 12, strict: true } };
+    const global = { mode: 'custom', base: 'recommended', overrides: { MD019: false, MD013: { line_length: 12, strict: true } } };
     const changeRules = (value: unknown) => request({ action: 'configureDocumentCheck', change: { key: 'rules', base: {}, value } });
     assert.ok(decodeEditorServiceRequest(changeRules(global)));
     assert.equal(ruleCodes.length, new Set(ruleCodes).size);
@@ -434,7 +434,7 @@ try {
     const responses: any[] = [];
     const session = createMarkdownlintSession(URI.file(filename) as any, folder, {} as any,
       async message => { responses.push(message); return true; }, () => {});
-    await Promise.all([session.handle(changeRules(global)), session.handle(changeRules({ MD003: false }))]);
+    await Promise.all([session.handle(changeRules(global)), session.handle(changeRules({ ...global, overrides: { MD003: false } }))]);
     assert.deepEqual(ruleWrites, [{ key: 'rules', value: global, target: 1 }], 'global write only, reject concurrent stale changes');
     assert.deepEqual(responses.map(response => response.result.ok), [true, false]);
     await session.handle(request({ action: 'configureDocumentCheck', change: { key: 'rules', base: global, value: {} } }));
@@ -444,14 +444,30 @@ try {
       { MD003: { style: 'unknown' } }, { MD012: { constructor: false } }, { MD019: [] }]) {
       assert.equal(validGlobalRules(invalid), false);
       assert.equal(decodeEditorServiceRequest(changeRules(invalid)), null);
+      assert.equal(decodeEditorServiceRequest(changeRules({ ...global, overrides: invalid })), null);
+    }
+    for (const invalid of [{ ...global, mode: 'other' }, { ...global, base: 'custom' }, { ...global, extends: 'script' },
+      { ...global, overrides: null }, { ...global, overrides: { MD024: { siblings_only: 'true' } } }]) {
+      assert.equal(decodeEditorServiceRequest(changeRules(invalid)), null);
     }
     assert.equal(await projectLintConfig(folder, filename), undefined);
+    const official = { ...global, mode: 'official' };
+    const writing = ['随手记', '中'.repeat(90) + ' Markdown', '**重点**', '<u>下划线</u>', 'https://example.org',
+      '~~~\n日志\n~~~', '# 单元：', '## A', '### 说明', '## B', '### 说明', '### 说明'].join('\n\n') + '\n';
+    const codes = async (rules?: unknown) => (await lint(writing, undefined, 0, rules))!.lint.map(item => item.code).sort();
+    const officialCodes = ['MD013', 'MD024', 'MD024', 'MD026', 'MD033', 'MD034', 'MD036', 'MD040', 'MD041'];
+    assert.deepEqual(await codes(), ['MD024'], 'only sibling headings are duplicates by default');
+    assert.deepEqual(await codes({ ...global, mode: 'recommended' }), ['MD024'], 'preset ignores remembered overrides');
+    assert.deepEqual(await codes(official), officialCodes);
+    assert.deepEqual(await codes({ ...global, overrides: { MD033: {}, MD024: { siblings_only: false } } }), ['MD024','MD024','MD033']);
+    assert.deepEqual(await codes({ ...global, base: 'official', overrides: { MD013: false } }), officialCodes.slice(1));
     const sample = '#  Title\n\nLong line of words here\n';
     assert.deepEqual((await lint(sample, undefined, 0, global))?.lint.map(item => item.code), ['MD013']);
     assert.equal((await lint(sample, 'onSave', 0, global))?.fixed, undefined);
     assert.deepEqual((await lint(sample + '\n<!-- markdownlint-disable-file MD013 -->\n', undefined, 0, global))?.lint, []);
     assert.deepEqual((await lint(sample))?.lint.map(item => item.code), ['MD019']);
     await fs.writeFile(path.join(folder, '.markdownlint-cli2.jsonc'), '{"fix":true,"globs":["**/*.md"]}');
+    assert.deepEqual(await codes(), officialCodes, 'project configuration entirely replaces recommendations');
     assert.equal(await projectLintConfig(folder, filename), path.join(folder, '.markdownlint-cli2.jsonc'));
     assert.deepEqual((await lint(sample, undefined, 0, global))?.lint.map(item => item.code), ['MD019']);
     const report = await lint(original);
@@ -616,7 +632,7 @@ try {
     checks.accept({ ...event, reason: 'settings' });
     checks.mounted();
     checks.accept({ ...event, reason: 'rules' });
-    checks.accept({ ...event, reason: 'settings', rules: { MD013: false } });
+    checks.accept({ ...event, reason: 'settings', rules: { mode: 'custom', base: 'official', overrides: { MD013: false } } });
     await Bun.sleep(350);
     assert.deepEqual(calls, [], 'on save waits for a save, including after rule changes');
     checks.accept({ ...event, reason: 'save' });

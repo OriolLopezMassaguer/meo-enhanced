@@ -162,7 +162,7 @@ type SearchKeywords = readonly [string, string];
 export const generalSearchKeywords = {
   markdownlint: ['Markdown 规范 语法 格式 校验 检查文档', 'markdownlint Markdown rules lint style check document'],
   lintTrigger: ['检查时机 输入 保存 手动 自动', 'markdownlint trigger on type save manual auto'],
-  lintRules: ['全局规则 配置规则 markdownlint 忽略', 'global configure rules markdownlint ignore'],
+  lintRules: ['全局规则 配置规则 markdownlint 忽略 推荐 官方默认 自定义', 'global configure rules markdownlint ignore recommended official defaults custom'],
   lintOnSave: ['保存时修复 自动修复 格式化', 'markdownlint fix on save automatic fixes'],
   writingSuggestions: ['写作建议 中英文 间距 标点 待办', 'writing suggestions spacing punctuation TODO'],
   latexDelimiters: ['公式 数学 LaTeX 定界符 分隔符 括号 反斜杠 ChatGPT', 'math formula LaTeX delimiters brackets backslash ChatGPT'],

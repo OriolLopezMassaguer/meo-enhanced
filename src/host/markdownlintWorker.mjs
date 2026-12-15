@@ -1,4 +1,5 @@
 import { projectLintConfig } from './markdownlintConfig';
+import { effectiveRules, ruleProfile } from '../protocol/markdownlintRules';
 import { parentPort } from 'node:worker_threads';
 import { promises as fs } from 'node:fs';
 import { callbackify } from 'node:util';
@@ -42,11 +43,12 @@ async function run({ directory, file, text, fix, page = 0, rules }) {
   if (text.length > lintMaxCharacters) throw Error('Too large');
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10 && starts.push(i + 1) > lintMaxLines) throw Error('Too many lines');
   const key = file.replaceAll('\\', '/');
-  const useGlobal = rules && Object.keys(rules).length && !await projectLintConfig(directory, file);
+  const globalRules = effectiveRules(ruleProfile(rules));
+  const useGlobal = Object.keys(globalRules).length && !await projectLintConfig(directory, file);
   let hits;
   await main({
     directory, argv: [':' + key], fileContents: { [key]: text },
-    optionsDefault: useGlobal ? { config: rules } : undefined,
+    optionsDefault: useGlobal ? { config: globalRules } : undefined,
     noImport: true, noGlobs: true, fs: await configReader(directory),
     optionsOverride: { fix: false, outputFormatters: [[result => { hits = result.results; }]] }
   });

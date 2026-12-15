@@ -4130,6 +4130,7 @@ const markdownlint = createMarkdownlint({
 });
 const ruleSettings = createRuleSettings({
   markdownlint, language: () => activeUiLanguage,
+  open: code => getSettingsWindow().openRules(code),
   registerInput: input => editorFocusController.registerInput(input),
   async inspect(open) {
     const result = await editorServicesTransport.request({ action: 'inspectLintConfig', open });
@@ -4142,7 +4143,7 @@ const documentCheck = createDocumentCheck({
   markdownlint,
   // The check sidebar can overlay the editor surface in a narrow split.
   toast: (message, kind) => editorToast.show(message, kind, root),
-  openRules: ruleSettings.open, ruleMenu: ruleSettings.menu,
+  openRules: () => getSettingsWindow().openRules(), ruleMenu: ruleSettings.menu,
   root,
   bindWidthResizer: outlineController.bindCheckResizer,
   bounded: () => editor.boundedEditorWork,
@@ -4246,6 +4247,7 @@ const previewPresetSettings = createPreviewPresetSettings({
 const extensionFeatureSettings = createExtensionFeatureSettings(request => vscode.postMessage(request), () => settingsWindow?.present());
 function getSettingsWindow(): ReturnType<typeof createSettingsWindow> {
   return settingsWindow ??= createSettingsWindow({
+    rules: ruleSettings,
     // Keep the optional Extras panel out of settings until it is published.
     ...versionInformationSource,
     openLink: href => vscode.postMessage({ type: 'openLink', href }),
@@ -4297,7 +4299,7 @@ function getSettingsWindow(): ReturnType<typeof createSettingsWindow> {
         ...checkSettings(language, markdownlint, async change => {
           const saved = await markdownlint.configure(change);
           settingsWindow?.checkPreferenceSaved(saved);
-        }, ruleSettings.open)
+        }, () => getSettingsWindow().openRules())
       ];
     }
   });
@@ -4710,6 +4712,7 @@ function receiveHostMessage(rawMessage: unknown): void {
 
   if (message.type === 'markdownlintChanged') {
     markdownlint.accept(message);
+    ruleSettings.refresh();
     const hideCheck = markdownlint.mode === 'off';
     if (checkButton.hidden !== hideCheck) {
       checkButton.hidden = hideCheck;

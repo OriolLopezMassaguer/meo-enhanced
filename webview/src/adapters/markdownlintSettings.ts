@@ -1,12 +1,12 @@
-import { BookOpen, ChevronRight, createElement, RotateCcw, Search, SlidersHorizontal, X } from 'lucide';
+import { ArrowLeft, BookOpen, ChevronRight, createElement, RotateCcw, Search, X } from 'lucide';
 import type { UiLanguage } from '../../../src/foundation/uiLanguage';
-import { ruleCodes, ruleFields, type GlobalRules, type RuleParameters } from '../../../src/protocol/markdownlintRules';
+import { defaultLineLength, effectiveRules, profileDefaults, ruleCodes, ruleFields, ruleProfile, type GlobalRules, type RuleParameters, type RuleProfile } from '../../../src/protocol/markdownlintRules';
 import { categories, parameterLabels, ruleNames, type Category } from '../application/markdownlintCatalog';
 import { chinese } from '../application/markdownlintRules';
 import { settingsText } from '../application/settingsCatalog';
 import type { createMarkdownlint } from './markdownlint';
 import { createMenuSwitch } from './menuSwitch';
-import { createReviewDialog, reviewButton } from './reviewDialog';
+import { reviewButton } from './reviewDialog';
 import { createToolbarDropdown } from './toolbarDropdown';
 
 const icon = (shape: typeof Search) => createElement(shape, { width: 15, height: 15, 'aria-hidden': 'true' });
@@ -30,8 +30,18 @@ function toggle(name: string, checked: boolean, set: (value: boolean) => void) {
   return button;
 }
 
+function editRule(profile: RuleProfile, code: string, value: false | RuleParameters | undefined): RuleProfile {
+  const base = profile.mode === 'custom' ? profile.base : profile.mode;
+  const overrides = profile.mode === 'custom' ? { ...profile.overrides } : {};
+  const initial = profileDefaults(profile)[code] ?? {};
+  if (value === undefined || JSON.stringify(value) === JSON.stringify(initial)) delete overrides[code];
+  else overrides[code] = value;
+  return { mode: Object.keys(overrides).length ? 'custom' : base, base, overrides };
+}
+
 export function createRuleSettings(options: {
   markdownlint: ReturnType<typeof createMarkdownlint>;
+  open(code?: string): void;
   language(): UiLanguage;
   registerInput(input: HTMLInputElement): () => void;
   inspect(open: boolean): Promise<string | null>;
@@ -39,9 +49,41 @@ export function createRuleSettings(options: {
   toast(message: string, kind: 'success' | 'warning'): void;
 }) {
   const t = (zh: string, en: string) => settingsText(options.language(), zh, en);
-  const failure = () => t('设置未保存，请重新打开后再试。', 'Not saved. Reopen settings and try again.');
+  const failure = () => t('保存失败，已恢复上次保存的规则。请重试。', 'Could not save rules. Previous settings restored. Try again.');
   const unavailable = () => t('无法读取项目配置', 'Could not read project configuration');
-  const rules = () => options.markdownlint.preferences.rules ?? {};
+  const saved = () => options.markdownlint.preferences.rules ?? {};
+  let pending: GlobalRules | undefined;
+  let writing: Promise<boolean> | undefined;
+  let present: ((failed: boolean) => void) | undefined;
+  const current = () => ruleProfile(pending ?? saved());
+  // One serialized compare-and-write stream survives Back, Close and immediate reopen.
+  async function drain() {
+    let base = saved();
+    try {
+      while (pending) {
+        const value = pending;
+        if (JSON.stringify(base) !== JSON.stringify(value) &&
+            !await options.markdownlint.configure({ key: 'rules', value, base })) return false;
+        base = value;
+        if (pending === value) break;
+      }
+      return true;
+    } catch { return false; }
+    finally { pending = undefined; writing = undefined; }
+  }
+  function save(profile: RuleProfile) {
+    pending = profile.mode === 'recommended' && !Object.keys(profile.overrides).length ? {} : profile;
+    if (!writing) {
+      writing = Promise.resolve().then(drain);
+      void writing.then(ok => {
+        if (!ok) {
+          if (present) present(true);
+          else options.toast(failure(), 'warning');
+        }
+      });
+    }
+    return writing;
+  }
   let dismiss: (() => void) | undefined;
   async function viewProject() {
     if (!await options.inspect(true)) options.toast(unavailable(), 'warning');
@@ -68,11 +110,9 @@ export function createRuleSettings(options: {
       box.append(button);
       return button;
     }
-    const configure = action(t('配置此规则…', 'Configure rule…'), () => open(code));
+    const configure = action(t('配置此规则…', 'Configure rule…'), () => options.open(code));
     const disable = action(t('全局关闭此规则', 'Disable globally'), async () => {
-      const base = rules();
-      const saved = await options.markdownlint.configure({ key: 'rules', base, value: { ...base, [code]: false } });
-      options.toast(saved ? t('已全局关闭 ', 'Disabled globally · ') + code : failure(), saved ? 'success' : 'warning');
+      if (await save(editRule(current(), code, false))) options.toast(t('已全局关闭 ', 'Disabled globally · ') + code, 'success');
     });
     disable.disabled = true;
     const project = action(t('查看项目配置', 'View project configuration'), viewProject);
@@ -82,9 +122,10 @@ export function createRuleSettings(options: {
       if (!box.isConnected) return;
       project.hidden = !file;
       disable.hidden = !!file;
-      disable.disabled = file !== '' || rules()[code] === false;
+      const disabled = effectiveRules(current())[code] === false;
+      disable.disabled = file !== '' || disabled;
       if (file === null) disable.textContent = unavailable();
-      else if (rules()[code] === false) disable.textContent = t('已全局关闭', 'Already disabled globally');
+      else if (disabled) disable.textContent = t('已全局关闭', 'Already disabled globally');
       position();
     });
     function position() {
@@ -114,21 +155,29 @@ export function createRuleSettings(options: {
     };
   }
 
-  function open(target?: string) {
+  function mount(owner: HTMLElement, back: () => void, close: () => void, target?: string) {
     dismiss?.();
-    const base = rules();
-    const draft = { ...base };
+    let profile = current();
+    let draft = effectiveRules(profile);
+    let flushNumber: (() => void) | undefined;
     const last = new Map<string, RuleParameters>();
-    let saving = false;
     const cleanups: (() => void)[] = [];
-    const modal = createReviewDialog('meo-rules', SlidersHorizontal, t('markdownlint 全局规则', 'Global markdownlint rules'),
-      t('取消', 'Cancel'), () => { if (!saving) close(); });
-    const { body, footer, dialog } = modal;
-    function close() {
-      for (const release of cleanups) release();
-      modal.dispose(); dismiss = undefined;
-    }
-    dismiss = close;
+    const dialog = node('section', 'meo-rules');
+    const header = node('header', 'settings-titlebar');
+    const heading = node('h2', 'settings-page-title', t('markdownlint 全局规则', 'Global markdownlint rules'));
+    heading.id = 'meo-rules-title';
+    const goBack = reviewButton('', 'meo-rules-back');
+    goBack.setAttribute('aria-label', t('返回设置', 'Back to settings'));
+    goBack.append(icon(ArrowLeft));
+    goBack.onclick = back;
+    const exit = reviewButton('', 'settings-close');
+    exit.setAttribute('aria-label', t('关闭设置', 'Close settings'));
+    exit.append(icon(X));
+    exit.onclick = close;
+    header.append(goBack, heading, exit);
+    const body = node('div', 'meo-rules-body');
+    dialog.append(header, body);
+    owner.append(dialog);
     const searchBox = node('div', 'settings-searchbox');
     const search = node('input', 'settings-search');
     search.type = 'search'; search.autocomplete = 'off';
@@ -143,57 +192,82 @@ export function createRuleSettings(options: {
     const notice = node('div', 'meo-rule-source');
     notice.hidden = true;
     void options.inspect(false).then(file => {
-      if (!dialog.open || file === '') return;
+      if (!dialog.isConnected || file === '') return;
       notice.hidden = false;
       if (!file) { notice.textContent = unavailable(); return; }
       const view = reviewButton(t('查看配置', 'View configuration'));
       view.onclick = viewProject;
       notice.append(node('span', '', t('当前文档优先使用项目规则 · ', 'This file uses project rules · ') + file), view);
     });
-    const layout = node('div', 'meo-rules-layout');
-    const nav = node('nav', 'meo-rules-nav');
-    nav.setAttribute('aria-label', t('规则分类', 'Rule categories'));
-    const list = node('div', 'meo-rules-list');
+    const list = node('div', 'meo-rules-list settings-card');
     const empty = node('p', 'meo-rule-empty', t('没有匹配的规则', 'No matching rules'));
-    const compact = createToolbarDropdown('meo-rule-category-control', t('规则分类', 'Category'));
-    dialog.append(compact.panel);
-    cleanups.push(compact.dispose);
-    layout.append(nav, compact.element, list);
-    body.append(searchBox, notice, layout);
-    const resetAll = reviewButton(t('恢复全部默认', 'Reset all'), 'meo-rules-reset');
-    const status = node('small', '');
+    const categoryFilter = createToolbarDropdown('meo-rule-category-control', t('规则分类', 'Category'));
+    dialog.append(categoryFilter.panel);
+    cleanups.push(categoryFilter.dispose);
+    const tools = node('div', 'meo-rules-tools');
+    const mode = createToolbarDropdown('meo-rule-mode-control', t('规则方案', 'Rule profile'));
+    mode.select.add(new Option(t('推荐（默认）', 'Recommended (default)'), 'recommended'));
+    mode.select.add(new Option(t('官方默认', 'Official defaults'), 'official'));
+    mode.select.add(new Option(t('自定义', 'Custom'), 'custom'));
+    mode.refreshOptions();
+    dialog.append(mode.panel);
+    cleanups.push(mode.dispose);
+    const resetLabel = t('重置自定义规则', 'Reset custom rules');
+    const resetAll = reviewButton('', 'meo-rules-reset');
+    resetAll.setAttribute('aria-label', resetLabel);
+    resetAll.title = resetLabel;
+    resetAll.append(icon(RotateCcw));
+    const status = node('small', 'meo-rules-status');
     status.setAttribute('role', 'alert');
-    const cancel = reviewButton(t('取消', 'Cancel'));
-    const done = reviewButton(t('完成', 'Done'), 'meo-review-primary');
-    footer.append(resetAll, status, cancel, done);
-    cancel.onclick = close;
-    done.onclick = async () => {
-      if (saving) return;
-      const invalid = body.querySelector<HTMLInputElement>('input:invalid');
-      if (invalid) {
-        active = 'all'; search.value = ''; filter();
-        const code = invalid.closest<HTMLElement>('[data-rule]')!.dataset.rule!;
-        items.get(code)!.expand();
-        invalid.focus(); invalid.reportValidity(); return;
-      }
-      if (JSON.stringify(base) === JSON.stringify(draft)) { close(); return; }
-      saving = done.disabled = cancel.disabled = body.inert = resetAll.disabled = true;
-      const ok = await options.markdownlint.configure({ key: 'rules', value: draft, base });
-      if (!dialog.open) return;
-      if (ok) { close(); return; }
-      saving = done.disabled = cancel.disabled = body.inert = resetAll.disabled = false;
-      status.textContent = failure();
+    tools.append(searchBox, categoryFilter.element, mode.element, resetAll);
+    body.append(tools, status, notice, list);
+    mode.select.onchange = () => {
+      const next = mode.select.value as RuleProfile['mode'];
+      const base = !Object.keys(profile.overrides).length && profile.mode !== 'custom' ? profile.mode : profile.base;
+      update({ ...profile, mode: next, base });
     };
-    let active: Category = 'all';
     const items = new Map<string, { row: HTMLElement; sync(): void; expand(): void }>();
-    const tabs = new Map<Category, HTMLButtonElement>();
+    function apply(next: RuleProfile, code?: string) {
+      profile = next;
+      draft = effectiveRules(profile);
+      status.textContent = '';
+      if (code) items.get(code)!.sync();
+      else {
+        last.clear();
+        for (const item of items.values()) item.sync();
+      }
+      syncControls();
+      filter();
+    }
+    function update(next: RuleProfile, code?: string) {
+      apply(next, code);
+      void save(next);
+    }
+    present = failed => {
+      const next = current();
+      if (failed || JSON.stringify(next) !== JSON.stringify(profile)) apply(next);
+      if (failed) status.textContent = failure();
+    };
     function matches(category: Category, code: string) {
       if (category === 'all') return true;
-      if (category === 'changed') return draft[code] !== undefined;
+      if (category === 'changed') return profile.mode === 'custom' && profile.overrides[code] !== undefined;
       if (category === 'disabled') return draft[code] === false;
       return ruleNames[code][0] === category;
     }
+    function syncControls() {
+      for (const option of categoryFilter.select.options) {
+        const category = option.value as Category;
+        const count = ruleCodes.filter(code => matches(category, code)).length;
+        const [zh, en] = categories[category];
+        option.textContent = t(zh, en) + ' (' + count + ')';
+      }
+      categoryFilter.refreshOptions();
+      mode.select.value = profile.mode;
+      mode.syncFromSelect();
+      resetAll.disabled = profile.mode !== 'custom' || !Object.keys(profile.overrides).length;
+    }
     function filter(reset = false) {
+      const active = categoryFilter.select.value as Category;
       const query = search.value.trim().toLowerCase();
       let count = 0;
       for (const [code, item] of items) {
@@ -204,38 +278,22 @@ export function createRuleSettings(options: {
       }
       clear.hidden = !search.value;
       empty.hidden = count > 0;
-      for (const [category, tab] of tabs) {
-        tab.setAttribute('aria-pressed', String(active === category));
-        tab.lastElementChild!.textContent = String(ruleCodes.filter(code => matches(category, code)).length);
-      }
-      compact.select.value = active;
-      compact.syncFromSelect();
-      resetAll.disabled = !Object.keys(draft).length;
       if (reset) list.scrollTop = 0;
     }
     search.oninput = () => filter(true);
-    for (const category of Object.keys(categories) as Category[]) {
-      const [zh, en] = categories[category];
-      const tab = reviewButton(t(zh, en));
-      tab.dataset.category = category;
-      tab.append(node('small', ''));
-      tab.onclick = () => { active = category; filter(true); };
-      compact.select.add(new Option(t(zh, en), category));
-      tabs.set(category, tab);
-      nav.append(tab);
-    }
-    compact.refreshOptions();
-    compact.select.onchange = () => { active = compact.select.value as Category; filter(true); };
+    for (const category of Object.keys(categories)) categoryFilter.select.add(new Option('', category));
+    categoryFilter.select.onchange = () => filter(true);
     function createRow(code: string) {
-      const [, zh, en] = ruleNames[code];
+      const [, zh, en, , guidance] = ruleNames[code];
       const title = t(zh, en);
       const row = node('section', 'meo-rule');
       row.dataset.rule = code;
       const head = node('div', 'meo-rule-heading');
       const label = reviewButton('', 'meo-rule-name');
-      const name = node('span', '', title);
+      const name = node('span', 'meo-rule-title', title);
       name.append(' ', node('small', '', code));
-      label.append(icon(ChevronRight), name);
+      const hint = node('span', 'meo-rule-hint', t(chinese[code][1], guidance));
+      label.append(name, hint, icon(ChevronRight));
       const reset = reviewButton('', 'meo-rule-reset');
       reset.setAttribute('aria-label', t('恢复默认 ', 'Reset ') + code);
       reset.append(icon(RotateCcw));
@@ -245,23 +303,31 @@ export function createRuleSettings(options: {
       const help = reviewButton('', 'meo-rule-help');
       help.append(icon(BookOpen), t('规则说明', 'Documentation'));
       help.onclick = () => options.help(code);
-      details.append(node('span', '', t(chinese[code][1], ruleNames[code][3])), help, controls);
+      details.append(controls, help);
       const enabled = toggle(title + ' ' + code, draft[code] !== false, on => {
         const prior = draft[code];
         if (!on) {
           if (prior) last.set(code, prior);
-          draft[code] = false;
+          update(editRule(profile, code, false), code);
         } else {
-          const params = last.get(code);
-          if (params) draft[code] = params; else delete draft[code];
+          update(editRule(profile, code, last.get(code) ?? (profileDefaults(profile)[code] || {})), code);
         }
-        sync(); filter();
       });
-      head.append(label, reset, enabled);
+      head.append(enabled, label, reset);
       row.append(head, details);
       const syncFields: (() => void)[] = [];
       function sync() {
-        reset.hidden = draft[code] === undefined;
+        const value = draft[code];
+        if (code === 'MD013') {
+          const limit = (value || {}).line_length ?? defaultLineLength;
+          hint.textContent = value === false ? t('不检查行长。', 'Line length is not checked.')
+            : t('每行最多 ' + limit + ' 个字符。', 'Limit each line to ' + limit + ' characters.');
+        } else if (code === 'MD024') {
+          hint.textContent = value === false ? t('不检查重复标题。', 'Duplicate headings are not checked.')
+            : value?.siblings_only ? t('只检查同一父标题下的同级标题。', 'Check only sibling headings.')
+              : t('检查全文中的重复标题。', 'Check for duplicates across the document.');
+        }
+        reset.hidden = !matches('changed', code);
         enabled.setAttribute('aria-checked', String(draft[code] !== false));
         controls.inert = draft[code] === false;
         for (const update of syncFields) update();
@@ -269,28 +335,42 @@ export function createRuleSettings(options: {
       function fields() {
         for (const [key, field] of Object.entries(ruleFields[code] ?? {})) {
           const caption = t(...parameterLabels[key]);
-          const initial = typeof field === 'boolean' ? field : 'min' in field ? field.initial : field[0];
-          const get = () => (draft[code] || last.get(code))?.[key] ?? initial;
+          const initial = () => (profileDefaults(profile)[code] || {})[key] ??
+            (typeof field === 'boolean' ? field : 'min' in field ? field.initial : field[0]);
+          const get = () => (draft[code] || last.get(code))?.[key] ?? initial();
           const set = (value: string | boolean | number) => {
             const params = { ...(draft[code] || {}) };
-            if (value === initial) delete params[key]; else params[key] = value;
-            if (Object.keys(params).length) draft[code] = params; else delete draft[code];
+            if (value === initial()) delete params[key]; else params[key] = value;
             last.delete(code);
-            sync(); filter();
+            update(editRule(profile, code, Object.keys(params).length ? params : (profileDefaults(profile)[code] || {})), code);
           };
           if (typeof field === 'boolean') {
-            const line = node('div', 'meo-rule-field', caption);
+            const line = node('label', 'meo-rule-field meo-rule-flag');
             const button = toggle(caption, !!get(), set);
             syncFields.push(() => button.setAttribute('aria-checked', String(get())));
-            line.append(button);
+            line.append(button, node('span', '', caption));
             controls.append(line);
           } else if ('min' in field) {
             const line = node('label', 'meo-rule-field', caption);
             const input = node('input', '');
             input.type = 'number'; input.min = String(field.min); input.max = String(field.max);
             input.required = true;
+            // Keep intermediate digits out of global settings and the background checker.
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const flush = () => {
+              if (flushNumber !== flush) return;
+              clearTimeout(timer);
+              flushNumber = undefined;
+              if (input.validity.valid && input.valueAsNumber !== get()) set(input.valueAsNumber);
+            };
+            input.onblur = () => {
+              flush();
+              if (!input.validity.valid) { input.value = String(get()); status.textContent = ''; }
+            };
             input.oninput = () => {
-              if (input.validity.valid) set(input.valueAsNumber);
+              clearTimeout(timer);
+              flushNumber = flush;
+              if (input.validity.valid) timer = setTimeout(flush, 180);
               status.textContent = input.validity.valid ? '' : caption + ' · ' + field.min + '–' + field.max;
             };
             syncFields.push(() => {
@@ -322,26 +402,28 @@ export function createRuleSettings(options: {
         if (details.hidden) expand();
         else { details.hidden = true; label.setAttribute('aria-expanded', 'false'); }
       };
-      reset.onclick = () => { delete draft[code]; last.delete(code); sync(); filter(); };
+      reset.onclick = () => { last.delete(code); update(editRule(profile, code, undefined), code); };
       sync();
       items.set(code, { row, sync, expand });
       list.append(row);
     }
     for (const code of ruleCodes) createRow(code);
     list.append(empty);
-    resetAll.onclick = () => {
-      last.clear();
-      for (const [code, item] of items) { delete draft[code]; item.sync(); }
-      filter();
-    };
+    resetAll.onclick = () => update({ mode: profile.base, base: profile.base, overrides: {} });
+    syncControls();
     filter();
-    modal.show();
     const selected = target && items.get(target);
     if (selected) {
       selected.expand();
       selected.row.scrollIntoView({ block: 'center' });
-      selected.row.querySelector('button')?.focus({ preventScroll: true });
+      selected.row.querySelector<HTMLButtonElement>('.meo-rule-name')?.focus({ preventScroll: true });
     } else search.focus();
+    return () => {
+      flushNumber?.();
+      present = undefined;
+      for (const release of cleanups) release();
+      dialog.remove();
+    };
   }
-  return { open, menu, dispose() { dismiss?.(); } };
+  return { mount, menu, refresh() { if (!pending) present?.(false); }, dispose() { dismiss?.(); } };
 }
