@@ -48,6 +48,7 @@ export type UiStrings = Readonly<{
   latexMathDelimitersShort: string;
   latexMathDelimitersDescription: string;
   boldHeadings: string;
+  boldHeadingsDescription: string;
   showComments: string;
   previewCommentsShow: string;
   previewCommentsHide: string;
@@ -101,6 +102,7 @@ export type UiStrings = Readonly<{
   interfaceLanguage: string;
   showLineNumbers: string;
   foldLongCodeBlocks: string;
+  foldLongCodeBlocksDescription: string;
   largeDocumentStartup: string;
   largeDocumentStartupDescription: string;
   largeDocumentStartupHint: string;
@@ -453,6 +455,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
   en: Object.freeze({
     auto: 'Auto', light: 'Light', dark: 'Dark', previewTitle: 'Markdown Preview',
     previewAppearance: 'Preview theme', previewSourceColoring: 'Preview source coloring', boldHeadings: 'Bold headings', showComments: 'HTML comments', previewCommentsShow: 'Show', previewCommentsHide: 'Hide',
+    boldHeadingsDescription: 'Applies to Live and Source. Preview keeps its own heading styles.',
     latexMathDelimiters: 'LaTeX math delimiters',
     latexMathDelimitersShort: 'LaTeX math delimiters',
     latexMathDelimitersDescription: String.raw`When enabled, recognize \(...\) as inline math and \[...\] as display math.`,
@@ -491,6 +494,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     custom: 'Custom', decreaseFontSize: 'Decrease font size', increaseFontSize: 'Increase font size',
     interfaceLanguage: 'Language', showLineNumbers: 'Show line numbers',
     foldLongCodeBlocks: 'Fold long code blocks', largeDocumentStartup: 'Large document opening: prefer Source',
+    foldLongCodeBlocksDescription: 'In Live mode, code blocks longer than 18 lines show only the first 10 lines by default. Expand them to see the rest.',
     largeDocumentStartupDescription: 'When enabled, open large documents in Source mode. When disabled, remember your last mode. You can always switch modes; automatic performance optimizations remain active.',
     largeDocumentStartupHint: 'Only changes how large documents open. When off, use your last mode; automatic performance optimizations remain active.',
     stickyTableHeader: 'Keep table headers visible',
@@ -733,6 +737,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
   'zh-CN': Object.freeze({
     auto: '自动', light: '浅色', dark: '深色', previewTitle: 'Markdown 预览',
     previewAppearance: '预览主题', previewSourceColoring: '预览源码着色', boldHeadings: '标题加粗', showComments: 'HTML 注释', previewCommentsShow: '显示', previewCommentsHide: '隐藏',
+    boldHeadingsDescription: '仅影响实时和源码模式。预览模式保留自身的标题样式。',
     latexMathDelimiters: 'LaTeX 风格公式定界符',
     latexMathDelimitersShort: 'LaTeX 风格公式',
     latexMathDelimitersDescription: '开启后，将 \\(...\\) 识别为行内公式，将 \\[...\\] 识别为块级公式。',
@@ -772,6 +777,7 @@ const CATALOG: Readonly<Record<UiLanguage, UiStrings>> = Object.freeze({
     decreaseFontSize: '减小字号', increaseFontSize: '增大字号',
     interfaceLanguage: '界面语言', showLineNumbers: '显示行号',
     foldLongCodeBlocks: '折叠长代码块', largeDocumentStartup: '大文档打开方式：优先源码',
+    foldLongCodeBlocksDescription: '实时模式下，超过 18 行的代码块默认只显示前 10 行，可手动展开。',
     largeDocumentStartupDescription: '开启后，大文档优先以源码模式打开；关闭后，沿用上次选择的模式。仍可随时切换模式，各模式的自动性能优化照常启用。',
     largeDocumentStartupHint: '只影响大文档的打开方式。关闭后沿用上次选择，自动性能优化照常启用。',
     stickyTableHeader: '表格浮动表头',
