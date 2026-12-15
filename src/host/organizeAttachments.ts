@@ -102,10 +102,15 @@ function typedFolder(documentPath: string, input: string) {
   return relativeFolder(documentPath, folder) === null ? null : folder;
 }
 
+// Sources already use real paths. Compare like for like (including Windows 8.3
+// aliases), but keep the original destination for validation, writes and links.
+async function canonicalFolder(folder: string) {
+  return (await fs.realpath(folder)).replace(/^([a-z]:)$/i, '$1' + path.sep);
+}
+
 async function prepareFolder(folder: string) {
   const base = path.parse(folder).root;
-  const canonical = (await fs.realpath(base)).replace(/^([a-z]:)$/i, '$1' + path.sep);
-  await ensureCanonicalDirectory(canonical, base, folder);
+  await ensureCanonicalDirectory(await canonicalFolder(base), base, folder);
 }
 
 async function digest(file: string, stat: Stats, signal: AbortSignal) {
@@ -184,8 +189,8 @@ export async function organizeDocumentAttachments(request: Request): Promise<Att
     return { attachmentEdits: [], warning: t('附件保存位置无效，请在“图片与附件”中检查路径。',
       'Invalid attachment folder. Check the path in Images & files.') };
   }
-  const itemsFor = (destination: string) => sources.map<AttachmentItem>(source => ({
-    inPlace: identity(path.dirname(source.file)) === identity(destination),
+  const itemsFor = (destinationKey: string | undefined) => sources.map<AttachmentItem>(source => ({
+    inPlace: identity(path.dirname(source.file)) === destinationKey,
     kind: attachmentKind(source.file)!, bytes: source.stat.size, references: source.refs.length,
     externalPath: source.external ? displayPath(source.file) : undefined
   }));
@@ -195,7 +200,9 @@ export async function organizeDocumentAttachments(request: Request): Promise<Att
   for (let revision = 1; ; revision++) {
     signal.throwIfAborted();
     const relative = relativeFolder(documentPath, folder);
-    const items = itemsFor(folder);
+    // The proposed folder may not exist yet. A preview must never create it.
+    const items = itemsFor(await canonicalFolder(folder).then(identity, () => undefined));
+    signal.throwIfAborted();
     const decision = await request.review({
       revision, documentName: displayPath(path.basename(documentPath)), folder: displayPath(folder),
       relative: relative === null ? null : displayPath(relative), items, missing, keepInput,
@@ -232,8 +239,10 @@ export async function organizeDocumentAttachments(request: Request): Promise<Att
     if (summary.issue || !summary.count) return cancelled;
     const files = sources.filter((source, index) => !source.external || selected.has(index));
     let names: Map<string, string>;
+    let destinationKey: string;
     try {
       await prepareFolder(destination);
+      destinationKey = identity(await canonicalFolder(destination));
       names = new Map((await fs.readdir(destination)).map(name => [name.toLowerCase(), name]));
     } catch {
       folderError = t('无法使用此文件夹。请检查路径和写入权限，避开符号链接和目录联接。',
@@ -246,7 +255,7 @@ export async function organizeDocumentAttachments(request: Request): Promise<Att
       signal.throwIfAborted();
       try {
         verifyAttachment(source.stat, await fs.lstat(source.file));
-        const inPlace = identity(path.dirname(source.file)) === identity(destination);
+        const inPlace = identity(path.dirname(source.file)) === destinationKey;
         if (source.refs.every(ref => ref.syntax === 'wiki') && /[#|\[\]\r\n]/.test(inPlace ? prefix + '/' + path.basename(source.file) : prefix)) {
           failed.push(source.file);
           continue;

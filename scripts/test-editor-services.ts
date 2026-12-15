@@ -287,6 +287,21 @@ try {
   assert.deepEqual((await organize(output)).attachmentEdits, []);
   assert.equal(messages.at(-1)!.items.filter(item => item.inPlace).length, 4, 'unique files already at the destination are counted once');
   assert.equal((await fs.readdir(target)).length, 5);
+  const alias = path.join(notes, 'alias');
+  await fs.symlink(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  storage = { documentFsPath: sourcePath, imageStorage: { mode: 'default', folder: 'alias', rule: 'unused' } };
+  const aliasRevisions: number[] = [];
+  const aliasReview = await organize(output, undefined, async preview => {
+    aliasRevisions.push(preview.revision);
+    assert.equal(preview.items.filter(item => item.inPlace).length, 4, 'compare real directories even when their spellings differ');
+    assert.equal(preview.relative, './alias', 'preserve the chosen spelling for links');
+    if (preview.revision === 1) return { choice: 'confirm', revision: 1, selected: [] };
+    assert.match(preview.folderError ?? '', /symbolic links and junctions/);
+    return undefined;
+  });
+  assert.deepEqual(aliasRevisions, [1, 2], 'reject the linked folder before writing');
+  assert.deepEqual(aliasReview.attachmentEdits, [], 'canonical comparison must not bypass folder validation');
+  storage = { documentFsPath: sourcePath };
   choices = ['confirm'];
   assert.equal(rewrite(input, (await organize(input)).attachmentEdits), output, 'retry after undo reuses identical files');
   assert.equal((await fs.readdir(target)).length, 5);
@@ -300,7 +315,7 @@ try {
   choices = ['folder', 'external'];
   const ext = '[external](' + pathToFileURL(outside).href + ')';
   assert.equal(rewrite(ext, (await organize(ext)).attachmentEdits), '[external](./user%20folder/outside.txt)');
-  assert.equal(messages.at(-1)!.items[0].externalPath?.toLowerCase(), outside.toLowerCase());
+  assert.equal(messages.at(-1)!.items[0].externalPath, await fs.realpath(outside));
   assert.equal(messages.at(-1)!.relative, './user folder');
   assert.equal(await fs.readFile(path.join(chosen, 'outside.txt'), 'utf8'), 'private');
   assert.equal(await fs.readFile(outside, 'utf8'), 'private');
