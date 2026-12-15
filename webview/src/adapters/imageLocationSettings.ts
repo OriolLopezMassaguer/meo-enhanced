@@ -94,8 +94,11 @@ export function createImageLocationSettings(options: {
   const namingSection = node('section', 'settings-section');
   const namingCard = node('div', 'settings-card');
   const namingTitle = node('h3', 'settings-section-title'); namingTitle.id = 'meo-image-naming-title';
+  const namingDescription = node('p', 'settings-description');
+  namingDescription.id = 'meo-image-naming-description';
   const naming = node('div', 'settings-radio-group image-naming-modes');
   naming.setAttribute('role', 'radiogroup'); naming.setAttribute('aria-labelledby', namingTitle.id);
+  naming.setAttribute('aria-describedby', namingDescription.id);
   const namingControls = imageNamingModes.map(mode => {
     const label = node('label', 'settings-radio');
     const input = node('input', 'settings-radio-input'); input.type = 'radio'; input.name = 'meo-image-naming'; input.value = mode;
@@ -115,7 +118,7 @@ export function createImageLocationSettings(options: {
   const retry = node('button', 'settings-button image-location-retry'); retry.type = 'button'; retry.hidden = true;
   locationCard.append(description, preview, modes);
   location.append(title, locationCard);
-  namingCard.append(naming, example, notice);
+  namingCard.append(namingDescription, naming, example, notice);
   namingSection.append(namingTitle, namingCard);
   const organizeSection = node('section', 'settings-section');
   const organizeTitle = node('h3', 'settings-section-title');
@@ -196,6 +199,8 @@ export function createImageLocationSettings(options: {
     picker.textContent = t('选择文件夹…', 'Choose folder…');
     picker.disabled = !loaded || selecting;
     namingTitle.textContent = t('图片命名', 'Image naming');
+    namingDescription.textContent = t('粘贴、拖入或替换图片时，新保存的图片将按以下规则命名。已有图片不会被重命名。',
+      'Choose how to name new image files when you paste, drop or replace an image. Existing files keep their names.');
     const namingLabels = {
       auto: t('自动（默认）', 'Automatic (default)'),
       dateTime: t('日期时间', 'Date and time'),
