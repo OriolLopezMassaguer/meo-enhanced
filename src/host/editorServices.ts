@@ -7,6 +7,7 @@ import * as os from 'node:os';
 import type { EditorServiceRequest, EditorServiceResponse, EditorServiceValue, LinkCandidate } from '../protocol/editorServices';
 import { markdownPathTarget, resolveMarkdownReference } from './markdownPathTargets';
 import { citationCandidates } from './citationCandidates';
+import { applyCodeAction, codeActionCandidates } from './codeActions';
 import { resolveWikiResource, wikiLinkCandidates, wikiPathDirectory } from './wikiResources';
 
 async function pathCandidates(query: string, document: vscode.Uri, wiki: boolean): Promise<LinkCandidate[]> {
@@ -58,6 +59,10 @@ export async function runEditorService(request: EditorServiceRequest, documentUr
       value = { environment: { appName: vscode.env.appName, appVersion: vscode.version,
         system: process.platform === 'win32' ? `${os.version()} (${os.release()})` : `${os.type()} ${os.release()}`,
         architecture: os.arch(), remoteName: vscode.env.remoteName ?? '' } };
+    } else if (request.action === 'codeActions') {
+      value = { codeActions: await codeActionCandidates(documentUri, request.from, request.to, request.text) };
+    } else if (request.action === 'applyCodeAction') {
+      await applyCodeAction(documentUri, request.id); value = { text: '' };
     } else {
       const lookup = request.kind === 'documents' ? wikiLinkCandidates(request.query, documentUri)
         : request.kind === 'citations' ? citationCandidates(request.query, documentUri)

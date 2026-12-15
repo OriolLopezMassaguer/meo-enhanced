@@ -158,6 +158,7 @@ import { collectLatexMathRanges, renderLatexMathToHtml } from './helpers/math';
 import { observeRenderedBlockImageAvailability, refreshRenderedBlockImageLabel } from './helpers/renderedBlockImage';
 import { suppressRenderedBlockPointerFocus } from './helpers/renderedBlockActionFocus';
 import { diagnosticDataField, diagnosticField, setDiagnosticsEffect, type EditorDiagnostic } from './helpers/diagnostics';
+import { quickFix, type QuickFixServices } from './editor/quickFixMenu';
 import type { GitBaselinePayload } from '../../src/protocol/git';
 import type { SelectionMenuState } from './helpers/selectionMenu';
 import {
@@ -273,6 +274,7 @@ type CreateEditorOptions = {
   initialInputAssistance?: InputAssistance;
   openInputSuggestionSettings?: (setting: InputSuggestionSetting) => void;
   requestLinkCandidates?: (input: { kind: LinkCandidateKind; query: string; target: string; wiki?: boolean }) => Promise<readonly LinkCandidate[]>;
+  quickFixServices?: QuickFixServices;
   initialDiagnostics?: readonly EditorDiagnostic[];
   initialImageIntrinsicSizes?: readonly import('../../src/foundation/imageDimensions').ImageIntrinsicSize[];
   mermaidDiagramPresentationFactory: MermaidDiagramPresentationFactory;
@@ -331,6 +333,7 @@ export function createEditor({
   initialInputAssistance = defaultInputAssistance,
   openInputSuggestionSettings,
   requestLinkCandidates,
+  quickFixServices,
   initialDiagnostics = [],
   initialImageIntrinsicSizes = [],
   mermaidDiagramPresentationFactory,
@@ -2543,6 +2546,14 @@ export function createEditor({
         () => viewportController.captureUserScrollCurrentness(),
         hrefFromSourceLinkNode
       )),
+      quickFix(quickFixServices, (state, pos) => {
+        // The narrowest range wins, so a word inside a wider warning gets its own fixes.
+        let best: EditorDiagnostic | null = null;
+        for (const diagnostic of state.field(diagnosticDataField, false) ?? []) {
+          if (diagnostic.from <= pos && pos <= diagnostic.to && (!best || diagnostic.to - diagnostic.from < best.to - best.from)) best = diagnostic;
+        }
+        return best;
+      }),
       Prec.highest(createInputSuggestions({ inputContext, protectedBlockRange, mathContext: getMathCompletionBody, requestLinks: requestLinkCandidates, currentHeadings: () => currentHeadingSuggestions(readDocumentTextProjection(view.state.doc)),
         openSettings: openInputSuggestionSettings,
         renderMathPreview: source => renderLatexMathToHtml(source, 'inline'),

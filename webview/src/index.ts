@@ -3295,6 +3295,12 @@ const mountEditorForMode = async (mode: 'live' | 'source', signal: AbortSignal):
     initialMode: mode,
     initialInputAssistance: editingPreferences.input,
     requestLinkCandidates: async input => { const result = await editorServicesTransport.request({ action: 'links', ...input }); return result && 'candidates' in result ? result.candidates : []; },
+    quickFixServices: {
+      // Code-action providers read the TextDocument, so pending local edits must reach the host first.
+      request: async input => { await documentSessionAdapter.whenIdle(); const result = await editorServicesTransport.request({ action: 'codeActions', ...input }, 10000); return result && 'codeActions' in result ? result.codeActions : null; },
+      // Some fixes open a picker or input box on the host side and wait for the user.
+      apply: async id => !!await editorServicesTransport.request({ action: 'applyCodeAction', id }, 120000)
+    },
     openInputSuggestionSettings: setting => getSettingsWindow().openTypingSetting(setting),
     initialGitGutter: gitChangesGutterVisible,
     initialLongCodeBlockFolding: longCodeBlockFoldingEnabled,

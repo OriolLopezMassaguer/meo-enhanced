@@ -76,6 +76,7 @@
 | 界面输入框占位文字 | 设置、查找与替换、跳转行号和自定义动作输入框使用统一的占位文字色。浅色、深色及高对比度下均可读，并与实际输入区分 | [正式外观页](../scripts/test-ui-colors-production.ts)、[正式窗口](../scripts/test-settings-window-production.ts)的 `--custom-shortcuts-only` |
 | 正文插入光标 | Live 与 Source 的普通正文光标为两个连续物理像素，默认跟随 VS Code 光标色。验证不同缩放和仅设备像素比变化时静止和移动的实际绘制，输入法组合期间由浏览器绘制光标 | [正文光标像素](../scripts/test-ui-colors-production.ts)、[实时模式引用光标](../scripts/test-empty-quote-caret.ts)、[源码空行光标](../scripts/test-source-empty-line-caret.ts)、[输入法组合](../scripts/test-ime-composition.ts) |
 | 链接、斜杠和表情候选 | 工作区/远程根路径与逐级目录；路径段、锚点和别名保留；vault 模糊/多词搜索、排序后限量、后台元数据失效与同名消歧；地址独占斜杠；表格别名不拆列；各菜单选中截断项无需悬停显示全文；七类候选筛选/选择保持查询起点，普通与优化文档延后缩进同步跟随；Enter/Tab、IME（当前输入段过滤分隔符，目录中的单引号保留）、失焦后点回路径继续选择、旧请求、Esc 后刷新与销毁正确 | [链接候选合同](../scripts/test-link-candidates.ts)、[链接候选生产交互](../scripts/test-link-candidates-production.ts)、[候选定位](../scripts/test-input-suggestion-position-production.ts)、[编辑场景](../scripts/test-editing-features-production.ts)、[服务合同](../scripts/test-editor-services.ts)；真实远程 VS Code 窗口和原生输入法另验 |
+| VS Code 代码操作（Code Action）转发 | Live 与 Source 中光标位于其他扩展报告的 VS Code 诊断上时 Ctrl/Cmd+. 或在其上右键打开快速修复菜单；首选项排前，方向键/Enter/Esc 与点击外部关闭；请求前等待文档同步，Webview 文本与 TextDocument 不一致或文档版本变化时不提供/不应用旧修复；CodeAction 的编辑与命令、旧式 Command 均执行，失败时宿主提示 | [快速修复合同](../scripts/test-code-actions.ts)；真实第三方扩展另验 |
 
 ## 公开设置
 
