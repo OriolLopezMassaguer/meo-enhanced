@@ -1619,12 +1619,12 @@ try {
       const scans = await checkRequests();
       const hint = '行尾有多余空格（MD009）\n应保留 0 或 2 个空格，当前有 3 个。';
       await page.hover('.cm-content .meo-diagnostic');
-      await expectHint(hint);
+      await expectHint('markdownlint：' + hint);
       await capture(large ? 'lint-hover-dark' : 'lint-hover-light');
       await changeCheckLanguage('en');
       await expectHint('markdownlint: MD009: Trailing spaces · Expected: 0 or 2; Actual: 3');
       await changeCheckLanguage('zh-CN');
-      await expectHint(hint);
+      await expectHint('markdownlint：' + hint);
       await page.mouse.move(1, 1);
       await page.waitForSelector('.meo-tooltip.is-visible', { hidden: true });
       await page.hover('.meo-lint-row .meo-check-label');
@@ -1772,7 +1772,7 @@ try {
     assert.deepEqual(await page.$$eval('.meo-lint-row .meo-check-label', labels => labels.map(el => el.textContent)),
       ['标题上方缺少空行', '标题下方缺少空行']);
     await page.hover('.cm-content .meo-diagnostic');
-    await expectHint('标题上方缺少空行（MD022）\n用空行隔开标题和相邻内容。\n\n标题下方缺少空行（MD022）\n用空行隔开标题和相邻内容。');
+    await expectHint('markdownlint：标题上方缺少空行（MD022）\n用空行隔开标题和相邻内容。\n\nmarkdownlint：标题下方缺少空行（MD022）\n用空行隔开标题和相邻内容。');
     await page.click('.meo-lint-row .meo-check-issue');
     await page.keyboard.press('F8');
     assert.ok(await page.$('.meo-lint-row:nth-child(2) [aria-current=true]'));
@@ -1791,7 +1791,7 @@ try {
     const cellMark = 'tbody .meo-diagnostic';
     await page.waitForSelector(cellMark, { visible: true, timeout: 3000 });
     await page.hover(cellMark);
-    await expectHint('专有名词拼写不符（MD044）\n应为“JavaScript”，当前是“javascript”。');
+    await expectHint('markdownlint：专有名词拼写不符（MD044）\n应为“JavaScript”，当前是“javascript”。');
     await capture('lint-hover-table');
 
     // Real engine, including the second page, full local-issue budget and a

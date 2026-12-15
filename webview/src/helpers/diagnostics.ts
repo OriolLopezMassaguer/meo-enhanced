@@ -54,16 +54,21 @@ export function diagnosticMarks(items: EditorDiagnostic[]): DiagnosticMark[] {
   return marks;
 }
 
+function chineseDiagnosticTitle(item: EditorDiagnostic) {
+  const hint = chineseLintTooltip(item);
+  return hint && `markdownlint：${hint}`;
+}
+
 // Keep both labels on the mark so language changes need no editor transaction or widget redraw.
 export function diagnosticTooltipAttributes(diagnostic: DiagnosticMark): Record<string, string> {
   if (diagnostic.related) {
     const group = [diagnostic, ...diagnostic.related];
     const title = group.map(diagnosticTitle);
-    const chinese = group.map((item, i) => chineseLintTooltip(item) ?? title[i]);
+    const chinese = group.map((item, i) => chineseDiagnosticTitle(item) ?? title[i]);
     return { 'data-tooltip': [...new Set(title)].join('\n'), 'data-tooltip-zh': [...new Set(chinese)].join('\n\n') };
   }
   const attributes: Record<string, string> = { 'data-tooltip': diagnosticTitle(diagnostic) };
-  const chinese = chineseLintTooltip(diagnostic);
+  const chinese = chineseDiagnosticTitle(diagnostic);
   if (chinese) attributes['data-tooltip-zh'] = chinese;
   return attributes;
 }
