@@ -833,13 +833,23 @@ try {
           }), 'keep the original sidebar and replace only the right pane');
           assert.equal(await page.$eval('.meo-rules', el => el.getBoundingClientRect().left), windowBefore[3]);
           assert.equal(await page.$$eval('.meo-rule', rows => rows.length), 53);
+          assert.ok(await page.$eval('.meo-rules-body', body => {
+            const profile = body.querySelector('.meo-rules-profile')!;
+            const tools = body.querySelector('.meo-rules-tools')!;
+            const list = body.querySelector('.meo-rules-list')!;
+            const style = getComputedStyle(list);
+            return profile.querySelectorAll('[role=radiogroup] input[type=radio]').length === 3 &&
+              !profile.querySelector('[role=combobox]') && tools.querySelectorAll('[role=combobox]').length === 1 &&
+              profile.getBoundingClientRect().bottom < tools.getBoundingClientRect().top &&
+              !list.closest('.settings-card') && style.borderWidth === '0px' && style.boxShadow === 'none';
+          }), 'separate profile choices from filters and render a flat rule list');
           await capture('rules-overview');
           const selectProfile = async (value: string) => {
-            await page.click('.meo-rule-mode-control [role=combobox]');
-            await page.click('.meo-rule-mode-dropdown-panel [data-value=' + value + ']');
+            await page.click('.meo-rule-mode-control input[value=' + value + '] + span');
+            assert.ok(await page.$('.meo-rule-mode-control input[value=' + value + ']:checked'));
           };
           const disabledRules = () => page.$$eval('.meo-rule:has(.meo-rule-heading [aria-checked=false])', rows => rows.map(row => row.dataset.rule));
-          assert.equal(await page.$eval('.meo-rule-mode-control option:checked', o => o.textContent), '推荐（默认）');
+          assert.equal(await page.$eval('.meo-rule-mode-control input:checked + span', o => o.textContent), '推荐（默认）');
           assert.deepEqual(await disabledRules(), ['MD013','MD026','MD033','MD034','MD036','MD040','MD041']);
           const hintFor = (code: string) => page.$eval('[data-rule=' + code + '] .meo-rule-hint', el => el.textContent);
           assert.equal(await hintFor('MD013'), '不检查行长。');
@@ -857,7 +867,9 @@ try {
           assert.ok(await page.$$eval('[data-rule=MD013] .meo-rule-field', fields => fields.length === 5 &&
             fields.every(el => el.clientWidth < 260)), 'keep each parameter next to its control');
           await capture('rules-settings');
-          await selectProfile('official');
+          await page.focus('.meo-rule-mode-control input:checked');
+          await page.keyboard.press('ArrowRight');
+          assert.ok(await page.$('.meo-rule-mode-control input[value=official]:checked:focus'));
           assert.deepEqual(await disabledRules(), []);
           assert.equal(await hintFor('MD013'), '每行最多 80 个字符。');
           assert.equal(await hintFor('MD024'), '检查全文中的重复标题。');
@@ -874,6 +886,7 @@ try {
           await page.waitForFunction(() => (window as any).__heldWrites.length === 1);
           assert.ok(await page.$(number + ':focus'), 'a valid number saves while still focused');
           assert.equal(await hintFor('MD013'), '每行最多 120 个字符。');
+          assert.ok(await page.$('.meo-rule-mode-control input[value=custom]:checked'));
           await page.click('[data-rule=MD013] .meo-rule-flag > span');
           await page.click('[data-rule=MD033] .meo-rule-heading [role=switch]');
           await page.click('.meo-rule-category-control [role=combobox]');
@@ -1684,8 +1697,10 @@ try {
             body.querySelector('.meo-rule-mode-control')!.getBoundingClientRect().bottom));
         await page.click('.meo-rule-category-control [role=combobox]');
         await page.click('.meo-rule-category-dropdown-panel [data-value=spaces]');
-        assert.ok(await page.$$eval('.meo-rules-tools .preview-toolbar-dropdown-value', nodes =>
-          nodes.length === 2 && nodes.every(el => el.scrollWidth <= el.clientWidth)), 'show both selected values at 320px');
+        assert.ok(await page.$$eval('.meo-rules-tools .preview-toolbar-dropdown-value, .meo-rule-mode-control .settings-radio > span', nodes =>
+          nodes.length === 4 && nodes.every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth)),
+        'show the category and all three profile names in full at 320px');
+        assert.ok(await page.$('.meo-rule-mode-control input[value=recommended]:checked'), 'filtering must not switch profile');
         assert.ok(await page.$('[data-rule=MD003][hidden]'));
         await page.click('[data-rule=MD013] .meo-rule-name');
         await page.$eval('[data-rule=MD013]', el => el.scrollIntoView({ block: 'center' }));

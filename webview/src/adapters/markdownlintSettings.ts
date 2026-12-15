@@ -181,8 +181,8 @@ export function createRuleSettings(options: {
     const searchBox = node('div', 'settings-searchbox');
     const search = node('input', 'settings-search');
     search.type = 'search'; search.autocomplete = 'off';
-    search.placeholder = t('搜索规则名称、编号或关键词', 'Search by name, code or keyword');
-    search.setAttribute('aria-label', search.placeholder);
+    search.placeholder = t('搜索规则', 'Search rules');
+    search.setAttribute('aria-label', t('搜索规则名称、编号或关键词', 'Search by name, code or keyword'));
     const clear = reviewButton('', 'settings-search-clear');
     clear.setAttribute('aria-label', t('清空搜索', 'Clear search'));
     clear.append(icon(X));
@@ -199,33 +199,47 @@ export function createRuleSettings(options: {
       view.onclick = viewProject;
       notice.append(node('span', '', t('当前文档优先使用项目规则 · ', 'This file uses project rules · ') + file), view);
     });
-    const list = node('div', 'meo-rules-list settings-card');
+    const list = node('div', 'meo-rules-list');
     const empty = node('p', 'meo-rule-empty', t('没有匹配的规则', 'No matching rules'));
     const categoryFilter = createToolbarDropdown('meo-rule-category-control', t('规则分类', 'Category'));
     dialog.append(categoryFilter.panel);
     cleanups.push(categoryFilter.dispose);
     const tools = node('div', 'meo-rules-tools');
-    const mode = createToolbarDropdown('meo-rule-mode-control', t('规则方案', 'Rule profile'));
-    mode.select.add(new Option(t('推荐（默认）', 'Recommended (default)'), 'recommended'));
-    mode.select.add(new Option(t('官方默认', 'Official defaults'), 'official'));
-    mode.select.add(new Option(t('自定义', 'Custom'), 'custom'));
-    mode.refreshOptions();
-    dialog.append(mode.panel);
-    cleanups.push(mode.dispose);
+    const profileRow = node('div', 'meo-rules-profile');
+    const profileLabel = node('span', 'meo-rules-profile-label', t('规则方案', 'Rule profile'));
+    profileLabel.id = 'meo-rules-profile-label';
+    const modes = node('div', 'settings-radio-group meo-rule-mode-control');
+    modes.setAttribute('role', 'radiogroup');
+    modes.setAttribute('aria-labelledby', profileLabel.id);
+    const choices = [
+      ['recommended', t('推荐（默认）', 'Recommended (default)')],
+      ['official', t('官方默认', 'Official defaults')],
+      ['custom', t('自定义', 'Custom')]
+    ] as const;
+    const radios = choices.map(([mode, caption]) => {
+      const label = node('label', 'settings-radio');
+      const input = node('input', 'settings-radio-input');
+      input.type = 'radio';
+      input.name = 'meo-rule-profile';
+      input.value = mode;
+      input.onchange = () => {
+        const base = !Object.keys(profile.overrides).length && profile.mode !== 'custom' ? profile.mode : profile.base;
+        update({ ...profile, mode, base });
+      };
+      label.append(input, node('span', '', caption));
+      modes.append(label);
+      return input;
+    });
     const resetLabel = t('重置自定义规则', 'Reset custom rules');
     const resetAll = reviewButton('', 'meo-rules-reset');
     resetAll.setAttribute('aria-label', resetLabel);
     resetAll.title = resetLabel;
-    resetAll.append(icon(RotateCcw));
+    resetAll.append(icon(RotateCcw), node('span', '', resetLabel));
     const status = node('small', 'meo-rules-status');
     status.setAttribute('role', 'alert');
-    tools.append(searchBox, categoryFilter.element, mode.element, resetAll);
-    body.append(tools, status, notice, list);
-    mode.select.onchange = () => {
-      const next = mode.select.value as RuleProfile['mode'];
-      const base = !Object.keys(profile.overrides).length && profile.mode !== 'custom' ? profile.mode : profile.base;
-      update({ ...profile, mode: next, base });
-    };
+    profileRow.append(profileLabel, modes, resetAll);
+    tools.append(searchBox, categoryFilter.element);
+    body.append(profileRow, status, notice, tools, list);
     const items = new Map<string, { row: HTMLElement; sync(): void; expand(): void }>();
     function apply(next: RuleProfile, code?: string) {
       profile = next;
@@ -262,8 +276,7 @@ export function createRuleSettings(options: {
         option.textContent = t(zh, en) + ' (' + count + ')';
       }
       categoryFilter.refreshOptions();
-      mode.select.value = profile.mode;
-      mode.syncFromSelect();
+      for (const input of radios) input.checked = input.value === profile.mode;
       resetAll.disabled = profile.mode !== 'custom' || !Object.keys(profile.overrides).length;
     }
     function filter(reset = false) {
