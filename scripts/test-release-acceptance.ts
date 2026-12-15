@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { applyEvidenceReview, createEvidenceItems, summarizeEvidence, type ReuseReview } from './release-acceptance-evidence';
-import { digest, type WorkflowReport } from './test-workflow-execution';
+import { applyEvidenceReview, createEvidenceItems, prepareEvidenceStages, summarizeEvidence, type ReuseReview } from './release-acceptance-evidence';
+import { readTestScripts } from './test-workflow-commands';
+import { createTestWorkflowPlan } from './test-workflow-policy';
+import { digest, prepareWorkflow, type WorkflowReport } from './test-workflow-execution';
 import { executeNativePlan, runNativeCommand, validateNativePlan, validateNativeResume, verifyNativeReceipt,
   type NativePlan, type NativeState, type NativeStep } from './native-acceptance';
+
+const release = createTestWorkflowPlan({ tier: 'release', confirmLongRun: false, dryRun: true });
+const expected = prepareWorkflow(release, readTestScripts(process.cwd()));
+const planned = prepareEvidenceStages(process.cwd());
+assert.ok(!planned.some(stage => stage.groups.flat().some(task => task.command.args[0] === 'scripts/run-test-suite.ts')),
+  'release evidence must identify individual suite commands, not the suite launcher');
+assert.deepEqual(planned, expected, 'evidence must retain release command IDs, order and arguments');
 
 const root = path.resolve('.local'); fs.mkdirSync(root, { recursive: true });
 const directory = fs.mkdtempSync(path.join(root, 'acceptance-contract-'));

@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readTestScripts } from './test-workflow-commands';
 import { commandIdentity, digest, prepareWorkflow, type TaskResult, type WorkflowReport } from './test-workflow-execution';
 import { createTestWorkflowPlan } from './test-workflow-policy';
 import { artifactFingerprint, workflowFingerprint } from './test-workflow-snapshot';
@@ -171,6 +172,12 @@ export function changedAcceptancePaths(root: string, baseline: string): string[]
     ...git(['ls-files', '--others', '--exclude-standard', '-z'])])].sort();
 }
 
+export function prepareEvidenceStages(root: string, document?: string, captureBrowser?: string) {
+  const plan = createTestWorkflowPlan({ tier: 'release', confirmLongRun: false, dryRun: true,
+    ...(document ? { documentPath: path.resolve(document) } : {}) });
+  return prepareWorkflow(plan, readTestScripts(root), undefined, captureBrowser ? path.resolve(captureBrowser) : undefined);
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (!args.length || args.includes('--help')) {
@@ -194,11 +201,8 @@ async function main(): Promise<void> {
   const output = path.resolve(one('output', true)!);
   if (fs.existsSync(output)) throw new Error('Preserve existing evidence; choose a new output file.');
   const document = one('document');
-  const plan = createTestWorkflowPlan({ tier: 'release', confirmLongRun: false, dryRun: true,
-    ...(document ? { documentPath: path.resolve(document) } : {}) });
-  const scripts = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts;
   const captureBrowser = process.env.MEO_TEST_CAPTURE_BROWSER?.trim();
-  const stages = prepareWorkflow(plan, scripts, undefined, captureBrowser ? path.resolve(captureBrowser) : undefined);
+  const stages = prepareEvidenceStages(root, document, captureBrowser);
   const reports = (options.get('report') ?? []).map(file => {
     const absolute = path.resolve(file), bytes = fs.readFileSync(absolute);
     return { file: absolute, hash: digest(bytes), report: JSON.parse(bytes.toString()) as WorkflowReport };
